@@ -42,6 +42,15 @@ public sealed class RenderSnapshotProvider : IRenderSnapshot
     }
 
     /// <summary>
+    /// 测试 seam（Task6 §6.3 快照↔画布一致性）：最近一次 RenderPng 实际绘制的图元数
+    /// 与 Hatch/文本降级标志（多瓦片时为最后一瓦）。SnapshotControl 每帧末尾写入。
+    /// </summary>
+    internal int LastSnapshotItemCount { get; private set; } = -1;
+
+    /// <inheritdoc cref="LastSnapshotItemCount"/> 的降级对偶：最近帧是否发生 Hatch 包围盒降级。
+    internal bool LastSnapshotDowngraded { get; private set; }
+
+    /// <summary>
     /// 快照专用离屏控件（项3 T4）：深色背景 + Refined 档全量绘制。
     /// 刻意不含位图交互缓存/静止计时器/选中高亮/中心线等叠加——确定性输出。
     /// </summary>
@@ -54,6 +63,12 @@ public sealed class RenderSnapshotProvider : IRenderSnapshot
         private readonly RenderItemDrawer _drawer;
         private readonly PenResolver _pens = new();
         private readonly TextCache _texts = new();
+
+        /// <summary>本帧绘制器实际绘制（通过包围盒）的图元数；Render 末尾刷新。</summary>
+        public int LastDrawnItemCount { get; private set; }
+
+        /// <summary>本帧是否发生 Hatch 降级（Bbox/Simplified），与画布 LastHatchDowngraded 同口径。</summary>
+        public bool LastDowngraded { get; private set; }
 
         public SnapshotControl(IReadOnlyList<RenderItem> items, CanvasProjection projection, RenderOptions options)
         {
@@ -74,6 +89,9 @@ public sealed class RenderSnapshotProvider : IRenderSnapshot
             _drawer.Draw(context, _projection, _items, indices: null, RenderQuality.Refined,
                 _pens, _texts, selected: null, highlighted: null,
                 selectionBudgetExceeded: false, cull: false);
+            // Task6 seam：帧末回写 drawer 计数（与 DrawingCanvas.LastDrawnItemCount 委托 _drawer 同法）。
+            LastDrawnItemCount = _drawer.LastDrawnItemCount;
+            LastDowngraded = _drawer.LastHatchDowngraded > 0;
         }
     }
 
@@ -138,6 +156,9 @@ public sealed class RenderSnapshotProvider : IRenderSnapshot
         // 不得靠终结器延迟回收（内存峰值面）；Save 完毕即 Dispose。
         using var rtb = new RenderTargetBitmap(new PixelSize(w, h));
         rtb.Render(control);
+        // Task6 seam：快照帧计数回写（与画布帧计数对拍，§6.3 结构一致性口径）。
+        LastSnapshotItemCount = control.LastDrawnItemCount;
+        LastSnapshotDowngraded = control.LastDowngraded;
         using var ms = new MemoryStream();
         rtb.Save(ms);
         return ms.ToArray();

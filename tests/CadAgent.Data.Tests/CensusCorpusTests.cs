@@ -1,0 +1,133 @@
+using System.Text;
+
+namespace CadAgent.Data.Tests;
+
+/// <summary>
+/// 项3泛化 Task 6 §6.6：census 语料状态（语料 gated，缺失静默返回）。
+/// 对 12 图逐图验证：
+/// ① <c>Load</c> 成功并记录 <c>Unparsed.TotalCount</c>（含 sidecar 尽力写）；
+/// ② 「二开移走源」：Green 图（census=0）经 v2 sidecar VerifiedEmpty 信任载入成功（免重读源，
+///    R9 语义扩展）；Yellow 图（census&gt;0）经 sidecar persisted 恢复成功——两态 census 计数首开/二开一致；
+/// ③ 只读项目目录（.cadagent 被占为文件）不阻断打开、sidecar 尽力写不抛（返回 false）。
+/// 逐图结果尽力写 <c>outputs/perf-baseline/generalization/census-corpus.md</c>。无计时断言。
+/// </summary>
+public class CensusCorpusTests
+{
+    [Fact]
+    public void Census_CorpusStates_LoadReopenAndSidecarBestEffort()
+    {
+        var drawings = CorpusTestLocator.Drawings();
+        if (drawings.Count == 0) return; // CI 无语料：等价 Skip（不 Assert.Fail）
+
+        var failures = new List<string>();
+        var table = new StringBuilder();
+        table.AppendLine("# Task 6 §6.6 census 语料状态（逐图结果）");
+        table.AppendLine();
+        table.AppendLine($"生成：{DateTime.Now:yyyy-MM-dd HH:mm:ss}（CensusCorpusTests 运行随记）");
+        table.AppendLine();
+        table.AppendLine("| 图纸 | 顶层实体 | census TotalCount | sidecar Save | verifiedEmpty(二开) | 二开实体 | 判定 |");
+        table.AppendLine("|---|---|---|---|---|---|---|");
+
+        foreach (string path in drawings)
+        {
+            string rel = Path.GetRelativePath(CorpusTestLocator.Resolve()!, path).Replace('\\', '/');
+            string project = Path.Combine(Path.GetTempPath(), "census-" + Guid.NewGuid().ToString("N"));
+            string src = Path.Combine(project, Path.GetFileName(path));
+            try
+            {
+                Directory.CreateDirectory(project);
+                File.Copy(path, src);
+
+                // ① 首开（物化 working + census 来自 DWG 通知通道）
+                var session = DrawingSession.Load(src);
+                int censusFirst = session.Unparsed.TotalCount;
+                bool saved = UnparsedCensusStore.Save(project, src, session.Unparsed);
+
+                // ② 移走源 → 二开（sidecar 信任路径）：指纹核验必须在源在场时完成——
+                // LoadTrusted 需读源算 hash/size/mtime（源缺失→Empty+false，R9 fail-closed 是设计，
+                // UnparsedCensusTrustTests.VerifiedEmpty_TrustedLoad_SourceDeleted 钉住同一时序）：
+                // 先 LoadTrusted（源在）拿 persisted/verifiedEmpty，再移走源，最后 Load 信任载入。
+                var persisted = UnparsedCensusStore.LoadTrusted(project, src, out bool verifiedEmpty);
+                File.Move(src, src + ".moved");
+                var reopen = DrawingSession.Load(src, persisted, verifiedEmpty);
+                int censusSecond = reopen.Unparsed.TotalCount;
+
+                bool ok = censusSecond == censusFirst && reopen.Doc.Entities.Count == session.Doc.Entities.Count;
+                table.AppendLine(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "| {0} | {1} | {2} | {3} | {4} | {5} | {6} |",
+                    rel, session.Doc.Entities.Count, censusFirst, saved, verifiedEmpty,
+                    reopen.Doc.Entities.Count, ok ? "OK" : "FAIL"));
+                if (!ok)
+                    failures.Add($"{rel}: census {censusFirst}->{censusSecond}, entities {session.Doc.Entities.Count}->{reopen.Doc.Entities.Count}");
+            }
+            catch (Exception ex)
+            {
+                table.AppendLine(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "| {0} | - | - | - | - | - | ERROR {1}: {2} |", rel, ex.GetType().Name, ex.Message));
+                failures.Add($"{rel}: threw {ex.GetType().Name}: {ex.Message}");
+            }
+            finally
+            {
+                try { Directory.Delete(project, recursive: true); } catch (IOException) { }
+            }
+        }
+
+        TryWrite("census-corpus.md", table.ToString());
+        Assert.True(failures.Count == 0,
+            $"census 语料状态失败 {failures.Count}/{drawings.Count} 图:\n" + string.Join("\n", failures));
+    }
+
+    /// <summary>brief 钉法：.cadagent 路径被文件占据（模拟只读项目目录，无需 ACL）→ Save 尽力写返回 false、不抛。</summary>
+    [Fact]
+    public void Load_WhenCadagentPathIsAFile_StillOpens()
+    {
+        var drawings = CorpusTestLocator.Drawings();
+        if (drawings.Count == 0) return; // 无语料静默跳过（CI 无新增 skip 计数）
+
+        string project = Path.Combine(Path.GetTempPath(), "ro-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(project);
+        File.WriteAllText(Path.Combine(project, ".cadagent"), "not a directory");
+        string copy = CopyToTemp(drawings[0]);
+        try
+        {
+            bool saved = UnparsedCensusStore.Save(project, copy, UnparsedCensus.Empty);
+            Assert.False(saved); // 尽力写：目录不可用不抛、不阻断打开
+
+            // 只读项目目录仍能加载（.cadagent 占位与会话载入正交：Load 不触碰项目目录）
+            var session = DrawingSession.Load(copy);
+            Assert.True(session.Doc.Entities.Count > 0);
+            Assert.Null(Record.Exception(() => UnparsedCensusStore.Load(project, copy))); // 读侧同样不抛（降级 Empty）
+        }
+        finally
+        {
+            TryDeleteTree(Path.GetDirectoryName(copy)!);
+            TryDeleteTree(project);
+        }
+    }
+
+    private static string CopyToTemp(string source)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "corpus-case-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string copy = Path.Combine(dir, Path.GetFileName(source));
+        File.Copy(source, copy);
+        return copy;
+    }
+
+    private static void TryDeleteTree(string dir)
+    {
+        try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+    }
+
+    private static void TryWrite(string fileName, string content)
+    {
+        try
+        {
+            string outDir = Path.Combine(CorpusTestLocator.RepoRoot, "outputs", "perf-baseline", "generalization");
+            Directory.CreateDirectory(outDir);
+            File.WriteAllText(Path.Combine(outDir, fileName), content,
+                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        }
+        catch (IOException) { }
+    }
+}
