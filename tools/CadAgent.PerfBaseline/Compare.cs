@@ -2,34 +2,46 @@ using System.Globalization;
 
 namespace CadAgent.PerfBaseline;
 
-/// <summary>单指标判定结果（spec §7.2）。Info=仅记录不判定；TargetMiss=绝对目标未达（优先于容差判定）。</summary>
-internal enum Verdict { Pass, Regress, Improve, Missing, New, TargetMiss, Info }
+/// <summary>单指标判定结果（spec §7.2）。Info=仅记录不判定；绝对目标未达不再占用判定值，
+/// 由 <see cref="MetricComparison.TargetMiss"/> 标志并行表达（spec §7.2：TARGET_MISS 不覆盖判定）。</summary>
+internal enum Verdict { Pass, Regress, Improve, Missing, New, Info }
 
-/// <summary>一次对比的单指标行：before/after 可空（NEW 无 before，MISSING 无 after）。</summary>
-internal sealed record MetricComparison(string Metric, double? Before, double? After, Verdict Verdict);
+/// <summary>
+/// 一次对比的单指标行：before/after 可空（NEW 无 before，MISSING 无 after）。
+/// Verdict=容差带判定结果（spec §7.2 表），TargetMiss=绝对目标未达标志（spec §2.2 硬目标，
+/// 与 Verdict 并存互不覆盖）；非判定指标与 Missing 行恒 false。
+/// </summary>
+internal sealed record MetricComparison(string Metric, double? Before, double? After, Verdict Verdict, bool TargetMiss = false);
 
-/// <summary>对比报告：markdown 表 + 汇总行 + 分类计数（计数口径=判定行/指标行，每图 10 行；供 CLI/测试断言，不参与退出码）。</summary>
+/// <summary>对比报告：markdown 表 + 汇总行 + 分类计数（REGRESS/IMPROVE 按 Verdict、TARGET_MISS 按
+/// 标志并行计数；口径=判定行/指标行，每图 11 行；供 CLI/测试断言，不参与退出码）。</summary>
 internal sealed record CompareReport(
     string Markdown, string SummaryLine, int Regress, int Improve, int TargetMiss, int Missing, int Added);
 
 /// <summary>
-/// 非门禁基线对比（spec §7.1/§7.2）：容差带判定 + 绝对目标标注 + 仅记录指标。
+/// 非门禁基线对比（spec §7.1/§7.2）：容差带判定 + 绝对目标标注（并存） + 仅记录指标。
 /// 判定语义：after &gt; before×(1+tol) → Regress；after &lt; before×(1-tol) → Improve；
 /// 双侧 +tol/-tol 精确等号边界 → Pass（spec 表「恶化/改善 &gt; tolerance」取严格比较；
 /// task-2-brief 的 (100,80)→Improve 行与其自身参考实现矛盾，按 spec 口径归一，见 task-2-report）。
 /// before ≤ 0 / 非有限 → 退化只看方向（after&gt;before 即 Regress）。
 /// 容差带用 before ± before×tol/100 计算（tol=20、before=100 等常见值在二进制浮点下精确）。
+/// 绝对目标（spec §2.2 硬目标写作严格小于）：after ≥ target（1ulp 余量）即 TargetMiss，
+/// 与容差判定并行标注、互不覆盖（spec §7.2「TARGET_MISS 不覆盖上述判定」）。
 /// </summary>
 internal static class Compare
 {
-    // 绝对目标（spec §2.2 硬目标）：交互帧 <50ms、命中 <2ms/次、Refined 冷帧 <150ms、快照 <150ms。
+    // 绝对目标（spec §2.2 硬目标）：交互帧 <50ms、命中 <2ms/次、Refined 冷帧 <150ms、快照（暖）<150ms。
     private const double FrameTarget = 50, HitTarget = 2, RefinedTarget = 150, SnapshotTarget = 150;
+
+    // 目标比较的浮点余量：测量值在二进制浮点下可能比 target 小 1ulp（如 1.9999999999999998 < 2），
+    // 按 spec「< target 达标」的严格口径，等于（含 1ulp 内）target 一律计未达。
+    private const double TargetEpsilon = 1e-9;
 
     /// <summary>判定指标（有序，markdown 行序同此）；其余为仅记录（Info）。</summary>
     private static readonly string[] JudgedMetrics = { "frameMs", "hitPerItemMs", "refinedMs", "snapshotMs" };
 
     private static readonly string[] AllMetrics =
-        { "frameMs", "hitPerItemMs", "refinedMs", "snapshotMs", "rebuildMs", "loadMs", "buildMs", "indexMs", "hashMs", "memoryMb" };
+        { "frameMs", "hitPerItemMs", "refinedMs", "snapshotMs", "snapshotColdMs", "rebuildMs", "loadMs", "buildMs", "indexMs", "hashMs", "memoryMb" };
 
     public static Verdict Judge(double before, double after, double tolerancePercent)
     {
@@ -43,8 +55,8 @@ internal static class Compare
 
     /// <summary>
     /// 单图逐指标对比。before=null → 全指标 New；after=null → 全指标 Missing；
-    /// 判定指标先查绝对目标（after &gt; target → TargetMiss，优先于容差），再走 Judge 容差带；
-    /// rebuildMs/loadMs/buildMs/indexMs/hashMs/memoryMb 仅记录（Info）。
+    /// 判定指标同时给出容差带 Verdict 与 TargetMiss 标志（after ≥ target，spec §2.2 严格小于口径；
+    /// 二者并存互不覆盖）；snapshotColdMs/rebuildMs/loadMs/buildMs/indexMs/hashMs/memoryMb 仅记录（Info）。
     /// </summary>
     public static IReadOnlyList<MetricComparison> CompareEntries(
         BaselineEntry? before, BaselineEntry? after, double tolerancePercent)
@@ -60,6 +72,7 @@ internal static class Compare
             JudgeEntry("hitPerItemMs", before?.HitPerItemMs, after.HitPerItemMs, tolerancePercent, HitTarget),
             JudgeEntry("refinedMs", before?.RefinedMs, after.RefinedMs, tolerancePercent, RefinedTarget),
             JudgeEntry("snapshotMs", before?.SnapshotMs, after.SnapshotMs, tolerancePercent, SnapshotTarget),
+            Info("snapshotColdMs", before?.SnapshotColdMs, after.SnapshotColdMs),
             Info("rebuildMs", before?.RebuildMs, after.RebuildMs),
             Info("loadMs", before?.LoadMs, after.LoadMs),
             Info("buildMs", before?.BuildMs, after.BuildMs),
@@ -85,7 +98,7 @@ internal static class Compare
             {
                 if (c.Verdict == Verdict.Regress) regress++;
                 if (c.Verdict == Verdict.Improve) improve++;
-                if (c.Verdict == Verdict.TargetMiss) miss++;
+                if (c.TargetMiss) miss++;
                 if (c.Verdict == Verdict.New) added++;
                 lines.Add(Row(key, c));
             }
@@ -107,7 +120,7 @@ internal static class Compare
     }
 
     private static string Row(string key, MetricComparison c) =>
-        $"| {key} | {c.Metric} | {Fmt(c.Before)} | {Fmt(c.After)} | {c.Verdict} |";
+        $"| {key} | {c.Metric} | {Fmt(c.Before)} | {Fmt(c.After)} | {c.Verdict}{(c.TargetMiss ? "+TARGET_MISS" : "")} |";
 
     private static string Fmt(double? v) =>
         v is null ? "-" : v.Value.ToString("0.###", CultureInfo.InvariantCulture);
@@ -115,7 +128,8 @@ internal static class Compare
     private static double MetricOf(BaselineEntry e, string name) => name switch
     {
         "frameMs" => e.FrameMs, "hitPerItemMs" => e.HitPerItemMs, "refinedMs" => e.RefinedMs,
-        "snapshotMs" => e.SnapshotMs, "rebuildMs" => e.RebuildMs, "loadMs" => e.LoadMs,
+        "snapshotMs" => e.SnapshotMs, "snapshotColdMs" => e.SnapshotColdMs,
+        "rebuildMs" => e.RebuildMs, "loadMs" => e.LoadMs,
         "buildMs" => e.BuildMs, "indexMs" => e.IndexMs, "hashMs" => e.HashMs,
         _ => e.MemoryMb,
     };
@@ -123,9 +137,11 @@ internal static class Compare
     private static MetricComparison JudgeEntry(string name, double? before, double after,
         double tolerance, double target)
     {
-        if (before is null) return new(name, null, after, Verdict.New);
-        if (after > target) return new(name, before, after, Verdict.TargetMiss);
-        return new(name, before, after, Judge(before.Value, after, tolerance));
+        // spec §7.2：TARGET_MISS 不覆盖容差判定 —— Verdict 恒由 Judge 给出，
+        // 目标未达（spec §2.2 严格 <，1ulp 余量内等于即未达）以标志并行标注。
+        bool miss = after >= target - TargetEpsilon;
+        if (before is null) return new(name, null, after, Verdict.New, miss);
+        return new(name, before, after, Judge(before.Value, after, tolerance), miss);
     }
 
     private static MetricComparison Info(string name, double? before, double after) =>

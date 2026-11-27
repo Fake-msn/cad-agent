@@ -1486,8 +1486,10 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
   重跑（`generalization/run.log` ok=12 failed=0，`.NET 8.0.34` · Win10.0.26320 · 8cpu · headless Skia 1600×1000）。
 - 硬目标口径：交互帧 <50ms、命中 <2ms/次、Refined <150ms、快照 <150ms、模拟重建 <50ms；语义项
   （hash/srcUntouched/noReread/rebuildVerified）12/12 全 PASS。snapshot 列为冷首渲（括号内 warm=min2）。
+  注：下表 snapshot 列为 `冷(暖)` 双口径展示；回归工具判定口径取**暖值**（spec §2.2「快照 RenderPng（暖）」，
+  Task 2 修复轮已将 summary.json 的 snapshotMs 投影改为暖值，冷值另存 snapshotColdMs 仅记录）。
 
-| 相对路径 | items | frame med | per-hit | refined | snapshot (warm) | rebuild med | 判定 |
+| 相对路径 | items | frame med | per-hit | refined | snapshot 冷(暖) | rebuild med | 判定 |
 |---|---|---|---|---|---|---|---|
 | design/16#3.7.dwg | 46,937 | 2.19ms | 0.003ms | 92.9ms | 603ms (192) | 68.7ms | frame/hit/refined PASS；rebuild/snapshot TARGET |
 | design/17#3.7.dwg | 48,166 | 2.22ms | 0.003ms | 80.0ms | 188ms (181) | 69.1ms | frame/hit/refined PASS；rebuild/snapshot TARGET |

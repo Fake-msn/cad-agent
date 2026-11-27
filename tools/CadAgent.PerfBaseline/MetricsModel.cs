@@ -62,16 +62,21 @@ internal sealed class Metrics
     public string Key = "";
     public string? Sha256;
 
-    /// <summary>投影为基线 JSON 条目（spec §7.3）：load 优先源首载，合成/无源首载时退回 working 载。</summary>
+    /// <summary>投影为基线 JSON 条目（spec §7.3）：load 优先源首载，合成/无源首载时退回 working 载；
+    /// snapshotMs 记暖值（min-of-2 重复快照，spec §2.2 判定口径「快照 RenderPng（暖）」），
+    /// 冷首渲另存 snapshotColdMs 仅记录不判定。</summary>
     public BaselineEntry ToEntry() => new(Name, Kind, SourceBytes, ItemCount,
-        InteractiveFrameMs, HitMedianPerCallMs, RefinedFrameMs, SnapshotMs, InteractiveRebuildMedianMs,
+        InteractiveFrameMs, HitMedianPerCallMs, RefinedFrameMs, SnapshotWarmMs, SnapshotMs,
+        InteractiveRebuildMedianMs,
         LoadSourceMs < 0 ? LoadWorkingMs : LoadSourceMs, BuildMs, IndexBuildMs, HashColdMs,
         ManagedMb, Sha256);
 }
 
-/// <summary>基线 JSON 单图条目（spec §7.3 schemaVersion 1；时间 ms、内存 MB、内容 SHA-256 大写十六进制）。</summary>
+/// <summary>基线 JSON 单图条目（spec §7.3 schemaVersion 1；时间 ms、内存 MB、内容 SHA-256 大写十六进制）。
+/// SnapshotMs=暖值（min-of-2，判定口径 spec §2.2）；SnapshotColdMs=冷首渲（仅记录，不参与判定）。</summary>
 internal sealed record BaselineEntry(string Name, string Kind, long SourceBytes, int ItemCount,
-    double FrameMs, double HitPerItemMs, double RefinedMs, double SnapshotMs, double RebuildMs,
+    double FrameMs, double HitPerItemMs, double RefinedMs, double SnapshotMs, double SnapshotColdMs,
+    double RebuildMs,
     double LoadMs, double BuildMs, double IndexMs, double HashMs, long MemoryMb, string? Sha256);
 
 /// <summary>

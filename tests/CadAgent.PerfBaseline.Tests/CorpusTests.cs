@@ -60,7 +60,7 @@ public class CorpusTests : IDisposable
         var file = new BaselineFile(1, "m", new DateTime(2026, 11, 27, 0, 0, 0, DateTimeKind.Utc),
             "net8.0", "win", 3, new Dictionary<string, BaselineEntry>
             {
-                ["a.dwg"] = new("a", "drawing", 10, 2, 1, 0.1, 2, 3, 4, 5, 6, 7, 8, 9, null),
+                ["a.dwg"] = new("a", "drawing", 10, 2, 1, 0.1, 2, 3, 33, 4, 5, 6, 7, 8, 9, null),
             });
 
         var back = JsonSerializer.Deserialize<BaselineFile>(JsonSerializer.Serialize(file))!;
@@ -76,7 +76,7 @@ public class CorpusTests : IDisposable
         var file = new BaselineFile(1, "m", new DateTime(2026, 11, 27, 0, 0, 0, DateTimeKind.Utc),
             "net8.0", "win", 3, new Dictionary<string, BaselineEntry>
             {
-                ["a.dwg"] = new("a", "drawing", 10, 2, 1.5, 0.1, 2, 3, 4, 5, 6, 7, 8, 9, "ABCD"),
+                ["a.dwg"] = new("a", "drawing", 10, 2, 1.5, 0.1, 2, 3, 33, 4, 5, 6, 7, 8, 9, "ABCD"),
             });
 
         string json = JsonSerializer.Serialize(file, BaselineJson.Options);
@@ -85,6 +85,7 @@ public class CorpusTests : IDisposable
         Assert.Contains("\"frameMs\"", json);
         Assert.Contains("\"schemaVersion\"", json);
         Assert.Contains("\"hitPerItemMs\"", json);
+        Assert.Contains("\"snapshotColdMs\"", json); // 冷快照仅记录列（spec §2.2 判定用暖值 snapshotMs）
         Assert.DoesNotContain("\"Drawings\"", json);
         Assert.DoesNotContain("\"FrameMs\"", json);
         Assert.DoesNotContain("\"SchemaVersion\"", json);

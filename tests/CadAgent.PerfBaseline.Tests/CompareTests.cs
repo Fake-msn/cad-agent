@@ -6,7 +6,8 @@ namespace CadAgent.PerfBaseline.Tests;
 /// <summary>
 /// Task 2 非门禁基线对比（spec §7.2）：Judge 容差判定（双侧边界含等号 → Pass，
 /// 「恶化/改善 &gt; tolerance」严格比较，与 spec §7.2 表一致）、
-/// CompareEntries New/Missing/TargetMiss/Info 分支、BuildReport markdown 汇总行、
+/// CompareEntries New/Missing/Info 分支 + TargetMiss 并行标志（spec §2.2 严格 &lt; 目标、
+/// §7.2 不覆盖判定）、BuildReport markdown 表与汇总行、快照暖口径（ToEntry）、
 /// 反斜杠键基线归一后仍可匹配、CLI --compare/--compare-current/--tolerance/--write-baseline 参数面。
 /// 每条断言均钉住一个具体分支：删除对应分支（改判断符/去掉一个 return/漏一段循环）即失败。
 /// </summary>
@@ -17,8 +18,19 @@ public class CompareTests : IDisposable
     public CompareTests() => Directory.CreateDirectory(_root);
     public void Dispose() { try { Directory.Delete(_root, true); } catch { } }
 
-    private static BaselineEntry Entry(double frame = 10, double hit = 1, double refined = 100, double snap = 100) =>
-        new("d", "drawing", 1, 1, frame, hit, refined, snap, 50, 1, 1, 1, 1, 1, null);
+    // ---- 快照口径（spec §2.2：判定用暖值）----
+
+    [Fact]
+    public void ToEntry_SnapshotColumnsUseWarmCaliberForJudging()
+    {
+        var m = new Metrics { SnapshotMs = 603, SnapshotWarmMs = 192 };
+        var e = m.ToEntry();
+        Assert.Equal(192, e.SnapshotMs);      // 判定列 = 暖 min-of-2
+        Assert.Equal(603, e.SnapshotColdMs);  // 冷首渲 = 仅记录
+    }
+
+    private static BaselineEntry Entry(double frame = 10, double hit = 1, double refined = 100, double snap = 100, double snapCold = 200) =>
+        new("d", "drawing", 1, 1, frame, hit, refined, snap, snapCold, 50, 1, 1, 1, 1, 1, null);
 
     private static BaselineFile Bf(params (string Key, BaselineEntry Entry)[] entries) =>
         new(1, "m", new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), "net8", "win", 3,
@@ -62,7 +74,7 @@ public class CompareTests : IDisposable
         Assert.All(Compare.CompareEntries(null, current, 20), c => Assert.Equal(Verdict.New, c.Verdict)); // 全指标 New（before=null）
         Assert.All(Compare.CompareEntries(current, null!, 20),
             c => Assert.Equal(Verdict.Missing, c.Verdict));
-        Assert.Equal(10, Compare.CompareEntries(null, current, 20).Count); // 10 个指标全列出
+        Assert.Equal(11, Compare.CompareEntries(null, current, 20).Count); // 11 个指标全列出
         Assert.All(Compare.CompareEntries(current, null!, 20), c => Assert.Null(c.After));
         Assert.All(Compare.CompareEntries(current, null!, 20), c => Assert.NotNull(c.Before));
     }
@@ -72,19 +84,42 @@ public class CompareTests : IDisposable
     {
         var current = Entry(frame: 60, hit: 3, refined: 200, snap: 200); // 四个判定指标全部超绝对目标
         var result = Compare.CompareEntries(Entry(), current, 20);
-        Assert.Contains(result, c => c.Metric == "frameMs" && c.Verdict == Verdict.TargetMiss);
-        Assert.Contains(result, c => c.Metric == "hitPerItemMs" && c.Verdict == Verdict.TargetMiss);
-        Assert.Contains(result, c => c.Metric == "refinedMs" && c.Verdict == Verdict.TargetMiss);
-        Assert.Contains(result, c => c.Metric == "snapshotMs" && c.Verdict == Verdict.TargetMiss);
+        // spec §7.2：TARGET_MISS 不覆盖判定 —— 标志置位且容差 Verdict（此处全为 Regress）保留。
+        foreach (string m in new[] { "frameMs", "hitPerItemMs", "refinedMs", "snapshotMs" })
+        {
+            MetricComparison c = result.First(x => x.Metric == m);
+            Assert.True(c.TargetMiss, m);
+            Assert.Equal(Verdict.Regress, c.Verdict); // 10→60、1→3、100→200、100→200 均 >+20%
+        }
+        Assert.All(result.Where(c => c.Metric is not ("frameMs" or "hitPerItemMs" or "refinedMs" or "snapshotMs")),
+            c => Assert.False(c.TargetMiss)); // 非判定指标（含 snapshotColdMs=200）不标目标
     }
 
     [Fact]
-    public void CompareEntries_TargetBoundaryEqualIsNotTargetMiss()
+    public void CompareEntries_TargetBoundaryEqualIsTargetMiss()
     {
-        // after == target（50/2/150/150）不算未达（brief 参考实现 after > target 口径）。
-        var result = Compare.CompareEntries(Entry(), Entry(), 20);
-        Assert.DoesNotContain(result, c => c.Verdict == Verdict.TargetMiss);
-        Assert.Equal(Verdict.Pass, result.First(c => c.Metric == "frameMs").Verdict);
+        // spec §2.2 硬目标为严格「< target」：after == target（50/2/150/150）即未达 → TargetMiss。
+        var result = Compare.CompareEntries(Entry(), Entry(frame: 50, hit: 2, refined: 150, snap: 150), 20);
+        foreach (string m in new[] { "frameMs", "hitPerItemMs", "refinedMs", "snapshotMs" })
+            Assert.True(result.First(c => c.Metric == m).TargetMiss, m);
+    }
+
+    [Fact]
+    public void CompareEntries_JustBelowTargetIsNotMiss()
+    {
+        // 紧贴目标下方（epsilon 外）→ 达标；与相等分支共同钉死比较符方向。
+        var result = Compare.CompareEntries(Entry(), Entry(frame: 49.999, hit: 1.999, refined: 149.999, snap: 149.999), 20);
+        Assert.All(result, c => Assert.False(c.TargetMiss));
+    }
+
+    [Fact]
+    public void CompareEntries_TargetMissDoesNotMaskPass()
+    {
+        // 未超容差但超绝对目标 → Verdict=Pass 与 TargetMiss=true 并存（旧实现会被覆盖成 TargetMiss 判定值）。
+        var result = Compare.CompareEntries(Entry(refined: 200), Entry(refined: 200), 20);
+        MetricComparison c = result.First(x => x.Metric == "refinedMs");
+        Assert.Equal(Verdict.Pass, c.Verdict);
+        Assert.True(c.TargetMiss);
     }
 
     [Fact]
@@ -92,7 +127,7 @@ public class CompareTests : IDisposable
     {
         var result = Compare.CompareEntries(Entry(), Entry() with { RebuildMs = 500 }, 20);
         Assert.All(result.Where(c => c.Metric == "rebuildMs"), c => Assert.Equal(Verdict.Info, c.Verdict));
-        foreach (string m in new[] { "loadMs", "buildMs", "indexMs", "hashMs", "memoryMb" })
+        foreach (string m in new[] { "snapshotColdMs", "loadMs", "buildMs", "indexMs", "hashMs", "memoryMb" })
             Assert.Equal(Verdict.Info, result.First(c => c.Metric == m).Verdict);
     }
 
@@ -128,20 +163,23 @@ public class CompareTests : IDisposable
         var r = Compare.BuildReport(baseline, current, 20);
         Assert.Contains("| design/a.dwg | frameMs | 10 | 20 | Regress |", r.Markdown);
         Assert.Contains("| design/a.dwg | hitPerItemMs | 1 | 0.5 | Improve |", r.Markdown);
-        Assert.Contains("| design/a.dwg | snapshotMs | 100 | 200 | TargetMiss |", r.Markdown);
+        Assert.Contains("| design/a.dwg | snapshotMs | 100 | 200 | Regress+TARGET_MISS |", r.Markdown);
         Assert.Contains("| gone.dwg | frameMs | 10 | - | Missing |", r.Markdown);
         Assert.Contains("| new.dwg | frameMs | - | 10 | New |", r.Markdown);
-        Assert.Equal("REGRESS=1 IMPROVE=1 TARGET_MISS=1", r.SummaryLine);
-        Assert.Equal(10, r.Missing); // 计数口径=行（每图 10 指标），非图数
+        Assert.Equal("REGRESS=2 IMPROVE=1 TARGET_MISS=1", r.SummaryLine); // snapshotMs 100→200 既 Regress 又 TargetMiss
+        Assert.Equal(11, r.Missing); // 计数口径=行（每图 11 指标），非图数
     }
 
     [Fact]
-    public void BuildReport_TargetMissBeatsRegress()
+    public void BuildReport_TargetMissCoexistsWithRegress()
     {
-        // 同一指标既超容差又超绝对目标 → TargetMiss（spec §7.2：TARGET_MISS 单列，不并入 REGRESS）。
-        var r = Compare.BuildReport(Bf(("a", Entry(frame: 10))), Bf(("a", Entry(frame: 400))), 20);
-        Assert.Contains("| a | frameMs | 10 | 400 | TargetMiss |", r.Markdown);
-        Assert.Equal("REGRESS=0 IMPROVE=0 TARGET_MISS=1", r.SummaryLine);
+        // spec §7.2：TARGET_MISS 不覆盖判定 —— 同一指标既超容差又超绝对目标时两者同时入账
+        // （refined 100→200：>+20% 为 Regress，且 200 ≥ 目标 150 为 TARGET_MISS）。
+        var r = Compare.BuildReport(Bf(("a", Entry(refined: 100))), Bf(("a", Entry(refined: 400))), 20);
+        Assert.Contains("| a | refinedMs | 100 | 400 | Regress+TARGET_MISS |", r.Markdown);
+        Assert.Equal("REGRESS=1 IMPROVE=0 TARGET_MISS=1", r.SummaryLine);
+        Assert.Equal(1, r.Regress);
+        Assert.Equal(1, r.TargetMiss);
     }
 
     // ---- 反斜杠键基线：归一后仍可匹配（钉住「归一后匹配」行为，而非拒绝） ----
