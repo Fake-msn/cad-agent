@@ -18,7 +18,12 @@ internal static class Program
         if (args.Contains("--vision-scan"))
         {
             Console.OutputEncoding = System.Text.Encoding.UTF8;
-            return VisionScanMode.Run(args, Console.Out, Console.Error);
+            // I-1（Task3 复审）：扫描 headless 入口与 MainViewModel 同口径读 env CADAGENT_RENDER_CONFIG
+            // （未设 → 默认零变化；载入 fail-open），注入瓦片快照 provider。
+            return VisionScanMode.Run(args, Console.Out, Console.Error,
+                null, null,
+                CadAgent.View.Rendering.RenderOptions.Load(
+                    Environment.GetEnvironmentVariable("CADAGENT_RENDER_CONFIG")).Options);
         }
         string? drawing = GetOption(args, "--drawing");
         if (drawing is null)

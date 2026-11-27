@@ -151,9 +151,6 @@ public sealed class RenderItemDrawer
     /// <summary>生效阈值配置（Task 3）：默认实例与旧硬编码常量逐值相等（默认零变化）。</summary>
     private readonly RenderOptions _options;
 
-    /// <summary>选中/高亮全细节预算默认点数（= SelectionOptions 默认，保留旧常量可观测性）。</summary>
-    internal const int MaxBudgetPoints = 2000;
-
     private readonly PenResolver _fallbackPens = new(); // DrawOne（diff）用：无调用方缓存
     private readonly List<int> _simplifyScratch = new();
 

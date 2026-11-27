@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -35,10 +36,16 @@ public class RenderOptionsTests
         Assert.Equal(6, o.Quality.Refined.TextSimplifyBelowPx);
         Assert.Equal(16, o.Quality.Interactive.HatchMinAreaPx2);
         Assert.Equal(500, o.Quality.Interactive.HatchMaxPoints);
+        Assert.Equal(1.0, o.Quality.Interactive.TinyExtentPx);
+        Assert.Equal(1.0, o.Quality.Interactive.SimplifyStepPx);
+        Assert.Equal(4, o.Quality.Interactive.TextSkipBelowPx);
+        Assert.Equal(10, o.Quality.Interactive.TextSimplifyBelowPx);
         Assert.Equal(2000, o.Selection.MaxPoints);
         Assert.Equal(0.25, o.Selection.MaxViewportFraction);
         Assert.Equal(128, o.Cache.MarginPx);
         Assert.Equal(150, o.Cache.IdleRefineMs);
+        Assert.Equal(1.2, o.Interaction.WheelZoomBase);
+        Assert.Equal(5, o.Interaction.PickTolerancePx);
         Assert.Equal(0.6, o.Text.WidthPerHeight);
     }
 
@@ -233,5 +240,112 @@ public class RenderOptionsTests
         using (implicitDefault)
         using (explicitDefault)
             Assert.Equal(0, DifferingPixels(implicitDefault, explicitDefault, 8));
+    }
+
+    // ---- M-3（Task3 复审）：Validate 后对偶不变式 skip < simplify 恒成立 ----
+
+    /// <summary>默认阈值组起步，仅覆写 Refined 文本两阈值（排除其余字段越界回退的混淆）。</summary>
+    private static RenderOptions WithRefinedText(double skip, double simplify)
+    {
+        var d = new QualityOptions();
+        return new RenderOptions
+        {
+            Quality = new QualityOptions
+            {
+                Refined = new QualityThresholds
+                {
+                    HatchMinAreaPx2 = d.Refined.HatchMinAreaPx2,
+                    HatchMaxPoints = d.Refined.HatchMaxPoints,
+                    TinyExtentPx = d.Refined.TinyExtentPx,
+                    SimplifyStepPx = d.Refined.SimplifyStepPx,
+                    TextSkipBelowPx = skip,
+                    TextSimplifyBelowPx = simplify,
+                },
+                Interactive = d.Interactive,
+            },
+        };
+    }
+
+    [Fact]
+    public void Validate_LargeSkipWithOutOfRangeSimplify_CorrectsPairAndWarns()
+    {
+        // skip=30 合法但大；simplify 越界回退默认 6 ≤ skip → 矛盾对。
+        // Validate 必须强制修正 simplify = max(skip+0.1, 默认) 并警告指名修正。
+        var r = WithRefinedText(30, 0).Validate();
+        var t = r.Options.Quality.Refined;
+        Assert.Equal(30, t.TextSkipBelowPx);
+        Assert.Equal(Math.Max(30 + 0.1, new QualityOptions().Refined.TextSimplifyBelowPx), t.TextSimplifyBelowPx);
+        Assert.True(t.TextSkipBelowPx < t.TextSimplifyBelowPx);
+        Assert.Contains(r.Warnings, w => w.Contains("quality.refined.textSimplifyBelowPx", StringComparison.Ordinal)
+            && w.Contains("pair invariant", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(30, 0)]      // simplify 越界(0) → 默认 6 ≤ skip → 修正为 30.1
+    [InlineData(30, 200)]    // simplify 越界(200>64) → 默认 6 ≤ skip → 修正为 30.1
+    [InlineData(30, 30.05)]  // 合法但低于下限 skip+0.1 → 回退默认 6 → 修正
+    [InlineData(30, 31)]     // 合法且 > skip → 原值保留
+    [InlineData(2, 6)]       // 默认对 → 不动
+    [InlineData(0.1, 0.2)]   // 下限贴边对 → 保留
+    public void Validate_TextPairInvariant_AlwaysSkipBelowSimplify(double skip, double simplify)
+    {
+        var r = WithRefinedText(skip, simplify).Validate();
+        var t = r.Options.Quality.Refined;
+        Assert.True(t.TextSkipBelowPx < t.TextSimplifyBelowPx,
+            $"输入 skip={skip}/simplify={simplify} → validate 后 skip={t.TextSkipBelowPx} >= simplify={t.TextSimplifyBelowPx}");
+    }
+
+    // ---- M-1（Task3 复审）：DTO 防漂移——配置记录每个可写属性须在载入 DTO 有同名字段 ----
+
+    /// <summary>
+    /// 新增/改名 RenderOptions 任一可写属性而忘加对应 DTO 字段时，JSON 会静默忽略该项——
+    /// 本反射测试按「每对（配置记录, 载入 DTO）逐属性对齐」钉死，漂移即失败。
+    /// </summary>
+    [Fact]
+    public void LoadDto_CoversEverySettableOptionsProperty()
+    {
+        var pairs = new (Type Options, Type Dto)[]
+        {
+            (typeof(RenderOptions), typeof(RenderOptionsDto)),
+            (typeof(IndexOptions), typeof(IndexOptionsDto)),
+            (typeof(QualityOptions), typeof(QualityOptionsDto)),
+            (typeof(QualityThresholds), typeof(QualityThresholdsDto)),
+            (typeof(SelectionOptions), typeof(SelectionOptionsDto)),
+            (typeof(CacheOptions), typeof(CacheOptionsDto)),
+            (typeof(InteractionOptions), typeof(InteractionOptionsDto)),
+            (typeof(TextOptions), typeof(TextOptionsDto)),
+        };
+        foreach ((Type opt, Type dto) in pairs)
+        {
+            PropertyInfo[] settable = opt
+                .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                .Where(p => p.SetMethod is not null && !p.SetMethod.IsStatic)
+                .ToArray();
+            Assert.NotEmpty(settable); // 反射口径失效（属性全丢）本身即异常
+            foreach (PropertyInfo p in settable)
+                Assert.True(dto.GetProperty(p.Name) is not null,
+                    $"{dto.Name} 缺 {opt.Name}.{p.Name} 对应字段——该选项将被 JSON 载入静默忽略");
+        }
+    }
+
+    // ---- M-4（Task3 复审）：重复常量防漂移（选「等值断言」方案，改动面最小） ----
+
+    /// <summary>
+    /// RenderMetrics.TextWidthPerHeight 与 RenderItemIndex 全可选 int ctor 的默认参数是
+    /// 编译期常量（无法直接引用 option 实例默认），以等值断言钉住与 TextOptions/IndexOptions
+    /// 默认同源；任一处漂移即失败。
+    /// </summary>
+    [Fact]
+    public void DuplicatedLegacyConstants_MatchOptionDefaults()
+    {
+        // RenderMetrics 与 TextOptions 默认共用的命中盒宽度系数（const 非引用 option，同源断言）。
+        Assert.Equal(RenderMetrics.TextWidthPerHeight, new TextOptions().WidthPerHeight);
+        ConstructorInfo intCtor = typeof(RenderItemIndex).GetConstructors()
+            .Single(c => c.GetParameters().Length == 4 && c.GetParameters()[1].ParameterType == typeof(int));
+        ParameterInfo[] ps = intCtor.GetParameters();
+        var d = new IndexOptions();
+        Assert.Equal(d.MinCellsPerAxis, ps[1].DefaultValue);
+        Assert.Equal(d.MaxCellsPerAxis, ps[2].DefaultValue);
+        Assert.Equal(d.MaxCellsPerItem, ps[3].DefaultValue);
     }
 }

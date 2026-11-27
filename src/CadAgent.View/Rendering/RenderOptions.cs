@@ -131,6 +131,16 @@ public sealed record RenderOptions
     {
         double skip = Check($"{name}.textSkipBelowPx", t.TextSkipBelowPx, 0.1, 32, d.TextSkipBelowPx, w);
         double simplify = Check($"{name}.textSimplifyBelowPx", t.TextSimplifyBelowPx, skip + 0.1, 64, d.TextSimplifyBelowPx, w);
+        // M-3（Task3 复审）：大但合法的 skip 会把越界的 simplify 默认回顶挤到 ≤skip（矛盾对：
+        // 简化带为空/倒挂）。校验后强制 simplify = max(skip+0.1, 默认) 并警告指明该修正
+        // ——post-Validate 恒有对偶不变式 skip < simplify。
+        if (simplify <= skip)
+        {
+            double corrected = Math.Max(skip + 0.1, d.TextSimplifyBelowPx);
+            w.Add($"{name}.textSimplifyBelowPx={simplify} not above textSkipBelowPx={skip}, " +
+                $"corrected to {corrected} (pair invariant skip<simplify)");
+            simplify = corrected;
+        }
         return new QualityThresholds
         {
             HatchMinAreaPx2 = Check($"{name}.hatchMinAreaPx2", t.HatchMinAreaPx2, 0.01, 4096, d.HatchMinAreaPx2, w),

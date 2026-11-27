@@ -83,6 +83,17 @@ public class VisionScanModeTests : IDisposable
         return (code, outW.ToString(), errW.ToString());
     }
 
+    /// <summary>带 renderOptions 注入的运行（I-1 判别测试用；null=默认路径）。</summary>
+    private (int code, string stdout, string stderr) RunWith(ILlmClient client,
+        CadAgent.View.Rendering.RenderOptions? renderOptions, params string[] extraArgs)
+    {
+        var outW = new StringWriter(); var errW = new StringWriter();
+        var args = new List<string> { "--vision-scan", "--drawing", _drawing, "--project", _project };
+        args.AddRange(extraArgs);
+        int code = VisionScanMode.Run(args.ToArray(), outW, errW, client, FakeProfile(), renderOptions);
+        return (code, outW.ToString(), errW.ToString());
+    }
+
     /// <summary>指定图纸路径的运行（DWG 夹具用）。</summary>
     private (int code, string stdout, string stderr) RunFor(string drawing, ILlmClient client, params string[] extraArgs)
     {
@@ -99,15 +110,18 @@ public class VisionScanModeTests : IDisposable
         return audit.ReadAll().ToList();
     }
 
-    /// <summary>fake VL 客户端：同步完成（Task.FromResult，仓库既有 fake 口径）；计次供"零 llm"断言。</summary>
+    /// <summary>fake VL 客户端：同步完成（Task.FromResult，仓库既有 fake 口径）；计次供"零 llm"断言；
+    /// ImageChars 累计每次请求 data-url 长度（I-1 判别：注入 options 改变瓦片 PNG→入参体积随之变）。</summary>
     private sealed class FakeVisionClient : ILlmClient
     {
         private readonly string _content;
         public int Calls;
+        public long ImageChars;
         public FakeVisionClient(string content) => _content = content;
         public Task<ChatResponse> ChatAsync(ChatRequest request, CancellationToken ct = default)
         {
             Calls++;
+            ImageChars += request.ImageUrl?.Length ?? 0;
             return Task.FromResult(new ChatResponse(_content, new TokenUsage(100, 50), "fake-vl"));
         }
         public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default) =>
@@ -666,5 +680,52 @@ public class VisionScanModeTests : IDisposable
             Assert.True(audit.VerifyChain(out _));
         }
         finally { File.Delete(drawing); }
+    }
+
+    [AvaloniaFact]
+    public void VisionScan_InjectedRenderOptions_ReachesTilePng_DataUrlShrinks()
+    {
+        // I-1（Task3 复审）判别式：同夹具两次 Run——仅 renderOptions 变量不同（--max-tiles 1 限定单瓦，控负载）。
+        // 极端注入（tinyExtentPx=1000 全线塌缩 + textSkipBelowPx=1000 文字全跳，测试 seam 直注不经 Load 校验，
+        // 与 RenderOptions 优先级链「注入最高」语义一致）须让 fake 客户端收到的瓦片 data-url 体积骤减；
+        // 若 options 在 VisionScanMode→RenderSnapshotProvider 路径被丢弃，两次合计逐字节相同 → 本测试失败。
+        InjectCensus();
+        var dflt = new FakeVisionClient(MatchingClaims);
+        var (codeD, _, _) = RunWith(dflt, (CadAgent.View.Rendering.RenderOptions?)null, "--confirm-egress", "--max-tiles", "1");
+        Assert.Equal(0, codeD);
+        Assert.Equal(1, dflt.Calls);
+        Assert.True(dflt.ImageChars > 0);
+
+        var extreme = ExtremeCollapseOptions();
+        var inj = new FakeVisionClient(MatchingClaims);
+        var (codeI, _, _) = RunWith(inj, extreme, "--confirm-egress", "--max-tiles", "1");
+        Assert.Equal(0, codeI);
+        Assert.Equal(dflt.Calls, inj.Calls); // 同图同瓦数——唯一变量是配置
+        // 判别裕度：opts 若被丢弃则逐字节相同；实测极端档 ≈ 默认 57%（暗背景 PNG 有压缩地板，阈值取 85%）。
+        Assert.True(inj.ImageChars < dflt.ImageChars * 0.85,
+            $"极端塌缩档瓦片 data-url 应显著小于默认档（{inj.ImageChars} vs {dflt.ImageChars}）——options 未到达扫描快照路径");
+    }
+
+    /// <summary>两档 tinyExtentPx/textSkipBelowPx 注大（其余逐值取默认，排除混淆变量）。</summary>
+    private static CadAgent.View.Rendering.RenderOptions ExtremeCollapseOptions()
+    {
+        var d = new CadAgent.View.Rendering.QualityOptions();
+        static CadAgent.View.Rendering.QualityThresholds Collapse(CadAgent.View.Rendering.QualityThresholds s) => new()
+        {
+            HatchMinAreaPx2 = s.HatchMinAreaPx2,
+            HatchMaxPoints = s.HatchMaxPoints,
+            TinyExtentPx = 1000,
+            SimplifyStepPx = s.SimplifyStepPx,
+            TextSkipBelowPx = 1000,
+            TextSimplifyBelowPx = 1000,
+        };
+        return new CadAgent.View.Rendering.RenderOptions
+        {
+            Quality = new CadAgent.View.Rendering.QualityOptions
+            {
+                Refined = Collapse(d.Refined),
+                Interactive = Collapse(d.Interactive),
+            },
+        };
     }
 }

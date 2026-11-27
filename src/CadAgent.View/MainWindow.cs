@@ -247,6 +247,10 @@ public sealed class MainWindow : Window
     /// <summary>Task 3：渲染配置载入警告状态栏注（非空即拼到 _baseStatus 尾部；无告警为空串）。</summary>
     private string _renderConfigNote = "";
 
+    // I-1（Task3 复审）：缩略图/快照路径与主画布同一批生效配置（ctor 注入优先，
+    // 否则 vm.RenderOptions=env CADAGENT_RENDER_CONFIG 载入结果）。null → provider 自带默认。
+    private CadAgent.View.Rendering.RenderOptions? _thumbnailRenderOptions;
+
     // Task 3：renderOptions 显式注入（headless 测试用）优先；null → vm.RenderOptions
     // （env CADAGENT_RENDER_CONFIG 载入结果）。类型全限定——本文件同时 using
     // Avalonia.Media（同名 RenderOptions）与 CadAgent.View.Rendering。
@@ -291,6 +295,7 @@ public sealed class MainWindow : Window
         _currentLayoutName = firstSheet.LayoutName ?? "";
         IReadOnlyList<RenderItem> items = ItemsForSheet(firstSheet, out _layoutViewport);
         var canvasOptions = renderOptions ?? vm.RenderOptions;
+        _thumbnailRenderOptions = canvasOptions; // I-1：快照路径（缩略图）与画布同源配置
         Canvas = new CanvasViewModel(items, canvasOptions);
         // T8：传 session → 图层面板 = renderItems ∪ 图层表（空图层计数 0+表色样）。
         var layers = new LayersViewModel(items, Canvas, vm.Session);
@@ -1687,13 +1692,15 @@ public sealed class MainWindow : Window
         entry.RuleId, entry.Clause, entry.Standard, entry.Excerpt, entry.Force, entry.Severity,
         entry.Targets, entry.Message, entry.Suggestion, entry.DetectionBasis);
 
-    /// <summary>当前幅面缩略图（离屏 Skia；失败→null，报告如实标注未生成）。</summary>
-    private byte[]? TryRenderThumbnail()
+    /// <summary>当前幅面缩略图（离屏 Skia；失败→null，报告如实标注未生成）。
+    /// internal：Task3 复审 I-1 判别测试直调（options 是否真正到达快照路径）。
+    /// 快照 provider 传主画布同一批 options（env 注入对缩略图同样生效）。</summary>
+    internal byte[]? TryRenderThumbnail()
     {
         try
         {
             SheetRecord sheet = _sheets.FirstOrDefault(s => s.SheetId == _currentSheetId) ?? _sheets[0];
-            var provider = new RenderSnapshotProvider(_session);
+            var provider = new RenderSnapshotProvider(_session, _thumbnailRenderOptions);
             return provider.RenderPng(sheet.SheetId, sheet.FrameBounds, 640, 480);
         }
         catch

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using ACadSharp.Entities;
 using ACadSharp.Tables;
@@ -8,6 +9,8 @@ using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CadAgent.Core;
@@ -774,11 +777,21 @@ public class MainWindowHeadlessTests
             if (!laidOut) await Task.Delay(5);
         }
         Assert.True(laidOut); // 布局确定性前提（失败=环境异常而非绑定缺陷）
-        Point p = check.TranslatePoint(new Point(check.Bounds.Width / 2, check.Bounds.Height / 2), window)!.Value;
-        window.MouseDown(p, MouseButton.Left);
-        window.MouseUp(p, MouseButton.Left);
-        Dispatcher.UIThread.RunJobs();
-        Assert.True(check.IsChecked);
+        // Task3 复审 fix1：高并行负载下 laidOut 判定与点击之间行 bounds 仍可能再漂移一拍
+        // （既知环境 flake，见 t3-fix1-view.log 隔离证据）——每次点击前重算落点、点击后验翻转，
+        // 有界 ≤5 次；仍不翻转=真实绑定/命中缺陷照红（M1「绑定正确条目」语义不变）。
+        bool toggled = false;
+        for (int attempt = 0; attempt < 5 && !toggled; attempt++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            if (check.Bounds.Width <= 0) continue;
+            Point p = check.TranslatePoint(new Point(check.Bounds.Width / 2, check.Bounds.Height / 2), window)!.Value;
+            window.MouseDown(p, MouseButton.Left);
+            window.MouseUp(p, MouseButton.Left);
+            Dispatcher.UIThread.RunJobs();
+            toggled = check.IsChecked == true;
+        }
+        Assert.True(toggled);
         Assert.True(window.Issues!.Issues[1].IsChecked); // 对应第二条目翻转
         Assert.False(window.Issues.Issues[0].IsChecked); // 第一条目不受牵连
         Assert.Single(window.Issues.Issues.Where(i => i.IsChecked));
@@ -1017,5 +1030,87 @@ public class MainWindowHeadlessTests
         ClickFillIntent(f.Window);
         Assert.Equal($"{info.RuleId} [Informational]: {info.Suggestion}", f.Window.PlanIntentInput!.Text);
         Assert.DoesNotContain(f.Audit.ReadAll(), r => r.Entry.Kind == "rule-adopted");
+    }
+
+    // ---- I-1（Task3 复审）：缩略图快照路径须消费注入的 RenderOptions ----
+
+    /// <summary>PNG 解码 → 亮像素数（任通道 ≥128；红/绿/白描边计，深色背景不计）。</summary>
+    private static int BrightPixels(byte[] png)
+    {
+        using var bmp = new Bitmap(new MemoryStream(png));
+        using var wb = new WriteableBitmap(bmp.PixelSize, bmp.Dpi, PixelFormat.Bgra8888, AlphaFormat.Premul);
+        using ILockedFramebuffer fb = wb.Lock();
+        bmp.CopyPixels(fb, AlphaFormat.Premul);
+        int count = 0;
+        for (int y = 0; y < fb.Size.Height; y++)
+            for (int x = 0; x < fb.Size.Width; x++)
+            {
+                int offset = y * fb.RowBytes + x * 4;
+                for (int c = 0; c < 3; c++)
+                    if (Marshal.ReadByte(fb.Address, offset + c) >= 128) { count++; break; }
+            }
+        return count;
+    }
+
+    /// <summary>极端塌缩档：两档 tinyExtentPx=1000（线退化为 1px 点）+ textSkip=1000（跳全部文字）。</summary>
+    private static CadAgent.View.Rendering.RenderOptions ThumbnailCollapseOptions()
+    {
+        var d = new CadAgent.View.Rendering.QualityOptions();
+        static CadAgent.View.Rendering.QualityThresholds Collapse(CadAgent.View.Rendering.QualityThresholds s) => new()
+        {
+            HatchMinAreaPx2 = s.HatchMinAreaPx2,
+            HatchMaxPoints = s.HatchMaxPoints,
+            TinyExtentPx = 1000,
+            SimplifyStepPx = s.SimplifyStepPx,
+            TextSkipBelowPx = 1000,
+            TextSimplifyBelowPx = 1000,
+        };
+        return new CadAgent.View.Rendering.RenderOptions
+        {
+            Quality = new CadAgent.View.Rendering.QualityOptions
+            {
+                Refined = Collapse(d.Refined),
+                Interactive = Collapse(d.Interactive),
+            },
+        };
+    }
+
+    [AvaloniaFact]
+    public void MainWindow_TryRenderThumbnail_UsesInjectedRenderOptions_PixelDiscriminated()
+    {
+        // 判别式：同一 vm，两窗口分别以默认/极端注入 options 构造（ctor renderOptions seam），
+        // TryRenderThumbnail 亮像素须骤减——若 MainWindow 把 options 丢在 provider 构造处，两图逐像素同。
+        // 不 Show（快照走离屏 RenderTargetBitmap，无需 TopLevel）但必 Close 释放——
+        // 窗口级计时器/失效泵泄漏会饿死后继布局敏感测试（Task3 复审隔离证据）。
+        string path = TwoLayerDxf();
+        string projectDir = Path.Combine(Path.GetTempPath(), "cadagent-mw-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(projectDir);
+        try
+        {
+            var vm = new MainViewModel(path, projectDir);
+            Assert.Null(vm.ErrorMessage);
+
+            byte[] dfltPng, injPng;
+            var dfltWindow = new MainWindow(vm);
+            try { dfltPng = dfltWindow.TryRenderThumbnail()!; }
+            finally { dfltWindow.Close(); }
+            var injWindow = new MainWindow(vm, renderOptions: ThumbnailCollapseOptions());
+            try { injPng = injWindow.TryRenderThumbnail()!; }
+            finally { injWindow.Close(); }
+            Dispatcher.UIThread.RunJobs(); // 排空关闭遗留的 posted 作业（同 Cleanup 惯例的收尾）
+
+            Assert.NotNull(dfltPng);
+            Assert.NotNull(injPng);
+            int brightDflt = BrightPixels(dfltPng);
+            int brightInj = BrightPixels(injPng);
+            Assert.True(brightDflt > 100, $"默认档缩略图应画出整线（亮像素 {brightDflt}）");
+            Assert.True(brightInj < brightDflt / 4,
+                $"极端档缩略图应塌缩为点（亮像素 {brightInj} << {brightDflt}）——options 未到达缩略图快照路径");
+        }
+        finally
+        {
+            File.Delete(path);
+            Directory.Delete(projectDir, true);
+        }
     }
 }

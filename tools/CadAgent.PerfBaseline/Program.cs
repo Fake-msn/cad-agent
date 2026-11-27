@@ -515,7 +515,7 @@ internal static class Program
     /// headless 适配：Show/布局泵会先消耗一帧（缓存已烘焙），故画布在宿主窗口已显示后才挂入，
     /// 手动 Measure/Arrange 而不泵消息——计时首帧即「真冷 Refined 全量绘制 + 缓存位图重建」
     /// （冷文字缓存 + RTB 分配，与生产首帧同路径）；随后 PanBy(32,0) 三次再渲染 = 平移 blit
-    /// （真实交互路径，128px 外扩内不重绘；3 次取中位，单次方差见明细）。
+    /// （真实交互路径，配置外扩边距 cache.marginPx（默认 128px）内不重绘；3 次取中位，单次方差见明细）。
     /// 末段为「模拟重建」（spec §8 目标；同一 RebuildCache 例程的模拟触发）：暖缓存已存在时
     /// 强制 Interactive + 缩放令结构失效，下一次渲染走 RebuildCache（全量交互档栅格化 + blit）
     /// ——与上一行 Refined 暖重建同口径，仅质量档不同；生产触发点为交互期越界/编辑点击。
@@ -567,7 +567,7 @@ internal static class Program
             m.InteractiveFrameMinMs = panSamples.Min();
             m.InteractiveFrameMaxMs = panSamples.Max();
             m.PanRenderNote = canvas.LastRenderNote ?? "";
-            // 平移未越出 128px 外扩 → 不应触发基元重建（样本有效性证据）。
+            // 平移未越出配置外扩边距 cache.marginPx（默认 128px）→ 不应触发基元重建（样本有效性证据）。
             m.InteractiveBlitNoRebuild = canvas.BaseRenderCount == baseBefore;
 
             // 信息项：稳态精绘重建（JIT/Skia 已暖）——对照冷首帧，判断冷帧成本是否含一次性预热。
