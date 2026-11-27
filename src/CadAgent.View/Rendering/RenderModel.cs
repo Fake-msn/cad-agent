@@ -286,6 +286,10 @@ public static class RenderModelBuilder
     /// radius (arc box is conservative: full circle, exact arc-extent math deferred
     /// to the canvas task); Text contributes its insertion point only (glyph metrics
     /// unavailable here). Empty list -> (0,0,1,1) unit fallback.
+    /// Task 6（Task5 移交①）：**任一分量非有限（NaN/±Infinity）的点整体跳过**——旧实现
+    /// 只挡 NaN，±Inf 直通累加使幅面退化为 (±Inf,…)（fit/WorldViewport 全废）。
+    /// 全列表无任何有限点时回落到与空列表同一退化约定：单位幅面 (0,0,1,1)
+    /// （消费方按「空图」处理，不再有第三种口径）。
     /// </summary>
     public static (double MinX, double MinY, double MaxX, double MaxY) Bounds(IReadOnlyList<RenderItem> items)
     {
@@ -294,6 +298,9 @@ public static class RenderModelBuilder
 
         void Expand(double x, double y)
         {
+            // 非有限坐标（NaN/±Inf）不进幅面：Hatch (NaN,NaN) 路径分隔符与对抗图元
+            // （Task5 non-finite 场景）同口径静默跳过，显式守卫取代「NaN 比较恒 false」巧合。
+            if (!double.IsFinite(x) || !double.IsFinite(y)) return;
             if (x < minX) minX = x;
             if (y < minY) minY = y;
             if (x > maxX) maxX = x;
@@ -314,12 +321,8 @@ public static class RenderModelBuilder
             else
             {
                 // Hatch 与 Polyline 同路径遍历顶点；Hatch 的 (NaN,NaN) 路径分隔符
-                // 不是坐标，显式跳过（NaN 比较恒 false，守卫使约定显式化）。
-                foreach ((double x, double y) in item.Points)
-                {
-                    if (double.IsNaN(x)) continue;
-                    Expand(x, y);
-                }
+                // 不是坐标，由 Expand 的非有限守卫统一跳过。
+                foreach ((double x, double y) in item.Points) Expand(x, y);
             }
         }
 
