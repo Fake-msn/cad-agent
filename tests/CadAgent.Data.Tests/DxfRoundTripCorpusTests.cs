@@ -5,9 +5,14 @@ namespace CadAgent.Data.Tests;
 /// <summary>
 /// 项3泛化 Task 6 §6.4：DXF 往返保真（语料 gated）。
 /// 语料副本 `Load → SaveWorking → Reload` 后：顶层实体数与全空间 <see cref="DrawingSession.ComputeHash"/>
-/// 必须不变。**失败不弱化**：不删断言、不加 Skip、不改口径——每张失败图披露
-/// 实体数前后、首个差异句柄与差异内容（Proxy/Unknown 往返风险显性化，spec §10 决定修复或披露）。
-/// 逐图结果（12 行表）尽力写 <c>outputs/perf-baseline/generalization/roundtrip-corpus.md</c>
+/// 必须不变。**失败不弱化**：不删断言、不加 Skip、不改口径。
+/// 差异定型（Task6 复审 Critical 修订）：不再按「行序首个错位」报告——行序错位只是删行后的
+/// 尾部对齐假象。改为**句柄集合差**：对哈希投影覆盖的全部空间（模型 E / 纸面 P / 块定义 B /
+/// 插入属性 A）建 `where|handle → (类型, 行)` 映射，报告
+/// ①丢失句柄（before 有 after 无）②新增句柄 ③类型直方图差（如 `Insert@E -2`）
+/// ④丢失句柄是否出现在 DxfWriter 实际写出的 working DXF 文本中（区分「writer 未写出」与
+/// 「reader 未读回」两种机制）⑤共有句柄的首个值漂移行（A 类 1-ULP 证据）。
+/// 逐图结果（12 行表 + 定型附录）尽力写 <c>outputs/perf-baseline/generalization/roundtrip-corpus.md</c>
 /// （写盘失败不影响测试判定）。无计时断言。
 /// </summary>
 public class DxfRoundTripCorpusTests
@@ -19,13 +24,19 @@ public class DxfRoundTripCorpusTests
         if (drawings.Count == 0) return; // CI 无语料：等价 Skip（不 Assert.Fail）
 
         var failures = new List<string>();
+        var appendix = new StringBuilder();
         var table = new StringBuilder();
-        table.AppendLine("# Task 6 §6.4 DXF 往返保真（语料逐图结果）");
+        table.AppendLine("# Task 6 §6.4 DXF 往返保真（语料逐图结果，句柄集合差定型）");
         table.AppendLine();
         table.AppendLine($"生成：{DateTime.Now:yyyy-MM-dd HH:mm:ss}（DxfRoundTripCorpusTests 运行随记，非独立门禁产物）");
         table.AppendLine();
-        table.AppendLine("| 图纸 | 实体数 before | 实体数 after | 计数 | 哈希 | 首差异句柄 |");
-        table.AppendLine("|---|---|---|---|---|---|");
+        table.AppendLine("定型口径：`where|handle` 全空间句柄映射（E 模型 / P 纸面 / B 块定义 / A 插入属性）。");
+        table.AppendLine("「丢失」= before 有、after 无；「在写出件」= 丢失句柄是否作为**同类型记录**（group-0 类型");
+        table.AppendLine("+group-5 十六进制句柄配对）出现在 SaveWorking 写出的 working DXF 中——写出件会重编句柄，");
+        table.AppendLine("裸 group-5 匹配曾在 design/16# 上假阳性（命中 OBJECTS 节 331 硬指针链）。`no`=writer 未写出；`yes`=reader 读回丢。");
+        table.AppendLine();
+        table.AppendLine("| 图纸 | 实体数 before | 实体数 after | 计数 | 哈希 | 丢失 | 新增 | 类型直方图Δ | 值漂移行数 | 首值漂移 |");
+        table.AppendLine("|---|---|---|---|---|---|---|---|---|---|");
 
         foreach (string path in drawings)
         {
@@ -36,61 +47,96 @@ public class DxfRoundTripCorpusTests
                 var session = DrawingSession.Load(copy);
                 int before = session.Doc.Entities.Count;
                 string hashBefore = session.ComputeHash();
-                List<string> rowsBefore = ProjectionRows(session);
+                var rowsBefore = SpaceRows(session);
                 session.SaveWorking();
+                // SaveWorking 落盘的 working DXF（.dwg 源 → *.working.dxf）：丢失句柄是否真被写出。
+                string writtenDxf = SafeRead(session.SourcePath);
                 session.Reload();
                 int after = session.Doc.Entities.Count;
                 string hashAfter = session.ComputeHash();
-                List<string> rowsAfter = ProjectionRows(session);
+                var rowsAfter = SpaceRows(session);
+
+                DiffResult diff = Diff(rowsBefore, rowsAfter, writtenDxf);
 
                 bool countOk = before == after;
                 bool hashOk = hashBefore == hashAfter;
-                string firstDiff = FirstDiff(rowsBefore, rowsAfter);
                 table.AppendLine(string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                    "| {0} | {1} | {2} | {3} | {4} | {5} |",
-                    rel, before, after, countOk ? "OK" : "FAIL", hashOk ? "OK" : "FAIL", firstDiff));
+                    "| {0} | {1} | {2} | {3} | {4} | {5} | {6} | {7} | {8} | {9} |",
+                    rel, before, after, countOk ? "OK" : "FAIL", hashOk ? "OK" : "FAIL",
+                    diff.Missing.Count, diff.Added.Count, diff.HistogramDelta, diff.Changed,
+                    diff.FirstChanged));
+                if (diff.Missing.Count > 0 || diff.Added.Count > 0)
+                {
+                    appendix.AppendLine($"### {rel} — 实体集合差定型");
+                    appendix.AppendLine();
+                    appendix.AppendLine($"- 顶层实体数：{before} → {after}");
+                    foreach (string m in diff.Missing) appendix.AppendLine($"- 丢失：{m}");
+                    foreach (string a in diff.Added) appendix.AppendLine($"- 新增：{a}");
+                    appendix.AppendLine($"- 类型直方图Δ（after−before）：{diff.HistogramDelta}");
+                    appendix.AppendLine($"- 机制判据：丢失句柄在写出件中的出现情况见上（no=writer 未写出；yes=reader 未读回）");
+                    if (diff.Changed > 0)
+                        appendix.AppendLine($"- 共有句柄值漂移：{diff.Changed} 行，示例 {diff.FirstChanged}");
+                    appendix.AppendLine();
+                }
                 if (!countOk || !hashOk)
-                    failures.Add($"{rel}: entities {before} -> {after}; hash {(hashOk ? "same" : "CHANGED")}; first diff: {firstDiff}");
+                    failures.Add($"{rel}: entities {before} -> {after}; hash {(hashOk ? "same" : "CHANGED")}; " +
+                        $"lost=[{string.Join(" ; ", diff.Missing)}] added=[{string.Join(" ; ", diff.Added)}] " +
+                        $"histΔ=[{diff.HistogramDelta}] driftRows={diff.Changed} firstDrift={diff.FirstChanged}");
             }
             catch (Exception ex)
             {
                 table.AppendLine(string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                    "| {0} | - | - | ERROR | ERROR | {1} |", rel, ex.GetType().Name + ": " + ex.Message));
+                    "| {0} | - | - | ERROR | ERROR | - | - | - | - | {1} |", rel, ex.GetType().Name + ": " + ex.Message));
                 failures.Add($"{rel}: roundtrip threw {ex.GetType().Name}: {ex.Message}");
             }
             finally { TryDeleteTree(Path.GetDirectoryName(copy)!); }
         }
 
+        if (appendix.Length > 0)
+        {
+            table.AppendLine();
+            table.AppendLine("## 附录：句柄集合差定型（仅列有实体丢失/新增的图）");
+            table.AppendLine();
+            table.Append(appendix);
+        }
         TryWriteTable(table.ToString());
         Assert.True(failures.Count == 0,
-            $"DXF 往返保真失败 {failures.Count}/{drawings.Count} 图（不弱化口径，逐项披露）:\n" +
+            $"DXF 往返保真失败 {failures.Count}/{drawings.Count} 图（不弱化口径，句柄集合差逐项披露）:\n" +
             string.Join("\n", failures));
     }
 
-    /// <summary>
-    /// 全空间投影响应行（对齐 DrawingSession.ComputeHash 的投影字段集，仅诊断用）：
-    /// L 层表 + E 模型实体 + P 纸面实体 + B 块定义实体 + A 插入属性，逐类深字段。
-    /// 按句柄序，首差异行即披露“什么变了”。
-    /// </summary>
-    private static List<string> ProjectionRows(DrawingSession session)
+    /// <summary>全空间句柄→投影行映射（与 ComputeHash 投影同口径的键集：E/P/B 实体 + A 属性）。</summary>
+    private static Dictionary<string, string> SpaceRows(DrawingSession session)
     {
-        var rows = new List<string>();
-        foreach (var layer in session.Doc.Layers.OrderBy(l => l.Name, StringComparer.Ordinal))
-            rows.Add($"L|{layer.Name}|{layer.Color}");
-        foreach (var e in session.Doc.Entities.OrderBy(e => e.Handle))
-            rows.Add(Proj("E", e));
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var e in session.Doc.Entities)
+            map["E|" + e.Handle] = Proj("E", e);
         if (session.Doc.Layouts is not null)
-            foreach (var layout in session.Doc.Layouts
-                         .Where(l => l.IsPaperSpace && l.AssociatedBlock is not null)
-                         .OrderBy(l => l.Name, StringComparer.Ordinal))
-                foreach (var e in layout.AssociatedBlock!.Entities.OrderBy(e => e.Handle))
-                    rows.Add(Proj("P|" + layout.Name, e));
-        foreach (var block in session.Doc.BlockRecords
-                     .Where(b => b.Layout is null)
-                     .OrderBy(b => b.Name, StringComparer.Ordinal))
-            foreach (var e in block.Entities.OrderBy(e => e.Handle))
-                rows.Add(Proj("B|" + block.Name, e));
-        return rows;
+            foreach (var layout in session.Doc.Layouts)
+                if (layout.IsPaperSpace && layout.AssociatedBlock is not null)
+                    foreach (var e in layout.AssociatedBlock.Entities)
+                        map["P|" + layout.Name + "|" + e.Handle] = Proj("P|" + layout.Name, e);
+        foreach (var block in session.Doc.BlockRecords)
+            if (block.Layout is null)
+                foreach (var e in block.Entities)
+                    map["B|" + block.Name + "|" + e.Handle] = Proj("B|" + block.Name, e);
+        // 插入属性（哈希收录于宿主 Insert 行内，此处独立成键以定型属性级丢失）
+        foreach (var ins in AllInserts(session))
+            foreach (var attr in ins.Attributes)
+                map["A|" + attr.Handle] = $"A|{attr.Handle}|AttributeEntity|{attr.Layer?.Name ?? "0"}|{attr.Tag}|{attr.Value}";
+        return map;
+    }
+
+    private static IEnumerable<ACadSharp.Entities.Insert> AllInserts(DrawingSession session)
+    {
+        foreach (var e in session.Doc.Entities.OfType<ACadSharp.Entities.Insert>()) yield return e;
+        if (session.Doc.Layouts is not null)
+            foreach (var layout in session.Doc.Layouts)
+                if (layout.IsPaperSpace && layout.AssociatedBlock is not null)
+                    foreach (var e in layout.AssociatedBlock.Entities.OfType<ACadSharp.Entities.Insert>()) yield return e;
+        foreach (var block in session.Doc.BlockRecords)
+            if (block.Layout is null)
+                foreach (var e in block.Entities.OfType<ACadSharp.Entities.Insert>()) yield return e;
     }
 
     /// <summary>单实体深投影（字段集与 ComputeHash.ProjectEntity 同口径，FormattableString "R" 同格式）。</summary>
@@ -152,19 +198,110 @@ public class DxfRoundTripCorpusTests
         return sb.ToString();
     }
 
-    private static string FirstDiff(List<string> a, List<string> b)
+    private sealed record DiffResult(
+        List<string> Missing, List<string> Added, string HistogramDelta, int Changed, string FirstChanged);
+
+    /// <summary>
+    /// 句柄集合差：missing/added 带类型与所属空间；直方图按「类型@空间族」计 after−before 差；
+    /// 共有键逐行比对得值漂移（A 类）；missing 实体逐一探测是否出现在写出 DXF（机制判据）。
+    /// </summary>
+    private static DiffResult Diff(Dictionary<string, string> before, Dictionary<string, string> after, string writtenDxf)
     {
-        int n = Math.Min(a.Count, b.Count);
-        for (int i = 0; i < n; i++)
-            if (a[i] != b[i]) return $"#{i}: before={a[i]} after={b[i]}";
-        if (a.Count != b.Count)
+        string[]? writtenLines = string.IsNullOrEmpty(writtenDxf) ? null : writtenDxf.Split('\n');
+        var missing = before.Keys.Where(k => !after.ContainsKey(k))
+            .OrderBy(k => k, StringComparer.Ordinal).ToList();
+        var added = after.Keys.Where(k => !before.ContainsKey(k))
+            .OrderBy(k => k, StringComparer.Ordinal).ToList();
+
+        // 类型直方图差（空间族 E/P/B/A 归并，布局/块名不入桶——块改名噪声不掩盖真实增减）
+        var hist = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var (k, v) in before) AddHist(hist, k, v, -1);
+        foreach (var (k, v) in after) AddHist(hist, k, v, +1);
+        string histDelta = hist.Count == 0 ? "-" : string.Join(", ",
+            hist.Where(kv => kv.Value != 0)
+                .OrderBy(kv => -Math.Abs(kv.Value))
+                .ThenBy(kv => kv.Key, StringComparer.Ordinal)
+                .Select(kv => kv.Key + (kv.Value > 0 ? " +" : " ") + kv.Value));
+
+        int changed = 0;
+        string firstChanged = "-";
+        foreach (var (k, v) in before)
         {
-            string? extra = a.Count > b.Count
-                ? a.Skip(b.Count).FirstOrDefault()
-                : b.Skip(a.Count).FirstOrDefault();
-            return $"count {a.Count}->{b.Count}; extra@tail={extra}";
+            if (after.TryGetValue(k, out string? w) && v != w)
+            {
+                changed++;
+                if (firstChanged == "-") firstChanged = $"#{k}: {Tail(v)} → {Tail(w)}";
+            }
         }
-        return "-"; // 行面全同 → 差异在层/块/纸面/属性投影（哈希仍可能不同）
+
+        var missingDesc = missing.Select(k =>
+        {
+            string type = TypeOf(before[k], k);
+            string fam = Family(k);
+            string handle = k.Split('|')[^1];
+            string probe = fam == "A" ? "attr"
+                : RecordInDxf(writtenLines ?? Array.Empty<string>(), handle, type)
+                    ? "在写出件=yes(reader丢)" : "在写出件=no(writer未写出)";
+            return $"{k} {type} [{probe}] 行={Tail(before[k])}";
+        }).ToList();
+        var addedDesc = added.Select(k => $"{k} {TypeOf(after[k], k)}").ToList();
+        return new(missingDesc, addedDesc, histDelta == "" ? "-" : histDelta, changed, firstChanged);
+    }
+
+    private static void AddHist(Dictionary<string, int> hist, string key, string row, int delta)
+    {
+        string bucket = $"{TypeOf(row, key)}@{Family(key)}";
+        hist[bucket] = hist.GetValueOrDefault(bucket) + delta;
+    }
+
+    private static string Family(string key) => key.Split('|')[0];
+
+    /// <summary>从投影行取实体类型名：类型紧跟句柄段（E/A 行句柄在 index 1，P/B 行在 index 2——按句柄定位）。</summary>
+    private static string TypeOf(string row, string key)
+    {
+        string handle = key.Split('|')[^1];
+        string[] parts = row.Split('|');
+        for (int i = 1; i < parts.Length - 1; i++)
+            if (parts[i] == handle) return parts[i + 1];
+        return "?";
+    }
+
+    private static string Tail(string row) => row.Length > 160 ? row[..160] + "…" : row;
+
+    /// <summary>
+    /// 类型限定记录探测：丢失实体是否作为**同类型记录**被写出（group-0 类型 + group-5 句柄）。
+    /// 三个已知坑：①ACadSharp Handle.ToString() 十进制而 DXF 写十六进制（探针实证 72↔48）；
+    /// ②写出件会**重编句柄**——裸 group-5 匹配命中 OBJECTS 节里同值的新记录（首轮 design/16#
+    /// 假阳性实证：hex 行前后是 331 硬指针链，非实体）。必须按 `0 &lt;Type&gt; ... 5 &lt;hex&gt;` 记录内配对；
+    /// ③配对必须强制 (code,value) 行奇偶锚定——否则某实体的值行恰为 "5"（如颜色=5）、
+    /// 其后代码行恰为该 hex 时会被误判「在写出件=yes」，把 writer 丢失错怪成 reader 丢失。
+    /// 从首个非空行锚定，代码行只认偶数位；330 硬指针引用是代码 330 不是 5，天然排除。
+    /// </summary>
+    private static bool RecordInDxf(string[] lines, string handleDecimal, string type)
+    {
+        if (lines.Length < 2 || !ulong.TryParse(handleDecimal, out ulong dec)) return false;
+        string hex = dec.ToString("X");
+        int anchor = 0;
+        while (anchor < lines.Length && lines[anchor].Trim().Length == 0) anchor++;
+        string currentType = "";
+        for (int i = anchor; i + 1 < lines.Length; i += 2)
+        {
+            string code = lines[i].Trim();
+            string value = lines[i + 1].Trim();
+            if (code == "0") currentType = value;
+            else if (code == "5" && currentType.Equals(type, StringComparison.OrdinalIgnoreCase))
+            {
+                string h = value.TrimStart('0');
+                if (h.Length == 0) h = "0";
+                if (h.Equals(hex, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static string SafeRead(string path)
+    {
+        try { return File.ReadAllText(path); } catch (IOException) { return ""; }
     }
 
     private static string CopyToTemp(string source)
