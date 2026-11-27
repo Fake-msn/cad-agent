@@ -12,7 +12,8 @@ namespace CadAgent.View.Tests;
 /// </summary>
 public class IndexEquivalencePropertyTests
 {
-    // ---- 语料面（spec §6.1：每图抽 2,000 图元；brief 3 种子×200 探针×容差{0.5,5,50}，
+    // ---- 语料面（spec §6.1：每图抽 2,000 图元；**10 随机种子**×200 探针×容差{0.5,5,50}
+    // （Task6 复审 Minor：3→10 对齐 spec 口径——线性参考早退+图元抽样，全量 12 图实测增量 <1min），
     // 取点为「均匀随机 + 图元锚定」混合——纯均匀在 1e9 级大幅面/稀疏图上可合法零命中，
     // 会把「等价不可信」守卫误伤为 flake；锚定面见 ProbeOf） ----
 
@@ -41,7 +42,7 @@ public class IndexEquivalencePropertyTests
                 HashSet<string> hidden = new(StringComparer.OrdinalIgnoreCase)
                     { items[0].Layer, items[items.Count / 2].Layer };
 
-                foreach (int seed in new[] { 11, 22, 33 })
+                foreach (int seed in new[] { 11, 22, 33, 44, 55, 66, 77, 88, 99, 1010 })
                 {
                     var rnd = new Random(seed);
                     int hits = 0;
@@ -74,7 +75,7 @@ public class IndexEquivalencePropertyTests
         IReadOnlyList<RenderItem> items = AdversarialMixedItems();
         var index = new RenderItemIndex(items);
         var bounds = RenderModelBuilder.Bounds(items);
-        foreach (int seed in new[] { 11, 22, 33 })
+        foreach (int seed in new[] { 11, 22, 33, 44, 55, 66, 77, 88, 99, 1010 })
         {
             var rnd = new Random(seed);
             int hits = 0;

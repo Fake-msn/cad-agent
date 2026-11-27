@@ -21,7 +21,9 @@ namespace CadAgent.View.Tests;
 /// <see cref="DrawingCanvas"/>（DisableCache 直绘、Refined）必须结构一致
 /// （实绘帧计数 ±1，仅容边界舍入）且像素抽样（每 16×16 取 1 点）差异率 &lt; 2%。
 /// 两路投影同源（CanvasProjection.FitView ≡ vm.Fit 口径，0.9 留白+居中），差异只可能来自
-/// 裁剪/降级/绘制管线漂移——正是本不变量要抓的。语料缺失静默返回；无计时断言。
+/// 裁剪/降级/绘制管线漂移——正是本不变量要抓的。结构对拍含降级集合：
+/// <c>provider.LastSnapshotDowngraded == canvas.LastHatchDowngraded &gt; 0</c>（spec §6.3「降级集合」面），
+/// 且至少一个幅面被真实对拍（防空幅面 continue 全体 vacuous）。语料缺失静默返回；无计时断言。
 /// </summary>
 public class SnapshotCanvasParityTests
 {
@@ -37,6 +39,7 @@ public class SnapshotCanvasParityTests
         var drawings = CorpusTestLocator.Drawings();
         if (drawings.Count == 0) return; // CI 无语料：等价 Skip（不 Assert.Fail）
 
+        int comparedSheets = 0; // 防空幅面 continue 把整测 vacuous 化（Task6 复审 Minor）
         foreach (string path in drawings)
         {
             string rel = Path.GetRelativePath(CorpusTestLocator.Resolve()!, path);
@@ -98,6 +101,11 @@ public class SnapshotCanvasParityTests
                 // ---- 结构一致 ----
                 Assert.True(Math.Abs(snapCount - canvasCount) <= 1,
                     $"{rel}: 帧计数漂移 snapshot={snapCount} canvas={canvasCount}（允许 ±1 边界舍入）");
+                // §6.3 结构对拍补齐（Task6 复审 Important）：降级集合行为两侧一致——
+                // 快照 LastSnapshotDowngraded seam 此前零断言，现与画布直绘抽屉同判据对拍。
+                bool canvasDowngraded = canvas.LastHatchDowngraded > 0;
+                Assert.Equal(provider.LastSnapshotDowngraded, canvasDowngraded);
+                comparedSheets++;
 
                 // ---- 像素抽样对拍 ----
                 (double Rate, string First) diff = PixelDiff(png, canvasPng);
@@ -109,6 +117,7 @@ public class SnapshotCanvasParityTests
                 try { Directory.Delete(tempDir, recursive: true); } catch (IOException) { }
             }
         }
+        Assert.True(comparedSheets > 0, "语料在场却全部空幅面 continue：对拍 vacuous，不变量未真正执行");
     }
 
     /// <summary>布局幅面源（与 provider 同口径）：sheet 关联视口 → BuildViewport 纸面坐标。</summary>

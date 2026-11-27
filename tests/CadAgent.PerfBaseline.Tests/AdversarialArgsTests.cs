@@ -75,4 +75,27 @@ public class AdversarialArgsTests
             factoryNames);
         Assert.Equal(Adversarial.AllCaseNames.Except(new[] { "deep-blocks", "dxf-only" }), factoryNames);
     }
+
+    // ---- Task6 复审 Minor：惰性「只挂工厂」从日志证据升级为直接断言（构造计数器） ----
+
+    [Fact]
+    public void SelectInMemory_FilterDoesNotConstruct_MaterializeOnlyRequested()
+    {
+        // 断言语义（替代旧「仅日志证据」口径）：
+        // ① SelectInMemory 本身 0 次物化（所有场景计数增量=0）；
+        // ② 物化选中项只 +1 该场景，million-lines 等大场景计数纹丝不动。
+        string[] names = Adversarial.InMemoryFactories.Select(f => f.Name).ToArray();
+        int[] before = names.Select(Adversarial.ConstructionCalls).ToArray();
+
+        var selected = Adversarial.SelectInMemory("outliers").ToList();
+        Assert.Single(selected);
+        Assert.Equal("outliers", selected[0].Name);
+
+        for (int i = 0; i < names.Length; i++)
+            Assert.Equal(before[i], Adversarial.ConstructionCalls(names[i])); // 选择=不构造
+
+        _ = selected[0].Build(); // outliers 轻量（≤20 项）
+        Assert.Equal(before[System.Array.IndexOf(names, "outliers")] + 1, Adversarial.ConstructionCalls("outliers"));
+        Assert.Equal(before[System.Array.IndexOf(names, "million-lines")], Adversarial.ConstructionCalls("million-lines"));
+    }
 }

@@ -70,7 +70,6 @@ public class LodSemanticInvarianceTests
             string tempDir = Path.Combine(Path.GetTempPath(), "lod-case-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
             string copy = Path.Combine(tempDir, Path.GetFileName(path));
-            string? frameLog = null;
             try
             {
                 File.Copy(path, copy);
@@ -123,13 +122,11 @@ public class LodSemanticInvarianceTests
                     {
                         Assert.Equal(hits, probeHits);
                         Assert.Equal(sources, probeSources);
-                        frameLog = $"Interactive textSkipped={canvas.LastBaseTextSkipped} hatchDowngraded={canvas.LastBaseHatchDowngraded}";
                     }
                 }
                 host.Close();
                 Dispatcher.UIThread.RunJobs();
                 Assert.True(hits.Count(h => h is not null) > 0, $"{path}: LOD 语料探针零命中，等价 vacuous");
-                _ = frameLog; // 诊断用（降档发生与否不影响语义不变判定——两档都必须给出相同命中/选择）
             }
             finally
             {

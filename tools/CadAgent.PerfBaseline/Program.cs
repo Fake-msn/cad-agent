@@ -312,10 +312,10 @@ internal static class Program
             Console.WriteLine(Ascii($"adversarial: scope={(only ?? "all")} viewport={Adversarial.FrameWidth}x{Adversarial.FrameHeight} " +
                                     $"samples=1 (slow frames recorded as >10s) hits={Adversarial.HitIterations} probeGrid=16x16 tolPx=[0,2,5]"));
             Console.WriteLine(Ascii("| case | items | index build | refined frame | pan frame | hit/call(2000) | memory | indexMatchesLinear | noException | status |"));
-            // Task6 移交④：--only 惰性构造——named 只挂工厂，循环内先按 only 过滤再物化，
-            // 单场景运行不再白建 million-lines 等其余内存场景。
+            // Task6 移交④：--only 惰性构造——SelectInMemory 只过滤不物化，
+            // 单场景运行不再白建 million-lines 等其余内存场景（惰性由 AdversarialArgsTests 钉断言）。
             var named = new List<(string Name, Func<(AdversarialCase, string?)> Build)>();
-            foreach ((string name, Func<IReadOnlyList<RenderItem>> build) in Adversarial.InMemoryFactories)
+            foreach ((string name, Func<IReadOnlyList<RenderItem>> build) in Adversarial.SelectInMemory(only))
                 named.Add((name, () => (new AdversarialCase(name, build()), null)));
             named.Add(("deep-blocks", () => Adversarial.BuildDxfCase("deep-blocks", tempRoot)));
             named.Add(("dxf-only", () => Adversarial.BuildDxfCase("dxf-only", tempRoot)));

@@ -63,18 +63,42 @@ internal static class Adversarial
     /// <summary>
     /// 8 个纯内存场景的<b>惰性工厂</b>（Task6 移交④）：仅构造被选中的场景——
     /// <c>--only outliers</c> 不再物化 million-lines 的 1,000,000 图元。
+    /// 每个工厂外层套 <see cref="ConstructionCounts"/> 计数：惰性由测试直接断言
+    /// （选择=0 次构造；物化选中项=仅该项 +1），不再只靠运行日志证据。
     /// </summary>
     public static readonly (string Name, Func<IReadOnlyList<RenderItem>> Build)[] InMemoryFactories =
     {
-        ("million-lines", MillionLines),
-        ("text-storm", TextStorm),
-        ("giant-hatch", GiantHatch),
-        ("many-layers", ManyLayers),
-        ("dense-cluster", DenseCluster),
-        ("outliers", Outliers),
-        ("non-finite", NonFinite),
-        ("zero-length", ZeroLength),
+        ("million-lines", Counted("million-lines", MillionLines)),
+        ("text-storm", Counted("text-storm", TextStorm)),
+        ("giant-hatch", Counted("giant-hatch", GiantHatch)),
+        ("many-layers", Counted("many-layers", ManyLayers)),
+        ("dense-cluster", Counted("dense-cluster", DenseCluster)),
+        ("outliers", Counted("outliers", Outliers)),
+        ("non-finite", Counted("non-finite", NonFinite)),
+        ("zero-length", Counted("zero-length", ZeroLength)),
     };
+
+    /// <summary>场景名 → 工厂被调用（物化）次数。测试/诊断 seam。</summary>
+    public static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> ConstructionCounts = new();
+
+    /// <summary>某场景工厂的累计物化次数（未构造过 = 0）。</summary>
+    public static int ConstructionCalls(string name) => ConstructionCounts.GetValueOrDefault(name, 0);
+
+    private static Func<IReadOnlyList<RenderItem>> Counted(string name, Func<IReadOnlyList<RenderItem>> build) =>
+        () =>
+        {
+            ConstructionCounts.AddOrUpdate(name, 1, (_, c) => c + 1);
+            return build();
+        };
+
+    /// <summary>
+    /// 惰性选择（--only 路径）：<b>只过滤、不物化</b>——本调用对任何场景的
+    /// ConstructionCounts 增量为 0；调用方对返回项逐一 Build 时才计数。
+    /// </summary>
+    public static IReadOnlyList<(string Name, Func<IReadOnlyList<RenderItem>> Build)> SelectInMemory(string? only) =>
+        only is null
+            ? InMemoryFactories
+            : InMemoryFactories.Where(f => string.Equals(f.Name, only, StringComparison.OrdinalIgnoreCase)).ToList();
 
     /// <summary>8 个纯内存场景（全量物化；--only 场景选择请走 InMemoryFactories 惰性路径）。</summary>
     public static IReadOnlyList<AdversarialCase> BuildInMemory() =>
