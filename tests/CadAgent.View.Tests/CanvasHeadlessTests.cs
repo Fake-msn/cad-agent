@@ -551,4 +551,68 @@ public class CanvasHeadlessTests
                     }
         return max;
     }
+
+    [AvaloniaFact]
+    public void Canvas_DiffRemoved_AllNonFiniteItem_DrawsNoStrikethroughAtOrigin()
+    {
+        // Task6 复审 Minor：全非有限 removed 图元的删除线。旧实现用 Bounds 的单位幅面回落
+        // (0,0,1,1) 在世界单位对角线 (0,0)→(1,1) 上画虚假红划（把不存在的几何标成 removed）。
+        // 布局：白色锚定 L 形（底边+右边，0..2 方形幅面）使单位对角线居中且不被白线遮挡
+        // （首轮实证：白色 KEEP 对角线覆盖同路径会把红完全盖住 → vacuous）；阳性对照 RM
+        // 走顶边删除线 (0,2)→(2,2)，与单位对角线不相交。断言：
+        // ①顶边红可检出（像素判据有效性）；②单位对角线中段（k=3..8）无红（缺陷面）。
+        var anchorA = Line(0, 0, 2, 0, "A");   // 白：底边（撑幅面）
+        var anchorB = Line(2, 0, 2, 2, "B");   // 白：右边（撑幅面）
+        var rm = Line(0, 2, 2, 2, "RM");       // 有限 removed：顶边红删除线（阳性对照）
+        var nf = new RenderItem(RenderKind.Line,
+            new[] { (double.NaN, double.NaN), (double.PositiveInfinity, 3.0) },
+            "0", 0xFFFFFF, null, 0, 0, "NF");  // 全非有限 removed：修复前会在单位对角线画红
+        (Window window, DrawingCanvas canvas, CanvasViewModel vm) = Show(new[] { anchorA, anchorB }, 200, 200);
+        try
+        {
+            vm.SetDiffOverlay(new DiffOverlay(
+                new[] { anchorA, anchorB, nf, rm }, Array.Empty<string>(), new[] { "RM", "NF" }));
+            Dispatcher.UIThread.RunJobs();
+            window.CaptureRenderedFrame(); // 预热帧（同 Cache_Diff 系列：首帧可能仍为 overlay 前置内容）
+            Dispatcher.UIThread.RunJobs();
+            WriteableBitmap? frame = window.CaptureRenderedFrame();
+            Assert.NotNull(frame);
+
+            // 阳性对照：RM 顶边删除线 (0,2)→(2,2) 中点 (1,2) 附近须有红
+            (double rx, double ry) = vm.WorldToScreen(1, 2);
+            Assert.True(RedDominantInNeighborhood(frame!, (int)Math.Round(rx), (int)Math.Round(ry)),
+                $"对照失败：有限 removed 图元的红删除线未检出 at=({rx:F1},{ry:F1})（像素判据失效）");
+
+            // 缺陷面：单位对角线 (0,0)→(1,1) 中段（k=3..8/10，避开角点与白锚交点）不得有红
+            (double ax, double ay) = vm.WorldToScreen(0, 0);
+            (double bx, double by) = vm.WorldToScreen(1, 1);
+            for (int k = 3; k <= 8; k++)
+            {
+                int sx = (int)Math.Round(ax + (bx - ax) * k / 10.0);
+                int sy = (int)Math.Round(ay + (by - ay) * k / 10.0);
+                Assert.False(RedDominantInNeighborhood(frame!, sx, sy),
+                    $"原点虚假删除线：({sx},{sy}) k={k} 检出红主导像素（Bounds 单位幅面回落被当成真实包围盒）");
+            }
+        }
+        finally { window.Close(); }
+    }
+
+    /// <summary>5×5 邻域内是否存在红主导像素（DiffRemovedPen #E53935：R≥140 且 G,B≤100。
+    /// headless 帧为 Rgba8888：R 在 +0，见 MaxChannelInBox 注释）。</summary>
+    private static bool RedDominantInNeighborhood(WriteableBitmap frame, int x, int y)
+    {
+        using ILockedFramebuffer fb = frame.Lock();
+        for (int dy = -2; dy <= 2; dy++)
+            for (int dx = -2; dx <= 2; dx++)
+            {
+                int px = x + dx, py = y + dy;
+                if (px < 0 || py < 0 || px >= fb.Size.Width || py >= fb.Size.Height) continue;
+                int o = py * fb.RowBytes + px * 4;
+                int r = Marshal.ReadByte(fb.Address, o);
+                int g = Marshal.ReadByte(fb.Address, o + 1);
+                int b = Marshal.ReadByte(fb.Address, o + 2);
+                if (r >= 140 && g <= 100 && b <= 110) return true;
+            }
+        return false;
+    }
 }

@@ -612,12 +612,16 @@ public sealed class DrawingCanvas : Control
     /// <summary>
     /// T6 removed 删除线：文本按字盒中线横划（宽=字符数×字高×0.6，与命中盒一致）；
     /// 其余图元沿包围盒对角线划叉（单线图元退化为端点连线时仍可见斜划）。
+    /// 全非有限图元必须整条跳过：Bounds 回落单位幅面 (0,0,1,1) 会在**原点**画出虚假删除线
+    /// （把不存在的几何标成 removed，Task6 复审 Minor——fix+钉测）。
     /// </summary>
     private void DrawStrike(DrawingContext context, CanvasProjection projection, RenderItem item)
     {
+        if (item.Points.Count == 0) return;
         if (item.Kind == RenderKind.Text)
         {
             if (item.Points.Count < 1 || string.IsNullOrEmpty(item.Text)) return;
+            if (!FinitePoint(item.Points[0])) return; // 插入点非有限 → 字盒无位置，不画
             double fontSize = item.TextHeight * projection.Scale;
             double width = item.Text.Length * item.TextHeight * _options.Text.WidthPerHeight * projection.Scale;
             if (fontSize <= 0 || width <= 0) return;
@@ -626,12 +630,19 @@ public sealed class DrawingCanvas : Control
             context.DrawLine(DiffRemovedPen, new Point(p.X, y), new Point(p.X + width, y));
             return;
         }
+        bool anyFinite = false;
+        foreach ((double x, double y) in item.Points)
+            if (FinitePoint((x, y))) { anyFinite = true; break; }
+        if (!anyFinite) return; // 全非有限：Bounds 回落 (0,0,1,1)，不得当真实包围盒用
         (double minX, double minY, double maxX, double maxY) = RenderModelBuilder.Bounds(new[] { item });
         if (maxX - minX <= 1e-12 && maxY - minY <= 1e-12) return; // 退化点无删除线
         Point a = ScreenPoint(projection, (minX, minY));
         Point b = ScreenPoint(projection, (maxX, maxY));
         context.DrawLine(DiffRemovedPen, a, b);
     }
+
+    private static bool FinitePoint((double X, double Y) p) =>
+        double.IsFinite(p.X) && double.IsFinite(p.Y);
 
     /// <summary>T4：按真实 DXF 句柄匹配选中图元（句柄唯一）；空句柄退化为引用比较。</summary>
     private static bool IsSelected(RenderItem item, RenderItem? selected) =>

@@ -283,8 +283,12 @@ public class DrawingSessionHashTests : IDisposable
     }
 
     [Fact]
-    public void Hash_IsStable_AcrossSaveWorkingReload_AndCaptureRestore()
+    public void Hash_IsStable_AcrossSaveWorkingReload_AndCaptureRestore_ZeroAngleFixture()
     {
+        // 口径注记（Task6 复审）：本夹具 rotation/angle 全为 0，是文本 DXF 往返「逐位保真」的
+        // 平凡情形——0.0 经 度↔弧度 换算与 `:G` 文本化后仍精确为 0。语料实测 10/12 图的
+        // **非零** rotation/angle 在往返后漂移 1 ULP（A 类，spec §10），因此本测试只钉住：
+        // 零角度图 + B|/P| 空间归属（BlockRecord.Layout）跨往返保持，不代表一般往返保真。
         string path = DxfFixture.CreateTempDxf(doc =>
         {
             var layout = new Layout("布局1");
@@ -307,5 +311,40 @@ public class DrawingSessionHashTests : IDisposable
         byte[] state = session.CaptureState();
         session.RestoreState(state);
         Assert.Equal(h0, session.ComputeHash()); // undo 快照同口径
+    }
+
+    [Fact]
+    public void Hash_NonZeroRotation_Drifts_AcrossTextRoundTrip_AClassDefectPin()
+    {
+        // **A 类缺陷钉（已知行为文档，不是期望语义）**：非零 Insert rotation / Arc 角度经
+        // SaveWorking（文本 DXF 写出）→ Reload（读回）产生 1-ULP 漂移 → ComputeHash 不再自等。
+        // 语料实证 10/12 图（outputs/perf-baseline/generalization/roundtrip-corpus.md）。
+        // 关键：必须以**内存态**（等价 DwgReader 产出的原始弧度 double）起步——若先经文本
+        // DXF 读入再往返，值已是换算不动点，测不出漂移（首轮实证 Equal 的根因）。
+        // 本测试钉「当前实测会漂移」：修复写出精度/换算链后此处翻红 → 把断言翻为 Equal 即修复信号。
+        string path = Path.Combine(Path.GetTempPath(), "hash-" + Guid.NewGuid().ToString("N") + ".dxf");
+        _tempFiles.Add(path);
+        var doc = new CadDocument();
+        var block = new BlockRecord("图框R");
+        block.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) });
+        doc.BlockRecords.Add(block);
+        // 语料实测漂移值：design/17# E|12386 rotation 5.55735600025493 → …931；
+        //              图纸目录 E|888669 Arc startAngle 5.647159789857652 → …653
+        doc.Entities.Add(new Insert(block)
+        {
+            InsertPoint = new XYZ(100, 200, 0),
+            Rotation = 5.55735600025493,
+        });
+        doc.Entities.Add(new Arc
+        {
+            Center = new XYZ(0, 0, 0), Radius = 10,
+            StartAngle = 5.647159789857652, EndAngle = 5.9080175503434065,
+        });
+        var session = new DrawingSession(path, doc);
+        string h0 = session.ComputeHash();
+        Assert.Equal(h0, session.ComputeHash()); // 会话内（修订缓存）必须稳定——这是真正保证的口径
+        session.SaveWorking();
+        session.Reload();
+        Assert.NotEqual(h0, session.ComputeHash()); // 已知缺陷：文本往返 1-ULP 漂移（A 类）
     }
 }

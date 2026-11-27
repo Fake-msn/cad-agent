@@ -185,8 +185,12 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
     /// 覆盖全空间（T5）：图层 + 模型空间实体（E|）+ 各布局的纸面实体（P|）+ 块定义实体（B|）
     /// + 插入的属性值（A|）——纸面/块/属性编辑必须可观测，否则 audit 显示假 "no change"。
     /// Excludes volatile header fields ($HANDSEED, Julian-date doubles) so the hash
-    /// is stable across no-change SaveWorking/Reload cycles and reflects real
-    /// content changes only. Doubles use round-trip "R" format, invariant culture.
+    /// reflects real content changes only. Doubles use round-trip "R" format, invariant culture.
+    /// 稳定口径（Task6 §6.4 语料实测订正）：**会话内**（修订号不变/未换 Doc）哈希严格稳定，
+    /// CaptureState/RestoreState 字节级往返同哈希；但跨 **SaveWorking+Reload 的文本 DXF 往返**
+    /// 不保证逐位相等——实测 10/12 语料图 Insert/Arc 的 rotation/angle 出现 1-ULP 漂移
+    /// （文本精度 + 度↔弧度换算，A 类），且悬空块引用 Insert 会被 DxfWriter 静默丢弃（B 类）。
+    /// 两类缺陷均未修复前，不得把「往返后哈希相等」当作本方法的保证（spec §10 跨机阻断项）。
     /// 项3 §5：结果按修订号缓存——命中须条目修订 == 当前修订，重复计算 O(1)；
     /// 绕过引擎的变更须先 InvalidateHash（见接口契约）。缓存非同步原语：正确性来自
     /// 修订标签（计算先捕获 rev，失效后当前 rev 已变 → 陈旧条目不命中），良性竞态永不返回旧值。
