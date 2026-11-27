@@ -1508,3 +1508,32 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
   2085ms / rebuild 1254ms 最坏情形）与 `plumbing/水初-B户型`（144k items，refined 216ms）；blit 帧与命中
   12/12 达标；structure 六图（含 verified-empty 真实图首个证据）全 PASS。后续 Task 3/4 以两 TARGET 图为校准靶。
 
+
+### M3（Task 4）：阈值分布校准（只建议不自动应用）— 2026-11-28
+
+- 提交：`feat(tools): 阈值分布校准（只建议）` —— `tools/CadAgent.PerfBaseline/Calibration.cs`（新增：
+  `CalibrationStat/CalibrationReport/Calibration.Run/Suggest/Percentile/Rationale/DisciplineFromPath`）、
+  `Program.cs`（`--calibrate --corpus <dir> [--out <dir>]`，与 --synth/--drawing/对比/summary/render-config
+  全部互斥，不产基线指标行；先写暂存目录再移入，语料缺失/为空/任一图失败 → 非零退出零产出）、
+  `tests/CadAgent.PerfBaseline.Tests/CalibrationTests.cs`（16 例：插值/夹取/非变异/空统计/rationale/
+  专业归组/CLI 参数面/失败零产出/小合成 DXF 端到端，不读真实语料）。
+- 测试：PerfBaseline.Tests 64 通过 / 0 失败（`outputs/perf-baseline/t4-tests.log`；RED 见 t4-red.log）；
+  `dotnet build CadAgent.sln` 0 error（t4-build-sln.log）。
+- 真实校准（12 图语料，fit/2×/8× · 1600×1000，逐图 1.1–15.2s，`generalization/calibration.log`）：
+  产物 `generalization/suggested-render-options.json`（applied=false，suggested 节可直接 --render-config 注入）
+  与 `generalization/calibration-report.md`（每图三档 p50/p90/p99 表 + 每建议值 rationale）。
+
+| 字段 | 默认 | 建议（各图建议中位） | 依据（atFit 分布） |
+|---|---|---|---|
+| quality.refined.hatchMaxPoints | 2000 | **5842** | p95(HatchPoints) 逐图 1945–6280；plumbing/structure 的 p99 达 10016 |
+| quality.refined.hatchMinAreaPx2 | 4 | **0.5** | p10(Hatch 面积 px²) 逐图外推均 ≤0 → 全部夹到区间下限 0.5 |
+| quality.refined.tinyExtentPx | 0.5 | **0.25** | p10(MinExtentPx) 逐图均 ≤0 → 全部夹到下限 0.25 |
+| quality.refined.simplifyStepPx | 0.5 | **0.25** | p10(SegmentPx) 逐图均 ≤0 → 全部夹到下限 0.25 |
+| 其余全部字段（index/selection/cache/interaction/text、interactive 档、refined 文本阈值） | 默认 | 默认 | 校准不触碰 |
+
+- **决策：默认值维持（suggested 不应用）**。理由：① 三个 p10 类建议全部被夹取区间下限钉死
+  （raw≤0），信息量≈0，仅说明语料分布左尾远比默认阈值更细；② 方向上一致偏「保留更多图元」
+  （面积/微元/抽稀阈值下调 + hatch 上限上调 2.9×），将直接加重 M1 定位的冷全量绘制瓶颈
+  （B户型 refined 1517ms / snapshot 2085ms 的 TARGET 图正是靠这些降级保护）；③ 无正确性证据表明
+  现默认过度降级（不变量测试全绿），「明显更优」不成立。故按 spec §4 硬规则维持默认，
+  建议值仅存档供人工评审（如需按专业试验可用 --render-config 注入 suggested 节）。

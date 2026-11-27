@@ -30,7 +30,11 @@ namespace CadAgent.PerfBaseline;
 /// <c>--baseline &lt;json&gt; --compare / --compare-current &lt;json&gt; [--tolerance &lt;percent&gt;]</c>
 /// （项3 Task2 非门禁回归对比：纯 JSON 对比不跑基准；运行模式 + --compare 在基准后对 stdout 打对比表；
 /// 判定不影响退出码，仅参数/IO 错误非 0）与 <c>--write-baseline &lt;json&gt;</c>
-/// （把本次运行 summary 写出为基线 JSON；与对比模式互斥）。
+/// （把本次运行 summary 写出为基线 JSON；与对比模式互斥）与
+/// <c>--calibrate --corpus &lt;dir&gt; [--out &lt;dir&gt;]</c>（项3泛化 Task4 分布校准，只建议不自动应用：
+/// 逐图投影统计 → suggested-render-options.json + calibration-report.md，先写暂存目录再移入 --out；
+/// 语料缺失/为空/任一图载入失败 → 非零退出不产出半成品；与 --synth/--drawing/对比/summary 等互斥，
+/// 不产生基线指标行）。
 /// 未给模式时依次跑 20k/80k/200k。指标：load（源首载/working 二载）、build、hash 冷/重复、
 /// snapshot PNG、交互帧（同一 DrawingCanvas 首帧建缓存 → PanBy(32,0) 再渲染=blit 路径，3 次取中位）、
 /// 交互档失效重建（暖缓存后强制 Interactive + 缩放失效 → 一次全量重绘，3 次取中位，spec §8 <50ms）、
@@ -51,6 +55,7 @@ internal static class Program
     private const string Usage =
         "usage: CadAgent.PerfBaseline [--out <file.md>] [--synth 20k|80k|200k] [--drawing <path>]... " +
         "[--corpus <dir> [--no-recursive] [--manifest-out <manifest.json>] [--summary <summary.json>]] " +
+        "[--calibrate [--out <dir>]] " +
         "[--render-config <json>] " +
         "[--reserialize <in.json> <out.json>] " +
         "[--baseline <json> (--compare [--compare-current <json>] | --compare-current <json>) " +
@@ -75,7 +80,8 @@ internal static class Program
                     out string? manifestOut, out string? summaryOut,
                     out string? reserializeIn, out string? reserializeOut,
                     out string? baselinePath, out bool compare, out string? compareCurrent,
-                    out double tolerance, out string? writeBaseline, out string? renderConfig, out string? argError))
+                    out double tolerance, out string? writeBaseline, out string? renderConfig,
+                    out bool calibrate, out string? argError))
             {
                 Console.Error.WriteLine("error: " + argError);
                 Console.Error.WriteLine(Usage);
@@ -88,6 +94,13 @@ internal static class Program
                 // 不初始化 Avalonia、不跑任何基准；两文件同路径亦安全（先整体读入内存再写）。
                 Reserialize(reserializeIn, reserializeOut!);
                 return 0;
+            }
+
+            if (calibrate)
+            {
+                // Task 4 分布校准（只建议）：独立于基准指标管线（不写 Preamble/Rows、不产 summary），
+                // --out 在校准模式下是输出目录而非报告文件；全部校验/跑图成功后才落盘。
+                return RunCalibration(corpusDir!, recursive, outPath);
             }
 
             // --out 目标在校验阶段即确定（目录/非法路径提前失败，不白跑长时间基准）。
@@ -292,6 +305,206 @@ internal static class Program
         Console.WriteLine(Ascii(isManifest
             ? $"reserialize: {fullIn} manifest-files -> {fullOut}"
             : $"reserialize: {fullIn} summary -> {fullOut}"));
+    }
+
+    // ---- Task 4：分布校准（--calibrate，只建议不自动应用）----
+
+    /// <summary>校准默认输出目录（spec §4，相对当前工作目录）。</summary>
+    internal const string DefaultCalibrationOutDir = "outputs/perf-baseline/generalization";
+
+    /// <summary>
+    /// 校准主体：语料发现 → 逐图 <see cref="Calibration.Run"/>（任一图失败 → 抛错非零退出，
+    /// 且尚未产生任何输出）→ 合并各图建议（四项建议字段取中位数，其余保持默认）→
+    /// 先写 outDir 内暂存目录、成功后移入 <c>suggested-render-options.json</c> +
+    /// <c>calibration-report.md</c>（失败不留半成品）。硬规则：只建议，applied=false，不改默认值。
+    /// </summary>
+    private static int RunCalibration(string corpusDir, bool recursive, string? outDirArg)
+    {
+        string root = Path.GetFullPath(corpusDir);
+        if (!Directory.Exists(root))
+            throw new DirectoryNotFoundException("corpus directory not found: " + root);
+        var files = Corpus.Discover(root, recursive);
+        if (files.Count == 0)
+            throw new InvalidOperationException("corpus contains no .dwg/.dxf: " + root);
+        Console.WriteLine(Ascii($"calibrate: root={root} files={files.Count} recursive={recursive} " +
+                                $"viewport={Calibration.ViewportWidth}x{Calibration.ViewportHeight} zooms=fit/2x/8x"));
+
+        var reports = new List<CalibrationReport>(files.Count);
+        foreach (string f in files)
+        {
+            string key = Corpus.NormalizeRelativePath(Path.GetRelativePath(root, Path.GetFullPath(f)));
+            var sw = Stopwatch.StartNew();
+            // Drawing 键统一为相对语料根正斜杠路径（与基线 summary 同键口径）。
+            CalibrationReport report = Calibration.Run(f, Calibration.DisciplineFromPath(key), RenderOptions.Default)
+                with { Drawing = key };
+            sw.Stop();
+            reports.Add(report);
+            Console.WriteLine(Ascii($"calibrate: {key} discipline={report.Discipline} " +
+                                    $"hatch@fit p50={Calibration.Num(Percent(report.AtFit, Calibration.KindHatchArea, 0.9))} " +
+                                    $"elapsed={sw.Elapsed.TotalSeconds:0.#}s"));
+        }
+
+        // 合并建议：各图建议的四字段取中位数（逐图已夹取，中位仍落在界内）；其余字段保持内置默认。
+        QualityThresholds d = RenderOptions.Default.Quality.Refined;
+        int maxPoints = (int)Math.Round(MedianOf(reports.Select(r => (double)r.Suggested.Quality.Refined.HatchMaxPoints)),
+            MidpointRounding.AwayFromZero);
+        double minArea = MedianOf(reports.Select(r => r.Suggested.Quality.Refined.HatchMinAreaPx2));
+        double tiny = MedianOf(reports.Select(r => r.Suggested.Quality.Refined.TinyExtentPx));
+        double step = MedianOf(reports.Select(r => r.Suggested.Quality.Refined.SimplifyStepPx));
+        RenderOptions suggested = RenderOptions.Default with
+        {
+            Quality = RenderOptions.Default.Quality with
+            {
+                Refined = d with
+                {
+                    HatchMaxPoints = maxPoints,
+                    HatchMinAreaPx2 = minArea,
+                    TinyExtentPx = tiny,
+                    SimplifyStepPx = step,
+                },
+            },
+        };
+        var mergedRationale = new List<string>
+        {
+            $"quality.refined.hatchMaxPoints: median of {reports.Count} per-drawing p95({Calibration.KindHatchPoints}) suggestions -> {maxPoints}, default {d.HatchMaxPoints}",
+            $"quality.refined.hatchMinAreaPx2: median of {reports.Count} per-drawing p10({Calibration.KindHatchArea}) suggestions -> {Calibration.Num(minArea)}, default {Calibration.Num(d.HatchMinAreaPx2)}",
+            $"quality.refined.tinyExtentPx: median of {reports.Count} per-drawing p10({Calibration.KindExtent}) suggestions -> {Calibration.Num(tiny)}, default {Calibration.Num(d.TinyExtentPx)}",
+            $"quality.refined.simplifyStepPx: median of {reports.Count} per-drawing p10({Calibration.KindSegmentPx}) suggestions -> {Calibration.Num(step)}, default {Calibration.Num(d.SimplifyStepPx)}",
+            "all other fields (index/selection/cache/interaction/text + quality.interactive + text thresholds): keep defaults; SUGGESTION ONLY — not applied (spec §4 hard rule)",
+        };
+
+        string markdown = ComposeCalibrationReport(root, reports, suggested, mergedRationale);
+        var payload = new
+        {
+            SchemaVersion = 1,
+            Kind = "calibration-suggestion",
+            GeneratedAtUtc = DateTime.UtcNow,
+            DrawingCount = reports.Count,
+            Applied = false, // 只建议不自动应用（spec §4 硬规则）
+            Note = "suggested values only; production/benchmark defaults are unchanged until a human review adopts them via --render-config",
+            Viewport = new { Width = Calibration.ViewportWidth, Height = Calibration.ViewportHeight, Zooms = new double[] { 1, 2, 8 } },
+            Suggested = suggested,
+            Defaults = RenderOptions.Default,
+            Rationale = mergedRationale,
+            PerDrawing = reports.Select(r => new
+            {
+                Drawing = r.Drawing,
+                Discipline = r.Discipline,
+                Suggested = new
+                {
+                    r.Suggested.Quality.Refined.HatchMaxPoints,
+                    r.Suggested.Quality.Refined.HatchMinAreaPx2,
+                    r.Suggested.Quality.Refined.TinyExtentPx,
+                    r.Suggested.Quality.Refined.SimplifyStepPx,
+                },
+                Rationale = Calibration.Rationale(r.AtFit, RenderOptions.Default),
+            }).ToList(),
+        };
+        string json = JsonSerializer.Serialize(payload, BaselineJson.Options);
+
+        // 先写暂存、后移入：任一步失败不污染 --out（非零退出且无半成品）。
+        string outFull = Path.GetFullPath(outDirArg ?? DefaultCalibrationOutDir);
+        Directory.CreateDirectory(outFull);
+        string staging = Path.Combine(outFull, ".staging-calib-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(staging);
+        try
+        {
+            foreach (string name in new[] { "suggested-render-options.json", "calibration-report.md" })
+            {
+                string stagePath = Path.Combine(staging, name);
+                if (name.EndsWith(".json", StringComparison.Ordinal))
+                    File.WriteAllText(stagePath, json);
+                else
+                    File.WriteAllText(stagePath, markdown, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                File.Move(stagePath, Path.Combine(outFull, name), overwrite: true);
+            }
+        }
+        finally
+        {
+            TryDeleteDirectory(staging);
+        }
+        Console.WriteLine(Ascii($"calibrate: suggested hatchMaxPoints={maxPoints} hatchMinAreaPx2={Calibration.Num(minArea)} " +
+                                $"tinyExtentPx={Calibration.Num(tiny)} simplifyStepPx={Calibration.Num(step)} " +
+                                $"(defaults {d.HatchMaxPoints}/{Calibration.Num(d.HatchMinAreaPx2)}/{Calibration.Num(d.TinyExtentPx)}/{Calibration.Num(d.SimplifyStepPx)}; NOT applied)"));
+        Console.WriteLine("calibrate: wrote " + Ascii(Path.Combine(outFull, "suggested-render-options.json")));
+        Console.WriteLine("calibrate: wrote " + Ascii(Path.Combine(outFull, "calibration-report.md")));
+        return 0;
+    }
+
+    private static string ComposeCalibrationReport(
+        string corpusRoot, IReadOnlyList<CalibrationReport> reports,
+        RenderOptions suggested, IReadOnlyList<string> mergedRationale)
+    {
+        QualityThresholds d = RenderOptions.Default.Quality.Refined;
+        QualityThresholds s = suggested.Quality.Refined;
+        var sb = new StringBuilder();
+        sb.AppendLine("# 项3 泛化 Task 4：阈值分布校准报告（只建议，不自动应用）");
+        sb.AppendLine("");
+        sb.AppendLine($"> 生成：{DateTime.Now:yyyy-MM-dd HH:mm:ss} · 语料根 {corpusRoot} · 图数 {reports.Count} · " +
+                      $"视口 {Calibration.ViewportWidth}×{Calibration.ViewportHeight}（fit/2×/8×，仅分布口径）");
+        sb.AppendLine("> 硬规则（spec §4）：本报告与 suggested-render-options.json 仅为建议；" +
+                      "默认值不受本工具影响，采纳需人工评审并经 --render-config 注入。");
+        sb.AppendLine("");
+        sb.AppendLine("## 建议 vs 默认（合并 = 各图建议中位数）");
+        sb.AppendLine("");
+        sb.AppendLine("| 字段 | 默认 | 建议 | 变化 |");
+        sb.AppendLine("|---|---|---|---|");
+        DiffRow(sb, "quality.refined.hatchMaxPoints", Calibration.Num(d.HatchMaxPoints), Calibration.Num(s.HatchMaxPoints));
+        DiffRow(sb, "quality.refined.hatchMinAreaPx2", Calibration.Num(d.HatchMinAreaPx2), Calibration.Num(s.HatchMinAreaPx2));
+        DiffRow(sb, "quality.refined.tinyExtentPx", Calibration.Num(d.TinyExtentPx), Calibration.Num(s.TinyExtentPx));
+        DiffRow(sb, "quality.refined.simplifyStepPx", Calibration.Num(d.SimplifyStepPx), Calibration.Num(s.SimplifyStepPx));
+        sb.AppendLine("");
+        sb.AppendLine("其余字段（index / selection / cache / interaction / text / quality.interactive 全部、" +
+                      "refined 的 textSkipBelowPx 与 textSimplifyBelowPx）：保持默认。");
+        sb.AppendLine("");
+        sb.AppendLine("理由：");
+        foreach (string line in mergedRationale) sb.AppendLine($"- {line}");
+        sb.AppendLine("");
+        sb.AppendLine("## 每图分布（p50 / p90 / p99；zoom=fit/2x/8x）");
+        foreach (CalibrationReport r in reports)
+        {
+            sb.AppendLine("");
+            sb.AppendLine($"### {r.Drawing}（discipline={r.Discipline}）");
+            sb.AppendLine("");
+            sb.AppendLine("| stat | zoom | count | p50 | p90 | p99 |");
+            sb.AppendLine("|---|---|---|---|---|---|");
+            AppendStatRows(sb, "fit", r.AtFit);
+            AppendStatRows(sb, "2x", r.AtZoom2);
+            AppendStatRows(sb, "8x", r.AtZoom8);
+            sb.AppendLine("");
+            sb.AppendLine($"本图建议：hatchMaxPoints={r.Suggested.Quality.Refined.HatchMaxPoints} " +
+                          $"hatchMinAreaPx2={Calibration.Num(r.Suggested.Quality.Refined.HatchMinAreaPx2)} " +
+                          $"tinyExtentPx={Calibration.Num(r.Suggested.Quality.Refined.TinyExtentPx)} " +
+                          $"simplifyStepPx={Calibration.Num(r.Suggested.Quality.Refined.SimplifyStepPx)}（默认 " +
+                          $"{d.HatchMaxPoints}/{Calibration.Num(d.HatchMinAreaPx2)}/{Calibration.Num(d.TinyExtentPx)}/{Calibration.Num(d.SimplifyStepPx)}）");
+            foreach (string line in Calibration.Rationale(r.AtFit, RenderOptions.Default))
+                sb.AppendLine($"- {line}");
+        }
+        return sb.ToString();
+    }
+
+    private static void DiffRow(StringBuilder sb, string field, string def, string sugg) =>
+        sb.AppendLine($"| {field} | {def} | {sugg} | {(def == sugg ? "维持默认" : "建议调整（需评审）")} |");
+
+    private static void AppendStatRows(StringBuilder sb, string zoom, IReadOnlyList<CalibrationStat> stats)
+    {
+        foreach (CalibrationStat st in stats)
+            sb.AppendLine($"| {st.Kind} | {zoom} | {st.Count} | {Calibration.Num(st.P50)} | " +
+                          $"{Calibration.Num(st.P90)} | {Calibration.Num(st.P99)} |");
+    }
+
+    private static double Percent(IReadOnlyList<CalibrationStat> stats, string kind, double p)
+    {
+        CalibrationStat? st = stats.FirstOrDefault(s => s.Kind == kind);
+        if (st is null || st.Count == 0 || double.IsNaN(st.P99)) return double.NaN;
+        return p >= 0.9 ? st.P99 : st.P90; // 概要打印用近似（精确值见报告表）
+    }
+
+    private static double MedianOf(IEnumerable<double> values)
+    {
+        var list = values.ToList();
+        list.Sort();
+        return list.Count == 0 ? double.NaN : list[list.Count / 2];
     }
 
     private static Metrics RunDrawing(string source, RenderOptions renderOptions)
@@ -754,6 +967,9 @@ internal static class Program
     /// 严格参数解析：未知参数、缺值（末位或后随另一 --flag）、重复模式参数均报错
     /// （ASCII 文案，调用方打印到 stderr 并以非 0 退出）。
     /// 互斥规则：--reserialize 与一切其它模式互斥；--corpus 与 --drawing/--synth 互斥；
+    /// --calibrate（Task4 分布校准）要求 --corpus，且与 --drawing/--synth/--baseline/--compare/
+    /// --compare-current/--write-baseline/--summary/--manifest-out/--tolerance/--render-config 互斥
+    /// （校准不跑基准指标、不产基线行，--out 语义改为输出目录）；
     /// 对比模式 = --compare（须配 --baseline，current 来自运行结果或 --compare-current）
     /// 或 --compare-current &lt;json&gt;（纯 JSON 对比，须配 --baseline，不跑任何基准）；
     /// --tolerance 仅对比模式有效（默认 20，范围 0–1000）；
@@ -764,7 +980,8 @@ internal static class Program
         out string? synth, out string? corpusDir, out bool recursive, out string? manifestOut,
         out string? summaryOut, out string? reserializeIn, out string? reserializeOut,
         out string? baselinePath, out bool compare, out string? compareCurrent,
-        out double tolerance, out string? writeBaseline, out string? renderConfig, out string? error)
+        out double tolerance, out string? writeBaseline, out string? renderConfig,
+        out bool calibrate, out string? error)
     {
         outPath = null;
         synth = null;
@@ -780,6 +997,7 @@ internal static class Program
         bool toleranceSet = false;
         writeBaseline = null;
         renderConfig = null;
+        calibrate = false;
         recursive = true;
         error = null;
         bool noRecursive = false;
@@ -797,6 +1015,12 @@ internal static class Program
             {
                 if (compare) { error = "duplicate --compare"; return false; }
                 compare = true;
+                continue;
+            }
+            if (arg == "--calibrate")
+            {
+                if (calibrate) { error = "duplicate --calibrate"; return false; }
+                calibrate = true;
                 continue;
             }
             if (arg == "--reserialize")
@@ -885,11 +1109,33 @@ internal static class Program
             // 纯 schema 迁移模式：与一切基准/输出/对比模式互斥，避免半程副作用。
             if (anyRunMode || outPath is not null || manifestOut is not null || summaryOut is not null
                 || noRecursive || compareMode || baselinePath is not null || writeBaseline is not null
-                || toleranceSet || renderConfig is not null)
+                || toleranceSet || renderConfig is not null || calibrate)
             {
                 error = "--reserialize is mutually exclusive with all other modes/outputs";
                 return false;
             }
+            return true;
+        }
+        if (calibrate)
+        {
+            // Task 4：校准是独立只读分析模式（不出基线指标行、不注入配置、不参与对比）。
+            if (corpusDir is null)
+            {
+                error = "--calibrate requires --corpus <dir>";
+                return false;
+            }
+            if (list.Count > 0 || synth is not null)
+            {
+                error = "--calibrate is mutually exclusive with --drawing/--synth (it emits no baseline metrics rows)";
+                return false;
+            }
+            if (compareMode || baselinePath is not null || writeBaseline is not null || summaryOut is not null
+                || manifestOut is not null || toleranceSet || renderConfig is not null)
+            {
+                error = "--calibrate is mutually exclusive with --baseline/--compare/--write-baseline/--summary/--manifest-out/--tolerance/--render-config";
+                return false;
+            }
+            recursive = !noRecursive;
             return true;
         }
         if (baselinePath is not null && !compareMode)
