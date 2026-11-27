@@ -51,6 +51,7 @@ internal static class Program
     private const string Usage =
         "usage: CadAgent.PerfBaseline [--out <file.md>] [--synth 20k|80k|200k] [--drawing <path>]... " +
         "[--corpus <dir> [--no-recursive] [--manifest-out <manifest.json>] [--summary <summary.json>]] " +
+        "[--render-config <json>] " +
         "[--reserialize <in.json> <out.json>] " +
         "[--baseline <json> (--compare [--compare-current <json>] | --compare-current <json>) " +
         "[--tolerance <percent>] [--out <compare.md>]] [--write-baseline <json>] " +
@@ -74,7 +75,7 @@ internal static class Program
                     out string? manifestOut, out string? summaryOut,
                     out string? reserializeIn, out string? reserializeOut,
                     out string? baselinePath, out bool compare, out string? compareCurrent,
-                    out double tolerance, out string? writeBaseline, out string? argError))
+                    out double tolerance, out string? writeBaseline, out string? renderConfig, out string? argError))
             {
                 Console.Error.WriteLine("error: " + argError);
                 Console.Error.WriteLine(Usage);
@@ -107,18 +108,24 @@ internal static class Program
             }
 
             EnsureAvalonia();
-            WritePreamble();
+
+            // Task 3 --render-config：fail-open 载入（缺文件/非法/越界 → 默认+警告，不中断基准）；
+            // 警告走 stderr（spec §3.2「不静默」），并写入 markdown 前言（ASCII 安全）。
+            RenderOptionsLoadResult render = RenderOptions.Load(renderConfig);
+            foreach (string warning in render.Warnings)
+                Console.Error.WriteLine("render-config warning: " + Ascii(warning));
+            WritePreamble(renderConfig, render);
 
             BaselineFile runSummary;
             if (corpusDir is not null)
             {
                 // 语料模式：逐图独立基准（与 --drawing 多张同语义），产出 manifest + summary JSON。
                 // --write-baseline 在语料模式下等价 --summary（同一路径时只写一次）。
-                runSummary = RunCorpus(corpusDir, recursive, manifestOut, summaryOut ?? writeBaseline);
+                runSummary = RunCorpus(corpusDir, recursive, manifestOut, summaryOut ?? writeBaseline, render.Options);
             }
             else
             {
-                runSummary = RunAdhoc(drawings, synth);
+                runSummary = RunAdhoc(drawings, synth, render.Options);
                 if (writeBaseline is not null) WriteBaselineJson(runSummary, writeBaseline);
             }
 
@@ -191,7 +198,8 @@ internal static class Program
     /// 单图失败不中断整体：控制台记 corpus-failed、markdown 表格记 FAILED 行、summary 缺该键。
     /// 返回 run summary（供 --compare/--write-baseline 复用；summaryOut 非空时同时落盘）。
     /// </summary>
-    private static BaselineFile RunCorpus(string corpusDir, bool recursive, string? manifestOut, string? summaryOut)
+    private static BaselineFile RunCorpus(string corpusDir, bool recursive, string? manifestOut, string? summaryOut,
+        RenderOptions renderOptions)
     {
         string root = Path.GetFullPath(corpusDir);
         var manifest = Corpus.BuildManifest(root, recursive);
@@ -208,7 +216,7 @@ internal static class Program
             string key = Corpus.NormalizeRelativePath(Path.GetRelativePath(root, Path.GetFullPath(d)));
             try
             {
-                Metrics m = RunDrawing(d); // RunDrawing 返回 Metrics（无全局 LastMetrics）
+                Metrics m = RunDrawing(d, renderOptions); // RunDrawing 返回 Metrics（无全局 LastMetrics）
                 m.Key = key;
                 m.Sha256 = manifest.Files.First(e => e.RelativePath == key).Sha256;
                 summary.Drawings[key] = m.ToEntry();
@@ -230,7 +238,7 @@ internal static class Program
     /// 非语料运行模式（--drawing/--synth）的逐运行汇总：键取 Metrics.Key（corpus 回填）否则 Name。
     /// 仅 --write-baseline/--compare 需要，语义与 RunCorpus 的 summary 一致。
     /// </summary>
-    private static BaselineFile RunAdhoc(IReadOnlyList<string> drawings, string? synth)
+    private static BaselineFile RunAdhoc(IReadOnlyList<string> drawings, string? synth, RenderOptions renderOptions)
     {
         var run = new BaselineFile(1, MachineTag(), DateTime.UtcNow,
             RuntimeInformation.FrameworkDescription, RuntimeInformation.OSDescription, FrameSamples, new());
@@ -238,17 +246,17 @@ internal static class Program
         if (drawings.Count > 0)
         {
             // 多张真实图逐张独立基准（各自 %TEMP% 副本/侧车，互不影响）。
-            foreach (string d in drawings) Add(RunDrawing(Path.GetFullPath(d)));
+            foreach (string d in drawings) Add(RunDrawing(Path.GetFullPath(d), renderOptions));
         }
         else if (synth is not null)
         {
-            Add(RunSynth(ParseSynth(synth)));
+            Add(RunSynth(ParseSynth(synth), renderOptions));
         }
         else
         {
-            Add(RunSynth(20000));
-            Add(RunSynth(80000));
-            Add(RunSynth(200000));
+            Add(RunSynth(20000, renderOptions));
+            Add(RunSynth(80000, renderOptions));
+            Add(RunSynth(200000, renderOptions));
         }
         return run;
     }
@@ -286,7 +294,7 @@ internal static class Program
             : $"reserialize: {fullIn} summary -> {fullOut}"));
     }
 
-    private static Metrics RunDrawing(string source)
+    private static Metrics RunDrawing(string source, RenderOptions renderOptions)
     {
         // 源首载在 %TEMP% 同一字节副本上测（标本目录只读：不新增/不删除任何文件）；
         // 二开（working 载 + 侧车信任）也在副本上做，指纹绑定副本路径。
@@ -296,7 +304,7 @@ internal static class Program
         try
         {
             File.Copy(source, copy, overwrite: true);
-            return BenchDrawing(source, copy, tempRoot);
+            return BenchDrawing(source, copy, tempRoot, renderOptions);
         }
         finally
         {
@@ -304,7 +312,7 @@ internal static class Program
         }
     }
 
-    private static Metrics RunSynth(int entityCount)
+    private static Metrics RunSynth(int entityCount, RenderOptions renderOptions)
     {
         string dir = Path.Combine(Path.GetTempPath(), "cadagent-perf", "synth-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -324,7 +332,7 @@ internal static class Program
             DrawingSession session = null!;
             metrics.LoadWorkingMs = Ms(() => session = DrawingSession.Load(dxf));
             metrics.CensusState = "n/a (plain dxf)";
-            BenchSession(metrics, session, requireTargets: entityCount >= 200000);
+            BenchSession(metrics, session, requireTargets: entityCount >= 200000, renderOptions);
             return metrics;
         }
         finally
@@ -369,7 +377,7 @@ internal static class Program
 
     // ---- 真实图：载入/二开语义 ----
 
-    private static Metrics BenchDrawing(string specimenPath, string copy, string projectDir)
+    private static Metrics BenchDrawing(string specimenPath, string copy, string projectDir, RenderOptions renderOptions)
     {
         var metrics = new Metrics
         {
@@ -426,13 +434,13 @@ internal static class Program
             File.Move(held, copy);
         }
 
-        BenchSession(metrics, second, requireTargets: true);
+        BenchSession(metrics, second, requireTargets: true, renderOptions);
         return metrics;
     }
 
     // ---- 共用指标 ----
 
-    private static void BenchSession(Metrics m, DrawingSession session, bool requireTargets)
+    private static void BenchSession(Metrics m, DrawingSession session, bool requireTargets, RenderOptions renderOptions)
     {
         m.TopEntities = session.Doc.Entities.Count;
 
@@ -440,7 +448,7 @@ internal static class Program
         m.BuildMs = Ms(() => items = RenderModelBuilder.Build(session));
         // 索引构建（CanvasViewModel ctor → RenderItemIndex）单列：与 RenderModelBuilder.Build
         // 分开计量（加载后首帧前的一次性成本；MainWindow 构造期在 UI 线程发生，列为信息项）。
-        m.IndexBuildMs = Ms(() => _ = new CanvasViewModel(items));
+        m.IndexBuildMs = Ms(() => _ = new CanvasViewModel(items, renderOptions));
         m.ItemCount = items.Count;
         m.HatchPoints = items.Where(i => i.Kind == RenderKind.Hatch).Sum(i => i.Points.Count);
         m.TextItems = items.Count(i => i.Kind == RenderKind.Text);
@@ -459,7 +467,7 @@ internal static class Program
             m.HashInvalidateMs = Ms(() => _ = session.ComputeHash());
         }
 
-        var provider = new RenderSnapshotProvider(session);
+        var provider = new RenderSnapshotProvider(session, renderOptions);
         string sheetId = session.Sheets[0].SheetId; // 幅面注册（懒构建）不计入快照耗时
         byte[] png = null!;
         m.SnapshotMs = Ms(() => png = provider.RenderPng(sheetId, bounds, FrameWidth, FrameHeight));
@@ -469,9 +477,9 @@ internal static class Program
         double warm2 = Ms(() => _ = provider.RenderPng(sheetId, bounds, FrameWidth, FrameHeight));
         m.SnapshotWarmMs = Math.Min(warm1, warm2);
 
-        BenchFrames(m, items, bounds);
+        BenchFrames(m, items, bounds, renderOptions);
 
-        var vm = new CanvasViewModel(items);
+        var vm = new CanvasViewModel(items, renderOptions);
         vm.Fit(bounds, FrameWidth, FrameHeight);
         var rnd = new Random(1);
         var hitTotals = new List<double>(FrameSamples);
@@ -515,10 +523,10 @@ internal static class Program
     /// 帧计时不含 PNG 编码；refined 另列编码耗时（旧基线 frame 含编码）。
     /// </summary>
     private static void BenchFrames(Metrics m, IReadOnlyList<RenderItem> items,
-        (double MinX, double MinY, double MaxX, double MaxY) bounds)
+        (double MinX, double MinY, double MaxX, double MaxY) bounds, RenderOptions renderOptions)
     {
-        var vm = new CanvasViewModel(items);
-        var canvas = new DrawingCanvas(vm);
+        var vm = new CanvasViewModel(items, renderOptions);
+        var canvas = new DrawingCanvas(vm, renderOptions);
         var host = new Window
         {
             Width = FrameWidth,
@@ -536,6 +544,9 @@ internal static class Program
         {
             using var rtb = new RenderTargetBitmap(new PixelSize(FrameWidth, FrameHeight));
             m.RefinedFrameMs = Ms(() => rtb.Render(canvas));
+            // Task 3 注入证据：冷帧基元层 LOD 降级实况（配置注入后应随之变化）。
+            m.RefinedBaseTextSkipped = canvas.LastBaseTextSkipped;
+            m.RefinedBaseHatchDowngraded = canvas.LastBaseHatchDowngraded;
             // 编码紧随其渲染的同一帧（与旧基线 frame 含编码同口径对比；不受后续平移影响）。
             m.RefinedEncodeMs = Ms(() =>
             {
@@ -555,6 +566,7 @@ internal static class Program
             m.InteractiveFrameMs = Median(panSamples);
             m.InteractiveFrameMinMs = panSamples.Min();
             m.InteractiveFrameMaxMs = panSamples.Max();
+            m.PanRenderNote = canvas.LastRenderNote ?? "";
             // 平移未越出 128px 外扩 → 不应触发基元重建（样本有效性证据）。
             m.InteractiveBlitNoRebuild = canvas.BaseRenderCount == baseBefore;
 
@@ -594,12 +606,17 @@ internal static class Program
 
     // ---- 输出 ----
 
-    private static void WritePreamble()
+    private static void WritePreamble(string? renderConfigPath, RenderOptionsLoadResult render)
     {
         Preamble.Add("# CadAgent 大图性能基线（项3 T7 工具）");
         Preamble.Add("");
         Preamble.Add($"> 运行：{DateTime.Now:yyyy-MM-dd HH:mm:ss} · {RuntimeInformation.FrameworkDescription}" +
                      $" · {RuntimeInformation.OSDescription} · CPU={Environment.ProcessorCount} · headless Skia（软件渲染）");
+        // Task 3：渲染配置注入披露（路径 + 告警逐条；无 --render-config 时为内置默认）。
+        Preamble.Add($"> 渲染配置：{(renderConfigPath is null ? "内置默认（未指定 --render-config）"
+            : $"--render-config {renderConfigPath} · 告警 {render.Warnings.Count} 项")}");
+        foreach (string warning in render.Warnings)
+            Preamble.Add("> 渲染配置告警: " + Ascii(warning));
         Preamble.Add($"> 阈值（不 hard fail）：交互帧与模拟重建 <{InteractiveTargetMs:0}ms、命中 <{HitTargetMs:0}ms/次、" +
                      $"Refined 帧/快照 <{RefinedTargetMs:0}ms；合成仅 200k 计入交互/命中目标（spec §7）。");
         Preamble.Add($"> 帧：{FrameWidth}×{FrameHeight} headless 窗口内同一 DrawingCanvas；Refined=真冷首帧（Refined 全量+缓存位图重建，不含 PNG 编码），" +
@@ -664,6 +681,9 @@ internal static class Program
                     $"rebuilt={m.InteractiveRebuildRebuilt} quality={m.InteractiveRebuildQuality}");
         Details.Add($"- {m.Name}: hitSamples=[{string.Join(", ", m.HitSamples.Select(v => v.ToString("0", CultureInfo.InvariantCulture)))}]ms " +
                     $"perHit median={m.HitMedianPerCallMs:0.###}ms");
+        // Task 3：渲染配置注入的可见证据面（LOD 降级计数 + 状态注记；ASCII 安全）。
+        Details.Add($"- {m.Name}: renderCounters refinedTextSkipped={m.RefinedBaseTextSkipped} " +
+                    $"refinedHatchDowngraded={m.RefinedBaseHatchDowngraded} panNote={Ascii(m.PanRenderNote)}");
 
         Console.WriteLine(Ascii($"[{m.Name}] loadSrc={Num(m.LoadSourceMs)} loadWorking={Num(m.LoadWorkingMs)} " +
                                 $"build={m.BuildMs:0}ms index={m.IndexBuildMs:0}ms items={m.ItemCount} hashCold={m.HashColdMs:0.#}ms " +
@@ -737,13 +757,14 @@ internal static class Program
     /// 对比模式 = --compare（须配 --baseline，current 来自运行结果或 --compare-current）
     /// 或 --compare-current &lt;json&gt;（纯 JSON 对比，须配 --baseline，不跑任何基准）；
     /// --tolerance 仅对比模式有效（默认 20，范围 0–1000）；
-    /// --write-baseline 与对比模式互斥（写出本次运行 summary 后正常收尾）。
+    /// --write-baseline 与对比模式互斥（写出本次运行 summary 后正常收尾）；
+    /// --render-config 仅基准运行模式有效（Task 3 阈值注入；纯 JSON 对比不跑基准 → 拒绝）。
     /// </summary>
     private static bool TryParseArgs(string[] args, out string? outPath, out IReadOnlyList<string> drawings,
         out string? synth, out string? corpusDir, out bool recursive, out string? manifestOut,
         out string? summaryOut, out string? reserializeIn, out string? reserializeOut,
         out string? baselinePath, out bool compare, out string? compareCurrent,
-        out double tolerance, out string? writeBaseline, out string? error)
+        out double tolerance, out string? writeBaseline, out string? renderConfig, out string? error)
     {
         outPath = null;
         synth = null;
@@ -758,6 +779,7 @@ internal static class Program
         tolerance = 20;
         bool toleranceSet = false;
         writeBaseline = null;
+        renderConfig = null;
         recursive = true;
         error = null;
         bool noRecursive = false;
@@ -791,7 +813,7 @@ internal static class Program
                 continue;
             }
             if (arg is not ("--out" or "--synth" or "--drawing" or "--corpus" or "--manifest-out" or "--summary"
-                    or "--baseline" or "--compare-current" or "--tolerance" or "--write-baseline"))
+                    or "--baseline" or "--compare-current" or "--tolerance" or "--write-baseline" or "--render-config"))
             {
                 error = Ascii($"unknown argument '{arg}'");
                 return false;
@@ -847,6 +869,10 @@ internal static class Program
                     if (writeBaseline is not null) { error = "duplicate --write-baseline"; return false; }
                     writeBaseline = value;
                     break;
+                case "--render-config":
+                    if (renderConfig is not null) { error = "duplicate --render-config"; return false; }
+                    renderConfig = value;
+                    break;
                 default:
                     list.Add(value);
                     break;
@@ -858,7 +884,8 @@ internal static class Program
         {
             // 纯 schema 迁移模式：与一切基准/输出/对比模式互斥，避免半程副作用。
             if (anyRunMode || outPath is not null || manifestOut is not null || summaryOut is not null
-                || noRecursive || compareMode || baselinePath is not null || writeBaseline is not null || toleranceSet)
+                || noRecursive || compareMode || baselinePath is not null || writeBaseline is not null
+                || toleranceSet || renderConfig is not null)
             {
                 error = "--reserialize is mutually exclusive with all other modes/outputs";
                 return false;
@@ -896,6 +923,12 @@ internal static class Program
         if (toleranceSet && !compareMode)
         {
             error = "--tolerance requires --compare or --compare-current";
+            return false;
+        }
+        if (renderConfig is not null && compareCurrent is not null)
+        {
+            // 纯 JSON 对比路径不跑基准，注入无处生效 → 严格拒绝（与 --tolerance 纯模式外同理）。
+            error = "--render-config requires a benchmark run and is not valid with --compare-current (no-run) mode";
             return false;
         }
         if (writeBaseline is not null && !anyRunMode)

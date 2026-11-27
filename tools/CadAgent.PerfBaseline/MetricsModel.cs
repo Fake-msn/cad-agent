@@ -50,6 +50,11 @@ internal sealed class Metrics
     public IReadOnlyList<double> InteractiveRebuildSamples = Array.Empty<double>();
     public bool InteractiveRebuildRebuilt;
     public RenderQuality InteractiveRebuildQuality;
+    // Task 3 渲染配置注入证据（仅 markdown 明细；不进基线 JSON 契约）：
+    // 冷 Refined 帧基元层 LOD 降级计数 + 平移段画布状态注记（「概览」等）。
+    public int RefinedBaseTextSkipped;
+    public int RefinedBaseHatchDowngraded;
+    public string PanRenderNote = "";
     public double HitMedianTotalMs;
     public double HitMedianPerCallMs;
     public double HitMinTotalMs;
