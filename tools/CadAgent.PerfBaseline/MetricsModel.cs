@@ -82,16 +82,75 @@ internal sealed record BaselineFile(int SchemaVersion, string MachineTag, DateTi
     string Framework, string Os, int Samples, Dictionary<string, BaselineEntry> Drawings);
 
 /// <summary>
-/// 基线/汇总 JSON 的统一序列化配置（spec §7.3：键一律 camelCase，缩进便于 diff）。
-/// PropertyNameCaseInsensitive 仅为兼容历史 PascalCase 产物的 --reserialize 迁移读取，
-/// 写出面永远是 camelCase；后续工具（--baseline/--compare）读入也应复用本配置。
+/// 基线/汇总 JSON 的统一序列化配置（spec §7.3：键一律 camelCase，缩进便于 diff；
+/// 相对路径键统一正斜杠）。PropertyNameCaseInsensitive 仅为兼容历史 PascalCase 产物的
+/// --reserialize 迁移读取，写出面永远是 camelCase；后续工具（--baseline/--compare）
+/// 读入必须走 ReadSummary/ReadManifest（先校验、键归一，再返回）。
 /// </summary>
 internal static class BaselineJson
 {
+    /// <summary>当前基线 JSON schema 版本（spec §7.3）。</summary>
+    public const int SchemaVersion = 1;
+
     public static readonly JsonSerializerOptions Options = new()
     {
         WriteIndented = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = true,
     };
+
+    /// <summary>
+    /// 读入基线/汇总 JSON 并校验（spec §7.3）：文档非空、schemaVersion==1、drawings 非空引用、
+    /// 键非空且归一为正斜杠、条目非 null、归一后无键碰撞。校验失败抛异常（不产生任何写出副作用）。
+    /// </summary>
+    public static BaselineFile ReadSummary(string json, string origin)
+    {
+        var file = JsonSerializer.Deserialize<BaselineFile>(json, Options)
+            ?? throw new InvalidOperationException("not a BaselineFile JSON document: " + origin);
+        if (file.SchemaVersion != SchemaVersion)
+        {
+            throw new InvalidOperationException(
+                $"unsupported schemaVersion {file.SchemaVersion} (expected {SchemaVersion}): {origin}");
+        }
+        if (file.Drawings is null)
+            throw new InvalidOperationException("baseline JSON missing drawings object: " + origin);
+        var dict = new Dictionary<string, BaselineEntry>(file.Drawings.Count, StringComparer.Ordinal);
+        foreach (var pair in file.Drawings)
+        {
+            string key = Corpus.NormalizeRelativePath(pair.Key);
+            if (key.Length == 0)
+                throw new InvalidOperationException("baseline JSON drawings contains an empty key: " + origin);
+            if (pair.Value is null)
+                throw new InvalidOperationException("baseline JSON drawings entry is null: " + key + " in " + origin);
+            dict[key] = pair.Value;
+        }
+        if (dict.Count != file.Drawings.Count)
+            throw new InvalidOperationException("baseline JSON keys collide after slash-normalization: " + origin);
+        return file with { Drawings = dict };
+    }
+
+    /// <summary>
+    /// 读入语料清单 JSON 并校验：文档非空、files 非空引用、relativePath 非空且归一为正斜杠、
+    /// 条目非 null、归一后无碰撞。校验失败抛异常（不产生任何写出副作用）。
+    /// </summary>
+    public static CorpusManifest ReadManifest(string json, string origin)
+    {
+        var manifest = JsonSerializer.Deserialize<CorpusManifest>(json, Options)
+            ?? throw new InvalidOperationException("not a CorpusManifest JSON document: " + origin);
+        if (manifest.Files is null)
+            throw new InvalidOperationException("manifest JSON missing files array: " + origin);
+        var list = new List<CorpusManifestEntry>(manifest.Files.Count);
+        foreach (CorpusManifestEntry? e in manifest.Files)
+        {
+            if (e is null)
+                throw new InvalidOperationException("manifest JSON files contains a null entry: " + origin);
+            string key = Corpus.NormalizeRelativePath(e.RelativePath);
+            if (key.Length == 0)
+                throw new InvalidOperationException("manifest JSON files contains an empty relativePath: " + origin);
+            list.Add(e with { RelativePath = key });
+        }
+        if (list.Select(x => x.RelativePath).Distinct(StringComparer.Ordinal).Count() != list.Count)
+            throw new InvalidOperationException("manifest JSON paths collide after slash-normalization: " + origin);
+        return manifest with { Files = list };
+    }
 }

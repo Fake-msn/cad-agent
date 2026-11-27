@@ -70,9 +70,9 @@ internal static class Program
 
             if (reserializeIn is not null)
             {
-                // 纯 JSON 契约迁移（camelCase）：读旧 summary/baseline → 按 BaselineJson.Options 重写。
+                // 纯 JSON 契约迁移（camelCase + 正斜杠键）：读旧 summary/manifest → 校验 → 按 BaselineJson.Options 重写。
                 // 不初始化 Avalonia、不跑任何基准；两文件同路径亦安全（先整体读入内存再写）。
-                ReserializeSummary(reserializeIn, reserializeOut!);
+                Reserialize(reserializeIn, reserializeOut!);
                 return 0;
             }
 
@@ -147,7 +147,7 @@ internal static class Program
             RuntimeInformation.FrameworkDescription, RuntimeInformation.OSDescription, FrameSamples, new());
         foreach (string d in Corpus.Discover(root, recursive))
         {
-            string key = Path.GetRelativePath(root, Path.GetFullPath(d));
+            string key = Corpus.NormalizeRelativePath(Path.GetRelativePath(root, Path.GetFullPath(d)));
             try
             {
                 Metrics m = RunDrawing(d); // RunDrawing 返回 Metrics（无全局 LastMetrics）
@@ -178,19 +178,33 @@ internal static class Program
         $"{RuntimeInformation.OSDescription}|{Environment.ProcessorCount}cpu|headless-skia-{FrameWidth}x{FrameHeight}";
 
     /// <summary>
-    /// 将既有 summary/baseline JSON 按 camelCase 契约（BaselineJson.Options）原地重写，
-    /// 用于零基准重跑的 schema 迁移（Property name casing 修复，数值逐字节保留）。
+    /// 将既有 summary/manifest JSON 按 camelCase 契约（BaselineJson.Options）+ 正斜杠相对键原地重写，
+    /// 用于零基准重跑的 schema 迁移（数值逐字节保留）。顺序固定：读 → 形状探测 → 校验
+    /// （BaselineJson.ReadSummary/ReadManifest）→ 才写出；输入非法时抛异常且输出文件保持原样。
     /// </summary>
-    private static void ReserializeSummary(string input, string output)
+    internal static void Reserialize(string input, string output)
     {
         string fullIn = Path.GetFullPath(input);
         string fullOut = Path.GetFullPath(output);
-        var file = JsonSerializer.Deserialize<BaselineFile>(File.ReadAllText(fullIn), BaselineJson.Options)
-            ?? throw new InvalidOperationException("reserialize: input is not a BaselineFile JSON document: " + fullIn);
+        string text = File.ReadAllText(fullIn);
+
+        // 形状探测：含 files/files 数组 → 语料清单；否则按基线 summary 处理（内部自校验）。
+        using JsonDocument probe = JsonDocument.Parse(text);
+        bool isManifest = probe.RootElement.ValueKind == JsonValueKind.Object
+            && (probe.RootElement.TryGetProperty("files", out _)
+                || probe.RootElement.TryGetProperty("Files", out _));
+
+        string json = isManifest
+            ? JsonSerializer.Serialize(BaselineJson.ReadManifest(text, fullIn), BaselineJson.Options)
+            : JsonSerializer.Serialize(BaselineJson.ReadSummary(text, fullIn), BaselineJson.Options);
+
+        // 全部校验通过后才落盘（非法输入 → 上面已抛，输出文件不被触碰）。
         string? dir = Path.GetDirectoryName(fullOut);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        File.WriteAllText(fullOut, JsonSerializer.Serialize(file, BaselineJson.Options));
-        Console.WriteLine(Ascii($"reserialize: {fullIn} drawings={file.Drawings.Count} -> {fullOut}"));
+        File.WriteAllText(fullOut, json);
+        Console.WriteLine(Ascii(isManifest
+            ? $"reserialize: {fullIn} manifest-files -> {fullOut}"
+            : $"reserialize: {fullIn} summary -> {fullOut}"));
     }
 
     private static Metrics RunDrawing(string source)

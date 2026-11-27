@@ -15,6 +15,12 @@ internal sealed record CorpusManifest(DateTime CapturedAtUtc, IReadOnlyList<Corp
 /// </summary>
 internal static class Corpus
 {
+    /// <summary>
+    /// 相对路径键归一（spec §7.3）：JSON 中一切相对路径键统一正斜杠，
+    /// 跨平台字节稳定（Windows 下 Path.GetRelativePath 返回反斜杠）。
+    /// </summary>
+    public static string NormalizeRelativePath(string relative) => relative.Replace('\\', '/');
+
     public static IReadOnlyList<string> Discover(string root, bool recursive)
     {
         var option = recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
@@ -22,7 +28,7 @@ internal static class Corpus
             .Where(f => Path.GetExtension(f).ToLowerInvariant() is ".dwg" or ".dxf")
             .Where(f => !f.EndsWith(".working.dxf", StringComparison.OrdinalIgnoreCase))
             .Select(Path.GetFullPath)
-            .OrderBy(f => Path.GetRelativePath(root, f), StringComparer.Ordinal)
+            .OrderBy(f => NormalizeRelativePath(Path.GetRelativePath(root, f)), StringComparer.Ordinal)
             .ToList();
     }
 
@@ -33,7 +39,7 @@ internal static class Corpus
             var fi = new FileInfo(f);
             using FileStream fs = File.OpenRead(f);
             return new CorpusManifestEntry(
-                Path.GetRelativePath(root, f), fi.Length,
+                NormalizeRelativePath(Path.GetRelativePath(root, f)), fi.Length,
                 Convert.ToHexString(SHA256.HashData(fs)), fi.LastWriteTimeUtc);
         }).ToList();
         return new CorpusManifest(DateTime.UtcNow, entries);
