@@ -32,7 +32,8 @@ namespace CadAgent.PerfBaseline;
 /// 判定不影响退出码，仅参数/IO 错误非 0）与 <c>--write-baseline &lt;json&gt;</c>
 /// （把本次运行 summary 写出为基线 JSON；与对比模式互斥）与
 /// <c>--calibrate --corpus &lt;dir&gt; [--out &lt;dir&gt;]</c>（项3泛化 Task4 分布校准，只建议不自动应用：
-/// 逐图投影统计 → suggested-render-options.json + calibration-report.md，先写暂存目录再移入 --out；
+/// 逐图投影统计（图元级 + 视口级实测分位）+ 缓存级平移复用探测 → suggested-render-options.json +
+/// calibration-report.md，两段产物先全量写暂存、备份既有文件后成对移入（中途失败回滚，绝不混搭）；
 /// 语料缺失/为空/任一图载入失败 → 非零退出不产出半成品；与 --synth/--drawing/对比/summary 等互斥，
 /// 不产生基线指标行）。
 /// 未给模式时依次跑 20k/80k/200k。指标：load（源首载/working 二载）、build、hash 冷/重复、
@@ -313,10 +314,11 @@ internal static class Program
     internal const string DefaultCalibrationOutDir = "outputs/perf-baseline/generalization";
 
     /// <summary>
-    /// 校准主体：语料发现 → 逐图 <see cref="Calibration.Run"/>（任一图失败 → 抛错非零退出，
-    /// 且尚未产生任何输出）→ 合并各图建议（四项建议字段取中位数，其余保持默认）→
-    /// 先写 outDir 内暂存目录、成功后移入 <c>suggested-render-options.json</c> +
-    /// <c>calibration-report.md</c>（失败不留半成品）。硬规则：只建议，applied=false，不改默认值。
+    /// 校准主体：语料发现 → 逐图 <see cref="Calibration.Run"/>（图元级+视口级统计）与
+    /// <see cref="ProbePanReuse"/>（缓存级平移复用，spec §4）→ 合并各图建议（四项建议字段取中位数，
+    /// 其余保持默认）→ 两段产物经 <see cref="PublishArtifacts"/> 原子落盘（先全量写暂存，
+    /// 再备份既有产物→成对移入，任一步失败回滚，--out 永不出现新旧混搭的半成品）。
+    /// 任一图失败 → 抛错非零退出，且尚未产生任何输出。硬规则：只建议，applied=false，不改默认值。
     /// </summary>
     private static int RunCalibration(string corpusDir, bool recursive, string? outDirArg)
     {
@@ -326,10 +328,14 @@ internal static class Program
         var files = Corpus.Discover(root, recursive);
         if (files.Count == 0)
             throw new InvalidOperationException("corpus contains no .dwg/.dxf: " + root);
+        // 缓存级探测需要画布宿主（DrawingCanvas/RenderTargetBitmap）——headless 平台在校验通过后初始化。
+        EnsureAvalonia();
         Console.WriteLine(Ascii($"calibrate: root={root} files={files.Count} recursive={recursive} " +
-                                $"viewport={Calibration.ViewportWidth}x{Calibration.ViewportHeight} zooms=fit/2x/8x"));
+                                $"viewport={Calibration.ViewportWidth}x{Calibration.ViewportHeight} zooms=fit/2x/8x " +
+                                $"probes={Calibration.ProbesPerAxis}x{Calibration.ProbesPerAxis} panSteps=[{string.Join(",", Calibration.PanSteps)}] panFrames={Calibration.PanFrames}"));
 
         var reports = new List<CalibrationReport>(files.Count);
+        var panReports = new List<PanReuseReport>(files.Count);
         foreach (string f in files)
         {
             string key = Corpus.NormalizeRelativePath(Path.GetRelativePath(root, Path.GetFullPath(f)));
@@ -337,10 +343,13 @@ internal static class Program
             // Drawing 键统一为相对语料根正斜杠路径（与基线 summary 同键口径）。
             CalibrationReport report = Calibration.Run(f, Calibration.DisciplineFromPath(key), RenderOptions.Default)
                 with { Drawing = key };
+            PanReuseReport pan = ProbePanReuse(f, RenderOptions.Default) with { Drawing = key };
             sw.Stop();
             reports.Add(report);
+            panReports.Add(pan);
             Console.WriteLine(Ascii($"calibrate: {key} discipline={report.Discipline} " +
-                                    $"hatch@fit p50={Calibration.Num(Percent(report.AtFit, Calibration.KindHatchArea, 0.9))} " +
+                                    $"hatch@fit p50={Calibration.Num(P50Of(report.AtFit, Calibration.KindHatchArea))} " +
+                                    $"panHit=[{string.Join(",", pan.Stats.Select(s => $"{s.StepPx}px:{s.HitRate:P0}"))}] " +
                                     $"elapsed={sw.Elapsed.TotalSeconds:0.#}s"));
         }
 
@@ -366,14 +375,22 @@ internal static class Program
         };
         var mergedRationale = new List<string>
         {
-            $"quality.refined.hatchMaxPoints: median of {reports.Count} per-drawing p95({Calibration.KindHatchPoints}) suggestions -> {maxPoints}, default {d.HatchMaxPoints}",
-            $"quality.refined.hatchMinAreaPx2: median of {reports.Count} per-drawing p10({Calibration.KindHatchArea}) suggestions -> {Calibration.Num(minArea)}, default {Calibration.Num(d.HatchMinAreaPx2)}",
-            $"quality.refined.tinyExtentPx: median of {reports.Count} per-drawing p10({Calibration.KindExtent}) suggestions -> {Calibration.Num(tiny)}, default {Calibration.Num(d.TinyExtentPx)}",
-            $"quality.refined.simplifyStepPx: median of {reports.Count} per-drawing p10({Calibration.KindSegmentPx}) suggestions -> {Calibration.Num(step)}, default {Calibration.Num(d.SimplifyStepPx)}",
+            $"quality.refined.hatchMaxPoints: median of {reports.Count} per-drawing measured p95({Calibration.KindHatchPoints}) clamp-suggestions -> {maxPoints}, default {d.HatchMaxPoints}",
+            $"quality.refined.hatchMinAreaPx2: median of {reports.Count} per-drawing measured p10({Calibration.KindHatchArea}) clamp-suggestions -> {Calibration.Num(minArea)}, default {Calibration.Num(d.HatchMinAreaPx2)}",
+            $"quality.refined.tinyExtentPx: median of {reports.Count} per-drawing measured p10({Calibration.KindExtent}) clamp-suggestions -> {Calibration.Num(tiny)}, default {Calibration.Num(d.TinyExtentPx)}",
+            $"quality.refined.simplifyStepPx: median of {reports.Count} per-drawing measured p10({Calibration.KindSegmentPx}) clamp-suggestions -> {Calibration.Num(step)}, default {Calibration.Num(d.SimplifyStepPx)}",
+            $"pan reuse (cache.marginPx={RenderOptions.Default.Cache.MarginPx:0} default): median hit-rate per step [{string.Join(", ", Calibration.PanSteps.Select((sPx, si) => $"{sPx}px:{MedianOf(panReports.Select(p => p.Stats[si].HitRate)):P0}"))}]",
             "all other fields (index/selection/cache/interaction/text + quality.interactive + text thresholds): keep defaults; SUGGESTION ONLY — not applied (spec §4 hard rule)",
         };
 
-        string markdown = ComposeCalibrationReport(root, reports, suggested, mergedRationale);
+        string markdown = ComposeCalibrationReport(root, reports, panReports, suggested, mergedRationale);
+        // NaN 分位（无样本统计）不可入 JSON（BaselineJson.Options 未开命名浮点字面量）→ 置 null。
+        static double? Nz(double v) => double.IsFinite(v) ? v : null;
+        static object StatRow(CalibrationStat st) => new
+        {
+            kind = st.Kind, count = st.Count,
+            p10 = Nz(st.P10), p50 = Nz(st.P50), p90 = Nz(st.P90), p95 = Nz(st.P95), p99 = Nz(st.P99),
+        };
         var payload = new
         {
             SchemaVersion = 1,
@@ -382,11 +399,12 @@ internal static class Program
             DrawingCount = reports.Count,
             Applied = false, // 只建议不自动应用（spec §4 硬规则）
             Note = "suggested values only; production/benchmark defaults are unchanged until a human review adopts them via --render-config",
-            Viewport = new { Width = Calibration.ViewportWidth, Height = Calibration.ViewportHeight, Zooms = new double[] { 1, 2, 8 } },
+            Viewport = new { Width = Calibration.ViewportWidth, Height = Calibration.ViewportHeight, Zooms = new double[] { 1, 2, 8 }, ProbesPerAxis = Calibration.ProbesPerAxis },
+            CacheProbe = new { StepsPx = Calibration.PanSteps, Frames = Calibration.PanFrames, MarginPx = RenderOptions.Default.Cache.MarginPx },
             Suggested = suggested,
             Defaults = RenderOptions.Default,
             Rationale = mergedRationale,
-            PerDrawing = reports.Select(r => new
+            PerDrawing = reports.Select((r, i) => new
             {
                 Drawing = r.Drawing,
                 Discipline = r.Discipline,
@@ -397,42 +415,158 @@ internal static class Program
                     r.Suggested.Quality.Refined.TinyExtentPx,
                     r.Suggested.Quality.Refined.SimplifyStepPx,
                 },
+                AtFit = r.AtFit.Select(StatRow).ToList(),   // 含实测 p10/p95 与视口级统计行
+                PanReuse = panReports[i].Stats, // 缓存级（平移复用/越界重建频率模拟估计）
                 Rationale = Calibration.Rationale(r.AtFit, RenderOptions.Default),
             }).ToList(),
         };
         string json = JsonSerializer.Serialize(payload, BaselineJson.Options);
 
-        // 先写暂存、后移入：任一步失败不污染 --out（非零退出且无半成品）。
-        string outFull = Path.GetFullPath(outDirArg ?? DefaultCalibrationOutDir);
+        // 原子落盘（两文件成对移入 + 失败回滚，见 PublishArtifacts）。
+        PublishArtifacts(Path.GetFullPath(outDirArg ?? DefaultCalibrationOutDir), new (string, string)[]
+        {
+            ("suggested-render-options.json", json),
+            ("calibration-report.md", markdown),
+        });
+        Console.WriteLine(Ascii($"calibrate: suggested hatchMaxPoints={maxPoints} hatchMinAreaPx2={Calibration.Num(minArea)} " +
+                                $"tinyExtentPx={Calibration.Num(tiny)} simplifyStepPx={Calibration.Num(step)} " +
+                                $"(defaults {d.HatchMaxPoints}/{Calibration.Num(d.HatchMinAreaPx2)}/{Calibration.Num(d.TinyExtentPx)}/{Calibration.Num(d.SimplifyStepPx)}; NOT applied)"));
+        Console.WriteLine("calibrate: wrote " + Ascii(Path.Combine(Path.GetFullPath(outDirArg ?? DefaultCalibrationOutDir), "suggested-render-options.json")));
+        Console.WriteLine("calibrate: wrote " + Ascii(Path.Combine(Path.GetFullPath(outDirArg ?? DefaultCalibrationOutDir), "calibration-report.md")));
+        return 0;
+    }
+
+    /// <summary>
+    /// 校准产物原子落盘（评审点3）：两段内容先全部写入 outDir 内暂存目录 → 既有产物整体移入暂存
+    /// 作备份 → 新文件成对移入。任一步失败：把备份移回/删除已移入的新文件（旧产物逐字节还原）后原样抛出。
+    /// <paramref name="faultHook"/> 为测试注入点（每阶段回调，可抛异常模拟中途失败）：
+    /// "staged:&lt;name&gt;"（暂存写完后）与 "moved:&lt;name&gt;"（单个最终移入后）。
+    /// </summary>
+    internal static void PublishArtifacts(string outFull, IReadOnlyList<(string Name, string Content)> artifacts,
+        Action<string>? faultHook = null)
+    {
         Directory.CreateDirectory(outFull);
         string staging = Path.Combine(outFull, ".staging-calib-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(staging);
+        var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        // 回滚依据：记录每个既有产物是否被移作备份。
+        var originals = new List<(string Name, bool HadOld)>();
         try
         {
-            foreach (string name in new[] { "suggested-render-options.json", "calibration-report.md" })
+            // 阶段1：全部内容写暂存——失败时 outDir 从未被触碰。
+            foreach ((string name, string content) in artifacts)
             {
-                string stagePath = Path.Combine(staging, name);
-                if (name.EndsWith(".json", StringComparison.Ordinal))
-                    File.WriteAllText(stagePath, json);
-                else
-                    File.WriteAllText(stagePath, markdown, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-                File.Move(stagePath, Path.Combine(outFull, name), overwrite: true);
+                File.WriteAllText(Path.Combine(staging, name), content, encoding);
+                faultHook?.Invoke("staged:" + name);
             }
+            // 阶段2/3：既有产物移入暂存备份（同目录 rename）→ 新文件成对移入。
+            // 任一失败 → rollback 把备份放回/删除新移入，两产物要么全旧、要么全新。
+            foreach ((string name, _) in artifacts)
+            {
+                string target = Path.Combine(outFull, name);
+                bool hadOld = File.Exists(target);
+                if (hadOld) File.Move(target, Path.Combine(staging, name + ".bak"));
+                originals.Add((name, hadOld));
+                File.Move(Path.Combine(staging, name), target);
+                faultHook?.Invoke("moved:" + name);
+            }
+        }
+        catch
+        {
+            RollbackArtifacts(outFull, staging, originals);
+            throw;
         }
         finally
         {
             TryDeleteDirectory(staging);
         }
-        Console.WriteLine(Ascii($"calibrate: suggested hatchMaxPoints={maxPoints} hatchMinAreaPx2={Calibration.Num(minArea)} " +
-                                $"tinyExtentPx={Calibration.Num(tiny)} simplifyStepPx={Calibration.Num(step)} " +
-                                $"(defaults {d.HatchMaxPoints}/{Calibration.Num(d.HatchMinAreaPx2)}/{Calibration.Num(d.TinyExtentPx)}/{Calibration.Num(d.SimplifyStepPx)}; NOT applied)"));
-        Console.WriteLine("calibrate: wrote " + Ascii(Path.Combine(outFull, "suggested-render-options.json")));
-        Console.WriteLine("calibrate: wrote " + Ascii(Path.Combine(outFull, "calibration-report.md")));
-        return 0;
+    }
+
+    /// <summary>回滚（尽力而为，逐项吞掉 IO 噪声）：有备份的放回，无备份的删除已移入新文件。</summary>
+    private static void RollbackArtifacts(string outFull, string staging, List<(string Name, bool HadOld)> originals)
+    {
+        foreach ((string name, bool hadOld) in originals)
+        {
+            try
+            {
+                string target = Path.Combine(outFull, name);
+                if (hadOld)
+                    File.Move(Path.Combine(staging, name + ".bak"), target, overwrite: true);
+                else if (File.Exists(target))
+                    File.Delete(target);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>
+    /// 缓存级探测（spec §4）：同一 DrawingCanvas 宿主内暖缓存后对步长 32/64/128px 各平移
+    /// <see cref="Calibration.PanFrames"/> 帧，以 <c>BaseRenderCount</c> 增量判定「基元重建」vs
+    /// 「缓存 blit 复用」：增量=0 → 该帧纯复用；每步长命中率 = 1 − 重建数/帧数。
+    /// 源同样走 %TEMP% 副本（语料零写入），finally 清理。
+    /// </summary>
+    private static PanReuseReport ProbePanReuse(string drawingPath, RenderOptions options)
+    {
+        string source = Path.GetFullPath(drawingPath);
+        string tempRoot = Path.Combine(Path.GetTempPath(), "cadagent-calib-cache", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        string copy = Path.Combine(tempRoot, Path.GetFileName(source));
+        try
+        {
+            File.Copy(source, copy, overwrite: true);
+            DrawingSession session = DrawingSession.Load(copy);
+            IReadOnlyList<RenderItem> items = RenderModelBuilder.Build(session);
+            var vm = new CanvasViewModel(items, options);
+            var canvas = new DrawingCanvas(vm, options);
+            var host = new Window
+            {
+                Width = FrameWidth,
+                Height = FrameHeight,
+                SystemDecorations = SystemDecorations.None,
+                Content = new Panel(),
+            };
+            host.Show();
+            Dispatcher.UIThread.RunJobs();
+            host.Content = canvas; // 挂树（TopLevel 非空 → 缓存路径），与 BenchFrames 同法
+            canvas.Measure(new Size(FrameWidth, FrameHeight));
+            canvas.Arrange(new Rect(0, 0, FrameWidth, FrameHeight));
+            vm.Fit(RenderModelBuilder.Bounds(items), FrameWidth, FrameHeight);
+            var stats = new List<PanReuseStat>();
+            try
+            {
+                using var rtb = new RenderTargetBitmap(new PixelSize(FrameWidth, FrameHeight));
+                rtb.Render(canvas); // 冷帧烘焙缓存（不计样本）
+                foreach (int stepPx in Calibration.PanSteps)
+                {
+                    int before = canvas.BaseRenderCount;
+                    for (int i = 0; i < Calibration.PanFrames; i++)
+                    {
+                        vm.PanBy(stepPx, 0);
+                        Dispatcher.UIThread.RunJobs();
+                        rtb.Render(canvas);
+                    }
+                    int rebuilds = canvas.BaseRenderCount - before;
+                    int blits = Calibration.PanFrames - rebuilds;
+                    stats.Add(new PanReuseStat(stepPx, Calibration.PanFrames, Math.Max(0, blits), rebuilds,
+                        Math.Clamp(blits / (double)Calibration.PanFrames, 0, 1)));
+                }
+            }
+            finally
+            {
+                host.Close();
+                Dispatcher.UIThread.RunJobs();
+            }
+            return new PanReuseReport(Path.GetFileName(source), options.Cache.MarginPx, stats);
+        }
+        finally
+        {
+            TryDeleteDirectory(tempRoot);
+        }
     }
 
     private static string ComposeCalibrationReport(
-        string corpusRoot, IReadOnlyList<CalibrationReport> reports,
+        string corpusRoot, IReadOnlyList<CalibrationReport> reports, IReadOnlyList<PanReuseReport> pans,
         RenderOptions suggested, IReadOnlyList<string> mergedRationale)
     {
         QualityThresholds d = RenderOptions.Default.Quality.Refined;
@@ -444,6 +578,10 @@ internal static class Program
                       $"视口 {Calibration.ViewportWidth}×{Calibration.ViewportHeight}（fit/2×/8×，仅分布口径）");
         sb.AppendLine("> 硬规则（spec §4）：本报告与 suggested-render-options.json 仅为建议；" +
                       "默认值不受本工具影响，采纳需人工评审并经 --render-config 注入。");
+        sb.AppendLine("> 分位口径：p10/p50/p90/p95/p99 全部为<b>原始样本数组实测</b>（排序后线性插值）；" +
+                      $"rationale 标注 interpolated 者才是锚点回退（正常语料运行不会出现）。" +
+                      $"选中候选为 {Calibration.ProbesPerAxis}×{Calibration.ProbesPerAxis} 网格探针按画布命中同口径" +
+                      "（bbox 扩 pickTolerancePx 的索引候选集，未跑精确 Hits 过滤）的近似分布。");
         sb.AppendLine("");
         sb.AppendLine("## 建议 vs 默认（合并 = 各图建议中位数）");
         sb.AppendLine("");
@@ -460,14 +598,36 @@ internal static class Program
         sb.AppendLine("理由：");
         foreach (string line in mergedRationale) sb.AppendLine($"- {line}");
         sb.AppendLine("");
-        sb.AppendLine("## 每图分布（p50 / p90 / p99；zoom=fit/2x/8x）");
+        sb.AppendLine("## 视口级统计（spec §4；单值行=该档视口实测，Sel 三行=每探针样本分布）");
+        sb.AppendLine("");
+        sb.AppendLine("| drawing | zoom | visibleItems | hatchPts(视口内) | textItems | sel候选 p50/p90/p99 | sel点数 p50/p90/p99 | sel面积px² p50/p90/p99 |");
+        sb.AppendLine("|---|---|---|---|---|---|---|---|");
+        foreach (CalibrationReport r in reports)
+            foreach ((string zoom, IReadOnlyList<CalibrationStat> stats) in new (string, IReadOnlyList<CalibrationStat>)[]
+                     { ("fit", r.AtFit), ("2x", r.AtZoom2), ("8x", r.AtZoom8) })
+                sb.AppendLine($"| {r.Drawing} | {zoom} | {ScalarOf(stats, Calibration.KindVisibleItems)} | " +
+                              $"{ScalarOf(stats, Calibration.KindVpHatchPoints)} | {ScalarOf(stats, Calibration.KindVpTextItems)} | " +
+                              $"{SelTriple(stats, Calibration.KindSelCandidates)} | {SelTriple(stats, Calibration.KindSelPoints)} | " +
+                              $"{SelTriple(stats, Calibration.KindSelAreaPx2)} |");
+        sb.AppendLine("");
+        sb.AppendLine("## 缓存级：平移复用率（spec §4；BaseRenderCount seam，命中率=1−重建/帧；重建计数即越界重建频率模拟估计）");
+        sb.AppendLine("");
+        sb.AppendLine("| drawing | marginPx | " + string.Join(" | ", Calibration.PanSteps.Select(x => $"{x}px blits/frames")) + " | " +
+                      string.Join(" | ", Calibration.PanSteps.Select(x => $"{x}px 命中率")) + " |");
+        sb.AppendLine("|---|---|" + string.Concat(Enumerable.Repeat("---|", 2 * Calibration.PanSteps.Length)));
+        foreach (PanReuseReport p in pans)
+            sb.AppendLine($"| {p.Drawing} | {Calibration.Num(p.MarginPx)} | " +
+                          string.Join(" | ", p.Stats.Select(x => $"{x.Blits}/{x.Frames}")) + " | " +
+                          string.Join(" | ", p.Stats.Select(x => x.HitRate.ToString("P0", CultureInfo.InvariantCulture))) + " |");
+        sb.AppendLine("");
+        sb.AppendLine("## 每图分布（实测 p10 / p50 / p90 / p95 / p99；zoom=fit/2x/8x）");
         foreach (CalibrationReport r in reports)
         {
             sb.AppendLine("");
             sb.AppendLine($"### {r.Drawing}（discipline={r.Discipline}）");
             sb.AppendLine("");
-            sb.AppendLine("| stat | zoom | count | p50 | p90 | p99 |");
-            sb.AppendLine("|---|---|---|---|---|---|");
+            sb.AppendLine("| stat | zoom | count | p10 | p50 | p90 | p95 | p99 |");
+            sb.AppendLine("|---|---|---|---|---|---|---|---|");
             AppendStatRows(sb, "fit", r.AtFit);
             AppendStatRows(sb, "2x", r.AtZoom2);
             AppendStatRows(sb, "8x", r.AtZoom8);
@@ -489,15 +649,31 @@ internal static class Program
     private static void AppendStatRows(StringBuilder sb, string zoom, IReadOnlyList<CalibrationStat> stats)
     {
         foreach (CalibrationStat st in stats)
-            sb.AppendLine($"| {st.Kind} | {zoom} | {st.Count} | {Calibration.Num(st.P50)} | " +
-                          $"{Calibration.Num(st.P90)} | {Calibration.Num(st.P99)} |");
+            sb.AppendLine($"| {st.Kind} | {zoom} | {st.Count} | {Calibration.Num(st.P10)} | {Calibration.Num(st.P50)} | " +
+                          $"{Calibration.Num(st.P90)} | {Calibration.Num(st.P95)} | {Calibration.Num(st.P99)} |");
     }
 
-    private static double Percent(IReadOnlyList<CalibrationStat> stats, string kind, double p)
+    /// <summary>视口级单值统计行的取值（缺行/无样本 → "-"）。</summary>
+    private static string ScalarOf(IReadOnlyList<CalibrationStat> stats, string kind)
     {
         CalibrationStat? st = stats.FirstOrDefault(s => s.Kind == kind);
-        if (st is null || st.Count == 0 || double.IsNaN(st.P99)) return double.NaN;
-        return p >= 0.9 ? st.P99 : st.P90; // 概要打印用近似（精确值见报告表）
+        return st is null || st.Count == 0 || double.IsNaN(st.P50) ? "-" : Calibration.Num(st.P50);
+    }
+
+    /// <summary>视口级探针分布行的 p50/p90/p99 三连（无样本 → "-"）。</summary>
+    private static string SelTriple(IReadOnlyList<CalibrationStat> stats, string kind)
+    {
+        CalibrationStat? st = stats.FirstOrDefault(s => s.Kind == kind);
+        return st is null || st.Count == 0 || double.IsNaN(st.P50)
+            ? "-"
+            : $"{Calibration.Num(st.P50)}/{Calibration.Num(st.P90)}/{Calibration.Num(st.P99)}";
+    }
+
+    /// <summary>概要控制台打印：指定 kind 的实测 P50（缺统计 → NaN）。</summary>
+    private static double P50Of(IReadOnlyList<CalibrationStat> stats, string kind)
+    {
+        CalibrationStat? st = stats.FirstOrDefault(s => s.Kind == kind);
+        return st is null || st.Count == 0 ? double.NaN : st.P50;
     }
 
     private static double MedianOf(IEnumerable<double> values)

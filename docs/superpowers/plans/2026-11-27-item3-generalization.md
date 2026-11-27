@@ -1525,10 +1525,10 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
 
 | 字段 | 默认 | 建议（各图建议中位） | 依据（atFit 分布） |
 |---|---|---|---|
-| quality.refined.hatchMaxPoints | 2000 | **5842** | p95(HatchPoints) 逐图 1945–6280；plumbing/structure 的 p99 达 10016 |
-| quality.refined.hatchMinAreaPx2 | 4 | **0.5** | p10(Hatch 面积 px²) 逐图外推均 ≤0 → 全部夹到区间下限 0.5 |
-| quality.refined.tinyExtentPx | 0.5 | **0.25** | p10(MinExtentPx) 逐图均 ≤0 → 全部夹到下限 0.25 |
-| quality.refined.simplifyStepPx | 0.5 | **0.25** | p10(SegmentPx) 逐图均 ≤0 → 全部夹到下限 0.25 |
+| quality.refined.hatchMaxPoints | 2000 | ~~5842~~ → **5301**（Fix1 实测口径） | ~~p95 由 p50/p90/p99 锚点插值~~ → 实测 p95(HatchPoints) 逐图 624–6784（fit 档），中位 5301 |
+| quality.refined.hatchMinAreaPx2 | 4 | ~~0.5~~（外推伪值）→ **0.5**（实测夹取） | ~~p10 外推恒 ≤0~~ → 实测 p10(Hatch 面积 px²) 逐图 0.001–0.196，全部低于区间下限 0.5 → 夹取 |
+| quality.refined.tinyExtentPx | 0.5 | ~~0.25~~（外推伪值）→ **0.25**（实测夹取） | 实测 p10(MinExtentPx) 逐图 0.006–0.047 < 0.25 → 夹取 |
+| quality.refined.simplifyStepPx | 0.5 | ~~0.25~~（外推伪值）→ **0.25**（实测夹取） | 实测 p10(SegmentPx) 逐图 0.006–0.043 < 0.25 → 夹取 |
 | 其余全部字段（index/selection/cache/interaction/text、interactive 档、refined 文本阈值） | 默认 | 默认 | 校准不触碰 |
 
 - **决策：默认值维持（suggested 不应用）**。理由：① 三个 p10 类建议全部被夹取区间下限钉死
@@ -1537,3 +1537,37 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
   （B户型 refined 1517ms / snapshot 2085ms 的 TARGET 图正是靠这些降级保护）；③ 无正确性证据表明
   现默认过度降级（不变量测试全绿），「明显更优」不成立。故按 spec §4 硬规则维持默认，
   建议值仅存档供人工评审（如需按专业试验可用 --render-config 注入 suggested 节）。
+
+#### M3 修订（Task 4 复审 Fix round 1，2026-11-28）
+
+- 提交：`fix(tools): 校准改真实样本分位并补视口/缓存级统计`。评审四项全部修复：
+  ① p10 不再由锚点外推伪造——`CalibrationStat` 扩为 P10/P50/P90/P95/P99，全部从原始样本排序数组
+  实测插值；锚点回退仅用于无样本统计并在 rationale 标注 interpolated；rationale/合并理由措辞改
+  "measured pXX(...) from N samples"；去掉 `StatsAt(1)` 双重全量计算与 `hatch@fit p50=` 打印 P99
+  的标签 bug。② spec §4 补齐视口级/缓存级统计（下表）。③ 产物落盘改原子：
+  `PublishArtifacts` 先全量写暂存、备份既有文件后成对移入，任一失败逐字节回滚
+  （判别测试：中途失败后旧两产物字节不变）。④ 删除重言式 `Suggest_StaysWithinBoundedRanges`，
+  替换为「实测 p10 越界→夹取」+「实测 p10 带内→原样直通（对旧外推代码必红）」两例。
+- 测试：PerfBaseline.Tests **70 通过 / 0 失败**（`outputs/perf-baseline/t4-fix1.log`）；
+  `dotnet build CadAgent.sln` 0 error。真实语料重跑（12 图，rc=0，逐图 2.7–29s，
+  `generalization/calibration.log`）产物已重生成。
+- 实测分位（atFit，全部来自样本插值；合并=逐图中位）：
+
+| 统计 | 逐图实测 p10（或 p95）范围 | 默认在分布中的位置 | 合并建议 |
+|---|---|---|---|
+| p10(Hatch 面积 px²) | 0.001–0.196 | 默认 4：9/12 图 ≥p95（其中 5 图 ≥p99），2 图落在 p50–p90 | 0.5（12/12 夹下限） |
+| p10(MinExtentPx) | 0.006–0.047 | 默认 0.5：9/12 图在 p50–p90 段 | 0.25（12/12 夹下限） |
+| p10(SegmentPx) | 0.006–0.043 | 默认 0.5：9/12 图在 p50–p90 段，3 图 ≥p90 | 0.25（12/12 夹下限） |
+| p95(HatchPoints) | 624–6784 | 默认 2000：12/12 图在 p90–p99 段 | 5301（带内实测直通，无插值） |
+
+- 视口级统计（spec §4，16×16 网格探针近似选中候选）：fit 可见图元 9,889–958,135/图
+  （B户型 958k 最重）、视口内 Hatch 点 ≤5.50M、文本 ≤5,183 项；点击选中候选极稀疏
+  （p50=0、p90≤6、p99≤98 项/探针）→ selection.maxPoints=2000 预算余量巨大，无需调整。
+- 缓存级平移复用（cache.marginPx=128，10 帧/步长）：32px=80%、64px=70%、128px=50% 命中率，
+  12 图完全一致（边距语义的决定性结果：每 5/3/2 帧一次越界重建）→「越界重建频率」模拟估计
+  = 20%/30%/50% 帧，与 M1 blit 帧全 PASS 相互印证；无按图差异，不构成阈值调整依据。
+- **维持默认的决定在实测口径下重申**：实测 p10 三项仍全部落在各自区间下限之外（0.001–0.196 <
+  0.5；0.006–0.047 < 0.25；0.006–0.043 < 0.25），**没有任何一项实测 p10 落入带内**，
+  「夹下限、信息量≈0」的旧结论不再依赖伪造外推而由真实样本确认；p95(HatchPoints)=5301 为
+  带内实测值但仍是「放宽降级」方向单一侧证据，不足以推翻 ②③ 两条既有理由。结论不变：
+  defaults RETAINED，suggested 仅存档（`applied=false`）。
