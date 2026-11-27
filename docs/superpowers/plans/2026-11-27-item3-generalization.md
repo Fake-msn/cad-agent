@@ -1525,7 +1525,7 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
 
 | 字段 | 默认 | 建议（各图建议中位） | 依据（atFit 分布） |
 |---|---|---|---|
-| quality.refined.hatchMaxPoints | 2000 | ~~5842~~ → **5301**（Fix1 实测口径） | ~~p95 由 p50/p90/p99 锚点插值~~ → 实测 p95(HatchPoints) 逐图 624–6784（fit 档），中位 5301 |
+| quality.refined.hatchMaxPoints | 2000 | ~~5842~~ → **5301**（Fix1 实测口径） | ~~p95 由 p50/p90/p99 锚点插值~~ → 实测 p95(HatchPoints) 逐图 624–6784（fit 档），上中位 5301（N=12 偶数取第 7 序值，真中位 3570.5） |
 | quality.refined.hatchMinAreaPx2 | 4 | ~~0.5~~（外推伪值）→ **0.5**（实测夹取） | ~~p10 外推恒 ≤0~~ → 实测 p10(Hatch 面积 px²) 逐图 0.001–0.196，全部低于区间下限 0.5 → 夹取 |
 | quality.refined.tinyExtentPx | 0.5 | ~~0.25~~（外推伪值）→ **0.25**（实测夹取） | 实测 p10(MinExtentPx) 逐图 0.006–0.047 < 0.25 → 夹取 |
 | quality.refined.simplifyStepPx | 0.5 | ~~0.25~~（外推伪值）→ **0.25**（实测夹取） | 实测 p10(SegmentPx) 逐图 0.006–0.043 < 0.25 → 夹取 |
@@ -1549,7 +1549,7 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
   （判别测试：中途失败后旧两产物字节不变）。④ 删除重言式 `Suggest_StaysWithinBoundedRanges`，
   替换为「实测 p10 越界→夹取」+「实测 p10 带内→原样直通（对旧外推代码必红）」两例。
 - 测试：PerfBaseline.Tests **70 通过 / 0 失败**（`outputs/perf-baseline/t4-fix1.log`）；
-  `dotnet build CadAgent.sln` 0 error。真实语料重跑（12 图，rc=0，逐图 2.7–29s，
+  `dotnet build CadAgent.sln` 0 error。真实语料重跑（12 图，rc=0，逐图 3.2–41.8s，
   `generalization/calibration.log`）产物已重生成。
 - 实测分位（atFit，全部来自样本插值；合并=逐图中位）：
 
@@ -1558,10 +1558,10 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
 | p10(Hatch 面积 px²) | 0.001–0.196 | 默认 4：9/12 图 ≥p95（其中 5 图 ≥p99），2 图落在 p50–p90 | 0.5（12/12 夹下限） |
 | p10(MinExtentPx) | 0.006–0.047 | 默认 0.5：9/12 图在 p50–p90 段 | 0.25（12/12 夹下限） |
 | p10(SegmentPx) | 0.006–0.043 | 默认 0.5：9/12 图在 p50–p90 段，3 图 ≥p90 | 0.25（12/12 夹下限） |
-| p95(HatchPoints) | 624–6784 | 默认 2000：12/12 图在 p90–p99 段 | 5301（带内实测直通，无插值） |
+| p95(HatchPoints) | 624–6784 | 默认 2000：12/12 图在 p90–p99 段 | 5301（带内实测直通，无插值；上中位） |
 
 - 视口级统计（spec §4，16×16 网格探针近似选中候选）：fit 可见图元 9,889–958,135/图
-  （B户型 958k 最重）、视口内 Hatch 点 ≤5.50M、文本 ≤5,183 项；点击选中候选极稀疏
+  （B户型 958k 最重）、视口内 Hatch 点 ≤5.50M、文本 ≤6,059 项；点击选中候选极稀疏
   （p50=0、p90≤6、p99≤98 项/探针）→ selection.maxPoints=2000 预算余量巨大，无需调整。
 - 缓存级平移复用（cache.marginPx=128，10 帧/步长）：32px=80%、64px=70%、128px=50% 命中率，
   12 图完全一致（边距语义的决定性结果：每 5/3/2 帧一次越界重建）→「越界重建频率」模拟估计
