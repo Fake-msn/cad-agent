@@ -1469,3 +1469,40 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
 - Spec 覆盖：语料/manifest（T1）、绝对目标+中位（T1/T7）、RenderOptions（T3）、JSON 优先级与 fail-open（T3）、校准（T4）、对抗（T5）、六类不变量（T6）、回归工具（T2/T7）、里程碑（T1–T7）。
 - 类型一致性：`RenderOptions`/`QualityOptions`/`SelectionOptions`/`CacheOptions`/`InteractionOptions`/`TextOptions` 在 T3 定义，T4/T5/T6 消费同名；`BaselineFile`/`BaselineEntry` 在 T1 定义，T2/T7 复用。
 - 无占位：T3 校验明确字段范围与回退；T7 的结果注记要求“来自生成文件”，不写“待填”。
+
+---
+
+## 执行记录
+
+### M1（Task 1）：十二图语料基线 — 2026-11-27
+
+- 提交：`0a1d74b` feat(tools): 语料清单与 --corpus 基线；`33d5a66` fix(tools): 基线 JSON 采用 camelCase
+  契约（`BaselineJson.Options` + `--reserialize` 迁移路径）；本 docs 提交记录 M1 结果。
+- 测试：`tests/CadAgent.PerfBaseline.Tests` 5 通过 / 0 失败 / 0 跳过（`outputs/perf-baseline/t1-final.log`）。
+- 语料：`outputs/perf-baseline/corpus/` 12 图（design 4 / structure 6 / plumbing 2），逐图 SHA-256 对照原件
+  12/12 OK（`corpus-sha-verify.txt`，fail=0）；manifest 12 条目。
+- summary.json 已由 `--reserialize` 原地转为 camelCase 契约（数值逐字节保留，未重跑基准）。
+- 首轮基线在 7/12 处随子代理回合中断，证据保留 `generalization/run-partial-7.log`；完整 12 图由主控后台
+  重跑（`generalization/run.log` ok=12 failed=0，`.NET 8.0.34` · Win10.0.26320 · 8cpu · headless Skia 1600×1000）。
+- 硬目标口径：交互帧 <50ms、命中 <2ms/次、Refined <150ms、快照 <150ms、模拟重建 <50ms；语义项
+  （hash/srcUntouched/noReread/rebuildVerified）12/12 全 PASS。snapshot 列为冷首渲（括号内 warm=min2）。
+
+| 相对路径 | items | frame med | per-hit | refined | snapshot (warm) | rebuild med | 判定 |
+|---|---|---|---|---|---|---|---|
+| design/16#3.7.dwg | 46,937 | 2.19ms | 0.003ms | 92.9ms | 603ms (192) | 68.7ms | frame/hit/refined PASS；rebuild/snapshot TARGET |
+| design/17#3.7.dwg | 48,166 | 2.22ms | 0.003ms | 80.0ms | 188ms (181) | 69.1ms | frame/hit/refined PASS；rebuild/snapshot TARGET |
+| design/B户型 3.7.dwg | 958,135 | 3.93ms | 0.011ms | 1517.2ms | 2085ms (2003) | 1254.4ms | frame/hit PASS；refined/snapshot/rebuild TARGET |
+| design/图纸目录.dwg | 57,252 | 3.16ms | 0.001ms | 116.8ms | 412ms (330) | 89.3ms | frame/hit/refined PASS；rebuild/snapshot TARGET |
+| plumbing/水初-B户型（有签名）.dwg | 143,785 | 2.29ms | 0.002ms | 216.4ms | 302ms (289) | 197.9ms | frame/hit PASS；refined/rebuild/snapshot TARGET |
+| plumbing/水初-地下室（退1700版）(给排水)（有签名）.dwg | 48,170 | 4.96ms | 0.002ms | 87.6ms | 157ms (153) | 84.5ms | frame/hit/refined PASS；rebuild/snapshot TARGET |
+| structure/14#_t3.dwg | 10,361 | 2.24ms | 0.001ms | 23.0ms | 88ms (82) | 22.6ms | 全 PASS（verified-empty 信任路径首次实证） |
+| structure/15#_t3.dwg | 10,502 | 2.47ms | 0.001ms | 25.9ms | 80ms (77) | 20.1ms | 全 PASS |
+| structure/16#_t3.dwg | 12,130 | 2.13ms | 0.000ms | 25.4ms | 76ms (74) | 21.2ms | 全 PASS |
+| structure/17#_t3.dwg | 12,464 | 2.42ms | 0.001ms | 25.0ms | 82ms (79) | 22.8ms | 全 PASS |
+| structure/18#_t3.dwg | 9,889 | 1.86ms | 0.001ms | 20.1ms | 77ms (75) | 18.2ms | 全 PASS |
+| structure/19#_t3.dwg | 14,844 | 2.36ms | 0.001ms | 31.5ms | 85ms (83) | 23.6ms | 全 PASS |
+
+- 结论：泛化缺口集中在冷全量绘制路径 —— `design/B户型 3.7.dwg`（958k items，refined 1517ms / snapshot
+  2085ms / rebuild 1254ms 最坏情形）与 `plumbing/水初-B户型`（144k items，refined 216ms）；blit 帧与命中
+  12/12 达标；structure 六图（含 verified-empty 真实图首个证据）全 PASS。后续 Task 3/4 以两 TARGET 图为校准靶。
+
