@@ -1615,3 +1615,65 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
   ② deep-blocks 5 层嵌套 × 10,000 实例经 `MaxInsertDepth=2` 守卫后 expandedItems=0（skipped=10000，
   防指数展开属设计行为），故该场景对帧/命中指标 **vacuous**——它证明的是「展开有界、不崩、
   不误报」，不是深展开性能；如需真实深展开性能口径，需调低嵌套层数或提高守卫深度（未做，超本任务范围）。
+
+### M-invariants 结果（Task 6）：正确性不变量 — 2026-11-28
+
+- 提交：`fix(view): 幅面包围盒忽略非有限坐标（Task5 移交）`、`test: 泛化正确性不变量（索引/LOD/快照/往返/哈希/census）`、
+  `fix(tools): 深度守卫实义场景与 --only 懒建`。
+- 新增不变量（spec §6.1–§6.6，语料缺失时静默等价 Skip、语料在场时真实跑满 12 图；只断正确性、无计时断言）：
+  `tests/CadAgent.View.Tests/`：`CorpusTestLocator.cs`、`IndexEquivalencePropertyTests.cs`（§6.1：语料 12 图×
+  2,000 图元等距抽样×3 种子×200 探针×容差 {0.5,5,50}，含隐藏层对拍面与「均匀+图元锚定」混合取点防零命中误伤；
+  对抗替身面；outliers 1e9 定向溢出表探针 4/4）、`LodSemanticInvarianceTests.cs`（§6.2：两档命中索引与
+  SelectedSource 全等，语面前 3 图各烘 Interactive/Refined 帧后 100 探针×3 容差对拍）、
+  `SnapshotCanvasParityTests.cs`（§6.3：同 rect/1600×1000/Refined 下 provider 帧计数 vs 画布帧计数 ±1、
+  16×16 像素抽样差异率 <2%，`RenderSnapshotProvider` 补 LastSnapshotItemCount/Downgraded seam）；
+  `tests/CadAgent.Data.Tests/`：`DxfRoundTripCorpusTests.cs`（§6.4）、`HashProjectionMutationTests.cs`
+  （§6.5：L/E/P/B/A/ADEF/Insert/Hatch/Unknown/Proxy 11 例单字段变异+还原）、`CensusCorpusTests.cs`（§6.6）。
+- Task5 四项移交闭环：① `RenderModelBuilder.Bounds` 非有限守卫改为「任一分量 NaN/±Inf 整体跳过」
+  （生产修复，`Expand` 单点；全非有限回落单位幅面约定），`RenderModelTests` 钉 ±Inf/全非有限两例；
+  ② deep-blocks 非实义 → View 侧补实义不变量 `Build_TwoLevelNestingWithLeafGeometry_ExpandsToExactGeometryCount`
+  （items=16/skipped=1 精确计数）与 `Build_FiveLevelChain_DepthGuardZeroItemsAllSkipped`（items=0/skipped=10000
+  钉死 MaxInsertDepth=2 阈值），工具报告以「场景语义」标签如实披露 deep-blocks 对帧/命中口径 vacuous by design；
+  ③ outliers 定向探针（工具+View 双侧，见 §6.1）；④ `--only` 惰性场景构造（`InMemoryFactories` 工厂表，
+  单场景运行不再白建 million-lines；证据 `outputs/perf-baseline/t6-only-outliers.log`：scope=outliers 1.4s）。
+  另补对抗内存列（spec §5 输出行，PeakWorkingSet64 窗口增量）与非有限场景缓存键复核（pan blitOnly 已恢复 True）。
+- 测试计数（语料在场，本机全量）：Core **292/292**（7s，t6-core.log）、View **681/681**（3m57s，t6-view-final.log，
+  671→+10 例）、PerfBaseline **77/77**（894ms，t6-tool.log，76→+1）、Data **699/701**（4m1s，t6-data-final.log，
+  687→+14 例）——唯一 2 例失败均为语料级保真不变量（下列开放发现），未弱化、未跳过。
+- 全 sln 门禁（`t6-sln.log`，rc=1）：Cli 371/372（skip1）、Zwcad 16/16、Report 31/31、TArchBridge 76/76、
+  Llm 33/33 全绿；Data 699/701（上述 2 例语料不变量，**套件红按纪律保留**）；Acad.Tests **167/181**——
+  8 例失败全为 `Acad*LiveTests` 真机用例（「无可用厂商运行时」/COM 断言，环境性、非本任务 diff 引入，
+  留真机环境跟进）。
+- `--adversarial` 重跑（Bounds 修复后，rc=0，10/10 PASS，~14s，`outputs/perf-baseline/generalization/adversarial.md`）：
+  non-finite 场景不再走独立有限凸包回退（生产修复后直出有限幅面，pan blitOnly=True）；outliers 注记
+  `outlier probe: 4/4 hits #100000`；表新增 memory 列（million-lines 422MB、many-layers 90.6MB 为峰值头两名）。
+- **§6.4 DXF 往返保真（12 行，全部执行，0/12 通过 → 开放发现）**（逐图全文见
+  `outputs/perf-baseline/generalization/roundtrip-corpus.md`）：
+
+| 图纸 | 实体数 before→after | 计数 | 哈希 | 首差异（截断） |
+|---|---|---|---|---|
+| design/16#3.7.dwg | 1263→1259 | FAIL | FAIL | #234 E\|30417 Insert 铝格栅01 rotation 2.4157633467291957→…196（且丢 4 实体） |
+| design/17#3.7.dwg | 1560→1560 | OK | FAIL | #172 E\|12386 Insert asda333 rotation 5.55735600025493→…931（1 ULP） |
+| design/B户型 3.7.dwg | 11298→11298 | OK | FAIL | #4324 E\|35561 Insert JB-AC(i)-Li rotation 0.6108652381980145→…146（1 ULP） |
+| design/图纸目录.dwg | 3975→3975 | OK | FAIL | #1139 E\|888669 Arc █HVAC█签名 startAngle 5.647159789857652→…653（1 ULP） |
+| plumbing/水初-B户型（有签名）.dwg | 8183→8183 | OK | FAIL | #6885 E\|890099 Insert LG-QQ rotation …119392→…119394（1 ULP） |
+| plumbing/水初-地下室（退1700版）(给排水)（有签名）.dwg | 8162→8162 | OK | FAIL | #661 E\|1378 Insert 建筑-汽车 rotation 2.046681234631465E-10→…4653E-10（1 ULP） |
+| structure/14#_t3.dwg | 290→290 | OK | FAIL | #94386 B\|A$C2A423464\|2056 Insert rotation 1.1747737400101081→…084（1 ULP） |
+| structure/15#_t3.dwg | 440→438 | FAIL | FAIL | #485 E\|572214 Insert(DIM) 消失、块 *A100 实体集变化（且丢 2 实体） |
+| structure/16#_t3.dwg | 404→404 | OK | FAIL | #92442 B\|*D8152\|1639 Arc endAngle 5.013739251595456→…457（1 ULP） |
+| structure/17#_t3.dwg | 406→406 | OK | FAIL | #92507 B\|*D8182\|903 Insert rotation 1.2685241782037018→…702（1 ULP） |
+| structure/18#_t3.dwg | 217→217 | OK | FAIL | #94427 B\|A$C2A423464\|1874 Insert rotation 1.1747737400101081→…084（1 ULP） |
+| structure/19#_t3.dwg | 462→462 | OK | FAIL | #310 E\|1175 Insert jc3 rotation 5.557356014128863→…864（1 ULP） |
+
+  失败分两类：**A 位数漂移（10/12）**——SaveWorking 以文本写出 DXF、Reload 读回后
+  rotation/angle 存在 1 ULP 级差异（如 …957 vs …96），哈希投影按 `:R` 全精度收录即显红：
+  往返非逐位保真属 ACadSharp DXF 文本序列化/角度单位换算的既有行为，影响是同一图纸
+  「存→读→再算哈希」不再自等（churn 检测会误报变更），修复面在写出精度或哈希容差，
+  二者都超 Task 6 授权，**按 spec §10 留待裁定**。**B 实体丢失（2/12）**——
+  design/16#3.7.dwg 丢 4 个顶层实体、structure/15#_t3.dwg 丢 2 个（含 DIM Insert→块 *A100 变化），
+  与 §6.6 census 的 2 例失败同源同图（首开/二开实体数 1263→1259、440→438），疑为
+  TCH_PROXY/proxy 类对象经 working DXF 往返被丢弃；两图 census TotalCount 前后一致（731→731、0→0），
+  即 15#_t3 的丢失发生在 census 不可见处。**均保留为失败（套件红）**，未做任何弱化。
+- §6.6 census 语料状态：12 图 Load 全成功、Unparsed 计数逐图披露（40367 最高）、sidecar 尽力写全 True、
+  Green（census=0）5 图 verifiedEmpty 二开成功、只读项目目录（.cadagent 占为文件）不阻断打开且 Save 返回 false——
+  仅此 2 图实体数漂移 FAIL（同上 B 类）。表见 `outputs/perf-baseline/generalization/census-corpus.md`。
