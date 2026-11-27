@@ -25,7 +25,12 @@ namespace CadAgent.PerfBaseline;
 /// 项3 T7 大图性能基线工具（net8 控制台，非测试套件；手工运行）。
 /// 模式：<c>--synth 20k|80k|200k</c>（合成线 + 20% 文字，物化临时 DXF 后经 DrawingSession.Load）、
 /// <c>--drawing &lt;path&gt;</c>（真实图，源首次载入走 %TEMP% 副本，标本目录零写入）与
-/// <c>--corpus &lt;dir&gt;</c>（语料目录逐图基准 + manifest/summary JSON，项3 泛化 M1；与 --drawing/--synth 互斥）。
+/// <c>--corpus &lt;dir&gt;</c>（语料目录逐图基准 + manifest/summary JSON，项3 泛化 M1；与 --drawing/--synth 互斥）、
+/// <c>--reserialize &lt;in.json&gt; &lt;out.json&gt;</c>（纯 JSON 契约迁移，先校验后写出）与
+/// <c>--baseline &lt;json&gt; --compare / --compare-current &lt;json&gt; [--tolerance &lt;percent&gt;]</c>
+/// （项3 Task2 非门禁回归对比：纯 JSON 对比不跑基准；运行模式 + --compare 在基准后对 stdout 打对比表；
+/// 判定不影响退出码，仅参数/IO 错误非 0）与 <c>--write-baseline &lt;json&gt;</c>
+/// （把本次运行 summary 写出为基线 JSON；与对比模式互斥）。
 /// 未给模式时依次跑 20k/80k/200k。指标：load（源首载/working 二载）、build、hash 冷/重复、
 /// snapshot PNG、交互帧（同一 DrawingCanvas 首帧建缓存 → PanBy(32,0) 再渲染=blit 路径，3 次取中位）、
 /// 交互档失效重建（暖缓存后强制 Interactive + 缩放失效 → 一次全量重绘，3 次取中位，spec §8 <50ms）、
@@ -46,13 +51,19 @@ internal static class Program
     private const string Usage =
         "usage: CadAgent.PerfBaseline [--out <file.md>] [--synth 20k|80k|200k] [--drawing <path>]... " +
         "[--corpus <dir> [--no-recursive] [--manifest-out <manifest.json>] [--summary <summary.json>]] " +
-        "[--reserialize <in.json> <out.json>] (no mode = synth 20k/80k/200k)";
+        "[--reserialize <in.json> <out.json>] " +
+        "[--baseline <json> (--compare [--compare-current <json>] | --compare-current <json>) " +
+        "[--tolerance <percent>] [--out <compare.md>]] [--write-baseline <json>] " +
+        "(no mode = synth 20k/80k/200k)";
 
     private static readonly List<string> Preamble = new();
     private static readonly List<string> Rows = new();
     private static readonly List<string> Details = new();
 
-    private static int Main(string[] args)
+    private static int Main(string[] args) => Run(args);
+
+    /// <summary>CLI 主体（internal 供单测直接驱动参数面/对比路径，不经 Main）。</summary>
+    internal static int Run(string[] args)
     {
         try
         {
@@ -61,7 +72,9 @@ internal static class Program
             if (!TryParseArgs(args, out string? outPath, out IReadOnlyList<string> drawings,
                     out string? synth, out string? corpusDir, out bool recursive,
                     out string? manifestOut, out string? summaryOut,
-                    out string? reserializeIn, out string? reserializeOut, out string? argError))
+                    out string? reserializeIn, out string? reserializeOut,
+                    out string? baselinePath, out bool compare, out string? compareCurrent,
+                    out double tolerance, out string? writeBaseline, out string? argError))
             {
                 Console.Error.WriteLine("error: " + argError);
                 Console.Error.WriteLine(Usage);
@@ -85,28 +98,34 @@ internal static class Program
                     throw new IOException("--out points to a directory: " + outFull);
             }
 
+            if (compareCurrent is not null)
+            {
+                // 纯对比模式（不跑基准、不初始化 Avalonia，Task 7 用它 diff 入库基线 vs 新 run 产物）：
+                // --baseline <json> 与 --compare-current <json> 两份 summary 逐图逐指标对比。
+                EmitCompare(ReadBaselineArg(baselinePath!), ReadBaselineArg(compareCurrent), tolerance, outFull);
+                return 0;
+            }
+
             EnsureAvalonia();
             WritePreamble();
 
+            BaselineFile runSummary;
             if (corpusDir is not null)
             {
                 // 语料模式：逐图独立基准（与 --drawing 多张同语义），产出 manifest + summary JSON。
-                RunCorpus(corpusDir, recursive, manifestOut, summaryOut);
-            }
-            else if (drawings.Count > 0)
-            {
-                // 多张真实图逐张独立基准（各自 %TEMP% 副本/侧车，互不影响）。
-                foreach (string d in drawings) _ = RunDrawing(Path.GetFullPath(d));
-            }
-            else if (synth is not null)
-            {
-                RunSynth(ParseSynth(synth));
+                // --write-baseline 在语料模式下等价 --summary（同一路径时只写一次）。
+                runSummary = RunCorpus(corpusDir, recursive, manifestOut, summaryOut ?? writeBaseline);
             }
             else
             {
-                RunSynth(20000);
-                RunSynth(80000);
-                RunSynth(200000);
+                runSummary = RunAdhoc(drawings, synth);
+                if (writeBaseline is not null) WriteBaselineJson(runSummary, writeBaseline);
+            }
+
+            if (compare)
+            {
+                // 运行后对比（非门禁）：表打到 stdout，运行报告本身仍可 --out。
+                EmitCompare(ReadBaselineArg(baselinePath!), runSummary, tolerance, null);
             }
 
             string markdown = Compose();
@@ -126,14 +145,53 @@ internal static class Program
         }
     }
 
+    private static BaselineFile ReadBaselineArg(string path)
+    {
+        string full = Path.GetFullPath(path);
+        return BaselineJson.ReadSummary(File.ReadAllText(full), full);
+    }
+
+    /// <summary>
+    /// 输出对比报告：markdown 写 --out（缺省打 stdout）+ 控制台 ASCII 汇总行。
+    /// 判定结果不影响退出码（非门禁，spec §7.1）——调用方恒按成功继续。
+    /// </summary>
+    private static void EmitCompare(BaselineFile baseline, BaselineFile current, double tolerance, string? outPath)
+    {
+        CompareReport report = Compare.BuildReport(baseline, current, tolerance);
+        if (outPath is not null)
+        {
+            string full = outPath;
+            string? dir = Path.GetDirectoryName(full);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(full, report.Markdown, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            Console.WriteLine("compare: " + Ascii(full));
+        }
+        else
+        {
+            Console.WriteLine(report.Markdown);
+        }
+        Console.WriteLine(Ascii($"compare: drawings baseline={baseline.Drawings.Count} current={current.Drawings.Count} " +
+                                $"tolerance={tolerance:0.###}% {report.SummaryLine}"));
+    }
+
+    private static void WriteBaselineJson(BaselineFile summary, string path)
+    {
+        string full = Path.GetFullPath(path);
+        string? dir = Path.GetDirectoryName(full);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        File.WriteAllText(full, JsonSerializer.Serialize(summary, BaselineJson.Options));
+        Console.WriteLine("baseline: " + Ascii(full));
+    }
+
     // ---- 模式 ----
 
     /// <summary>
     /// 语料模式（spec §2/§7）：BuildManifest → 逐图 RunDrawing（返回值，无全局态）→
-    /// 相对路径为键、按 manifest 回填 SHA-256 → summary JSON（BaselineFile schema 1）。
+    /// 相对路径（正斜杠归一）为键、按 manifest 回填 SHA-256 → summary JSON（BaselineFile schema 1）。
     /// 单图失败不中断整体：控制台记 corpus-failed、markdown 表格记 FAILED 行、summary 缺该键。
+    /// 返回 run summary（供 --compare/--write-baseline 复用；summaryOut 非空时同时落盘）。
     /// </summary>
-    private static void RunCorpus(string corpusDir, bool recursive, string? manifestOut, string? summaryOut)
+    private static BaselineFile RunCorpus(string corpusDir, bool recursive, string? manifestOut, string? summaryOut)
     {
         string root = Path.GetFullPath(corpusDir);
         var manifest = Corpus.BuildManifest(root, recursive);
@@ -164,14 +222,35 @@ internal static class Program
             }
         }
         Console.WriteLine(Ascii($"corpus: done ok={summary.Drawings.Count} failed={manifest.Files.Count - summary.Drawings.Count}"));
-        if (summaryOut is not null)
+        if (summaryOut is not null) WriteBaselineJson(summary, summaryOut);
+        return summary;
+    }
+
+    /// <summary>
+    /// 非语料运行模式（--drawing/--synth）的逐运行汇总：键取 Metrics.Key（corpus 回填）否则 Name。
+    /// 仅 --write-baseline/--compare 需要，语义与 RunCorpus 的 summary 一致。
+    /// </summary>
+    private static BaselineFile RunAdhoc(IReadOnlyList<string> drawings, string? synth)
+    {
+        var run = new BaselineFile(1, MachineTag(), DateTime.UtcNow,
+            RuntimeInformation.FrameworkDescription, RuntimeInformation.OSDescription, FrameSamples, new());
+        void Add(Metrics m) => run.Drawings[string.IsNullOrEmpty(m.Key) ? m.Name : m.Key] = m.ToEntry();
+        if (drawings.Count > 0)
         {
-            string full = Path.GetFullPath(summaryOut);
-            string? dir = Path.GetDirectoryName(full);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllText(full, JsonSerializer.Serialize(summary, BaselineJson.Options));
-            Console.WriteLine("summary: " + Ascii(full));
+            // 多张真实图逐张独立基准（各自 %TEMP% 副本/侧车，互不影响）。
+            foreach (string d in drawings) Add(RunDrawing(Path.GetFullPath(d)));
         }
+        else if (synth is not null)
+        {
+            Add(RunSynth(ParseSynth(synth)));
+        }
+        else
+        {
+            Add(RunSynth(20000));
+            Add(RunSynth(80000));
+            Add(RunSynth(200000));
+        }
+        return run;
     }
 
     private static string MachineTag() =>
@@ -225,7 +304,7 @@ internal static class Program
         }
     }
 
-    private static void RunSynth(int entityCount)
+    private static Metrics RunSynth(int entityCount)
     {
         string dir = Path.Combine(Path.GetTempPath(), "cadagent-perf", "synth-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -246,6 +325,7 @@ internal static class Program
             metrics.LoadWorkingMs = Ms(() => session = DrawingSession.Load(dxf));
             metrics.CensusState = "n/a (plain dxf)";
             BenchSession(metrics, session, requireTargets: entityCount >= 200000);
+            return metrics;
         }
         finally
         {
@@ -651,13 +731,19 @@ internal static class Program
     }
 
     /// <summary>
-    /// 严格参数解析：未知参数、缺值（末位或后随另一 --flag）、重复 --out/--synth/--corpus/--manifest-out/--summary
-    /// 均报错（ASCII 文案，调用方打印到 stderr 并以非 0 退出）；
-    /// --corpus 与 --drawing/--synth 互斥，--no-recursive 仅随 --corpus 生效。
+    /// 严格参数解析：未知参数、缺值（末位或后随另一 --flag）、重复模式参数均报错
+    /// （ASCII 文案，调用方打印到 stderr 并以非 0 退出）。
+    /// 互斥规则：--reserialize 与一切其它模式互斥；--corpus 与 --drawing/--synth 互斥；
+    /// 对比模式 = --compare（须配 --baseline，current 来自运行结果或 --compare-current）
+    /// 或 --compare-current &lt;json&gt;（纯 JSON 对比，须配 --baseline，不跑任何基准）；
+    /// --tolerance 仅对比模式有效（默认 20，范围 0–1000）；
+    /// --write-baseline 与对比模式互斥（写出本次运行 summary 后正常收尾）。
     /// </summary>
     private static bool TryParseArgs(string[] args, out string? outPath, out IReadOnlyList<string> drawings,
         out string? synth, out string? corpusDir, out bool recursive, out string? manifestOut,
-        out string? summaryOut, out string? reserializeIn, out string? reserializeOut, out string? error)
+        out string? summaryOut, out string? reserializeIn, out string? reserializeOut,
+        out string? baselinePath, out bool compare, out string? compareCurrent,
+        out double tolerance, out string? writeBaseline, out string? error)
     {
         outPath = null;
         synth = null;
@@ -666,6 +752,12 @@ internal static class Program
         summaryOut = null;
         reserializeIn = null;
         reserializeOut = null;
+        baselinePath = null;
+        compare = false;
+        compareCurrent = null;
+        tolerance = 20;
+        bool toleranceSet = false;
+        writeBaseline = null;
         recursive = true;
         error = null;
         bool noRecursive = false;
@@ -677,6 +769,12 @@ internal static class Program
             if (arg == "--no-recursive")
             {
                 noRecursive = true;
+                continue;
+            }
+            if (arg == "--compare")
+            {
+                if (compare) { error = "duplicate --compare"; return false; }
+                compare = true;
                 continue;
             }
             if (arg == "--reserialize")
@@ -692,7 +790,8 @@ internal static class Program
                 reserializeOut = args[++i];
                 continue;
             }
-            if (arg is not ("--out" or "--synth" or "--drawing" or "--corpus" or "--manifest-out" or "--summary"))
+            if (arg is not ("--out" or "--synth" or "--drawing" or "--corpus" or "--manifest-out" or "--summary"
+                    or "--baseline" or "--compare-current" or "--tolerance" or "--write-baseline"))
             {
                 error = Ascii($"unknown argument '{arg}'");
                 return false;
@@ -725,21 +824,84 @@ internal static class Program
                     if (summaryOut is not null) { error = "duplicate --summary"; return false; }
                     summaryOut = value;
                     break;
+                case "--baseline":
+                    if (baselinePath is not null) { error = "duplicate --baseline"; return false; }
+                    baselinePath = value;
+                    break;
+                case "--compare-current":
+                    if (compareCurrent is not null) { error = "duplicate --compare-current"; return false; }
+                    compareCurrent = value;
+                    break;
+                case "--tolerance":
+                    if (toleranceSet) { error = "duplicate --tolerance"; return false; }
+                    if (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out tolerance)
+                        || !double.IsFinite(tolerance) || tolerance < 0 || tolerance > 1000)
+                    {
+                        error = Ascii($"invalid --tolerance '{value}' (expect number within 0..1000)");
+                        tolerance = 20;
+                        return false;
+                    }
+                    toleranceSet = true;
+                    break;
+                case "--write-baseline":
+                    if (writeBaseline is not null) { error = "duplicate --write-baseline"; return false; }
+                    writeBaseline = value;
+                    break;
                 default:
                     list.Add(value);
                     break;
             }
         }
+        bool compareMode = compare || compareCurrent is not null;
+        bool anyRunMode = corpusDir is not null || list.Count > 0 || synth is not null;
         if (reserializeIn is not null)
         {
-            // 纯 schema 迁移模式：与一切基准/输出模式互斥，避免半程副作用。
-            if (corpusDir is not null || list.Count > 0 || synth is not null || outPath is not null
-                || manifestOut is not null || summaryOut is not null || noRecursive)
+            // 纯 schema 迁移模式：与一切基准/输出/对比模式互斥，避免半程副作用。
+            if (anyRunMode || outPath is not null || manifestOut is not null || summaryOut is not null
+                || noRecursive || compareMode || baselinePath is not null || writeBaseline is not null || toleranceSet)
             {
                 error = "--reserialize is mutually exclusive with all other modes/outputs";
                 return false;
             }
             return true;
+        }
+        if (baselinePath is not null && !compareMode)
+        {
+            error = "--baseline requires --compare or --compare-current";
+            return false;
+        }
+        if (compareMode)
+        {
+            if (baselinePath is null)
+            {
+                error = "--compare/--compare-current requires --baseline <json>";
+                return false;
+            }
+            if (writeBaseline is not null)
+            {
+                error = "--write-baseline is mutually exclusive with --compare/--compare-current";
+                return false;
+            }
+            if (compare && compareCurrent is null && !anyRunMode)
+            {
+                error = "--compare needs a current source: --compare-current <json> or a run mode (--corpus/--drawing/--synth)";
+                return false;
+            }
+            if (compareCurrent is not null && anyRunMode)
+            {
+                error = "--compare-current performs no benchmark run and is mutually exclusive with --corpus/--drawing/--synth";
+                return false;
+            }
+        }
+        if (toleranceSet && !compareMode)
+        {
+            error = "--tolerance requires --compare or --compare-current";
+            return false;
+        }
+        if (writeBaseline is not null && !anyRunMode)
+        {
+            error = "--write-baseline requires a run mode (--corpus/--drawing/--synth)";
+            return false;
         }
         if (corpusDir is null)
         {
@@ -753,6 +915,12 @@ internal static class Program
             if (list.Count > 0 || synth is not null)
             {
                 error = "--corpus is mutually exclusive with --drawing/--synth";
+                return false;
+            }
+            if (writeBaseline is not null && summaryOut is not null
+                && !string.Equals(Path.GetFullPath(writeBaseline), Path.GetFullPath(summaryOut), StringComparison.OrdinalIgnoreCase))
+            {
+                error = "--write-baseline duplicates --summary in --corpus mode (use one path)";
                 return false;
             }
         }
