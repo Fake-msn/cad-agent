@@ -311,16 +311,19 @@ internal static class Program
         {
             Console.WriteLine(Ascii($"adversarial: scope={(only ?? "all")} viewport={Adversarial.FrameWidth}x{Adversarial.FrameHeight} " +
                                     $"samples=1 (slow frames recorded as >10s) hits={Adversarial.HitIterations} probeGrid=16x16 tolPx=[0,2,5]"));
-            Console.WriteLine(Ascii("| case | items | index build | refined frame | pan frame | hit/call(2000) | indexMatchesLinear | noException | status |"));
+            Console.WriteLine(Ascii("| case | items | index build | refined frame | pan frame | hit/call(2000) | memory | indexMatchesLinear | noException | status |"));
+            // Task6 移交④：--only 惰性构造——named 只挂工厂，循环内先按 only 过滤再物化，
+            // 单场景运行不再白建 million-lines 等其余内存场景。
             var named = new List<(string Name, Func<(AdversarialCase, string?)> Build)>();
-            foreach (AdversarialCase c in Adversarial.BuildInMemory())
-                named.Add((c.Name, () => (c, null)));
+            foreach ((string name, Func<IReadOnlyList<RenderItem>> build) in Adversarial.InMemoryFactories)
+                named.Add((name, () => (new AdversarialCase(name, build()), null)));
             named.Add(("deep-blocks", () => Adversarial.BuildDxfCase("deep-blocks", tempRoot)));
             named.Add(("dxf-only", () => Adversarial.BuildDxfCase("dxf-only", tempRoot)));
             foreach ((string name, Func<(AdversarialCase, string?)> build) in named)
             {
                 if (only is not null && !string.Equals(name, only, StringComparison.OrdinalIgnoreCase)) continue;
                 var sw = Stopwatch.StartNew();
+                long peakBefore = Process.GetCurrentProcess().PeakWorkingSet64;
                 AdversarialVerdict v;
                 try
                 {
@@ -335,6 +338,9 @@ internal static class Program
                         double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, 0, "", "case build/load failed");
                 }
                 sw.Stop();
+                // spec §5 输出行「内存」列：本场景窗口内进程峰值工作集增量（MB）。
+                double memMB = Math.Max(0, Process.GetCurrentProcess().PeakWorkingSet64 - peakBefore) / 1048576.0;
+                v = v with { MemoryPeakMB = memMB };
                 verdicts.Add(v);
                 Console.WriteLine(Ascii(Adversarial.Row(v) + " elapsed=" + sw.Elapsed.TotalSeconds.ToString("0.#", CultureInfo.InvariantCulture) + "s"));
             }

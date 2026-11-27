@@ -58,4 +58,21 @@ public class AdversarialArgsTests
         // 未知场景名 = 参数错误（rc 2），且在 EnsureAvalonia/场景构造前返回。
         Assert.Equal(2, Program.Run(new[] { "--adversarial", "--only", "no-such-case" }));
     }
+
+    // ---- Task 6 移交④：--only 惰性构造（不再先物化全部内存场景） ----
+
+    [Fact]
+    public void InMemoryFactories_NamesPinAdversarialScope()
+    {
+        // Task6 移交④：Program 只挂工厂、--only 过滤后才物化——million-lines 不再被无关运行白建。
+        // 工厂表=8 个内存场景（AllCaseNames 去掉 deep-blocks/dxf-only 两个 DXF 支撑）。
+        // 惰性行为的端到端证据在真实运行日志（t6-only-outliers.log：scope=outliers 仅 1.3s 完成，
+        // 旧实现需先物化 1,000,000 项）；本测试不跑场景，避免在 xUnit 宿主里初始化 Avalonia
+        // 污染同进程其余渲染测试（Reentrancy 实验证）。
+        var factoryNames = Adversarial.InMemoryFactories.Select(f => f.Name).ToArray();
+        Assert.Equal(
+            new[] { "million-lines", "text-storm", "giant-hatch", "many-layers", "dense-cluster", "outliers", "non-finite", "zero-length" },
+            factoryNames);
+        Assert.Equal(Adversarial.AllCaseNames.Except(new[] { "deep-blocks", "dxf-only" }), factoryNames);
+    }
 }

@@ -31,7 +31,7 @@ internal sealed record AdversarialVerdict(
     string Name, int Items, bool IndexMatchesLinear, bool NoException, string? Error,
     double IndexBuildMs, double RefinedFrameMs, double PanFrameMs,
     double HitTotalMs, double HitPerCallMs, int HitCount,
-    string Lods, string Notes)
+    string Lods, string Notes, double MemoryPeakMB = double.NaN)
 {
     public bool Pass => IndexMatchesLinear && NoException;
 }
@@ -60,22 +60,25 @@ internal static class Adversarial
 
     // ---- 场景构造（in-memory，spec §5 表） ----
 
-    /// <summary>8 个纯内存场景（million-lines/text-storm/giant-hatch/many-layers/dense-cluster/outliers/non-finite/zero-length）。</summary>
-    public static IReadOnlyList<AdversarialCase> BuildInMemory()
+    /// <summary>
+    /// 8 个纯内存场景的<b>惰性工厂</b>（Task6 移交④）：仅构造被选中的场景——
+    /// <c>--only outliers</c> 不再物化 million-lines 的 1,000,000 图元。
+    /// </summary>
+    public static readonly (string Name, Func<IReadOnlyList<RenderItem>> Build)[] InMemoryFactories =
     {
-        var cases = new List<AdversarialCase>
-        {
-            new("million-lines", MillionLines()),
-            new("text-storm", TextStorm()),
-            new("giant-hatch", GiantHatch()),
-            new("many-layers", ManyLayers()),
-            new("dense-cluster", DenseCluster()),
-            new("outliers", Outliers()),
-            new("non-finite", NonFinite()),
-            new("zero-length", ZeroLength()),
-        };
-        return cases;
-    }
+        ("million-lines", MillionLines),
+        ("text-storm", TextStorm),
+        ("giant-hatch", GiantHatch),
+        ("many-layers", ManyLayers),
+        ("dense-cluster", DenseCluster),
+        ("outliers", Outliers),
+        ("non-finite", NonFinite),
+        ("zero-length", ZeroLength),
+    };
+
+    /// <summary>8 个纯内存场景（全量物化；--only 场景选择请走 InMemoryFactories 惰性路径）。</summary>
+    public static IReadOnlyList<AdversarialCase> BuildInMemory() =>
+        InMemoryFactories.Select(f => new AdversarialCase(f.Name, f.Build())).ToList();
 
     private static RenderItem Item(RenderKind kind, (double, double)[] pts, string layer, string handle,
         string? text = null, double textHeight = 0, bool fill = false) =>
@@ -307,23 +310,10 @@ internal static class Adversarial
             indexBuildMs = Time(() => index = new RenderItemIndex(c.Items, RenderOptions.Default));
 
             // 2) 内容包围盒（退化/空 → 探针/帧/命中全跳过，索引一致按空真处理）。
+            // Task6 移交①已修：RenderModelBuilder.Bounds 现忽略 ±Infinity（与 NaN 同口径），
+            // 非有限场景直接得到有限幅面——旧「独立有限凸包」回退 workaround 已删除（harness 无它通过）。
             var bounds = RenderModelBuilder.Bounds(c.Items);
             bool hasContent = c.Items.Count > 0 && IsFiniteRect(bounds);
-
-            if (!hasContent && c.Items.Count > 0)
-            {
-                // 对抗发现（Task5）：RenderModelBuilder.Bounds 只跳 NaN、不滤 ±Infinity
-                // （非有限守卫文档缺口）→ Bounds 可为 ±Inf，fit/探针全废。退回独立有限凸包，
-                // 让 non-finite 场景仍真跑索引/帧/命中（发现如实记入 Notes，不改 View 行为）。
-                var hull = FiniteHull(c.Items);
-                if (IsFiniteRect(hull) && hull.MaxX > hull.MinX && hull.MaxY > hull.MinY)
-                {
-                    notes.Append("RenderModelBuilder.Bounds non-finite (±Inf passes its NaN-only guard) " +
-                                "- using independent finite hull for probes; ");
-                    bounds = hull;
-                    hasContent = true;
-                }
-            }
 
             if (!hasContent)
             {
@@ -344,6 +334,14 @@ internal static class Adversarial
                     // 3) 索引↔线性一致（16×16 探针 × 容差 0/2/5px，世界 = px/vm.Scale，决策4）。
                     try { CheckConsistency(index, vm, bounds, notes); }
                     catch (Exception ex) { indexMatchesLinear = false; Fail("consistency", ex); }
+
+                    // 3b) outliers 场景定向探针（Task6 移交③）：1e9 离群图元本身必须可命中
+                    //     ——格尺寸被离群点支配时溢出表仍要把它取回（16×16 网格探针覆盖不到）。
+                    if (c.Name == "outliers")
+                    {
+                        try { CheckOutlierProbe(index, vm, notes); }
+                        catch (Exception ex) { indexMatchesLinear = false; Fail("outlier-probe", ex); }
+                    }
 
                     // 4) 帧指标（headless 窗口内同一 DrawingCanvas，BenchFrames 同法，1 样本）。
                     try { BenchAdversarialFrames(vm, lod, ref refinedMs, ref panMs, notes); }
@@ -422,6 +420,39 @@ internal static class Adversarial
             throw new InvalidOperationException("index != linear reference"); // 由调用方标 FAIL（正确性缺陷）
         }
         notes.Append($"consistency ok ({total} probes × 3 tol); ");
+    }
+
+    /// <summary>
+    /// outliers 定向探针（Task6 移交③）：网格 16×16 探针全落在 0..1000 密集区，1e9 离群图元
+    /// 只被格/溢出表收纳、从未被直接验证可命中。此处以小世界容差直接探针离群段本体
+    /// （端点/中点/近旁），断言索引路径（FirstHit 与 vm.HitTest 同路）返回该图元且与线性参考一致
+    /// ——证明大坐标经格索引/溢出表往返后仍命中有界、不退化为空。
+    /// </summary>
+    private static void CheckOutlierProbe(RenderItemIndex index, CanvasViewModel vm, StringBuilder notes)
+    {
+        int outlierIdx = -1;
+        for (int i = vm.Items.Count - 1; i >= 0; i--)
+            if (vm.Items[i].Handle == "OUTLIER") { outlierIdx = i; break; }
+        if (outlierIdx < 0) throw new InvalidOperationException("OUTLIER item missing");
+
+        // 小世界容差（相对 1e9 跨度是尾数级，相对 1 单位线段足够覆盖端点舍入）。
+        const double tol = 0.25;
+        (double X, double Y)[] probes =
+        {
+            (1e9, 1e9), (1e9 + 0.5, 1e9 + 0.5), (1e9 + 1, 1e9 + 1), (1e9 + 0.25, 1e9 + 0.25),
+        };
+        foreach ((double px, double py) in probes)
+        {
+            int? linear = null;
+            for (int j = 0; j < vm.Items.Count; j++)
+                if (index.Hits(vm.Items[j], px, py, tol)) { linear = j; break; }
+            int? viaIndex = index.FirstHit(px, py, tol, null);
+            int? viaVm = vm.HitTest(px, py, tol);
+            if (linear != outlierIdx || viaIndex != outlierIdx || viaVm != outlierIdx)
+                throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,
+                    $"outlier probe @({px:0.###},{py:0.###}) tol={tol}: linear={linear} index={viaIndex} vm={viaVm}, expected #{outlierIdx}"));
+        }
+        notes.Append($"outlier probe: 4/4 hits #{outlierIdx} (tol {tol} world, overflow table ok); ");
     }
 
     private static void BenchAdversarialFrames(CanvasViewModel vm,
@@ -516,17 +547,36 @@ internal static class Adversarial
 
     // ---- 输出 ----
 
-    /// <summary>单行 ASCII 表行（控制台 & markdown 共用，决策6）。</summary>
+    /// <summary>单行 ASCII 表行（控制台 & markdown 共用，决策6）。内存=本场景窗口内进程峰值工作集增量（MB）。</summary>
     public static string Row(AdversarialVerdict v) =>
         $"| {v.Name} | {v.Items} | {T(v.IndexBuildMs)} | {T(v.RefinedFrameMs)} | {T(v.PanFrameMs)} | " +
-        $"{H(v.HitPerCallMs)} ({v.HitCount}) | {(v.IndexMatchesLinear ? "PASS" : "FAIL")} | " +
+        $"{H(v.HitPerCallMs)} ({v.HitCount}) | {M(v.MemoryPeakMB)} | {(v.IndexMatchesLinear ? "PASS" : "FAIL")} | " +
         $"{(v.NoException ? "PASS" : "FAIL")} | {(v.Pass ? "PASS" : "FAIL")} |";
+
+    /// <summary>
+    /// 场景语义标签（Task6 移交②）：deep-blocks 因 MaxInsertDepth=2 对帧/命中口径为
+    /// 设计内 vacuous——真实展开语义不变量在 tests/CadAgent.View.Tests/RenderModelTests.cs
+    /// （Build_TwoLevelNestingWithLeafGeometry / Build_FiveLevelChain 钉计数与 skipped 口径）。
+    /// </summary>
+    public static readonly (string Name, string Label)[] CaseLabels =
+    {
+        ("million-lines", "1M 亚像素微线段"),
+        ("text-storm", "50k 混合长文本"),
+        ("giant-hatch", "单 Hatch 100k 点"),
+        ("many-layers", "1k 图层 × 200 图元"),
+        ("dense-cluster", "10k 重叠图元"),
+        ("outliers", "1e9 离群 + 定向溢出表探针"),
+        ("non-finite", "NaN/±Inf 混入（Bounds 忽略非有限）"),
+        ("zero-length", "零长线/零半径弧"),
+        ("deep-blocks", "depth-guard (vacuous by design)：5 层链 MaxInsertDepth=2 截断 → items=0/skipped=10000；深展语义由 View 不变量钉全"),
+        ("dxf-only", "纯 DXF 输入路径"),
+    };
 
     /// <summary>Markdown 报告：前言（口径声明）+ 表 + 逐场景注记/错误明细（决策2/6）。</summary>
     public static string ComposeMd(IReadOnlyList<AdversarialVerdict> verdicts, IReadOnlyList<string> skippedNames)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("# 项3 泛化 Task 5：对抗合成场景报告（--adversarial）");
+        sb.AppendLine("# 项3 泛化 Task 5/6：对抗合成场景报告（--adversarial）");
         sb.AppendLine();
         sb.AppendLine($"> 生成：{DateTime.Now:yyyy-MM-dd HH:mm:ss} · .NET {Environment.Version} · headless Skia（软件渲染）· 视口 {FrameWidth}×{FrameHeight}");
         sb.AppendLine("> 口径：**adversarial: 1 sample** —— refined/pan 帧与 2,000 次命中各取 1 个样本");
@@ -534,10 +584,16 @@ internal static class Adversarial
         sb.AppendLine("> 单帧 ≥10s 记 `>10s` 并继续（不挂起）。断言为 **正确性**（索引↔线性 16×16×3 容差全等、");
         sb.AppendLine("> 无异常逃逸）与 **记录**（帧/命中耗时对照 §8 目标 交互帧<50ms、命中<2ms/次、Refined<150ms），");
         sb.AppendLine("> 耗时超目标只标注，不判 FAIL（决策2/6：非门禁）。");
+        sb.AppendLine("> 内存列（spec §5 输出行，Task6 补）：场景构造+验证窗口内进程 PeakWorkingSet64 增量（MB，");
+        sb.AppendLine("> 单调峰值差，归因近似；共享进程下前场景未归还的堆不会为负）。");
         sb.AppendLine();
-        sb.AppendLine($"| case | items | index build | refined frame | pan frame | hit/次(2000) | indexMatchesLinear | noException | status |");
-        sb.AppendLine("|---|---|---|---|---|---|---|---|---|");
+        sb.AppendLine($"| case | items | index build | refined frame | pan frame | hit/次(2000) | memory | indexMatchesLinear | noException | status |");
+        sb.AppendLine("|---|---|---|---|---|---|---|---|---|---|");
         foreach (AdversarialVerdict v in verdicts) sb.AppendLine(Row(v));
+        sb.AppendLine();
+        sb.AppendLine("## 场景语义");
+        foreach ((string name, string label) in CaseLabels)
+            sb.AppendLine($"- **{name}**：{label}");
         if (skippedNames.Count > 0)
         {
             sb.AppendLine();
@@ -548,7 +604,9 @@ internal static class Adversarial
         foreach (AdversarialVerdict v in verdicts)
         {
             sb.AppendLine();
-            sb.AppendLine($"- **{v.Name}** items={v.Items} status={(v.Pass ? "PASS" : "FAIL")}");
+            string label = CaseLabels.FirstOrDefault(x => x.Name == v.Name).Label ?? "";
+            sb.AppendLine($"- **{v.Name}** items={v.Items} status={(v.Pass ? "PASS" : "FAIL")}" +
+                          (label.Length > 0 ? $"（{label}）" : ""));
             if (v.Lods.Length > 0) sb.AppendLine($"  - LOD/预算：{v.Lods}");
             if (v.Notes.Length > 0) sb.AppendLine($"  - 注记：{v.Notes}");
             if (v.Error is not null) sb.AppendLine($"  - 错误：{v.Error}");
@@ -563,6 +621,10 @@ internal static class Adversarial
     private static string H(double ms) =>
         double.IsNaN(ms) ? "-" : ms >= SlowMs ? ">10s/2000" : ms.ToString("0.000", CultureInfo.InvariantCulture) + "ms";
 
+    /// <summary>内存峰值增量显示（MB，NaN → "-"）。</summary>
+    private static string M(double mb) =>
+        double.IsNaN(mb) ? "-" : mb.ToString("0.#", CultureInfo.InvariantCulture) + "MB";
+
     // ---- 基础设施 ----
 
     private static double Time(Action action)
@@ -575,33 +637,6 @@ internal static class Adversarial
 
     private static bool IsFiniteRect((double MinX, double MinY, double MaxX, double MaxY) r) =>
         double.IsFinite(r.MinX) && double.IsFinite(r.MinY) && double.IsFinite(r.MaxX) && double.IsFinite(r.MaxY);
-
-    /// <summary>独立有限凸包（Circle/Arc 用圆心±半径，其余遍历顶点；仅收有限坐标）。</summary>
-    private static (double MinX, double MinY, double MaxX, double MaxY) FiniteHull(IReadOnlyList<RenderItem> items)
-    {
-        double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
-        void Expand(double x, double y)
-        {
-            if (!double.IsFinite(x) || !double.IsFinite(y)) return;
-            if (x < minX) minX = x;
-            if (y < minY) minY = y;
-            if (x > maxX) maxX = x;
-            if (y > maxY) maxY = y;
-        }
-        foreach (RenderItem item in items)
-        {
-            if (item.Kind is RenderKind.Circle or RenderKind.Arc && item.Points.Count >= 2)
-            {
-                (double cx, double cy) = item.Points[0];
-                double r = Math.Abs(item.Points[1].X);
-                Expand(cx - r, cy - r);
-                Expand(cx + r, cy + r);
-                continue;
-            }
-            foreach ((double x, double y) in item.Points) Expand(x, y);
-        }
-        return (minX, minY, maxX, maxY);
-    }
 
     /// <summary>控制台 ASCII 安全（与 Program.Ascii 同法；markdown 侧不用）。</summary>
     internal static string Ascii(string text)
