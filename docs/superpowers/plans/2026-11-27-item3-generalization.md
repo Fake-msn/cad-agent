@@ -1,0 +1,1468 @@
+# 项3 泛化验证与阈值校准 Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 用 12 张同项目多专业真实图纸 + 对抗合成 + 正确性不变量验证项3性能机制可泛化，并把渲染阈值升级为可配置、可校准、可回归对比。
+
+**Architecture:** 语料复制到 `outputs/` 后由 `CadAgent.PerfBaseline` 统一跑基线并产出结构化 summary/baseline JSON；渲染阈值收敛为无 Avalonia 依赖的 `RenderOptions`（默认值与现状逐值等同），经 `--render-config`/环境变量 JSON 注入；校准、对抗、对比均为工具内的独立纯函数模块，单测覆盖判定逻辑，性能数字不进单元测试。
+
+**Tech Stack:** C#/.NET 8、Avalonia 11.3.2 headless、ACadSharp 3.8.35、xUnit 2.5.3、System.Text.Json。
+
+**Spec:** `docs/superpowers/specs/2026-11-27-item3-generalization-design.md`
+
+## Global Constraints
+
+- 源图纸只读；先复制到 `outputs/perf-baseline/corpus/`，运行只碰副本；源目录零写入、零删除。
+- `outputs/` 已 gitignore；语料、工作副本、报告不入库；仅工具/测试/spec/计划/基线 JSON 入库。
+- 默认 `RenderOptions` 必须与现行常量**逐值相等**，行为零变化；JSON 非法/越界 fail-open（默认值 + 警告）。
+- 验收：每图 3 次取中位；交互 <50ms、命中 <2ms/次、Refined <150ms、快照 <150ms；重建只记录不判定；MISS 只报告不阻断。
+- 单元测试不得断言性能时间、不得使用真实计时器/固定 `Task.Delay`；性能数字只由工具与报告承载。
+- Windows GBK：dotnet 输出重定向 UTF-8 文件；控制台 ASCII；禁止打印中文到 stdout。
+- git 身份仅环境变量：`GIT_AUTHOR_NAME=Fake-msn GIT_AUTHOR_EMAIL=Fake-msn@users.noreply.github.com GIT_COMMITTER_NAME=Fake-msn GIT_COMMITTER_EMAIL=Fake-msn@users.noreply.github.com`；不 push/merge，除非用户显式批准。
+- 不 force-kill 外部进程；flake 隔离复跑并留证。
+
+---
+
+## File Structure
+
+| 文件 | 责任 |
+|---|---|
+| `tools/CadAgent.PerfBaseline/MetricsModel.cs`（新） | 从 `Program.cs` 抽出 `Metrics` + `BaselineEntry`/`BaselineFile` DTO + JSON 序列化 |
+| `tools/CadAgent.PerfBaseline/Corpus.cs`（新） | 语料发现、manifest（SHA-256）、corpus 运行编排 |
+| `tools/CadAgent.PerfBaseline/Compare.cs`（新） | 基线对比纯函数（PASS/REGRESS/IMPROVED/MISSING/NEW/TARGET_MISS） |
+| `tools/CadAgent.PerfBaseline/Calibration.cs`（新） | 分布统计（p50/p90/p99）与阈值建议（只建议） |
+| `tools/CadAgent.PerfBaseline/Adversarial.cs`（新） | 对抗语料构造与运行（内存 RenderItem + DXF 场景） |
+| `tools/CadAgent.PerfBaseline/Program.cs`（改） | 参数解析、模式路由、输出 |
+| `tools/CadAgent.PerfBaseline/baselines/headless-win11.json`（新） | 入库基线（无图、无绝对路径） |
+| `tests/CadAgent.PerfBaseline.Tests/*`（新） | Corpus/Compare/Calibration 纯函数单测 |
+| `src/CadAgent.View/Rendering/RenderOptions.cs`（新） | 全量阈值记录 + JSON 载入/校验 |
+| `src/CadAgent.View/Rendering/RenderItemIndex.cs`（改） | 格参数与文本宽来自 options |
+| `src/CadAgent.View/Rendering/RenderItemDrawer.cs`（改） | LOD/预算/文本阈值来自 options |
+| `src/CadAgent.View/Controls/DrawingCanvas.cs`（改） | 缓存边距/精绘延时/交互容差来自 options |
+| `src/CadAgent.View/Rendering/RenderSnapshotProvider.cs`（改） | 快照使用同一 options |
+| `src/CadAgent.View/ViewModels/CanvasViewModel.cs`（改） | 持有 options；Refresh 重建索引沿用 |
+| `src/CadAgent.View/ViewModels/MainViewModel.cs` / `MainWindow.cs`（改） | 载入 `CADAGENT_RENDER_CONFIG`，传给画布 |
+| `tests/CadAgent.View.Tests/RenderOptionsTests.cs`（新） | 默认等同/JSON 覆盖/校验/fail-open |
+| `tests/CadAgent.View.Tests/IndexEquivalencePropertyTests.cs`（新） | 语料+对抗语料索引↔线性全等 |
+| `tests/CadAgent.View.Tests/LodSemanticInvarianceTests.cs`（新） | LOD 不改命中/选择 |
+| `tests/CadAgent.View.Tests/SnapshotCanvasParityTests.cs`（新） | 快照↔画布结构/像素对拍（语料 gated） |
+| `tests/CadAgent.Data.Tests/DxfRoundTripCorpusTests.cs`（新） | 往返保真（语料 gated） |
+| `tests/CadAgent.Data.Tests/HashProjectionMutationTests.cs`（新） | 每投影字段变异必改哈希 |
+| `tests/CadAgent.Data.Tests/CensusCorpusTests.cs`（新） | 语料 census 状态/二开不重读/只读目录 |
+| `tests/CadAgent.View.Tests/CorpusTestLocator.cs`（新） | 语料路径/缺失 Skip 共用 helper |
+
+---
+
+## Task 1: 语料清单、`--corpus` 基线与 summary JSON
+
+**Files:**
+- Create: `tools/CadAgent.PerfBaseline/Corpus.cs`
+- Create: `tools/CadAgent.PerfBaseline/MetricsModel.cs`
+- Modify: `tools/CadAgent.PerfBaseline/Program.cs`（抽出 `Metrics`；新增 `--corpus`/`--manifest-out`）
+- Create: `tests/CadAgent.PerfBaseline.Tests/CadAgent.PerfBaseline.Tests.csproj`
+- Create: `tests/CadAgent.PerfBaseline.Tests/CorpusTests.cs`
+- Modify: `tools/CadAgent.PerfBaseline/CadAgent.PerfBaseline.csproj`（InternalsVisibleTo）
+- Modify: `CadAgent.sln`
+
+**Interfaces:**
+- Produces:
+```csharp
+internal sealed class Metrics { /* 既有字段原样 */ public string Key = ""; public BaselineEntry ToEntry(); }
+internal sealed record BaselineEntry(string Name, string Kind, long SourceBytes, int ItemCount,
+    double FrameMs, double HitPerItemMs, double RefinedMs, double SnapshotMs, double RebuildMs,
+    double LoadMs, double BuildMs, double IndexMs, double HashMs, long MemoryMb, string? Sha256);
+internal sealed record BaselineFile(int SchemaVersion, string MachineTag, DateTime CapturedAtUtc,
+    string Framework, string Os, int Samples, Dictionary<string, BaselineEntry> Drawings);
+internal static class Corpus
+{
+    public static IReadOnlyList<string> Discover(string root, bool recursive);
+    public static CorpusManifest BuildManifest(string root, bool recursive);
+    public static void WriteManifest(CorpusManifest manifest, string outPath);
+}
+internal sealed record CorpusManifestEntry(string RelativePath, long Bytes, string Sha256, DateTime MtimeUtc);
+internal sealed record CorpusManifest(DateTime CapturedAtUtc, IReadOnlyList<CorpusManifestEntry> Files);
+```
+
+- [ ] **Step 1: 建测试项目与失败测试**
+
+`tests/CadAgent.PerfBaseline.Tests/CadAgent.PerfBaseline.Tests.csproj`：
+
+```xml
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
+    <PackageReference Include="xunit" Version="2.5.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.5.3" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+    <ProjectReference Include="..\..\tools\CadAgent.PerfBaseline\CadAgent.PerfBaseline.csproj" />
+  </ItemGroup>
+</Project>
+```
+
+`CorpusTests.cs`：
+
+```csharp
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using CadAgent.PerfBaseline;
+using Xunit;
+
+namespace CadAgent.PerfBaseline.Tests;
+
+public class CorpusTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "corpus-tests-" + Guid.NewGuid().ToString("N"));
+    public CorpusTests() => Directory.CreateDirectory(_root);
+    public void Dispose() { try { Directory.Delete(_root, true); } catch { } }
+
+    [Fact]
+    public void Discover_SortsByRelativePath_AndSkipsWorkingSidecars()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "b"));
+        File.WriteAllText(Path.Combine(_root, "b", "z.dwg"), "z");
+        File.WriteAllText(Path.Combine(_root, "a.dwg"), "a");
+        File.WriteAllText(Path.Combine(_root, "a.dwg.working.dxf"), "w");
+
+        var files = Corpus.Discover(_root, recursive: true);
+
+        Assert.Equal(new[] { "a.dwg", Path.Combine("b", "z.dwg") },
+            files.Select(f => Path.GetRelativePath(_root, f)));
+    }
+
+    [Fact]
+    public void Discover_NonRecursive_IgnoresSubdirectories()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "sub"));
+        File.WriteAllText(Path.Combine(_root, "sub", "x.dwg"), "x");
+        File.WriteAllText(Path.Combine(_root, "top.dxf"), "t");
+
+        var files = Corpus.Discover(_root, recursive: false);
+
+        Assert.Single(files);
+        Assert.EndsWith("top.dxf", files[0]);
+    }
+
+    [Fact]
+    public void Manifest_RecordsSha256AndLength()
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes("hello corpus");
+        string p = Path.Combine(_root, "hello.dwg");
+        File.WriteAllBytes(p, bytes);
+
+        var manifest = Corpus.BuildManifest(_root, recursive: false);
+        var e = Assert.Single(manifest.Files);
+
+        Assert.Equal("hello.dwg", e.RelativePath);
+        Assert.Equal(bytes.Length, e.Bytes);
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)), e.Sha256);
+    }
+
+    [Fact]
+    public void BaselineFile_RoundTripsThroughJson()
+    {
+        var file = new BaselineFile(1, "m", new DateTime(2026, 11, 27, 0, 0, 0, DateTimeKind.Utc),
+            "net8.0", "win", 3, new Dictionary<string, BaselineEntry>
+            {
+                ["a.dwg"] = new("a", "drawing", 10, 2, 1, 0.1, 2, 3, 4, 5, 6, 7, 8, 9, null),
+            });
+
+        var back = JsonSerializer.Deserialize<BaselineFile>(JsonSerializer.Serialize(file))!;
+
+        Assert.Equal("a.dwg", Assert.Single(back.Drawings).Key);
+        Assert.Equal(1, back.Drawings["a.dwg"].FrameMs);
+    }
+}
+```
+
+- [ ] **Step 2: 运行确认失败**
+
+```bash
+dotnet test tests/CadAgent.PerfBaseline.Tests -v q > outputs/perf-baseline/t1-red.log 2>&1
+```
+
+预期：编译失败（`Corpus`/`MetricsModel` 不存在）。
+
+- [ ] **Step 3: 实现 MetricsModel 与 Corpus**
+
+`MetricsModel.cs`：把 `Program.cs` 内 `private sealed class Metrics` 整段移出，改 `internal sealed class Metrics`，新增：
+
+```csharp
+public string Key = "";
+public string? Sha256;
+
+public BaselineEntry ToEntry() => new(Name, Kind, SourceBytes, ItemCount,
+    InteractiveFrameMs, HitMedianPerCallMs, RefinedFrameMs, SnapshotMs, InteractiveRebuildMedianMs,
+    LoadSourceMs < 0 ? LoadWorkingMs : LoadSourceMs, BuildMs, IndexBuildMs, HashColdMs,
+    ManagedMb, Sha256);
+```
+
+`Corpus.cs`：
+
+```csharp
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace CadAgent.PerfBaseline;
+internal sealed record CorpusManifestEntry(string RelativePath, long Bytes, string Sha256, DateTime MtimeUtc);
+internal sealed record CorpusManifest(DateTime CapturedAtUtc, IReadOnlyList<CorpusManifestEntry> Files);
+
+internal static class Corpus
+{
+    public static IReadOnlyList<string> Discover(string root, bool recursive)
+    {
+        var option = recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
+        return Directory.EnumerateFiles(root, "*", option)
+            .Where(f => Path.GetExtension(f).ToLowerInvariant() is ".dwg" or ".dxf")
+            .Where(f => !f.EndsWith(".working.dxf", StringComparison.OrdinalIgnoreCase))
+            .Select(Path.GetFullPath)
+            .OrderBy(f => Path.GetRelativePath(root, f), StringComparer.Ordinal)
+            .ToList();
+    }
+
+    public static CorpusManifest BuildManifest(string root, bool recursive)
+    {
+        var entries = Discover(root, recursive).Select(f =>
+        {
+            var fi = new FileInfo(f);
+            using FileStream fs = File.OpenRead(f);
+            return new CorpusManifestEntry(
+                Path.GetRelativePath(root, f), fi.Length,
+                Convert.ToHexString(SHA256.HashData(fs)), fi.LastWriteTimeUtc);
+        }).ToList();
+        return new CorpusManifest(DateTime.UtcNow, entries);
+    }
+
+    public static void WriteManifest(CorpusManifest manifest, string outPath)
+    {
+        string? dir = Path.GetDirectoryName(Path.GetFullPath(outPath));
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        File.WriteAllText(outPath, JsonSerializer.Serialize(manifest, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        }));
+    }
+}
+```
+
+- [ ] **Step 4: 接入 `--corpus` 与 `--manifest-out`**
+
+`tools/CadAgent.PerfBaseline/CadAgent.PerfBaseline.csproj` 增加（测试项目需访问 internal）：
+
+```xml
+<ItemGroup>
+  <InternalsVisibleTo Include="CadAgent.PerfBaseline.Tests" />
+</ItemGroup>
+```
+
+`Program.cs`：
+
+```csharp
+private const string Usage =
+    "usage: CadAgent.PerfBaseline [--out <file.md>] [--synth 20k|80k|200k] [--drawing <path>]... " +
+    "[--corpus <dir> [--no-recursive] [--manifest-out <manifest.json>] [--summary <summary.json>]] " +
+    "(no mode = synth 20k/80k/200k)";
+```
+
+`TryParseArgs` 增加三个参数（未知/缺值/重复仍报错，沿用现有模式）；`Main` 中：
+
+```csharp
+if (corpusDir is not null)
+{
+    string root = Path.GetFullPath(corpusDir);
+    var manifest = Corpus.BuildManifest(root, recursive);
+    if (manifestOut is not null) Corpus.WriteManifest(manifest, manifestOut);
+    var summary = new BaselineFile(1, MachineTag(), DateTime.UtcNow,
+        RuntimeInformation.FrameworkDescription, RuntimeInformation.OSDescription, FrameSamples, new());
+    foreach (string d in Corpus.Discover(root, recursive))
+    {
+        RunDrawing(d);
+        Metrics m = LastMetrics!;
+        m.Key = Path.GetRelativePath(root, Path.GetFullPath(d));
+        m.Sha256 = manifest.Files.First(e => e.RelativePath == m.Key).Sha256;
+        summary.Drawings[m.Key] = m.ToEntry();
+    }
+    if (summaryOut is not null) File.WriteAllText(summaryOut,
+        JsonSerializer.Serialize(summary, new JsonSerializerOptions { WriteIndented = true }));
+}
+```
+
+`RunDrawing` 返回 `Metrics`（改签名），`Main` 用返回值而非全局 `LastMetrics`。`MachineTag()`：
+
+```csharp
+private static string MachineTag() =>
+    $"{RuntimeInformation.OSDescription}|{Environment.ProcessorCount}cpu|headless-skia-{FrameWidth}x{FrameHeight}";
+```
+
+`--corpus` 与 `--drawing`/`--synth` 互斥；同时给出报错。
+
+- [ ] **Step 5: 单测绿 + 提交**
+
+```bash
+dotnet test tests/CadAgent.PerfBaseline.Tests -v q > outputs/perf-baseline/t1-green.log 2>&1
+git add tools/CadAgent.PerfBaseline tests/CadAgent.PerfBaseline.Tests CadAgent.sln
+git commit -m "feat(tools): 语料清单与 --corpus 基线"
+```
+
+- [ ] **Step 6: 复制 12 张语料并跑 M1 基线**
+
+```bash
+export CORPUS_SRC="D:/work files/斯拉克文件/金堂县新型城镇化综合实验区安置房项目一号安置点（栖贤雅庭）设计文件CAD归档   通过法院邮件收到10月23日/原版（有电子签名）"
+mkdir -p outputs/perf-baseline/corpus/{design,structure,plumbing}
+cp "$CORPUS_SRC/设初/图纸目录.dwg" outputs/perf-baseline/corpus/design/
+cp "$CORPUS_SRC/设初/地上/商业/16#3.7.dwg" outputs/perf-baseline/corpus/design/
+cp "$CORPUS_SRC/设初/地上/商业/17#3.7.dwg" outputs/perf-baseline/corpus/design/
+cp "$CORPUS_SRC/设初/地上/地上B户型/B户型 3.7.dwg" outputs/perf-baseline/corpus/design/
+for f in 14#_t3 15#_t3 16#_t3 17#_t3 18#_t3 19#_t3; do cp "$CORPUS_SRC/结初/$f.dwg" outputs/perf-baseline/corpus/structure/; done
+cp "$CORPUS_SRC/水初/水初-B户型（有签名）.dwg" outputs/perf-baseline/corpus/plumbing/
+cp "$CORPUS_SRC/水初/水初-地下室（退1700版）(给排水)（有签名）.dwg" outputs/perf-baseline/corpus/plumbing/
+
+dotnet run -c Release --project tools/CadAgent.PerfBaseline -- \
+  --corpus outputs/perf-baseline/corpus \
+  --manifest-out outputs/perf-baseline/corpus/manifest.json \
+  --summary outputs/perf-baseline/generalization/summary.json \
+  --out outputs/perf-baseline/generalization/run.md \
+  > outputs/perf-baseline/generalization/run.log 2>&1
+```
+
+预期：12 张全部产出指标；summary.json 含 12 键；硬目标逐图 PASS/MISS 在 run.md。
+
+- [ ] **Step 7: 记录 M1 结果并提交（仅报告不入库）**
+
+将 `run.md` 的指标表复制进 `docs/superpowers/plans/2026-11-27-item3-generalization.md` 的执行记录（仅数字，不含绝对路径）。
+
+```bash
+git add docs/superpowers/plans/2026-11-27-item3-generalization.md
+git commit -m "docs(plan): M1 十二图基线结果"
+```
+
+---
+
+## Task 2: 基线对比（非门禁 `--compare`）
+
+**Files:**
+- Create: `tools/CadAgent.PerfBaseline/Compare.cs`
+- Modify: `tools/CadAgent.PerfBaseline/Program.cs`
+- Test: `tests/CadAgent.PerfBaseline.Tests/CompareTests.cs`
+
+**Interfaces:**
+```csharp
+internal enum Verdict { Pass, Regress, Improve, Missing, New, TargetMiss, Info }
+internal sealed record MetricComparison(string Metric, double? Before, double? After, Verdict Verdict);
+internal static class Compare
+{
+    public static Verdict Judge(double before, double after, double tolerancePercent);
+    public static IReadOnlyList<MetricComparison> CompareEntries(BaselineEntry? before, BaselineEntry after, double tolerancePercent);
+}
+```
+
+- [ ] **Step 1: 失败测试**
+
+```csharp
+using CadAgent.PerfBaseline;
+using Xunit;
+
+namespace CadAgent.PerfBaseline.Tests;
+
+public class CompareTests
+{
+    private static BaselineEntry Entry(double frame = 10, double hit = 1, double refined = 100, double snap = 100) =>
+        new("d", "drawing", 1, 1, frame, hit, refined, snap, 50, 1, 1, 1, 1, 1, null);
+
+    [Theory]
+    [InlineData(100, 120, Verdict.Pass)]   // +20% 边界
+    [InlineData(100, 120.01, Verdict.Regress)]
+    [InlineData(100, 80, Verdict.Improve)] // -20% 边界
+    [InlineData(100, 80.01, Verdict.Pass)]
+    [InlineData(0, 0, Verdict.Pass)]
+    [InlineData(0, 1, Verdict.Regress)]
+    public void Judge_BoundaryAndZero(double before, double after, Verdict expected) =>
+        Assert.Equal(expected, Compare.Judge(before, after, 20));
+
+    [Fact]
+    public void CompareEntries_NewAndMissing()
+    {
+        var current = Entry();
+        Assert.All(Compare.CompareEntries(null, current, 20), c => Assert.Equal(Verdict.New, c.Verdict));
+        Assert.All(Compare.CompareEntries(current, null!, 20), c => Assert.Equal(Verdict.Missing, c.Verdict));
+    }
+
+    [Fact]
+    public void CompareEntries_TargetMissIsFlaggedOnJudgedMetrics()
+    {
+        var current = Entry(frame: 60, hit: 3, refined: 200, snap: 200); // 全部超绝对目标
+        var result = Compare.CompareEntries(Entry(), current, 20);
+        Assert.Contains(result, c => c.Metric == "frameMs" && c.Verdict == Verdict.TargetMiss);
+        Assert.Contains(result, c => c.Metric == "hitPerItemMs" && c.Verdict == Verdict.TargetMiss);
+    }
+
+    [Fact]
+    public void CompareEntries_RebuildIsInfoOnly()
+    {
+        var result = Compare.CompareEntries(Entry(), Entry() with { RebuildMs = 500 }, 20);
+        Assert.All(result.Where(c => c.Metric == "rebuildMs"), c => Assert.Equal(Verdict.Info, c.Verdict));
+    }
+}
+```
+
+- [ ] **Step 2: 运行确认失败**
+
+```bash
+dotnet test tests/CadAgent.PerfBaseline.Tests -v q > outputs/perf-baseline/t2-red.log 2>&1
+```
+
+- [ ] **Step 3: 实现 Compare**
+
+```csharp
+namespace CadAgent.PerfBaseline;
+
+internal static class Compare
+{
+    private const double FrameTarget = 50, HitTarget = 2, RefinedTarget = 150, SnapshotTarget = 150;
+
+    public static Verdict Judge(double before, double after, double tolerancePercent)
+    {
+        if (!double.IsFinite(before) || before <= 0)
+            return after <= before ? Verdict.Pass : Verdict.Regress;
+        double hi = before * (1 + tolerancePercent / 100);
+        double lo = before * (1 - tolerancePercent / 100);
+        return after > hi ? Verdict.Regress : after < lo ? Verdict.Improve : Verdict.Pass;
+    }
+
+    public static IReadOnlyList<MetricComparison> CompareEntries(
+        BaselineEntry? before, BaselineEntry? after, double tolerancePercent)
+    {
+        if (after is null)
+            return new[] { "frameMs", "hitPerItemMs", "refinedMs", "snapshotMs", "rebuildMs", "loadMs", "buildMs", "indexMs", "hashMs", "memoryMb" }
+                .Select(name => new MetricComparison(name, before is null ? null : MetricOf(before, name), null, Verdict.Missing))
+                .ToList();
+
+        var list = new List<MetricComparison>
+        {
+            JudgeEntry("frameMs", before?.FrameMs, after.FrameMs, tolerancePercent, FrameTarget),
+            JudgeEntry("hitPerItemMs", before?.HitPerItemMs, after.HitPerItemMs, tolerancePercent, HitTarget),
+            JudgeEntry("refinedMs", before?.RefinedMs, after.RefinedMs, tolerancePercent, RefinedTarget),
+            JudgeEntry("snapshotMs", before?.SnapshotMs, after.SnapshotMs, tolerancePercent, SnapshotTarget),
+            Info("rebuildMs", before?.RebuildMs, after.RebuildMs),
+            Info("loadMs", before?.LoadMs, after.LoadMs),
+            Info("buildMs", before?.BuildMs, after.BuildMs),
+            Info("indexMs", before?.IndexMs, after.IndexMs),
+            Info("hashMs", before?.HashMs, after.HashMs),
+            Info("memoryMb", before?.MemoryMb, after.MemoryMb),
+        };
+        return list;
+    }
+
+    private static double MetricOf(BaselineEntry e, string name) => name switch
+    {
+        "frameMs" => e.FrameMs, "hitPerItemMs" => e.HitPerItemMs, "refinedMs" => e.RefinedMs,
+        "snapshotMs" => e.SnapshotMs, "rebuildMs" => e.RebuildMs, "loadMs" => e.LoadMs,
+        "buildMs" => e.BuildMs, "indexMs" => e.IndexMs, "hashMs" => e.HashMs,
+        _ => e.MemoryMb,
+    };
+
+    private static MetricComparison JudgeEntry(string name, double? before, double after,
+        double tolerance, double target)
+    {
+        if (before is null) return new(name, null, after, Verdict.New);
+        if (after > target) return new(name, before, after, Verdict.TargetMiss);
+        return new(name, before, after, Judge(before.Value, after, tolerance));
+    }
+
+    private static MetricComparison Info(string name, double? before, double after) =>
+        new(name, before, after, before is null ? Verdict.New : Verdict.Info);
+}
+```
+
+- [ ] **Step 4: 接入 CLI**
+
+`Program.cs` 参数：`--baseline <json>`、`--compare`、`--tolerance <percent>`、`--write-baseline <json>`。
+
+- `--compare` 必须同时给 `--baseline`；缺省 tolerance=20；范围 0–1000。
+- `--write-baseline` 与 `--compare` 互斥：把本次 summary 写出后退出。
+- 对比输出表（md）：`drawing | metric | before | after | verdict`；汇总 `REGRESS=n, IMPROVE=n, TARGET_MISS=n`。
+- 退出码恒 0（性能判定不影响）；仅参数/IO 错误非 0。
+
+```csharp
+private static void WriteCompare(BaselineFile baseline, BaselineFile current,
+    double tolerance, string outPath)
+{
+    var lines = new List<string> { "| drawing | metric | before | after | verdict |", "|---|---|---|---|---|" };
+    int regress = 0, improve = 0, miss = 0;
+    foreach (var (key, after) in current.Drawings.OrderBy(k => k.Key, StringComparer.Ordinal))
+    {
+        baseline.Drawings.TryGetValue(key, out BaselineEntry? before);
+        foreach (var c in Compare.CompareEntries(before, after, tolerance))
+        {
+            if (c.Verdict == Verdict.Regress) regress++;
+            if (c.Verdict == Verdict.Improve) improve++;
+            if (c.Verdict == Verdict.TargetMiss) miss++;
+            lines.Add($"| {key} | {c.Metric} | {c.Before:0.###} | {c.After:0.###} | {c.Verdict} |");
+        }
+    }
+    lines.Add("");
+    lines.Add($"REGRESS={regress} IMPROVE={improve} TARGET_MISS={miss}");
+    File.WriteAllText(outPath, string.Join(Environment.NewLine, lines), new UTF8Encoding(false));
+}
+```
+
+- [ ] **Step 5: 单测绿 + 提交**
+
+```bash
+dotnet test tests/CadAgent.PerfBaseline.Tests -v q > outputs/perf-baseline/t2-green.log 2>&1
+git add tools/CadAgent.PerfBaseline tests/CadAgent.PerfBaseline.Tests
+git commit -m "feat(tools): 非门禁基线对比 --compare"
+```
+
+---
+
+## Task 3: RenderOptions 配置化（默认值零变化）
+
+**Files:**
+- Create: `src/CadAgent.View/Rendering/RenderOptions.cs`
+- Modify: `src/CadAgent.View/Rendering/RenderItemIndex.cs`
+- Modify: `src/CadAgent.View/Rendering/RenderItemDrawer.cs`
+- Modify: `src/CadAgent.View/Controls/DrawingCanvas.cs`
+- Modify: `src/CadAgent.View/Rendering/RenderSnapshotProvider.cs`
+- Modify: `src/CadAgent.View/ViewModels/CanvasViewModel.cs`
+- Modify: `src/CadAgent.View/ViewModels/MainViewModel.cs`
+- Modify: `src/CadAgent.View/MainWindow.cs`
+- Test: `tests/CadAgent.View.Tests/RenderOptionsTests.cs`
+
+**Interfaces:**
+```csharp
+public sealed record RenderOptions
+{
+    public static RenderOptions Default { get; } = new();
+    public IndexOptions Index { get; init; } = new();
+    public QualityOptions Quality { get; init; } = new();
+    public SelectionOptions Selection { get; init; } = new();
+    public CacheOptions Cache { get; init; } = new();
+    public InteractionOptions Interaction { get; init; } = new();
+    public TextOptions Text { get; init; } = new();
+
+    public RenderOptionsLoadResult Validate();
+    public static RenderOptionsLoadResult Load(string? path);
+}
+public sealed record RenderOptionsLoadResult(RenderOptions Options, IReadOnlyList<string> Warnings);
+public sealed record IndexOptions { public int MinCellsPerAxis { get; init; } = 32; public int MaxCellsPerAxis { get; init; } = 512; public int MaxCellsPerItem { get; init; } = 64; }
+public sealed record QualityOptions
+{
+    public QualityThresholds Refined { get; init; } = new() { HatchMinAreaPx2 = 4, HatchMaxPoints = 2000, TinyExtentPx = 0.5, SimplifyStepPx = 0.5, TextSkipBelowPx = 2, TextSimplifyBelowPx = 6 };
+    public QualityThresholds Interactive { get; init; } = new() { HatchMinAreaPx2 = 16, HatchMaxPoints = 500, TinyExtentPx = 1.0, SimplifyStepPx = 1.0, TextSkipBelowPx = 4, TextSimplifyBelowPx = 10 };
+    public QualityThresholds For(RenderQuality quality) => quality == RenderQuality.Refined ? Refined : Interactive;
+}
+public sealed record QualityThresholds
+{
+    public double HatchMinAreaPx2 { get; init; }
+    public int HatchMaxPoints { get; init; }
+    public double TinyExtentPx { get; init; }
+    public double SimplifyStepPx { get; init; }
+    public double TextSkipBelowPx { get; init; }
+    public double TextSimplifyBelowPx { get; init; }
+}
+public sealed record SelectionOptions { public int MaxPoints { get; init; } = 2000; public double MaxViewportFraction { get; init; } = 0.25; }
+public sealed record CacheOptions { public double MarginPx { get; init; } = 128; public int IdleRefineMs { get; init; } = 150; }
+public sealed record InteractionOptions { public double WheelZoomBase { get; init; } = 1.2; public double PickTolerancePx { get; init; } = 5; }
+public sealed record TextOptions { public double WidthPerHeight { get; init; } = 0.6; }
+```
+
+- [ ] **Step 1: 失败测试（默认等同 + JSON 覆盖 + 校验/fail-open）**
+
+```csharp
+using System.Text.Json;
+using CadAgent.View.Rendering;
+using Xunit;
+
+namespace CadAgent.View.Tests;
+
+public class RenderOptionsTests
+{
+    [Fact]
+    public void Default_MatchesLegacyConstants()
+    {
+        var o = RenderOptions.Default;
+        Assert.Equal(32, o.Index.MinCellsPerAxis);
+        Assert.Equal(512, o.Index.MaxCellsPerAxis);
+        Assert.Equal(64, o.Index.MaxCellsPerItem);
+        Assert.Equal(4, o.Quality.Refined.HatchMinAreaPx2);
+        Assert.Equal(2000, o.Quality.Refined.HatchMaxPoints);
+        Assert.Equal(0.5, o.Quality.Refined.TinyExtentPx);
+        Assert.Equal(0.5, o.Quality.Refined.SimplifyStepPx);
+        Assert.Equal(2, o.Quality.Refined.TextSkipBelowPx);
+        Assert.Equal(6, o.Quality.Refined.TextSimplifyBelowPx);
+        Assert.Equal(16, o.Quality.Interactive.HatchMinAreaPx2);
+        Assert.Equal(500, o.Quality.Interactive.HatchMaxPoints);
+        Assert.Equal(2000, o.Selection.MaxPoints);
+        Assert.Equal(0.25, o.Selection.MaxViewportFraction);
+        Assert.Equal(128, o.Cache.MarginPx);
+        Assert.Equal(150, o.Cache.IdleRefineMs);
+        Assert.Equal(0.6, o.Text.WidthPerHeight);
+    }
+
+    [Fact]
+    public void Load_PartialJson_OverridesOnlyGivenFields()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "render-options-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(path, """{ "quality": { "refined": { "hatchMaxPoints": 1234 } }, "cache": { "marginPx": 64 } }""");
+        try
+        {
+            var result = RenderOptions.Load(path);
+            Assert.Empty(result.Warnings);
+            Assert.Equal(1234, result.Options.Quality.Refined.HatchMaxPoints);
+            Assert.Equal(4, result.Options.Quality.Refined.HatchMinAreaPx2);
+            Assert.Equal(64, result.Options.Cache.MarginPx);
+            Assert.Equal(150, result.Options.Cache.IdleRefineMs);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Load_InvalidJson_FallsBackToDefaultWithWarning()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "render-options-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(path, "{ not json");
+        try
+        {
+            var result = RenderOptions.Load(path);
+            Assert.Equal(2000, result.Options.Quality.Refined.HatchMaxPoints);
+            Assert.Contains(result.Warnings, w => w.Contains("config invalid", StringComparison.Ordinal));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Load_OutOfRange_ClampsFieldToDefaultWithWarning()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "render-options-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(path, """{ "index": { "minCellsPerAxis": 0, "maxCellsPerAxis": 99999 }, "selection": { "maxViewportFraction": 2 } }""");
+        try
+        {
+            var result = RenderOptions.Load(path);
+            Assert.Equal(32, result.Options.Index.MinCellsPerAxis);
+            Assert.Equal(512, result.Options.Index.MaxCellsPerAxis);
+            Assert.Equal(0.25, result.Options.Selection.MaxViewportFraction);
+            Assert.NotEmpty(result.Warnings);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Load_MissingFile_WarnsButKeepsDefault()
+    {
+        var result = RenderOptions.Load(Path.Combine(Path.GetTempPath(), "missing-" + Guid.NewGuid().ToString("N") + ".json"));
+        Assert.Equal(2000, result.Options.Quality.Refined.HatchMaxPoints);
+        Assert.Single(result.Warnings);
+    }
+}
+```
+
+- [ ] **Step 2: 运行确认失败**
+
+```bash
+dotnet test tests/CadAgent.View.Tests --filter "FullyQualifiedName~RenderOptionsTests" -v q > outputs/perf-baseline/t3-red.log 2>&1
+```
+
+- [ ] **Step 3: 实现 RenderOptions 与校验**
+
+`RenderOptions.cs` 使用 `System.Text.Json`（camelCase、忽略注释/尾逗号）。校验规则按 spec §3.2：格数 1–4096、每项 1–1024、点数/面积/占比 >0、占比 ≤1、边距 ≥0、延时 ≥0、文本宽高比 0.1–2、文本 simplify>skip>0、滚轮 1.01–4、容差 0.1–50。每个越界字段回退默认并追加警告（含字段名与原值）。
+
+```csharp
+public RenderOptionsLoadResult Validate()
+{
+    var warnings = new List<string>();
+    int minCells = Check("index.minCellsPerAxis", Index.MinCellsPerAxis, 1, 4096, 32, warnings);
+    var index = new IndexOptions
+    {
+        MinCellsPerAxis = minCells,
+        MaxCellsPerAxis = Check("index.maxCellsPerAxis", Index.MaxCellsPerAxis, minCells, 4096, 512, warnings),
+        MaxCellsPerItem = Check("index.maxCellsPerItem", Index.MaxCellsPerItem, 1, 1024, 64, warnings),
+    };
+    // Quality/Selection/Cache/Interaction/Text：逐字段校验（越界回默认 + 警告）。
+    return new RenderOptionsLoadResult(new RenderOptions
+    {
+        Index = index, Quality = ValidateQuality(Quality, warnings), Selection = ValidateSelection(Selection, warnings),
+        Cache = ValidateCache(Cache, warnings), Interaction = ValidateInteraction(Interaction, warnings),
+        Text = ValidateText(Text, warnings),
+    }, warnings);
+}
+
+private static QualityOptions ValidateQuality(QualityOptions value, List<string> w)
+{
+    var d = new QualityOptions();
+    return new QualityOptions
+    {
+        Refined = ValidateThresholds("quality.refined", value.Refined, d.Refined, w),
+        Interactive = ValidateThresholds("quality.interactive", value.Interactive, d.Interactive, w),
+    };
+}
+
+private static QualityThresholds ValidateThresholds(string name, QualityThresholds t, QualityThresholds d, List<string> w)
+{
+    double skip = Check($"{name}.textSkipBelowPx", t.TextSkipBelowPx, 0.1, 32, d.TextSkipBelowPx, w);
+    double simplify = Check($"{name}.textSimplifyBelowPx", t.TextSimplifyBelowPx, skip + 0.1, 64, d.TextSimplifyBelowPx, w);
+    return new QualityThresholds
+    {
+        HatchMinAreaPx2 = Check($"{name}.hatchMinAreaPx2", t.HatchMinAreaPx2, 0.01, 4096, d.HatchMinAreaPx2, w),
+        HatchMaxPoints = Check($"{name}.hatchMaxPoints", t.HatchMaxPoints, 1, 1_000_000, d.HatchMaxPoints, w),
+        TinyExtentPx = Check($"{name}.tinyExtentPx", t.TinyExtentPx, 0.01, 16, d.TinyExtentPx, w),
+        SimplifyStepPx = Check($"{name}.simplifyStepPx", t.SimplifyStepPx, 0.01, 16, d.SimplifyStepPx, w),
+        TextSkipBelowPx = skip, TextSimplifyBelowPx = simplify,
+    };
+}
+
+private static SelectionOptions ValidateSelection(SelectionOptions value, List<string> w)
+{
+    var d = new SelectionOptions();
+    return new SelectionOptions
+    {
+        MaxPoints = Check("selection.maxPoints", value.MaxPoints, 1, 1_000_000, d.MaxPoints, w),
+        MaxViewportFraction = Check("selection.maxViewportFraction", value.MaxViewportFraction, 0.001, 1, d.MaxViewportFraction, w),
+    };
+}
+
+private static CacheOptions ValidateCache(CacheOptions value, List<string> w)
+{
+    var d = new CacheOptions();
+    return new CacheOptions
+    {
+        MarginPx = Check("cache.marginPx", value.MarginPx, 0, 1024, d.MarginPx, w),
+        IdleRefineMs = Check("cache.idleRefineMs", value.IdleRefineMs, 0, 5000, d.IdleRefineMs, w),
+    };
+}
+
+private static InteractionOptions ValidateInteraction(InteractionOptions value, List<string> w)
+{
+    var d = new InteractionOptions();
+    return new InteractionOptions
+    {
+        WheelZoomBase = Check("interaction.wheelZoomBase", value.WheelZoomBase, 1.01, 4, d.WheelZoomBase, w),
+        PickTolerancePx = Check("interaction.pickTolerancePx", value.PickTolerancePx, 0.1, 50, d.PickTolerancePx, w),
+    };
+}
+
+private static TextOptions ValidateText(TextOptions value, List<string> w)
+{
+    var d = new TextOptions();
+    return new TextOptions { WidthPerHeight = Check("text.widthPerHeight", value.WidthPerHeight, 0.1, 2, d.WidthPerHeight, w) };
+}
+
+private static int Check(string name, int value, int min, int max, int fallback, List<string> warnings)
+{
+    if (value < min || value > max) { warnings.Add($"{name}={value} out of [{min},{max}], using {fallback}"); return fallback; }
+    return value;
+}
+private static double Check(string name, double value, double min, double max, double fallback, List<string> warnings)
+{
+    if (!double.IsFinite(value) || value < min || value > max) { warnings.Add($"{name}={value} out of [{min},{max}], using {fallback}"); return fallback; }
+    return value;
+}
+public static RenderOptionsLoadResult Load(string? path)
+{
+    if (string.IsNullOrWhiteSpace(path)) return new(Default, Array.Empty<string>());
+    if (!File.Exists(path)) return new(Default, new[] { $"config not found: {path}" });
+    try
+    {
+        var parsed = JsonSerializer.Deserialize<RenderOptions>(File.ReadAllText(path), new JsonSerializerOptions
+        {
+            PropertyNameCaseInsensitive = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true,
+        }) ?? Default;
+        return parsed.Validate();
+    }
+    catch (Exception ex) when (ex is JsonException or IOException)
+    {
+        return new(Default, new[] { $"config invalid: {ex.Message}" });
+    }
+}
+```
+
+注意：`RenderOptions` 及子记录必须用**属性初始化器**而非主构造函数，缺省字段才能在部分 JSON 中保留默认值。
+
+- [ ] **Step 4: 消费方改造（默认参数保持兼容）**
+
+`RenderItemIndex`：
+
+```csharp
+public RenderItemIndex(IReadOnlyList<RenderItem> items, RenderOptions? options = null) : this(items,
+    options?.Index ?? new IndexOptions(), options?.Text ?? new TextOptions()) { }
+
+private RenderItemIndex(IReadOnlyList<RenderItem> items, IndexOptions index, TextOptions text)
+{
+    int min = index.MinCellsPerAxis, max = index.MaxCellsPerAxis, perItem = index.MaxCellsPerItem;
+    // 原构造体逐行搬入，文本命中盒宽度改用 text.WidthPerHeight。
+}
+
+public RenderItemIndex(IReadOnlyList<RenderItem> items, int minCellsPerAxis = 32,
+    int maxCellsPerAxis = 512, int maxCellsPerItem = 64)
+    : this(items, new IndexOptions { MinCellsPerAxis = minCellsPerAxis, MaxCellsPerAxis = maxCellsPerAxis, MaxCellsPerItem = maxCellsPerItem },
+        new TextOptions()) { }
+```
+
+`RenderItemDrawer`：
+
+```csharp
+private readonly RenderOptions _options;
+public RenderItemDrawer(RenderOptions? options = null) => _options = options ?? RenderOptions.Default;
+
+public static RenderDecision DecideText(double screenFontPx, RenderQuality quality, QualityOptions? qualityOptions = null)
+{
+    var t = (qualityOptions ?? new QualityOptions()).For(quality);
+    if (!double.IsFinite(screenFontPx) || screenFontPx <= 0) return RenderDecision.Skip;
+    return screenFontPx < t.TextSkipBelowPx ? RenderDecision.Skip
+        : screenFontPx < t.TextSimplifyBelowPx ? RenderDecision.Simplified : RenderDecision.Full;
+}
+```
+
+同样改造 `DecideHatch`/`DecideTiny`/`IsOverBudget`（`SelectionOptions? selection = null`）。实例 `Draw`/`DrawSelection` 内部统一用 `_options.Quality` 与 `_options.Selection`；`Simplify` 调用传 `_options.Quality.For(quality).SimplifyStepPx`。静态旧签名保留（委托默认 options），既有测试不改即通过。
+
+`DrawingCanvas`：
+
+```csharp
+public DrawingCanvas(CanvasViewModel viewModel, RenderOptions? options = null)
+{
+    _options = options ?? RenderOptions.Default;
+    ...
+}
+private readonly RenderOptions _options;
+```
+
+- `CacheMargin` 常量替换为 `_options.Cache.MarginPx`（含外扩位图尺寸、`PanBy` 命中判定、`CacheProjection` 偏移）。
+- `DefaultIdleRefineMs` 替换为 `_options.Cache.IdleRefineMs`（`IdleRefineMs` 测试 seam 仍优先）。
+- `WheelZoomBase`/`PickTolerancePixels` 替换为 `_options.Interaction`。
+- 文本边距 `_textMarginAscentWorld = 1.2 * maxHeight` 保持；宽度用 `_options.Text.WidthPerHeight`。
+- `IsOverBudget` 调用传 `_options.Selection`。
+
+`RenderSnapshotProvider`：
+
+```csharp
+public RenderSnapshotProvider(DrawingSession session, RenderOptions? options = null)
+{
+    _options = options ?? RenderOptions.Default;
+    ...
+}
+private sealed class SnapshotControl(..., RenderOptions options) { _drawer = new RenderItemDrawer(options); }
+```
+
+`CanvasViewModel`：
+
+```csharp
+public CanvasViewModel(IReadOnlyList<RenderItem> items, RenderOptions? options = null)
+{
+    Options = options ?? RenderOptions.Default;
+    Items = items;
+    Index = new RenderItemIndex(items, Options);
+}
+public RenderOptions Options { get; }
+```
+
+`Refresh` 重建索引传 `Options`。
+
+`MainViewModel`：
+
+```csharp
+public RenderOptions RenderOptions { get; }
+public IReadOnlyList<string> RenderConfigWarnings { get; }
+
+public MainViewModel(string drawingPath, string projectDir, IReadOnlyList<string>? skillDirs = null)
+    : this(drawingPath, projectDir, skillDirs, RenderOptions.Load(Environment.GetEnvironmentVariable("CADAGENT_RENDER_CONFIG"))) { }
+
+internal MainViewModel(string drawingPath, string projectDir, IReadOnlyList<string>? skillDirs, RenderOptionsLoadResult render)
+{
+    RenderOptions = render.Options;
+    RenderConfigWarnings = render.Warnings;
+    // 原构造体移入此 ctor
+}
+```
+
+`MainWindow` 构造末尾参数加 `RenderOptions? renderOptions = null`；`Canvas = new CanvasViewModel(items, renderOptions ?? vm.RenderOptions)`，`_canvasControl = new DrawingCanvas(Canvas, renderOptions ?? vm.RenderOptions)`。
+
+- [ ] **Step 5: 默认行为零变化验证**
+
+```bash
+dotnet test tests/CadAgent.View.Tests --filter "FullyQualifiedName~RenderOptionsTests|FullyQualifiedName~RenderItemDrawer|FullyQualifiedName~DrawingCanvasCache|FullyQualifiedName~CanvasHeadless" -v q > outputs/perf-baseline/t3-focused.log 2>&1
+dotnet test tests/CadAgent.View.Tests -v q > outputs/perf-baseline/t3-view.log 2>&1
+```
+
+预期：RenderOptionsTests 5/5；既有 LOD/缓存/裁剪测试全绿；默认值逐值等同。
+
+- [ ] **Step 6: 提交**
+
+```bash
+git add src/CadAgent.View tests/CadAgent.View.Tests/RenderOptionsTests.cs
+git commit -m "feat(view): RenderOptions 阈值配置化（默认零变化）"
+```
+
+---
+
+## Task 4: 分布校准（`--calibrate`，只建议）
+
+**Files:**
+- Create: `tools/CadAgent.PerfBaseline/Calibration.cs`
+- Modify: `tools/CadAgent.PerfBaseline/Program.cs`
+- Test: `tests/CadAgent.PerfBaseline.Tests/CalibrationTests.cs`
+
+**Interfaces:**
+```csharp
+internal sealed record CalibrationStat(string Kind, int Count, double P50, double P90, double P99);
+internal sealed record CalibrationReport(string Drawing, string Discipline,
+    IReadOnlyList<CalibrationStat> AtFit, IReadOnlyList<CalibrationStat> AtZoom2, IReadOnlyList<CalibrationStat> AtZoom8,
+    RenderOptions Suggested);
+internal static class Calibration
+{
+    public static CalibrationReport Run(string drawingPath, string discipline, RenderOptions options);
+    public static RenderOptions Suggest(IReadOnlyList<CalibrationStat> atFit, RenderOptions current);
+    public static double Percentile(IReadOnlyList<double> sorted, double p);
+}
+```
+
+- [ ] **Step 1: 失败测试**
+
+```csharp
+using CadAgent.PerfBaseline;
+using CadAgent.View.Rendering;
+using Xunit;
+
+namespace CadAgent.PerfBaseline.Tests;
+
+public class CalibrationTests
+{
+    [Theory]
+    [InlineData(new double[] { 1, 2, 3, 4, 5 }, 0.5, 3)]
+    [InlineData(new double[] { 1, 2, 3, 4, 5 }, 0.9, 4.6)]
+    [InlineData(new double[] { 1 }, 0.99, 1)]
+    public void Percentile_LinearInterpolation(double[] values, double p, double expected) =>
+        Assert.Equal(expected, Calibration.Percentile(values, p), 6);
+
+    [Fact]
+    public void Suggest_StaysWithinBoundedRanges()
+    {
+        var stats = new[]
+        {
+            new CalibrationStat("Hatch", 10, 1, 2, double.PositiveInfinity),
+            new CalibrationStat("HatchPoints", 10, 10, 20, double.PositiveInfinity),
+            new CalibrationStat("MinExtentPx", 10, 0.1, 0.2, 3),
+        };
+        var suggested = Calibration.Suggest(stats, RenderOptions.Default);
+        Assert.InRange(suggested.Quality.Refined.HatchMaxPoints, 100, 20000);
+        Assert.InRange(suggested.Quality.Refined.HatchMinAreaPx2, 0.5, 64);
+        Assert.InRange(suggested.Quality.Refined.TinyExtentPx, 0.25, 2);
+    }
+
+    [Fact]
+    public void Suggest_DoesNotMutateCurrent()
+    {
+        var current = RenderOptions.Default with { Selection = new SelectionOptions { MaxPoints = 777 } };
+        var suggested = Calibration.Suggest(Array.Empty<CalibrationStat>(), current);
+        Assert.Equal(777, current.Selection.MaxPoints);
+        Assert.Equal(777, suggested.Selection.MaxPoints);
+    }
+}
+```
+
+- [ ] **Step 2: 运行确认失败**
+
+```bash
+dotnet test tests/CadAgent.PerfBaseline.Tests --filter "FullyQualifiedName~CalibrationTests" -v q > outputs/perf-baseline/t4-red.log 2>&1
+```
+
+- [ ] **Step 3: 实现统计与建议**
+
+`Calibration.cs`：
+
+- 对每个 RenderItem 用 `CanvasProjection.FitView(bounds, 1600, 1000)`；`zoom` 用 `projection with { Scale = projection.Scale * zoom }`（保持原点，仅分布用途）。
+- 统计：Hatch 投影面积、Hatch 点数、Polyline 点数、文本长度×字高、图元屏幕包围盒最长边。
+- `Percentile` 先排序（忽略 NaN/Inf），线性插值。
+- `Suggest`：
+  - `HatchMaxPoints = clamp((int)p95(hatchPoints), 100, 20000)`
+  - `HatchMinAreaPx2 = clamp(p10(hatchArea), 0.5, 64)`
+  - `TinyExtentPx = clamp(p10(minExtent), 0.25, 2)`
+  - `SimplifyStepPx = clamp(p10(segmentPx), 0.25, 2)`（无数据保持默认）
+  - 其余字段保持 `current`；返回新记录，绝不修改入参。
+- 每个建议值在报告中附 `rationale`（统计名/分位/夹取范围）。
+
+- [ ] **Step 4: CLI 与输出**
+
+`--calibrate --corpus <dir> --out <dir>`：逐图 `Calibration.Run`，输出：
+- `suggested-render-options.json`（合并各图建议的中位数，仍只建议）
+- `calibration-report.md`：每图 fit/2×/8× 的 p50/p90/p99 表 + 建议值 + 理由
+- 失败/无语料 → 非零退出，不产出半成品。
+
+- [ ] **Step 5: 单测绿 + 提交**
+
+```bash
+dotnet test tests/CadAgent.PerfBaseline.Tests -v q > outputs/perf-baseline/t4-green.log 2>&1
+git add tools/CadAgent.PerfBaseline tests/CadAgent.PerfBaseline.Tests
+git commit -m "feat(tools): 阈值分布校准（只建议）"
+```
+
+---
+
+## Task 5: 对抗合成
+
+**Files:**
+- Create: `tools/CadAgent.PerfBaseline/Adversarial.cs`
+- Modify: `tools/CadAgent.PerfBaseline/Program.cs`
+- Test: `tests/CadAgent.View.Tests/AdversarialLodTests.cs`
+
+**Interfaces:**
+```csharp
+internal sealed record AdversarialCase(string Name, IReadOnlyList<RenderItem> Items);
+internal static class Adversarial
+{
+    public static IReadOnlyList<AdversarialCase> BuildInMemory();
+    public static IReadOnlyList<AdversarialCase> BuildDxfBacked(string tempDir);
+    public static AdversarialVerdict Verify(AdversarialCase c);
+}
+internal sealed record AdversarialVerdict(string Name, int Items, bool IndexMatchesLinear, bool NoException, string? Error);
+```
+
+- [ ] **Step 1: 失败测试（索引/LOD 正确性）**
+
+```csharp
+using CadAgent.View.Rendering;
+using Xunit;
+
+namespace CadAgent.View.Tests;
+
+public class AdversarialLodTests
+{
+    [Fact]
+    public void DenseCluster_IndexMatchesLinear_AndSelectionBudgetTriggers()
+    {
+        var items = Enumerable.Range(0, 2000)
+            .Select(i => new RenderItem(RenderKind.Line, new[] { (0.0, 0.0), (10.0, 10.0) }, "0", 0xFFFFFF, null, 0, 0, ((ulong)i + 1).ToString()))
+            .ToList();
+        var index = new RenderItemIndex(items);
+        var vm = new CanvasViewModel(items);
+        var bounds = RenderModelBuilder.Bounds(items);
+        vm.Fit(bounds, 800, 600);
+
+        for (int x = 0; x < 10; x++)
+        for (int y = 0; y < 10; y++)
+            Assert.Equal(LinearFirst(items, x, y, 5 / vm.Scale), vm.HitTest(x, y, 5 / vm.Scale));
+
+        Assert.True(RenderItemDrawer.IsOverBudget(CanvasProjection.From(vm), items[0], null),
+            "单个覆盖全视口的图元应触发选中预算（>25% 视口）");
+    }
+
+    [Fact]
+    public void NonFinitePoints_AreSkippedWithoutThrowing()
+    {
+        var pts = new[] { (double.NaN, 1.0), (1.0, double.PositiveInfinity), (2.0, 2.0), (3.0, 3.0) };
+        var item = new RenderItem(RenderKind.Polyline, pts, "0", 0xFFFFFF, null, 0, 0, "1");
+        var index = new RenderItemIndex(new[] { item });
+
+        var ex = Record.Exception(() => index.Query((0, 0, 10, 10), null));
+        Assert.Null(ex);
+    }
+
+    private static int? LinearFirst(IReadOnlyList<RenderItem> items, double x, double y, double tol)
+    {
+        for (int i = 0; i < items.Count; i++)
+            if (RenderItemIndex.Hits(items[i], x, y, tol)) return i;
+        return null;
+    }
+}
+```
+
+- [ ] **Step 2: 运行确认失败/通过基线**
+```bash
+dotnet test tests/CadAgent.View.Tests --filter "FullyQualifiedName~AdversarialLodTests" -v q > outputs/perf-baseline/t5-view.log 2>&1
+```
+
+- [ ] **Step 3: 实现对抗场景**
+
+`Adversarial.BuildInMemory()`：
+
+| 名称 | 构造 |
+|---|---|
+| `million-lines` | 1,000,000 个 Line，2 点，网格分布 |
+| `text-storm` | 50,000 个 Text，长度 1–200 交替 |
+| `giant-hatch` | 1 个 Hatch，100,000 点 |
+| `many-layers` | 200,000 个 Line，轮转 1,000 层名 |
+| `dense-cluster` | 10,000 个 Line 全部同一 bbox |
+| `outliers` | 100,000 网格线 + 1 个点在 (1e9,1e9) |
+| `non-finite` | 混入 NaN/Inf 点的 Polyline/Hatch |
+| `zero-length` | 零长线/零半径圆弧 |
+| `deep-blocks` | `BuildDxfBacked` 写 5 层嵌套块 + 10,000 实例后 Load |
+| `dxf-only` | `BuildDxfBacked` 写纯 DXF 后 Load（与 DWG 同指标口径） |
+
+`Verify`：构造索引与 `CanvasViewModel`，对 10×10 网格探针比对线性参考；捕获异常；返回 `IndexMatchesLinear`/`NoException`。
+
+`deep-blocks`/`dxf-only` 的 DXF 构造（ACadSharp 现有 API；`using ACadSharp; using ACadSharp.Entities; using ACadSharp.Tables;`）：
+
+```csharp
+public static string WriteDeepBlocksDxf(string dir)
+{
+    string path = Path.Combine(dir, "deep-blocks.dxf");
+    using var doc = new CadDocument();
+    var leaf = new BlockRecord("LEAF");
+    leaf.Entities.Add(new Line(new XYZ(0, 0, 0), new XYZ(1, 1, 0)));
+    doc.BlockRecords.Add(leaf);
+    BlockRecord current = leaf;
+    for (int i = 1; i < 5; i++)
+    {
+        var parent = new BlockRecord($"LEVEL{i}");
+        parent.Entities.Add(new Insert(current) { InsertPoint = XYZ.Zero });
+        doc.BlockRecords.Add(parent);
+        current = parent;
+    }
+    for (int i = 0; i < 10000; i++)
+        doc.Entities.Add(new Insert(current) { InsertPoint = new XYZ(i % 100, i / 100, 0) });
+    DxfWriter.Write(path, doc);
+    return path;
+}
+```
+
+- [ ] **Step 4: CLI `--adversarial [--only <name>]`**
+
+逐场景输出一行：`name | items | build | index | frame | hit | indexMatchesLinear | status`；断言失败只标 FAIL，不中断。
+
+- [ ] **Step 5: 运行对抗 + 提交**
+
+```bash
+dotnet run -c Release --project tools/CadAgent.PerfBaseline -- \
+  --adversarial --out outputs/perf-baseline/generalization/adversarial.md \
+  > outputs/perf-baseline/generalization/adversarial.log 2>&1
+
+dotnet test tests/CadAgent.View.Tests --filter "FullyQualifiedName~AdversarialLodTests" -v q > outputs/perf-baseline/t5-view2.log 2>&1
+git add tools/CadAgent.PerfBaseline tests/CadAgent.View.Tests/AdversarialLodTests.cs
+git commit -m "feat(tools): 对抗合成场景与索引一致性"
+```
+
+---
+
+## Task 6: 正确性不变量
+
+**Files:**
+- Create: `tests/CadAgent.View.Tests/CorpusTestLocator.cs`
+- Create: `tests/CadAgent.View.Tests/IndexEquivalencePropertyTests.cs`
+- Create: `tests/CadAgent.View.Tests/LodSemanticInvarianceTests.cs`
+- Create: `tests/CadAgent.View.Tests/SnapshotCanvasParityTests.cs`
+- Create: `tests/CadAgent.Data.Tests/DxfRoundTripCorpusTests.cs`
+- Create: `tests/CadAgent.Data.Tests/HashProjectionMutationTests.cs`
+- Create: `tests/CadAgent.Data.Tests/CensusCorpusTests.cs`
+- Modify: `src/CadAgent.View/Rendering/RenderSnapshotProvider.cs`（暴露快照计数 seam）
+
+**Interfaces:**
+```csharp
+internal static class CorpusTestLocator
+{
+    public static string? Resolve(); // CADAGENT_GENERALIZATION_CORPUS 或 outputs/perf-baseline/corpus；不存在→null
+    public static IReadOnlyList<string> Drawings(); // 存在时按相对路径排序
+}
+```
+
+- [ ] **Step 1: 语料定位 helper（Skip 语义）**
+
+```csharp
+internal static class CorpusTestLocator
+{
+    public static string? Resolve()
+    {
+        string? env = Environment.GetEnvironmentVariable("CADAGENT_GENERALIZATION_CORPUS");
+        string path = env ?? Path.Combine(FindRepoRoot(), "outputs", "perf-baseline", "corpus");
+        return Directory.Exists(path) ? path : null;
+    }
+
+    private static string FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "CadAgent.sln"))) dir = dir.Parent;
+        return dir?.FullName ?? AppContext.BaseDirectory;
+    }
+
+    public static IReadOnlyList<string> Drawings() =>
+        Resolve() is { } root
+            ? Directory.EnumerateFiles(root, "*.dwg", SearchOption.AllDirectories)
+                .OrderBy(f => Path.GetRelativePath(root, f), StringComparer.Ordinal).ToList()
+            : Array.Empty<string>();
+}
+```
+
+- [ ] **Step 2: 索引↔线性性质测试（扩展现有 `LinearFirstHit`）**
+
+```csharp
+[Fact]
+public void FirstHit_CorpusAndAdversarial_MatchesLinearReference()
+{
+    var drawings = CorpusTestLocator.Drawings();
+    if (drawings.Count == 0) return; // CI 无语料：等价 Skip（不 Assert.Fail）
+
+    foreach (string path in drawings.Take(3))
+    {
+        var session = DrawingSession.Load(CopyToTemp(path));
+        var items = RenderModelBuilder.Build(session);
+        foreach (int seed in new[] { 11, 22, 33 })
+        {
+            var rnd = new Random(seed);
+            var index = new RenderItemIndex(items);
+            var bounds = RenderModelBuilder.Bounds(items);
+            int hits = 0;
+            for (int p = 0; p < 200; p++)
+            {
+                double x = bounds.MinX + rnd.NextDouble() * (bounds.MaxX - bounds.MinX);
+                double y = bounds.MinY + rnd.NextDouble() * (bounds.MaxY - bounds.MinY);
+                foreach (double tol in new[] { 0.5, 5, 50 })
+                {
+                    int? expected = LinearFirstHit(items, x, y, tol, null);
+                    Assert.Equal(expected, index.FirstHit(x, y, tol, null));
+                    if (expected is not null) hits++;
+                }
+            }
+            Assert.True(hits > 0, $"{path} seed={seed} 无命中，等价不可信");
+        }
+    }
+}
+```
+
+本文件内定义（不要引用 `RenderItemIndexTests` 的 private helper）：
+
+```csharp
+private static int? LinearFirstHit(IReadOnlyList<RenderItem> items, double x, double y, double tol, HashSet<string>? hidden)
+{
+    for (int i = 0; i < items.Count; i++)
+    {
+        RenderItem it = items[i];
+        if (hidden is not null && hidden.Contains(it.Layer)) continue;
+        if (RenderItemIndex.Hits(it, x, y, tol)) return i;
+    }
+    return null;
+}
+
+private static string CopyToTemp(string source)
+{
+    string dir = Path.Combine(Path.GetTempPath(), "corpus-case-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(dir);
+    string copy = Path.Combine(dir, Path.GetFileName(source));
+    File.Copy(source, copy);
+    return copy;
+}
+```
+
+- [ ] **Step 3: LOD 语义不变**
+
+```csharp
+[Fact]
+public void Lod_Quality_DoesNotChangeHitOrSelection()
+{
+    var items = SyntheticMixedItems();
+    var vm = new CanvasViewModel(items);
+    var bounds = RenderModelBuilder.Bounds(items);
+    vm.Fit(bounds, 800, 600);
+    var canvas = new DrawingCanvas(vm);
+    canvas.Measure(new Size(800, 600));
+    canvas.Arrange(new Rect(0, 0, 800, 600));
+
+    foreach (var quality in new[] { RenderQuality.Interactive, RenderQuality.Refined })
+    {
+        canvas.SetQualityForTests(quality);
+        Assert.Equal(0, vm.HitTest(1, 1, 5 / vm.Scale));
+        vm.Select(vm.HitTest(1, 1, 5 / vm.Scale));
+        Assert.Equal(items[0].Handle, vm.SelectedHandle);
+    }
+}
+```
+
+`SyntheticMixedItems()`（本测试文件内）：
+
+```csharp
+private static IReadOnlyList<RenderItem> SyntheticMixedItems() => new[]
+{
+    new RenderItem(RenderKind.Line, new[] { (0.0, 0.0), (2.0, 2.0) }, "0", 0xFFFFFF, null, 0, 0, "1"),
+    new RenderItem(RenderKind.Circle, new[] { (5.0, 5.0) }, "0", 0xFFFFFF, null, 0, 0, "2"),
+    new RenderItem(RenderKind.Text, new[] { (1.0, 1.0) }, "0", 0xFFFFFF, "A", 1.0, 0, "3"),
+};
+```
+
+- [ ] **Step 4: 快照↔画布一致性（语料 gated）**
+
+`RenderSnapshotProvider` 新增：
+
+```csharp
+internal int LastSnapshotItemCount { get; private set; }
+internal bool LastSnapshotDowngraded { get; private set; }
+```
+
+`DrawingCanvas` 新增只读 seam（委托内部 drawer 计数）：
+
+```csharp
+internal int LastDrawnItemCount => _drawer.LastDrawnItemCount;
+```
+
+`SnapshotControl.Render` 末尾写入 drawer 计数。测试对每张语料图：同 bounds/1600×1000 下，`provider.RenderPng` 与 `DrawingCanvas`（ForceRefined、DisableCache）渲染帧：
+- `LastSnapshotItemCount == canvas.LastDrawnItemCount`（允许 ±1，仅容边界舍入）
+- 像素抽样（每 16×16 取 1 点）差异率 < 2%。
+
+- [ ] **Step 5: DXF 往返保真（语料 gated）**
+
+```csharp
+[Fact]
+public void SaveWorking_Reload_PreservesEntityCountAndHash()
+{
+    foreach (string path in CorpusTestLocator.Drawings())
+    {
+        string copy = CopyToTemp(path);
+        var session = DrawingSession.Load(copy);
+        int before = session.Doc.Entities.Count;
+        string hashBefore = session.ComputeHash();
+        session.SaveWorking();
+        session.Reload();
+        int after = session.Doc.Entities.Count;
+        string hashAfter = session.ComputeHash();
+        Assert.True(before == after, $"{path}: entities {before} -> {after}");
+        Assert.True(hashBefore == hashAfter, $"{path}: hash changed after roundtrip");
+    }
+}
+```
+
+若某图失败：保留失败并输出首个差异句柄；按 spec §10 决定修复或披露，不得 `Skip` 掩盖。
+
+- [ ] **Step 6: 哈希投影变异**
+
+```csharp
+[Fact]
+public void Hash_Changes_ForEveryProjectedField()
+{
+    using var doc = new CadDocument();
+    var line = new Line(new XYZ(0, 0, 0), new XYZ(1, 1, 0)) { Layer = "0" };
+    doc.Entities.Add(line);
+    var session = new DrawingSession("mem", doc);
+    string baseline = session.ComputeHash();
+
+    line.StartPoint = new XYZ(2, 2, 0);
+    session.InvalidateHash();
+    Assert.NotEqual(baseline, session.ComputeHash());
+
+    line.StartPoint = new XYZ(0, 0, 0);
+    session.InvalidateHash();
+    Assert.Equal(baseline, session.ComputeHash());
+}
+```
+
+对 Text/Insert 属性/Hatch/Unknown 每类至少一个字段重复同一模式（Theory 或独立 Fact）。
+
+- [ ] **Step 7: census 语料状态**
+
+对 12 图：`Load` 成功；`Unparsed.TotalCount` 记录；二开（移走源）成功；只读项目目录仍能加载；sidecar 尽力写不抛。只读目录用占位文件模拟（无需 ACL）：
+
+```csharp
+[Fact]
+public void Load_WhenCadagentPathIsAFile_StillOpens()
+{
+    string project = Path.Combine(Path.GetTempPath(), "ro-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(project);
+    File.WriteAllText(Path.Combine(project, ".cadagent"), "not a directory");
+    string copy = CopyToTemp(CorpusTestLocator.Drawings()[0]);
+
+    bool saved = UnparsedCensusStore.Save(project, copy, UnparsedCensus.Empty);
+
+    Assert.False(saved); // 尽力写：目录不可用不抛、不阻断打开
+}
+```
+
+- [ ] **Step 8: 全量 View/Data 测试 + 提交**
+
+```bash
+dotnet test tests/CadAgent.View.Tests -v q > outputs/perf-baseline/t6-view.log 2>&1
+dotnet test tests/CadAgent.Data.Tests -v q > outputs/perf-baseline/t6-data.log 2>&1
+git add tests/CadAgent.View.Tests tests/CadAgent.Data.Tests src/CadAgent.View/Rendering/RenderSnapshotProvider.cs
+git commit -m "test: 泛化正确性不变量（索引/LOD/快照/往返/哈希/census）"
+```
+
+---
+
+## Task 7: 回归工具、M4 验收与文档闭环
+
+**Files:**
+- Modify: `tools/CadAgent.PerfBaseline/Program.cs`
+- Create: `tools/CadAgent.PerfBaseline/baselines/headless-win11.json`
+- Modify: `docs/superpowers/specs/2026-11-27-item3-generalization-design.md`（追加 §13 结果）
+- Modify: `docs/superpowers/plans/2026-11-27-item3-generalization.md`（执行记录）
+
+- [ ] **Step 1: 生成入库基线**
+
+```bash
+dotnet run -c Release --project tools/CadAgent.PerfBaseline -- \
+  --corpus outputs/perf-baseline/corpus \
+  --write-baseline tools/CadAgent.PerfBaseline/baselines/headless-win11.json \
+  --out outputs/perf-baseline/generalization/baseline-run.md \
+  > outputs/perf-baseline/generalization/baseline-run.log 2>&1
+```
+
+确认 JSON 无绝对路径、无图、含 12 键与 SHA-256。
+
+- [ ] **Step 2: 跑对比（非门禁）**
+
+```bash
+dotnet run -c Release --project tools/CadAgent.PerfBaseline -- \
+  --corpus outputs/perf-baseline/corpus \
+  --baseline tools/CadAgent.PerfBaseline/baselines/headless-win11.json \
+  --compare --tolerance 20 \
+  --out outputs/perf-baseline/generalization/regression.md \
+  > outputs/perf-baseline/generalization/regression.log 2>&1
+echo "exit=$?"   # 必须为 0（性能判定不影响退出码）
+```
+
+- [ ] **Step 3: 跑校准与对抗并落报告**
+
+```bash
+dotnet run -c Release --project tools/CadAgent.PerfBaseline -- \
+  --calibrate --corpus outputs/perf-baseline/corpus \
+  --out outputs/perf-baseline/generalization/ \
+  > outputs/perf-baseline/generalization/calibration.log 2>&1
+
+dotnet run -c Release --project tools/CadAgent.PerfBaseline -- \
+  --adversarial --out outputs/perf-baseline/generalization/adversarial.md \
+  > outputs/perf-baseline/generalization/adversarial.log 2>&1
+```
+
+- [ ] **Step 4: spec §13 结果注记**
+
+在 spec 末尾追加 `## 13. 泛化验证结果`，内容必须来自 `summary.json`/`regression.md`/`calibration-report.md`/`adversarial.md`：
+
+- 12 图逐图：frame/hit/refined/snapshot 的中位数与 PASS/MISS；重建中位数（仅记录）。
+- 回归对比：REGRESS/IMPROVE/TARGET_MISS 计数；是否有 >20% 退化及归因。
+- 校准：建议值与默认值差异；是否采纳（未采纳须说明理由）。
+- 对抗：每场景索引一致/异常/帧与命中数字。
+- 不变量：DXF 往返是否全等；若不等，列出图纸与差异类型。
+- 结论措辞：仅声明“同项目多专业 12 图验证”，不外推“任意大图”。
+
+- [ ] **Step 5: 计划执行记录**
+
+在 `docs/superpowers/plans/2026-11-27-item3-generalization.md` 末尾追加执行记录：任务提交、测试计数、门禁日志路径、残留风险。
+
+- [ ] **Step 6: 全量门禁**
+
+```bash
+dotnet build CadAgent.sln > outputs/perf-baseline/generalization/build.log 2>&1
+dotnet test CadAgent.sln > outputs/perf-baseline/generalization/gate.log 2>&1
+```
+
+预期：0 failed；既有 2 个设计跳过；新增语料测试在语料缺失时静默跳过（不增加 skip 计数）。
+
+- [ ] **Step 7: 提交**
+
+```bash
+git add tools/CadAgent.PerfBaseline docs/superpowers/specs/2026-11-27-item3-generalization-design.md docs/superpowers/plans/2026-11-27-item3-generalization.md
+git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
+```
+
+---
+
+## Self-Review 记录
+
+- Spec 覆盖：语料/manifest（T1）、绝对目标+中位（T1/T7）、RenderOptions（T3）、JSON 优先级与 fail-open（T3）、校准（T4）、对抗（T5）、六类不变量（T6）、回归工具（T2/T7）、里程碑（T1–T7）。
+- 类型一致性：`RenderOptions`/`QualityOptions`/`SelectionOptions`/`CacheOptions`/`InteractionOptions`/`TextOptions` 在 T3 定义，T4/T5/T6 消费同名；`BaselineFile`/`BaselineEntry` 在 T1 定义，T2/T7 复用。
+- 无占位：T3 校验明确字段范围与回退；T7 的结果注记要求“来自生成文件”，不写“待填”。

@@ -78,7 +78,7 @@
 
 ### 3.1 结构
 
-新增 `src/CadAgent.Core/Rendering/RenderOptions.cs`（纯记录，无 Avalonia 依赖）：
+新增 `src/CadAgent.View/Rendering/RenderOptions.cs`（纯记录，无 Avalonia 依赖；View 已引用 Core，无需反向依赖）：
 
 ```csharp
 public sealed record RenderOptions
@@ -99,13 +99,15 @@ public sealed record IndexOptions(
 
 public sealed record LodOptions
 {
-    public QualityThresholds Refined { get; init; } = new(4, 2000, 0.5, 0.5);
-    public QualityThresholds Interactive { get; init; } = new(16, 500, 1.0, 1.0);
+    public QualityThresholds Refined { get; init; } = new(4, 2000, 0.5, 0.5, 2, 6);
+    public QualityThresholds Interactive { get; init; } = new(16, 500, 1.0, 1.0, 4, 10);
 }
 
-// HatchMinAreaPx2, HatchMaxPoints, TinyExtentPx, SimplifyStepPx
+// HatchMinAreaPx2, HatchMaxPoints, TinyExtentPx, SimplifyStepPx,
+// TextSkipBelowPx, TextSimplifyBelowPx
 public sealed record QualityThresholds(
-    double HatchMinAreaPx2, int HatchMaxPoints, double TinyExtentPx, double SimplifyStepPx);
+    double HatchMinAreaPx2, int HatchMaxPoints, double TinyExtentPx, double SimplifyStepPx,
+    double TextSkipBelowPx, double TextSimplifyBelowPx);
 
 public sealed record SelectionOptions(int MaxPoints = 2000, double MaxViewportFraction = 0.25);
 
