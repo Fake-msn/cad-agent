@@ -17,6 +17,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- 泛化工具纯函数（Corpus/BaselineFile/Metrics）单测访问 internal。 -->
+    <InternalsVisibleTo Include="CadAgent.PerfBaseline.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\CadAgent.View\CadAgent.View.csproj" />
     <ProjectReference Include="..\..\src\CadAgent.Data\CadAgent.Data.csproj" />
     <ProjectReference Include="..\..\src\CadAgent.Core\CadAgent.Core.csproj" />

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using ACadSharp;
 using ACadSharp.Entities;
 using ACadSharp.IO;
@@ -22,8 +23,9 @@ namespace CadAgent.PerfBaseline;
 
 /// <summary>
 /// 项3 T7 大图性能基线工具（net8 控制台，非测试套件；手工运行）。
-/// 模式：<c>--synth 20k|80k|200k</c>（合成线 + 20% 文字，物化临时 DXF 后经 DrawingSession.Load）
-/// 与 <c>--drawing &lt;path&gt;</c>（真实图，源首次载入走 %TEMP% 副本，标本目录零写入）。
+/// 模式：<c>--synth 20k|80k|200k</c>（合成线 + 20% 文字，物化临时 DXF 后经 DrawingSession.Load）、
+/// <c>--drawing &lt;path&gt;</c>（真实图，源首次载入走 %TEMP% 副本，标本目录零写入）与
+/// <c>--corpus &lt;dir&gt;</c>（语料目录逐图基准 + manifest/summary JSON，项3 泛化 M1；与 --drawing/--synth 互斥）。
 /// 未给模式时依次跑 20k/80k/200k。指标：load（源首载/working 二载）、build、hash 冷/重复、
 /// snapshot PNG、交互帧（同一 DrawingCanvas 首帧建缓存 → PanBy(32,0) 再渲染=blit 路径，3 次取中位）、
 /// 交互档失效重建（暖缓存后强制 Interactive + 缩放失效 → 一次全量重绘，3 次取中位，spec §8 <50ms）、
@@ -42,8 +44,9 @@ internal static class Program
     private const int HitIterations = 2000;
 
     private const string Usage =
-        "usage: CadAgent.PerfBaseline [--out <file.md>] [--synth 20k|80k|200k] " +
-        "[--drawing <path>]... (no mode = synth 20k/80k/200k)";
+        "usage: CadAgent.PerfBaseline [--out <file.md>] [--synth 20k|80k|200k] [--drawing <path>]... " +
+        "[--corpus <dir> [--no-recursive] [--manifest-out <manifest.json>] [--summary <summary.json>]] " +
+        "(no mode = synth 20k/80k/200k)";
 
     private static readonly List<string> Preamble = new();
     private static readonly List<string> Rows = new();
@@ -56,7 +59,8 @@ internal static class Program
             Console.OutputEncoding = Encoding.UTF8;
 
             if (!TryParseArgs(args, out string? outPath, out IReadOnlyList<string> drawings,
-                    out string? synth, out string? argError))
+                    out string? synth, out string? corpusDir, out bool recursive,
+                    out string? manifestOut, out string? summaryOut, out string? argError))
             {
                 Console.Error.WriteLine("error: " + argError);
                 Console.Error.WriteLine(Usage);
@@ -75,10 +79,15 @@ internal static class Program
             EnsureAvalonia();
             WritePreamble();
 
-            if (drawings.Count > 0)
+            if (corpusDir is not null)
+            {
+                // 语料模式：逐图独立基准（与 --drawing 多张同语义），产出 manifest + summary JSON。
+                RunCorpus(corpusDir, recursive, manifestOut, summaryOut);
+            }
+            else if (drawings.Count > 0)
             {
                 // 多张真实图逐张独立基准（各自 %TEMP% 副本/侧车，互不影响）。
-                foreach (string d in drawings) RunDrawing(Path.GetFullPath(d));
+                foreach (string d in drawings) _ = RunDrawing(Path.GetFullPath(d));
             }
             else if (synth is not null)
             {
@@ -110,7 +119,57 @@ internal static class Program
 
     // ---- 模式 ----
 
-    private static void RunDrawing(string source)
+    /// <summary>
+    /// 语料模式（spec §2/§7）：BuildManifest → 逐图 RunDrawing（返回值，无全局态）→
+    /// 相对路径为键、按 manifest 回填 SHA-256 → summary JSON（BaselineFile schema 1）。
+    /// 单图失败不中断整体：控制台记 corpus-failed、markdown 表格记 FAILED 行、summary 缺该键。
+    /// </summary>
+    private static void RunCorpus(string corpusDir, bool recursive, string? manifestOut, string? summaryOut)
+    {
+        string root = Path.GetFullPath(corpusDir);
+        var manifest = Corpus.BuildManifest(root, recursive);
+        Console.WriteLine(Ascii($"corpus: root={root} files={manifest.Files.Count} recursive={recursive}"));
+        if (manifestOut is not null)
+        {
+            Corpus.WriteManifest(manifest, manifestOut);
+            Console.WriteLine("manifest: " + Ascii(Path.GetFullPath(manifestOut)));
+        }
+        var summary = new BaselineFile(1, MachineTag(), DateTime.UtcNow,
+            RuntimeInformation.FrameworkDescription, RuntimeInformation.OSDescription, FrameSamples, new());
+        foreach (string d in Corpus.Discover(root, recursive))
+        {
+            string key = Path.GetRelativePath(root, Path.GetFullPath(d));
+            try
+            {
+                Metrics m = RunDrawing(d); // RunDrawing 返回 Metrics（无全局 LastMetrics）
+                m.Key = key;
+                m.Sha256 = manifest.Files.First(e => e.RelativePath == key).Sha256;
+                summary.Drawings[key] = m.ToEntry();
+            }
+            catch (Exception ex)
+            {
+                // 非门禁：失败逐图记录（run.md + 控制台），不影响其余图与退出码。
+                Console.WriteLine(Ascii($"corpus-failed: {key}: {ex.GetType().Name}: {ex.Message}"));
+                Rows.Add($"| {Ascii(key)} | FAILED {Ascii(ex.GetType().Name)}: {Ascii(ex.Message)}" +
+                         string.Concat(Enumerable.Repeat(" |", 14)));
+            }
+        }
+        Console.WriteLine(Ascii($"corpus: done ok={summary.Drawings.Count} failed={manifest.Files.Count - summary.Drawings.Count}"));
+        if (summaryOut is not null)
+        {
+            string full = Path.GetFullPath(summaryOut);
+            string? dir = Path.GetDirectoryName(full);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(full, JsonSerializer.Serialize(summary,
+                new JsonSerializerOptions { WriteIndented = true }));
+            Console.WriteLine("summary: " + Ascii(full));
+        }
+    }
+
+    private static string MachineTag() =>
+        $"{RuntimeInformation.OSDescription}|{Environment.ProcessorCount}cpu|headless-skia-{FrameWidth}x{FrameHeight}";
+
+    private static Metrics RunDrawing(string source)
     {
         // 源首载在 %TEMP% 同一字节副本上测（标本目录只读：不新增/不删除任何文件）；
         // 二开（working 载 + 侧车信任）也在副本上做，指纹绑定副本路径。
@@ -120,7 +179,7 @@ internal static class Program
         try
         {
             File.Copy(source, copy, overwrite: true);
-            BenchDrawing(source, copy, tempRoot);
+            return BenchDrawing(source, copy, tempRoot);
         }
         finally
         {
@@ -192,7 +251,7 @@ internal static class Program
 
     // ---- 真实图：载入/二开语义 ----
 
-    private static void BenchDrawing(string specimenPath, string copy, string projectDir)
+    private static Metrics BenchDrawing(string specimenPath, string copy, string projectDir)
     {
         var metrics = new Metrics
         {
@@ -250,6 +309,7 @@ internal static class Program
         }
 
         BenchSession(metrics, second, requireTargets: true);
+        return metrics;
     }
 
     // ---- 共用指标 ----
@@ -553,21 +613,33 @@ internal static class Program
     }
 
     /// <summary>
-    /// 严格参数解析：未知参数、缺值（末位或后随另一 --flag）、重复 --out/--synth 均报错
-    /// （ASCII 文案，调用方打印到 stderr 并以非 0 退出）。
+    /// 严格参数解析：未知参数、缺值（末位或后随另一 --flag）、重复 --out/--synth/--corpus/--manifest-out/--summary
+    /// 均报错（ASCII 文案，调用方打印到 stderr 并以非 0 退出）；
+    /// --corpus 与 --drawing/--synth 互斥，--no-recursive 仅随 --corpus 生效。
     /// </summary>
     private static bool TryParseArgs(string[] args, out string? outPath, out IReadOnlyList<string> drawings,
-        out string? synth, out string? error)
+        out string? synth, out string? corpusDir, out bool recursive, out string? manifestOut,
+        out string? summaryOut, out string? error)
     {
         outPath = null;
         synth = null;
+        corpusDir = null;
+        manifestOut = null;
+        summaryOut = null;
+        recursive = true;
         error = null;
+        bool noRecursive = false;
         var list = new List<string>();
         drawings = list;
         for (int i = 0; i < args.Length; i++)
         {
             string arg = args[i];
-            if (arg is not ("--out" or "--synth" or "--drawing"))
+            if (arg == "--no-recursive")
+            {
+                noRecursive = true;
+                continue;
+            }
+            if (arg is not ("--out" or "--synth" or "--drawing" or "--corpus" or "--manifest-out" or "--summary"))
             {
                 error = Ascii($"unknown argument '{arg}'");
                 return false;
@@ -588,9 +660,36 @@ internal static class Program
                     if (synth is not null) { error = "duplicate --synth"; return false; }
                     synth = value;
                     break;
+                case "--corpus":
+                    if (corpusDir is not null) { error = "duplicate --corpus"; return false; }
+                    corpusDir = value;
+                    break;
+                case "--manifest-out":
+                    if (manifestOut is not null) { error = "duplicate --manifest-out"; return false; }
+                    manifestOut = value;
+                    break;
+                case "--summary":
+                    if (summaryOut is not null) { error = "duplicate --summary"; return false; }
+                    summaryOut = value;
+                    break;
                 default:
                     list.Add(value);
                     break;
+            }
+        }
+        if (corpusDir is null)
+        {
+            if (noRecursive) { error = "--no-recursive requires --corpus"; return false; }
+            if (manifestOut is not null) { error = "--manifest-out requires --corpus"; return false; }
+            if (summaryOut is not null) { error = "--summary requires --corpus"; return false; }
+        }
+        else
+        {
+            recursive = !noRecursive;
+            if (list.Count > 0 || synth is not null)
+            {
+                error = "--corpus is mutually exclusive with --drawing/--synth";
+                return false;
             }
         }
         return true;
@@ -646,54 +745,4 @@ internal static class Program
         }
     }
 
-    private sealed class Metrics
-    {
-        public string Name = "";
-        public string Kind = "";
-        public bool Targets;
-        public long SourceBytes;
-        public double LoadSourceMs = -1;
-        public double LoadWorkingMs = -1;
-        public double LoadNoSourceMs = -1;
-        public double WriteMs = -1;
-        public bool? SourceUntouched;
-        public bool? NoSourceReread;
-        public string CensusState = "";
-        public int UnparsedCount = -1;
-        public int TopEntities;
-        public double BuildMs;
-        public double IndexBuildMs;
-        public int ItemCount;
-        public int HatchPoints;
-        public int TextItems;
-        public double HashColdMs;
-        public double HashRepeatMs;
-        public double HashInvalidateMs = -1;
-        public long HashRevision = -1;
-        public bool HashEqual;
-        public double SnapshotMs;
-        public int SnapshotKb;
-        public double SnapshotWarmMs;
-        public double RefinedFrameMs;
-        public double RefinedEncodeMs;
-        public double RefinedWarmMs;
-        public double InteractiveFrameMs;
-        public double InteractiveFrameMinMs;
-        public double InteractiveFrameMaxMs;
-        public bool InteractiveBlitNoRebuild;
-        public IReadOnlyList<double> InteractiveFrameSamples = Array.Empty<double>();
-        public double InteractiveRebuildMs;
-        public double InteractiveRebuildMedianMs;
-        public double InteractiveRebuildMinMs;
-        public IReadOnlyList<double> InteractiveRebuildSamples = Array.Empty<double>();
-        public bool InteractiveRebuildRebuilt;
-        public RenderQuality InteractiveRebuildQuality;
-        public double HitMedianTotalMs;
-        public double HitMedianPerCallMs;
-        public double HitMinTotalMs;
-        public double HitMaxTotalMs;
-        public IReadOnlyList<double> HitSamples = Array.Empty<double>();
-        public int HitCount;
-        public long ManagedMb;
-    }
 }
