@@ -6,6 +6,9 @@ using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using CadAgent.View.Rendering;
 using CadAgent.View.ViewModels;
+// Task 3：本文件同时使用 Avalonia.Media.RenderOptions（blit 插值）与配置记录 RenderOptions——
+// 两个 using 命名空间各有同名类型会 CS0104，配置侧起别名、Avalonia 侧保持原名。
+using CadRenderOptions = CadAgent.View.Rendering.RenderOptions;
 
 namespace CadAgent.View.Controls;
 
@@ -27,14 +30,10 @@ namespace CadAgent.View.Controls;
 /// </summary>
 public sealed class DrawingCanvas : Control
 {
-    private const double WheelZoomBase = 1.2;
-    private const double PickTolerancePixels = 5;
-
-    /// <summary>位图缓存四周外扩（DIP；平移超出即重建）。</summary>
-    private const double CacheMargin = 128;
-
-    /// <summary>交互静止多久后回到 Refined 精绘（毫秒；可经 <see cref="IdleRefineMs"/> 覆盖）。</summary>
-    private const int DefaultIdleRefineMs = 150;
+    // Task 3：原硬编码常量（WheelZoomBase=1.2 / PickTolerancePixels=5 / CacheMargin=128 /
+    // DefaultIdleRefineMs=150）收敛为 _options（默认值逐值相等，默认零变化）；
+    // IdleRefineMs 测试 seam 覆盖值（_idleRefineOverride）仍优先于配置值。
+    private readonly CadRenderOptions _options;
 
     private static readonly IBrush BackgroundBrush = new SolidColorBrush(Color.FromRgb(0x1E, 0x1E, 0x1E));
 
@@ -54,7 +53,8 @@ public sealed class DrawingCanvas : Control
     };
 
     // 项3 T2：统一绘制器 + 画笔/文字缓存（帧内复用；Task 3 位图缓存层复用同一 Resolver）。
-    private readonly RenderItemDrawer _drawer = new();
+    // 绘制器需注入 options → 构造体内赋值（字段初始化器先于 ctor 体，拿不到 _options）。
+    private readonly RenderItemDrawer _drawer;
     private readonly PenResolver _pens = new();
     private readonly TextCache _texts = new();
     private IReadOnlyList<RenderItem>? _textMarginItems;
@@ -65,7 +65,7 @@ public sealed class DrawingCanvas : Control
     private Size _lastFitSize;
 
     // 项3 T3 位图缓存：缓存层单独一个绘制器（避免覆盖本帧 LOD/降级计数），画笔/文字缓存共享。
-    private readonly RenderItemDrawer _cacheDrawer = new();
+    private readonly RenderItemDrawer _cacheDrawer;
     private RenderTargetBitmap? _cacheBitmap;
     private IReadOnlyList<RenderItem>? _cacheItems;
     private double _cacheScale = 1;
@@ -88,9 +88,13 @@ public sealed class DrawingCanvas : Control
     /// <summary>T9：光标屏幕位置（仅 PendingPoint 存在时跟踪，预览橡皮筋用）。</summary>
     private Point? _hoverScreen;
 
-    public DrawingCanvas(CanvasViewModel viewModel)
+    public DrawingCanvas(CanvasViewModel viewModel, CadRenderOptions? options = null)
     {
+        // options null → VM 注入值 → 内置默认（默认零变化）；显式注入优先（seam 最高优先级）。
+        _options = options ?? viewModel.Options;
         ViewModel = viewModel;
+        _drawer = new RenderItemDrawer(_options);
+        _cacheDrawer = new RenderItemDrawer(_options);
         SizeChanged += OnSizeChanged;
         Focusable = true;
         // T10（真机验证发现）：缩放/平移后图元可超出控件边界——裁剪到自身布局槽，
@@ -149,11 +153,32 @@ public sealed class DrawingCanvas : Control
     /// <summary>测试 seam：本帧绘制器实际绘制（通过包围盒）的图元数；裁剪后小于 Items.Count。</summary>
     internal int LastDrawnItemCount => _drawer.LastDrawnItemCount;
 
+    /// <summary>测试/工具 seam：叠加绘制器本帧跳过的文本数（LOD Skip）。</summary>
+    internal int LastTextSkipped => _drawer.LastTextSkipped;
+
+    /// <summary>测试/工具 seam：叠加绘制器本帧 Hatch 降级数（Simplified/Bbox）。</summary>
+    internal int LastHatchDowngraded => _drawer.LastHatchDowngraded;
+
+    /// <summary>测试/工具 seam：最近一次基元层（缓存位图）烘焙时的文本跳过/Hatch 降级计数。
+    /// 基元走 _cacheDrawer（与叠加层计数分离），冷帧/重建帧的降级实况记录在这里。</summary>
+    internal int LastBaseTextSkipped { get; private set; }
+
+    /// <inheritdoc cref="LastBaseTextSkipped"/>
+    internal int LastBaseHatchDowngraded { get; private set; }
+
     /// <summary>测试 seam：同步走「静止 → Refined 重建缓存」路径（与计时器到点同一实现）。</summary>
     internal void ForceRefinedForTests() => RefineNow();
 
-    /// <summary>静止精绘延迟（毫秒）；测试置 0 → 不装真实计时器（交互行为仍可验）。</summary>
-    internal int IdleRefineMs { get; set; } = DefaultIdleRefineMs;
+    /// <summary>
+    /// 静止精绘延迟（毫秒）：未覆盖时取配置值 <c>cache.idleRefineMs</c>（默认 150，逐值等于旧常量）；
+    /// 测试 seam 显式赋值后仍优先于配置值（含置 0 → 不装真实计时器）。
+    /// </summary>
+    private int? _idleRefineOverride;
+    internal int IdleRefineMs
+    {
+        get => _idleRefineOverride ?? _options.Cache.IdleRefineMs;
+        set => _idleRefineOverride = value;
+    }
 
     /// <summary>测试 seam：静止计时器是否在跑（RefineNow/detach/Close 后须为 false）。</summary>
     internal bool HasIdleTimer => _idleTimer is not null;
@@ -230,7 +255,7 @@ public sealed class DrawingCanvas : Control
     {
         RenderItem? selected = ViewModel.SelectedItem;
         IReadOnlyList<int>? indices = QueryIndices(projection);
-        bool selectionBudgetExceeded = selected is not null && RenderItemDrawer.IsOverBudget(projection, selected);
+        bool selectionBudgetExceeded = selected is not null && RenderItemDrawer.IsOverBudget(projection, selected, _options.Selection, _options.Text.WidthPerHeight);
         _drawer.Draw(context, projection, ViewModel.Items, indices, Quality, _pens, _texts,
             selected, ViewModel.HighlightedHandles, selectionBudgetExceeded);
         BaseRenderCount++;
@@ -242,7 +267,7 @@ public sealed class DrawingCanvas : Control
         RenderItem? selected = ViewModel.SelectedItem;
         if (selected is null && ViewModel.HighlightedHandles.Count == 0) return;
         IReadOnlyList<int>? indices = QueryIndices(projection);
-        bool selectionBudgetExceeded = selected is not null && RenderItemDrawer.IsOverBudget(projection, selected);
+        bool selectionBudgetExceeded = selected is not null && RenderItemDrawer.IsOverBudget(projection, selected, _options.Selection, _options.Text.WidthPerHeight);
         _drawer.DrawSelection(context, projection, ViewModel.Items, indices, Quality, _pens, _texts,
             selected, ViewModel.HighlightedHandles, selectionBudgetExceeded);
     }
@@ -273,7 +298,7 @@ public sealed class DrawingCanvas : Control
             Pen pen = added ? DiffAddedPen : highlight ? RenderItemDrawer.SelectionPen : _pens.ColorPen(item.ColorRgb);
             // diff 叠加层的高亮/新增同受 §3.2 预算（diff 直绘不进 DrawSelection）：
             // 超预算 → 包围盒 +2px 描边，与缓存路径的选中降级同像素语义。
-            if ((highlight || added) && RenderItemDrawer.IsOverBudget(projection, item))
+            if ((highlight || added) && RenderItemDrawer.IsOverBudget(projection, item, _options.Selection, _options.Text.WidthPerHeight))
             {
                 if (_drawer.TryDrawBudgetBox(context, projection, item, pen))
                     _drawer.MarkSelectionDowngraded(); // diff 路径与缓存路径同注记语义
@@ -343,7 +368,7 @@ public sealed class DrawingCanvas : Control
             // 交互期质量档变化不重建（沿用已烘焙的 Refined 位图）；静止后按质量档重建。
             bool qualitySame = _cacheQuality == Quality;
             if ((qualitySame || _interacting)
-                && Math.Abs(dx) <= CacheMargin + 1e-6 && Math.Abs(dy) <= CacheMargin + 1e-6)
+                && Math.Abs(dx) <= _options.Cache.MarginPx + 1e-6 && Math.Abs(dy) <= _options.Cache.MarginPx + 1e-6)
             {
                 BlitCache(context, projection, scaled: false);
                 return true;
@@ -379,20 +404,21 @@ public sealed class DrawingCanvas : Control
 
     /// <summary>
     /// 重建缓存位图（UI 线程）：私有缓存层以「背景 + 基元」绘制到 RenderTargetBitmap，
-    /// 内容四周外扩 <see cref="CacheMargin"/>（extra offset 令内容右/下各留边距），
+    /// 内容四周外扩 <c>cache.marginPx</c>（默认 128；extra offset 令内容右/下各留边距），
     /// 锚点 Pan 冻结在构建时刻，之后平移只做 blit 偏移。
     /// </summary>
     private void RebuildCache(CanvasProjection projection)
     {
         double dpi = CurrentRenderScaling;
-        double logicalW = Math.Ceiling(Bounds.Width) + 2 * CacheMargin;
-        double logicalH = Math.Ceiling(Bounds.Height) + 2 * CacheMargin;
+        double margin = _options.Cache.MarginPx;
+        double logicalW = Math.Ceiling(Bounds.Width) + 2 * margin;
+        double logicalH = Math.Ceiling(Bounds.Height) + 2 * margin;
         var logical = new Size(logicalW, logicalH);
         var pixelSize = new PixelSize(
             Math.Max(1, (int)Math.Ceiling(logicalW * dpi)),
             Math.Max(1, (int)Math.Ceiling(logicalH * dpi)));
 
-        CanvasProjection cacheProjection = projection with { ExtraOffsetX = CacheMargin, ExtraOffsetY = -CacheMargin };
+        CanvasProjection cacheProjection = projection with { ExtraOffsetX = margin, ExtraOffsetY = -margin };
         IReadOnlyList<int>? indices = QueryWorld(cacheProjection.WorldRectOf(0, 0, logicalW, logicalH));
         var layer = new CacheLayer(cacheProjection, ViewModel.Items, indices, Quality, _cacheDrawer, _pens, _texts);
         layer.Measure(logical);
@@ -403,6 +429,9 @@ public sealed class DrawingCanvas : Control
         DisposeCache();
         var bitmap = new RenderTargetBitmap(pixelSize, new Vector(96 * dpi, 96 * dpi));
         bitmap.Render(layer);
+        // 基元层降级实况冻结（观测 seam：缓存层绘制器每帧 BeginFrame 重置，重建后即存档）。
+        LastBaseTextSkipped = _cacheDrawer.LastTextSkipped;
+        LastBaseHatchDowngraded = _cacheDrawer.LastHatchDowngraded;
 
         _cacheBitmap = bitmap;
         _cacheItems = ViewModel.Items;
@@ -427,12 +456,12 @@ public sealed class DrawingCanvas : Control
         if (_cacheBitmap is null) return;
         double f = scaled ? projection.Scale / _cacheScale : 1;
         // 源项取重建时刻的原点/锚点（位图 0,0 的世界→屏幕基准），目标用当前平移/缩放。
-        double sourceX = CacheMargin + _cachePan.X + _cacheOrigin.OffsetX;
-        double sourceY = _cacheViewport.Height - _cacheOrigin.OffsetY + CacheMargin - _cachePan.Y;
+        double sourceX = _options.Cache.MarginPx + _cachePan.X + _cacheOrigin.OffsetX;
+        double sourceY = _cacheViewport.Height - _cacheOrigin.OffsetY + _options.Cache.MarginPx - _cachePan.Y;
         double tx = projection.PanX + projection.OffsetX - f * sourceX;
         double ty = projection.ViewportH - projection.OffsetY - projection.PanY - f * sourceY;
         var dest = new Rect(0, 0, _cacheLogicalSize.Width, _cacheLogicalSize.Height);
-        var options = new RenderOptions
+        var options = new Avalonia.Media.RenderOptions
         {
             BitmapInterpolationMode = scaled ? BitmapInterpolationMode.HighQuality : BitmapInterpolationMode.None
         };
@@ -570,7 +599,7 @@ public sealed class DrawingCanvas : Control
             {
                 if (item.Kind != RenderKind.Text) continue;
                 if (item.TextHeight > maxHeight) maxHeight = item.TextHeight;
-                double width = (item.Text?.Length ?? 0) * item.TextHeight * RenderMetrics.TextWidthPerHeight;
+                double width = (item.Text?.Length ?? 0) * item.TextHeight * _options.Text.WidthPerHeight;
                 if (width > maxWidth) maxWidth = width;
             }
             _textMarginAscentWorld = 1.2 * maxHeight;
@@ -590,7 +619,7 @@ public sealed class DrawingCanvas : Control
         {
             if (item.Points.Count < 1 || string.IsNullOrEmpty(item.Text)) return;
             double fontSize = item.TextHeight * projection.Scale;
-            double width = item.Text.Length * item.TextHeight * RenderMetrics.TextWidthPerHeight * projection.Scale;
+            double width = item.Text.Length * item.TextHeight * _options.Text.WidthPerHeight * projection.Scale;
             if (fontSize <= 0 || width <= 0) return;
             Point p = ScreenPoint(projection, item.Points[0]);
             double y = p.Y - fontSize / 2; // 基线上方半字高 ≈ 字形中线
@@ -614,7 +643,7 @@ public sealed class DrawingCanvas : Control
         base.OnPointerWheelChanged(e);
         BeginInteraction(); // 两阶段：缩放期 Interactive（旧位图缩放），静止 150ms 后精绘
         Point p = e.GetPosition(this);
-        ViewModel.ZoomAt(Math.Pow(WheelZoomBase, e.Delta.Y), p.X, p.Y);
+        ViewModel.ZoomAt(Math.Pow(_options.Interaction.WheelZoomBase, e.Delta.Y), p.X, p.Y);
         e.Handled = true;
     }
 
@@ -640,7 +669,7 @@ public sealed class DrawingCanvas : Control
             if (consumed) BeginInteraction();
             else
             {
-                double tolerance = PickTolerancePixels / ViewModel.Scale;
+                double tolerance = _options.Interaction.PickTolerancePx / ViewModel.Scale;
                 ViewModel.Select(ViewModel.HitTest(wx, wy, tolerance));
             }
             e.Handled = true;

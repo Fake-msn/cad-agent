@@ -66,11 +66,15 @@ public sealed class CanvasViewModel
     private readonly HashSet<string> _highlightedHandles = new(StringComparer.Ordinal);
     private bool _showCenterlines;
 
-    public CanvasViewModel(IReadOnlyList<RenderItem> items)
+    public CanvasViewModel(IReadOnlyList<RenderItem> items, RenderOptions? options = null)
     {
+        Options = options ?? RenderOptions.Default;
         Items = items;
-        Index = new RenderItemIndex(items);
+        Index = new RenderItemIndex(items, Options);
     }
+
+    /// <summary>生效渲染阈值配置（Task 3）：null 构造参数 → 内置默认（默认零变化）。</summary>
+    public RenderOptions Options { get; }
 
     /// <summary>渲染图元（T2 RenderModelBuilder 产物，绘制坐标系）。T9 Refresh 可替换。</summary>
     public IReadOnlyList<RenderItem> Items { get; private set; }
@@ -89,7 +93,7 @@ public sealed class CanvasViewModel
     public void Refresh(IReadOnlyList<RenderItem> items)
     {
         Items = items;
-        Index = new RenderItemIndex(items);
+        Index = new RenderItemIndex(items, Options);
         SelectedIndex = null;
         _highlightedHandles.Clear();
         DiffOverlay = null;

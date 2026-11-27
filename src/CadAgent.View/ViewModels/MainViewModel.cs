@@ -20,7 +20,18 @@ public sealed class MainViewModel
     private IReadOnlyList<SheetRecord> _sheets = Array.Empty<SheetRecord>();
 
     public MainViewModel(string drawingPath, string projectDir, IReadOnlyList<string>? skillDirs = null)
+        : this(drawingPath, projectDir, skillDirs,
+            // Task 3：env 配置一次读取（未设 → 默认、无警告）；载入 fail-open，不阻断打开图纸。
+            CadAgent.View.Rendering.RenderOptions.Load(Environment.GetEnvironmentVariable("CADAGENT_RENDER_CONFIG")))
     {
+    }
+
+    /// <summary>配置注入口（internal 供测试直传载入结果）：env → 本重载，优先级链见 RenderOptions。</summary>
+    internal MainViewModel(string drawingPath, string projectDir, IReadOnlyList<string>? skillDirs,
+        RenderOptionsLoadResult render)
+    {
+        RenderOptions = render.Options;
+        RenderConfigWarnings = render.Warnings;
         Title = Path.GetFileName(drawingPath);
         ProjectDir = projectDir;
         SkillDirs = skillDirs ?? Array.Empty<string>();
@@ -71,6 +82,12 @@ public sealed class MainViewModel
 
     /// <summary>项目目录（--project，默认 cwd）——.cadagent 审计/裁定等状态的根。</summary>
     public string ProjectDir { get; }
+
+    /// <summary>生效渲染阈值配置（Task 3）：env CADAGENT_RENDER_CONFIG → JSON 覆盖 → 默认。</summary>
+    public CadAgent.View.Rendering.RenderOptions RenderOptions { get; }
+
+    /// <summary>配置载入警告（缺文件/非法 JSON/越界回退）；空=配置全默或载入干净。状态栏披露用。</summary>
+    public IReadOnlyList<string> RenderConfigWarnings { get; }
 
     /// <summary>加载失败时访问抛异常——调用方应先检查 ErrorMessage。</summary>
     public DrawingSession Session => _session

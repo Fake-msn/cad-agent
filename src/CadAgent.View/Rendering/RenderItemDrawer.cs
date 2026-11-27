@@ -148,17 +148,17 @@ public sealed class RenderItemDrawer
     /// <summary>选中/高亮画笔（黄 2px，延续旧画布语义）。</summary>
     public static readonly Pen SelectionPen = new(Brushes.Yellow, 2);
 
-    /// <summary>文本命中盒/简化条宽高比（与命中/索引同一常量）。</summary>
-    private const double TextWidthPerHeight = RenderMetrics.TextWidthPerHeight;
+    /// <summary>生效阈值配置（Task 3）：默认实例与旧硬编码常量逐值相等（默认零变化）。</summary>
+    private readonly RenderOptions _options;
 
-    /// <summary>选中/高亮全细节预算：Hatch/Polyline 点数上限（spec §3.2）。</summary>
+    /// <summary>选中/高亮全细节预算默认点数（= SelectionOptions 默认，保留旧常量可观测性）。</summary>
     internal const int MaxBudgetPoints = 2000;
-
-    /// <summary>选中/高亮全细节预算：投影包围盒 ≤ 视口面积 25%。</summary>
-    private const double MaxBudgetViewportFraction = 0.25;
 
     private readonly PenResolver _fallbackPens = new(); // DrawOne（diff）用：无调用方缓存
     private readonly List<int> _simplifyScratch = new();
+
+    /// <summary>不传即默认（与旧无参构造行为逐值一致）。</summary>
+    public RenderItemDrawer(RenderOptions? options = null) => _options = options ?? RenderOptions.Default;
 
     /// <summary>本帧跳过文本数（LOD Skip；测试/状态栏观测）。</summary>
     internal int LastTextSkipped { get; private set; }
@@ -174,30 +174,32 @@ public sealed class RenderItemDrawer
 
     // ---- LOD 决策（阈值唯一来源）----
 
-    /// <summary>文本：Refined &lt;2 跳过 / 2–6 简化条 / ≥6 字形；Interactive &lt;4 / 4–10 / ≥10。</summary>
-    public static RenderDecision DecideText(double screenFontPx, RenderQuality quality)
+    /// <summary>文本：Refined &lt;2 跳过 / 2–6 简化条 / ≥6 字形；Interactive &lt;4 / 4–10 / ≥10。
+    /// qualityOptions null → 默认阈值组（与旧硬编码逐值一致）。</summary>
+    public static RenderDecision DecideText(double screenFontPx, RenderQuality quality, QualityOptions? qualityOptions = null)
     {
+        var t = (qualityOptions ?? new QualityOptions()).For(quality);
         if (!double.IsFinite(screenFontPx) || screenFontPx <= 0) return RenderDecision.Skip;
-        return quality == RenderQuality.Refined
-            ? screenFontPx < 2 ? RenderDecision.Skip
-                : screenFontPx < 6 ? RenderDecision.Simplified : RenderDecision.Full
-            : screenFontPx < 4 ? RenderDecision.Skip
-                : screenFontPx < 10 ? RenderDecision.Simplified : RenderDecision.Full;
+        return screenFontPx < t.TextSkipBelowPx ? RenderDecision.Skip
+            : screenFontPx < t.TextSimplifyBelowPx ? RenderDecision.Simplified : RenderDecision.Full;
     }
 
-    /// <summary>Hatch：Refined 面积&lt;4px² 或点数&gt;2000 → Simplified；Interactive 点数&gt;500 或面积&lt;16px² → Bbox。</summary>
-    public static RenderDecision DecideHatch(int points, double screenAreaPx2, RenderQuality quality)
+    /// <summary>Hatch：Refined 面积&lt;4px² 或点数&gt;2000 → Simplified；Interactive 点数&gt;500 或面积&lt;16px² → Bbox。
+    /// qualityOptions null → 默认阈值组。</summary>
+    public static RenderDecision DecideHatch(int points, double screenAreaPx2, RenderQuality quality, QualityOptions? qualityOptions = null)
     {
+        var t = (qualityOptions ?? new QualityOptions()).For(quality);
         if (!double.IsFinite(screenAreaPx2)) screenAreaPx2 = 0;
         return quality == RenderQuality.Refined
-            ? screenAreaPx2 < 4 || points > 2000 ? RenderDecision.Simplified : RenderDecision.Full
-            : points > 500 || screenAreaPx2 < 16 ? RenderDecision.Bbox : RenderDecision.Full;
+            ? screenAreaPx2 < t.HatchMinAreaPx2 || points > t.HatchMaxPoints ? RenderDecision.Simplified : RenderDecision.Full
+            : points > t.HatchMaxPoints || screenAreaPx2 < t.HatchMinAreaPx2 ? RenderDecision.Bbox : RenderDecision.Full;
     }
 
-    /// <summary>微图元：屏幕包围盒最长边 &lt;0.5px（Refined）/&lt;1px（Interactive）→ 1px 点。</summary>
-    public static RenderDecision DecideTiny(double screenExtentPx, RenderQuality quality)
+    /// <summary>微图元：屏幕包围盒最长边 &lt;0.5px（Refined）/&lt;1px（Interactive）→ 1px 点。
+    /// qualityOptions null → 默认阈值组。</summary>
+    public static RenderDecision DecideTiny(double screenExtentPx, RenderQuality quality, QualityOptions? qualityOptions = null)
     {
-        double threshold = quality == RenderQuality.Refined ? 0.5 : 1.0;
+        double threshold = (qualityOptions ?? new QualityOptions()).For(quality).TinyExtentPx;
         return double.IsFinite(screenExtentPx) && screenExtentPx < threshold
             ? RenderDecision.Simplified
             : RenderDecision.Full;
@@ -248,15 +250,18 @@ public sealed class RenderItemDrawer
         return closed;
     }
 
-    /// <summary>选中/高亮图元是否超出全细节预算（有效点数&gt;2000 或投影包围盒&gt;25% 视口）。</summary>
-    internal static bool IsOverBudget(CanvasProjection projection, RenderItem item)
+    /// <summary>选中/高亮图元是否超出全细节预算（有效点数&gt;上限 或 投影包围盒&gt;视口占比上限；
+    /// selection null → 默认预算，与旧硬编码 2000 点 / 25% 逐值一致）。</summary>
+    internal static bool IsOverBudget(CanvasProjection projection, RenderItem item,
+        SelectionOptions? selection = null, double textWidthPerHeight = RenderMetrics.TextWidthPerHeight)
     {
-        if (item.Kind is RenderKind.Hatch or RenderKind.Polyline && CountFinitePoints(item.Points) > MaxBudgetPoints)
+        var budget = selection ?? new SelectionOptions();
+        if (item.Kind is RenderKind.Hatch or RenderKind.Polyline && CountFinitePoints(item.Points) > budget.MaxPoints)
             return true;
-        if (!TryScreenBounds(projection, item, out ScreenBox box)) return false;
+        if (!TryScreenBounds(projection, item, textWidthPerHeight, out ScreenBox box)) return false;
         double viewportArea = projection.ViewportW * projection.ViewportH;
         if (!(viewportArea > 0)) return false;
-        return (box.MaxX - box.MinX) * (box.MaxY - box.MinY) > viewportArea * MaxBudgetViewportFraction;
+        return (box.MaxX - box.MinX) * (box.MaxY - box.MinY) > viewportArea * budget.MaxViewportFraction;
     }
 
     /// <summary>有效顶点数（Hatch 的 (NaN,NaN) 是路径分隔符，不计入预算）。</summary>
@@ -318,9 +323,9 @@ public sealed class RenderItemDrawer
             bool isHighlighted = highlighted is not null && item.Handle.Length > 0 && highlighted.Contains(item.Handle);
             if (!isSelected && !isHighlighted) continue;
 
-            if ((isSelected && selectionBudgetExceeded) || IsOverBudget(projection, item))
+            if ((isSelected && selectionBudgetExceeded) || IsOverBudget(projection, item, _options.Selection, _options.Text.WidthPerHeight))
             {
-                if (TryScreenBounds(projection, item, out ScreenBox box)) DrawBox(ctx, box, SelectionPen);
+                if (TryScreenBounds(projection, item, _options.Text.WidthPerHeight, out ScreenBox box)) DrawBox(ctx, box, SelectionPen);
                 LastSelectionDowngraded = true;
                 continue;
             }
@@ -334,7 +339,7 @@ public sealed class RenderItemDrawer
     /// </summary>
     internal bool TryDrawBudgetBox(DrawingContext ctx, CanvasProjection projection, RenderItem item, Pen pen)
     {
-        if (!TryScreenBounds(projection, item, out ScreenBox box)) return false;
+        if (!TryScreenBounds(projection, item, _options.Text.WidthPerHeight, out ScreenBox box)) return false;
         DrawBox(ctx, box, pen);
         return true;
     }
@@ -368,17 +373,18 @@ public sealed class RenderItemDrawer
         DrawingContext ctx, CanvasProjection p, RenderItem item, Pen pen,
         RenderQuality quality, PenResolver pens, TextCache? texts, bool bold)
     {
-        if (!TryScreenBounds(p, item, out ScreenBox box)) return; // 无有效坐标（NaN 角）
+        if (!TryScreenBounds(p, item, _options.Text.WidthPerHeight, out ScreenBox box)) return; // 无有效坐标（NaN 角）
         LastDrawnItemCount++; // 已通过包围盒（含裁剪后索引路径）；Draw/DrawOne 共用
         pen = pens.ForItem(item, pen, p.Scale);
         double extent = Math.Max(box.MaxX - box.MinX, box.MaxY - box.MinY);
+
 
         switch (item.Kind)
         {
             case RenderKind.Line:
             {
                 if (item.Points.Count < 2) return;
-                if (DecideTiny(extent, quality) == RenderDecision.Simplified)
+                if (DecideTiny(extent, quality, _options.Quality) == RenderDecision.Simplified)
                 {
                     DrawDot(ctx, pen, (box.MinX + box.MaxX) / 2, (box.MinY + box.MaxY) / 2);
                     return;
@@ -392,7 +398,7 @@ public sealed class RenderItemDrawer
                 if (item.Points.Count < 2) return;
                 double r = Math.Abs(item.Points[1].X) * p.Scale;
                 if (r <= 0) return;
-                if (DecideTiny(extent, quality) == RenderDecision.Simplified)
+                if (DecideTiny(extent, quality, _options.Quality) == RenderDecision.Simplified)
                 {
                     DrawDot(ctx, pen, (box.MinX + box.MaxX) / 2, (box.MinY + box.MaxY) / 2);
                     return;
@@ -404,7 +410,7 @@ public sealed class RenderItemDrawer
             case RenderKind.Arc:
             {
                 if (item.Points.Count < 3) return;
-                if (DecideTiny(extent, quality) == RenderDecision.Simplified)
+                if (DecideTiny(extent, quality, _options.Quality) == RenderDecision.Simplified)
                 {
                     DrawDot(ctx, pen, (box.MinX + box.MaxX) / 2, (box.MinY + box.MaxY) / 2);
                     return;
@@ -416,7 +422,7 @@ public sealed class RenderItemDrawer
             case RenderKind.Polyline:
             {
                 if (item.Points.Count < 2) return;
-                if (DecideTiny(extent, quality) == RenderDecision.Simplified)
+                if (DecideTiny(extent, quality, _options.Quality) == RenderDecision.Simplified)
                 {
                     DrawDot(ctx, pen, (box.MinX + box.MaxX) / 2, (box.MinY + box.MaxY) / 2);
                     return;
@@ -437,7 +443,7 @@ public sealed class RenderItemDrawer
 
     private void DrawPolyline(DrawingContext ctx, CanvasProjection p, RenderItem item, Pen pen, RenderQuality quality)
     {
-        double stepPx = quality == RenderQuality.Refined ? 0.5 : 1.0;
+        double stepPx = _options.Quality.For(quality).SimplifyStepPx;
         IReadOnlyList<(double X, double Y)> pts = item.Points;
         int n = pts.Count;
         List<int>? kept = n > 2 ? _simplifyScratch : null;
@@ -463,7 +469,7 @@ public sealed class RenderItemDrawer
     {
         if (item.Points.Count < 1 || string.IsNullOrEmpty(item.Text)) return;
         double fontPx = item.TextHeight * p.Scale;
-        RenderDecision decision = DecideText(fontPx, quality);
+        RenderDecision decision = DecideText(fontPx, quality, _options.Quality);
         if (decision == RenderDecision.Skip)
         {
             LastTextSkipped++;
@@ -476,7 +482,7 @@ public sealed class RenderItemDrawer
         {
             // 简化条：基线处 1px 横线（宽=字符数×世界字高×0.6×缩放），不画字形。
             if (item.TextHeight <= 0 || fontPx <= 0) return;
-            double width = item.Text.Length * item.TextHeight * TextWidthPerHeight * p.Scale;
+            double width = item.Text.Length * item.TextHeight * _options.Text.WidthPerHeight * p.Scale;
             if (width <= 0) return;
             ctx.DrawLine(pen, new Point(sx, sy), new Point(sx + width, sy));
             return;
@@ -497,7 +503,7 @@ public sealed class RenderItemDrawer
     {
         if (item.Points.Count < 3) return;
         double area = (box.MaxX - box.MinX) * (box.MaxY - box.MinY);
-        RenderDecision decision = DecideHatch(item.Points.Count, area, quality);
+        RenderDecision decision = DecideHatch(item.Points.Count, area, quality, _options.Quality);
         if (decision != RenderDecision.Full) LastHatchDowngraded++;
 
         if (decision == RenderDecision.Bbox)
@@ -602,7 +608,7 @@ public sealed class RenderItemDrawer
     /// 屏幕包围盒（含 Text 字形上升区）；无有效坐标 → false（drawer 跳过该图元，
     /// 对应 Index.BoundsOf 的 NaN 角约定）。
     /// </summary>
-    private static bool TryScreenBounds(CanvasProjection p, RenderItem item, out ScreenBox box)
+    private static bool TryScreenBounds(CanvasProjection p, RenderItem item, double textWidthPerHeight, out ScreenBox box)
     {
         box = default;
         if (item.Kind is RenderKind.Circle or RenderKind.Arc)
@@ -625,7 +631,7 @@ public sealed class RenderItemDrawer
             double h = item.TextHeight;
             if (!double.IsFinite(h) || h <= 0) return false;
             (double sx, double sy) = p.WorldToScreen(item.Points[0].X, item.Points[0].Y);
-            double w = (item.Text?.Length ?? 0) * h * TextWidthPerHeight * p.Scale;
+            double w = (item.Text?.Length ?? 0) * h * textWidthPerHeight * p.Scale;
             double sh = h * p.Scale;
             if (!double.IsFinite(sx) || !double.IsFinite(sy) || !double.IsFinite(w) || !double.IsFinite(sh)) return false;
             double left = Math.Min(sx, sx + w), right = Math.Max(sx, sx + w);

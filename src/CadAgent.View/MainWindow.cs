@@ -244,8 +244,14 @@ public sealed class MainWindow : Window
     /// 拼接到状态栏尾部；下一次成功定位/选中态接管时清除，避免陈旧提示误导）。</summary>
     private string _deepReadLocateNote = "";
 
+    /// <summary>Task 3：渲染配置载入警告状态栏注（非空即拼到 _baseStatus 尾部；无告警为空串）。</summary>
+    private string _renderConfigNote = "";
+
+    // Task 3：renderOptions 显式注入（headless 测试用）优先；null → vm.RenderOptions
+    // （env CADAGENT_RENDER_CONFIG 载入结果）。类型全限定——本文件同时 using
+    // Avalonia.Media（同名 RenderOptions）与 CadAgent.View.Rendering。
     public MainWindow(MainViewModel vm, IIdentityProvider? identity = null, SemaphoreSlim? sessionGate = null,
-        PlanPreviewViewModel? planPreview = null)
+        PlanPreviewViewModel? planPreview = null, CadAgent.View.Rendering.RenderOptions? renderOptions = null)
     {
         DataContext = vm;
         _skillDirs = vm.SkillDirs;
@@ -272,6 +278,10 @@ public sealed class MainWindow : Window
         _title = vm.Title;
         _doc = vm.Session.Doc;
         _session = vm.Session;
+        // Task 3：渲染配置告警入状态栏（不弹窗）；空告警 → 零变化。
+        _renderConfigNote = vm.RenderConfigWarnings.Count > 0
+            ? $" | 渲染配置: {vm.RenderConfigWarnings.Count} 项告警"
+            : "";
         _fullModelItems = vm.Items;
         _sheets = vm.Sheets;
         SheetRecord firstSheet = _sheets[0];
@@ -280,7 +290,8 @@ public sealed class MainWindow : Window
         _layoutSheetActive = firstSheet.LayoutName is not null;
         _currentLayoutName = firstSheet.LayoutName ?? "";
         IReadOnlyList<RenderItem> items = ItemsForSheet(firstSheet, out _layoutViewport);
-        Canvas = new CanvasViewModel(items);
+        var canvasOptions = renderOptions ?? vm.RenderOptions;
+        Canvas = new CanvasViewModel(items, canvasOptions);
         // T8：传 session → 图层面板 = renderItems ∪ 图层表（空图层计数 0+表色样）。
         var layers = new LayersViewModel(items, Canvas, vm.Session);
         Layers = layers;
@@ -291,7 +302,7 @@ public sealed class MainWindow : Window
         sessionGate ??= new SemaphoreSlim(1, 1);
         _sessionGate = sessionGate;
 
-        _baseStatus = $"{vm.Title} — {items.Count} render items";
+        _baseStatus = $"{vm.Title} — {items.Count} render items" + _renderConfigNote;
         var status = new TextBlock { Margin = new Thickness(8, 4), Text = $"{_baseStatus} | Zoom {Canvas.Zoom:0.##}x | 幅面 {_currentSheetName}" };
         Status = status;
 
@@ -1096,7 +1107,7 @@ public sealed class MainWindow : Window
             DockPanel.SetDock(note, Dock.Bottom);
             dock.Children.Add(note);
         }
-        _canvasControl = new DrawingCanvas(Canvas);
+        _canvasControl = new DrawingCanvas(Canvas, canvasOptions);
         dock.Children.Add(_canvasControl); // LastChildFill：画布必须是最后一个子控件，占满其余区域
         Content = dock;
 
@@ -2740,7 +2751,7 @@ public sealed class MainWindow : Window
         // 切换幅面清除跨空间残留预览锚点/Move 基准（纸面/模型坐标不得混用）。
         Canvas.SetPendingPoint(null);
         _moveBase = null;
-        _baseStatus = $"{_title} — {items.Count} render items";
+        _baseStatus = $"{_title} — {items.Count} render items" + _renderConfigNote;
         if (refit && _canvasControl is { Bounds.Width: > 0, Bounds.Height: > 0 })
             Canvas.Fit(RenderModelBuilder.Bounds(items), _canvasControl.Bounds.Width, _canvasControl.Bounds.Height);
         Canvas.Invalidate();

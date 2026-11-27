@@ -10,8 +10,9 @@ namespace CadAgent.View.Rendering;
 /// </summary>
 public sealed class RenderItemIndex
 {
-    /// <summary>文本命中盒宽度估算：每字符 0.6×字高（与绘制/画布共用 <see cref="RenderMetrics"/>）。</summary>
-    private const double TextWidthPerHeight = RenderMetrics.TextWidthPerHeight;
+    /// <summary>文本命中盒宽度估算：每字符 0.6×字高（默认与绘制/画布共用 <see cref="RenderMetrics"/>；
+    /// 注入 RenderOptions 时被 <see cref="TextOptions.WidthPerHeight"/> 覆盖）。</summary>
+    private readonly double _textWidthPerHeight = RenderMetrics.TextWidthPerHeight;
 
     /// <summary>图元包围盒（无有效坐标的图元 Has=false：不入格、不参与查询）。</summary>
     private readonly struct Box
@@ -47,7 +48,30 @@ public sealed class RenderItemIndex
         int minCellsPerAxis = 32,
         int maxCellsPerAxis = 512,
         int maxCellsPerItem = 64)
+        : this(items, new IndexOptions
+        {
+            MinCellsPerAxis = minCellsPerAxis,
+            MaxCellsPerAxis = maxCellsPerAxis,
+            MaxCellsPerItem = maxCellsPerItem,
+        }, new TextOptions())
     {
+    }
+
+    /// <summary>
+    /// 配置注入重载（Task 3）。options 参数<b>不设默认值</b>：与本类既有全可选 int 重载并存时，
+    /// <c>new RenderItemIndex(items)</c> 会因两个全可选构造歧义（CS0121）。
+    /// </summary>
+    public RenderItemIndex(IReadOnlyList<RenderItem> items, RenderOptions options)
+        : this(items, options.Index, options.Text)
+    {
+    }
+
+    private RenderItemIndex(IReadOnlyList<RenderItem> items, IndexOptions index, TextOptions text)
+    {
+        int minCellsPerAxis = index.MinCellsPerAxis;
+        int maxCellsPerAxis = index.MaxCellsPerAxis;
+        int maxCellsPerItem = index.MaxCellsPerItem;
+        _textWidthPerHeight = text.WidthPerHeight;
         _items = items.ToArray();
         _boxes = new Box[_items.Length];
         _stamp = new int[_items.Length];
@@ -209,7 +233,7 @@ public sealed class RenderItemIndex
     /// Line/Polyline 线段距离；Circle/Arc 径向距离（Arc 需角度落在 CCW 扫掠内，端点
     /// 按容差松弛）；Text 轴对齐字盒（宽=字符数×字高×0.6，旋转不参与）；Hatch 不参与命中。
     /// </summary>
-    internal static bool Hits(RenderItem item, double x, double y, double tol)
+    internal bool Hits(RenderItem item, double x, double y, double tol)
     {
         switch (item.Kind)
         {
@@ -258,7 +282,7 @@ public sealed class RenderItemIndex
             {
                 if (item.Points.Count < 1) return false;
                 (double ix, double iy) = item.Points[0];
-                double w = (item.Text?.Length ?? 0) * item.TextHeight * TextWidthPerHeight;
+                double w = (item.Text?.Length ?? 0) * item.TextHeight * _textWidthPerHeight;
                 double h = item.TextHeight;
                 return x >= ix - tol && x <= ix + w + tol && y >= iy - tol && y <= iy + h + tol;
             }
@@ -273,7 +297,7 @@ public sealed class RenderItemIndex
     /// Circle/Arc 圆心±半径（弧保守取整圆）；Text 插入点 + 字盒（宽=len×h×0.6，负尺寸归一）。
     /// 无有效坐标 → false（退化，不入索引）。
     /// </summary>
-    private static bool TryBox(RenderItem item, out Box box)
+    private bool TryBox(RenderItem item, out Box box)
     {
         box = default;
         switch (item.Kind)
@@ -297,7 +321,7 @@ public sealed class RenderItemIndex
                 (double ix, double iy) = item.Points[0];
                 if (!IsFinite(ix) || !IsFinite(iy)) return false;
                 double h = item.TextHeight;
-                double w = (item.Text?.Length ?? 0) * h * TextWidthPerHeight;
+                double w = (item.Text?.Length ?? 0) * h * _textWidthPerHeight;
                 if (!IsFinite(h) || !IsFinite(w)) { box = new Box(ix, iy, ix, iy); return true; }
                 box = new Box(Math.Min(ix, ix + w), Math.Min(iy, iy + h),
                               Math.Max(ix, ix + w), Math.Max(iy, iy + h));
