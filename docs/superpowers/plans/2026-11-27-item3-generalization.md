@@ -1571,3 +1571,47 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
   「夹下限、信息量≈0」的旧结论不再依赖伪造外推而由真实样本确认；p95(HatchPoints)=5301 为
   带内实测值但仍是「放宽降级」方向单一侧证据，不足以推翻 ②③ 两条既有理由。结论不变：
   defaults RETAINED，suggested 仅存档（`applied=false`）。
+
+### M-adversarial（Task 5）：对抗合成场景与索引一致性 — 2026-11-28
+
+- 提交：`feat(tools): 对抗合成场景与索引一致性` —— `tools/CadAgent.PerfBaseline/Adversarial.cs`（新增：
+  `AdversarialCase/AdversarialVerdict/BuildInMemory/BuildDxfCase/Verify/ComposeMd`，10 场景按 spec §5 表构造，
+  deep-blocks/dxf-only 经 %TEMP% DXF→`DrawingSession.Load`→`RenderModelBuilder.Build` 后与 in-memory 同口径）、
+  `Program.cs`（`--adversarial [--only <name>] [--out <file.md>]`，与其它全部模式互斥；断言 FAIL 非门禁恒 0 退出，
+  非零仅参数/IO 错误；控制台 ASCII）、`tests/CadAgent.PerfBaseline.Tests/AdversarialArgsTests.cs`（+6 例参数面）、
+  `tests/CadAgent.View.Tests/AdversarialLodTests.cs`（新增 4 例，小体量替身，不断耗时）。
+- 口径（决策 1/2/4/5）：in-memory 度量走 `CanvasViewModel`+`DrawingCanvas` headless 窗口（BenchFrames 同法），
+  不经快照/hash/load 指标；帧与 2,000 次命中各 **1 样本**（adversarial: 1 sample），≥10s 记 `>10s` 继续；
+  indexMatchesLinear = 16×16 探针网格 × 容差 0/2/5px 对独立线性 `Hits` 扫描全等（正确性断言，
+  索引路径顺序执行、线性扫描并行）；每步独立 try/catch，异常入 verdict 不外抛。
+- 测试：View.Tests 过滤 **4/4 通过**（`outputs/perf-baseline/t5-view.log`）、全量 **671/671 通过**
+  （t5-view-full.log）；PerfBaseline.Tests **76/76 通过**（t5-tool.log，70→+6）。
+- 真实运行（`--adversarial --out outputs/perf-baseline/generalization/adversarial.md`，rc=0，
+  总耗时 ~13s，`generalization/adversarial.log`）：
+
+| case | items | index build | refined frame | pan frame | hit/次(2000) | indexMatchesLinear | noException | status |
+|---|---|---|---|---|---|---|---|---|
+| million-lines | 1,000,000 | 267.5ms | 1355.1ms | 1.8ms | 0.019ms (2000) | PASS | PASS | PASS |
+| text-storm | 50,000 | 15.9ms | 71.2ms | 2.1ms | 0.057ms (2000) | PASS | PASS | PASS |
+| giant-hatch | 1 | 0.7ms | 22ms | 2.1ms | 0.000ms (0) | PASS | PASS | PASS |
+| many-layers | 200,000 | 31.1ms | 252.8ms | 2.8ms | 0.003ms (2000) | PASS | PASS | PASS |
+| dense-cluster | 10,000 | 0.5ms | 72.9ms | 2.3ms | 0.247ms (37) | PASS | PASS | PASS |
+| outliers | 100,001 | 4.8ms | 122.7ms | 1.8ms | 0.002ms (0) | PASS | PASS | PASS |
+| non-finite | 2,051 | 0.3ms | 3ms | 3.5ms | 0.000ms (0) | PASS | PASS | PASS |
+| zero-length | 10,100 | 0.8ms | 17.9ms | 2ms | 0.000ms (1761) | PASS | PASS | PASS |
+| deep-blocks | 0 | 0ms | -（无内容） | - | - | PASS | PASS | PASS（vacuous） |
+| dxf-only | 50,000 | 24.9ms | 57.3ms | 1.8ms | 0.003ms (1984) | PASS | PASS | PASS |
+
+- **10/10 正确性 PASS**：无异常逃逸、索引↔线性逐点全等（含 ±Inf/NaN、零长退化、1e9 离群、
+  1M 项重叠簇）。LOD 证据面：text-storm refined textSkipped=25,000（1.5px 档全跳）、giant-hatch
+  hatchDowngraded=1 且 item0 触发选中预算、million/many-layers pan 全 blit。
+- **超 §8 目标的记录（非门禁，只标注）**：million-lines refined 冷帧 1355ms（目标 <150ms，超 9×）与
+  many-layers 252.8ms（超 69%）——百万级 Refined 全量绘制本就是 M1 定位的瓶颈形状，对抗口径
+  1 样本、无预热（首帧含 JIT/Skia 一次性成本）；交互 pan（1.8–3.5ms）与命中（≤0.247ms/次，
+  目标 <2ms）全达标，dense-cluster 命中 0.247ms/次为最重（10,000 同 bbox 候选全扫描仍 <2ms）。
+- **诚实缺口两条（→ Task 6 输入）**：
+  ① `RenderModelBuilder.Bounds` 只跳 NaN、不滤 ±Infinity——非有限场景下返回 ±Inf 矩形，
+  生产 fit 会退化（本工具以独立有限凸包回退后才完成该场景验证；View 行为未改，留 Task 6 钉不变量）。
+  ② deep-blocks 5 层嵌套 × 10,000 实例经 `MaxInsertDepth=2` 守卫后 expandedItems=0（skipped=10000，
+  防指数展开属设计行为），故该场景对帧/命中指标 **vacuous**——它证明的是「展开有界、不崩、
+  不误报」，不是深展开性能；如需真实深展开性能口径，需调低嵌套层数或提高守卫深度（未做，超本任务范围）。

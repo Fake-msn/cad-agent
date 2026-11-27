@@ -35,7 +35,11 @@ namespace CadAgent.PerfBaseline;
 /// 逐图投影统计（图元级 + 视口级实测分位）+ 缓存级平移复用探测 → suggested-render-options.json +
 /// calibration-report.md，两段产物先全量写暂存、备份既有文件后成对移入（中途失败回滚，绝不混搭）；
 /// 语料缺失/为空/任一图载入失败 → 非零退出不产出半成品；与 --synth/--drawing/对比/summary 等互斥，
-/// 不产生基线指标行）。
+/// 不产生基线指标行）与 <c>--adversarial [--only &lt;name&gt;] [--out &lt;file.md&gt;]</c>（项3泛化 Task5 对抗合成：
+/// 10 个最坏形状场景（8 in-memory + deep-blocks/dxf-only 经 %TEMP% DXF→Load→Build 同口径），
+/// 逐场景 1 样本记录 index build / refined 冷帧 / pan 帧 / hit×2000 + 正确性断言
+/// （索引↔线性 16×16×3 容差全等、无异常逃逸）；断言 FAIL 只标注不中断、不影响退出码，
+/// 非零仅限参数/IO 错误；与其它运行模式互斥，不产基线 JSON）。
 /// 未给模式时依次跑 20k/80k/200k。指标：load（源首载/working 二载）、build、hash 冷/重复、
 /// snapshot PNG、交互帧（同一 DrawingCanvas 首帧建缓存 → PanBy(32,0) 再渲染=blit 路径，3 次取中位）、
 /// 交互档失效重建（暖缓存后强制 Interactive + 缩放失效 → 一次全量重绘，3 次取中位，spec §8 <50ms）、
@@ -57,6 +61,7 @@ internal static class Program
         "usage: CadAgent.PerfBaseline [--out <file.md>] [--synth 20k|80k|200k] [--drawing <path>]... " +
         "[--corpus <dir> [--no-recursive] [--manifest-out <manifest.json>] [--summary <summary.json>]] " +
         "[--calibrate [--out <dir>]] " +
+        "[--adversarial [--only <name>] [--out <file.md>]] " +
         "[--render-config <json>] " +
         "[--reserialize <in.json> <out.json>] " +
         "[--baseline <json> (--compare [--compare-current <json>] | --compare-current <json>) " +
@@ -82,7 +87,8 @@ internal static class Program
                     out string? reserializeIn, out string? reserializeOut,
                     out string? baselinePath, out bool compare, out string? compareCurrent,
                     out double tolerance, out string? writeBaseline, out string? renderConfig,
-                    out bool calibrate, out string? argError))
+                    out bool calibrate, out string? argError,
+                    out bool adversarial, out string? adversarialOnly))
             {
                 Console.Error.WriteLine("error: " + argError);
                 Console.Error.WriteLine(Usage);
@@ -111,6 +117,13 @@ internal static class Program
                 outFull = Path.GetFullPath(outPath);
                 if (Directory.Exists(outFull))
                     throw new IOException("--out points to a directory: " + outFull);
+            }
+
+            if (adversarial)
+            {
+                // Task 5 对抗合成：独立模式（不产基线行/summary；断言 FAIL 非门禁，恒 0 退出，
+                // 非零仅限参数/IO 错误——参数面已在 TryParseArgs 把关）。
+                return RunAdversarial(adversarialOnly, outFull);
             }
 
             if (compareCurrent is not null)
@@ -273,6 +286,74 @@ internal static class Program
             Add(RunSynth(200000, renderOptions));
         }
         return run;
+    }
+
+    // ---- Task 5：对抗合成（--adversarial，非门禁） ----
+
+    /// <summary>
+    /// 对抗合成主体：逐场景 构造→Verify→一行 ASCII（决策6）；断言 FAIL/异常均记录后继续，
+    /// 恒 0 退出（非零仅限 --only 未知场景名的参数错误与 --out IO 错误——IO 由外层 catch 给 1）。
+    /// DXF 支撑场景（deep-blocks/dxf-only）经 %TEMP% 一次性目录，finally 清理。
+    /// </summary>
+    private static int RunAdversarial(string? only, string? outFull)
+    {
+        if (only is not null && !Adversarial.AllCaseNames.Contains(only, StringComparer.OrdinalIgnoreCase))
+        {
+            Console.Error.WriteLine("error: unknown --only case '" + Ascii(only) +
+                                    "' (known: " + string.Join(", ", Adversarial.AllCaseNames) + ")");
+            return 2;
+        }
+        EnsureAvalonia();
+        string tempRoot = Path.Combine(Path.GetTempPath(), "cadagent-adversarial", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        var verdicts = new List<AdversarialVerdict>();
+        try
+        {
+            Console.WriteLine(Ascii($"adversarial: scope={(only ?? "all")} viewport={Adversarial.FrameWidth}x{Adversarial.FrameHeight} " +
+                                    $"samples=1 (slow frames recorded as >10s) hits={Adversarial.HitIterations} probeGrid=16x16 tolPx=[0,2,5]"));
+            Console.WriteLine(Ascii("| case | items | index build | refined frame | pan frame | hit/call(2000) | indexMatchesLinear | noException | status |"));
+            var named = new List<(string Name, Func<(AdversarialCase, string?)> Build)>();
+            foreach (AdversarialCase c in Adversarial.BuildInMemory())
+                named.Add((c.Name, () => (c, null)));
+            named.Add(("deep-blocks", () => Adversarial.BuildDxfCase("deep-blocks", tempRoot)));
+            named.Add(("dxf-only", () => Adversarial.BuildDxfCase("dxf-only", tempRoot)));
+            foreach ((string name, Func<(AdversarialCase, string?)> build) in named)
+            {
+                if (only is not null && !string.Equals(name, only, StringComparison.OrdinalIgnoreCase)) continue;
+                var sw = Stopwatch.StartNew();
+                AdversarialVerdict v;
+                try
+                {
+                    (AdversarialCase c, string? origin) = build();
+                    v = Adversarial.Verify(c, origin);
+                }
+                catch (Exception ex)
+                {
+                    // 构造/载入失败（OOM、DXF writer 异常…）：标 FAIL 行，继续其余场景，不改退出码。
+                    v = new AdversarialVerdict(name, 0, false, false,
+                        "build: " + ex.GetType().Name + ": " + ex.Message,
+                        double.NaN, double.NaN, double.NaN, double.NaN, double.NaN, 0, "", "case build/load failed");
+                }
+                sw.Stop();
+                verdicts.Add(v);
+                Console.WriteLine(Ascii(Adversarial.Row(v) + " elapsed=" + sw.Elapsed.TotalSeconds.ToString("0.#", CultureInfo.InvariantCulture) + "s"));
+            }
+            int pass = verdicts.Count(x => x.Pass);
+            Console.WriteLine(Ascii($"adversarial: cases={verdicts.Count} pass={pass} fail={verdicts.Count - pass} (non-gating)"));
+            if (outFull is not null)
+            {
+                string? dir = Path.GetDirectoryName(outFull);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllText(outFull, Adversarial.ComposeMd(verdicts, Array.Empty<string>()),
+                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                Console.WriteLine("markdown: " + Ascii(outFull));
+            }
+            return 0;
+        }
+        finally
+        {
+            TryDeleteDirectory(tempRoot);
+        }
     }
 
     private static string MachineTag() =>
@@ -1150,14 +1231,17 @@ internal static class Program
     /// 或 --compare-current &lt;json&gt;（纯 JSON 对比，须配 --baseline，不跑任何基准）；
     /// --tolerance 仅对比模式有效（默认 20，范围 0–1000）；
     /// --write-baseline 与对比模式互斥（写出本次运行 summary 后正常收尾）；
-    /// --render-config 仅基准运行模式有效（Task 3 阈值注入；纯 JSON 对比不跑基准 → 拒绝）。
+    /// --render-config 仅基准运行模式有效（Task 3 阈值注入；纯 JSON 对比不跑基准 → 拒绝）；
+    /// --adversarial（Task 5 对抗合成）仅可配 --out/--only，与其余全部模式/输出互斥；
+    /// --only 仅 --adversarial 有效（未知场景名在运行前按参数错误 rc=2 拒绝）。
     /// </summary>
     private static bool TryParseArgs(string[] args, out string? outPath, out IReadOnlyList<string> drawings,
         out string? synth, out string? corpusDir, out bool recursive, out string? manifestOut,
         out string? summaryOut, out string? reserializeIn, out string? reserializeOut,
         out string? baselinePath, out bool compare, out string? compareCurrent,
         out double tolerance, out string? writeBaseline, out string? renderConfig,
-        out bool calibrate, out string? error)
+        out bool calibrate, out string? error,
+        out bool adversarial, out string? adversarialOnly)
     {
         outPath = null;
         synth = null;
@@ -1174,6 +1258,8 @@ internal static class Program
         writeBaseline = null;
         renderConfig = null;
         calibrate = false;
+        adversarial = false;
+        adversarialOnly = null;
         recursive = true;
         error = null;
         bool noRecursive = false;
@@ -1199,6 +1285,12 @@ internal static class Program
                 calibrate = true;
                 continue;
             }
+            if (arg == "--adversarial")
+            {
+                if (adversarial) { error = "duplicate --adversarial"; return false; }
+                adversarial = true;
+                continue;
+            }
             if (arg == "--reserialize")
             {
                 if (reserializeIn is not null) { error = "duplicate --reserialize"; return false; }
@@ -1213,7 +1305,8 @@ internal static class Program
                 continue;
             }
             if (arg is not ("--out" or "--synth" or "--drawing" or "--corpus" or "--manifest-out" or "--summary"
-                    or "--baseline" or "--compare-current" or "--tolerance" or "--write-baseline" or "--render-config"))
+                    or "--baseline" or "--compare-current" or "--tolerance" or "--write-baseline" or "--render-config"
+                    or "--only"))
             {
                 error = Ascii($"unknown argument '{arg}'");
                 return false;
@@ -1273,6 +1366,10 @@ internal static class Program
                     if (renderConfig is not null) { error = "duplicate --render-config"; return false; }
                     renderConfig = value;
                     break;
+                case "--only":
+                    if (adversarialOnly is not null) { error = "duplicate --only"; return false; }
+                    adversarialOnly = value;
+                    break;
                 default:
                     list.Add(value);
                     break;
@@ -1285,12 +1382,30 @@ internal static class Program
             // 纯 schema 迁移模式：与一切基准/输出/对比模式互斥，避免半程副作用。
             if (anyRunMode || outPath is not null || manifestOut is not null || summaryOut is not null
                 || noRecursive || compareMode || baselinePath is not null || writeBaseline is not null
-                || toleranceSet || renderConfig is not null || calibrate)
+                || toleranceSet || renderConfig is not null || calibrate || adversarial || adversarialOnly is not null)
             {
                 error = "--reserialize is mutually exclusive with all other modes/outputs";
                 return false;
             }
             return true;
+        }
+        if (adversarial)
+        {
+            // Task 5：对抗合成是独立模式（不产基线行/summary，不参与对比/注入；仅 --out/--only 可配）。
+            if (anyRunMode || corpusDir is not null || calibrate || compareMode || baselinePath is not null
+                || writeBaseline is not null || summaryOut is not null || manifestOut is not null
+                || toleranceSet || renderConfig is not null || noRecursive)
+            {
+                error = "--adversarial is mutually exclusive with --corpus/--drawing/--synth/--calibrate/--compare/" +
+                        "--baseline/--write-baseline/--summary/--manifest-out/--tolerance/--render-config/--no-recursive";
+                return false;
+            }
+            return true;
+        }
+        if (adversarialOnly is not null)
+        {
+            error = "--only requires --adversarial";
+            return false;
         }
         if (calibrate)
         {
@@ -1300,15 +1415,15 @@ internal static class Program
                 error = "--calibrate requires --corpus <dir>";
                 return false;
             }
-            if (list.Count > 0 || synth is not null)
+            if (list.Count > 0 || synth is not null || adversarial)
             {
-                error = "--calibrate is mutually exclusive with --drawing/--synth (it emits no baseline metrics rows)";
+                error = "--calibrate is mutually exclusive with --drawing/--synth/--adversarial (it emits no baseline metrics rows)";
                 return false;
             }
             if (compareMode || baselinePath is not null || writeBaseline is not null || summaryOut is not null
-                || manifestOut is not null || toleranceSet || renderConfig is not null)
+                || manifestOut is not null || toleranceSet || renderConfig is not null || adversarialOnly is not null)
             {
-                error = "--calibrate is mutually exclusive with --baseline/--compare/--write-baseline/--summary/--manifest-out/--tolerance/--render-config";
+                error = "--calibrate is mutually exclusive with --baseline/--compare/--write-baseline/--summary/--manifest-out/--tolerance/--render-config/--only";
                 return false;
             }
             recursive = !noRecursive;
