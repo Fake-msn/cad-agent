@@ -275,12 +275,26 @@ CadAgent.PerfBaseline --corpus <dir> [--recursive]
 
 ## 10. 风险与限制
 
-- **往返保真**：`SaveWorking`/`Reload` 对 Proxy/未知对象可能丢结构；M2 测试若失败，按“记录+披露或修复”处理，不得静默跳过。
+- **往返保真**：`SaveWorking`/`Reload` 对 Proxy/未知对象可能丢结构；M2 测试若失败，按“记录+披露或修复”处理，不得静默跳过。**（Task 6 已定型：丢失面不是 Proxy——是 null 块引用 Insert 被 writer 丢弃 + 非零角度 1-ULP 漂移，见下「跨机阻断项」。）**
 - **语料偏差**：12 图仍来自同一项目；结论表述为“同项目多专业”，不外推为“任意大图”。
 - **阈值建议的可信度**：启发式校准只能支撑人工决策；不自动应用，避免用性能换正确性。
 - **资源**：12 图约 151MB，运行 20–40 分钟；`%TEMP%` 工作副本可能数 GB，必须清理。
 - **机器口径**：headless 软件光栅、±40% 方差；基线 JSON 的跨机器比较仅观察。
 - **既有 MISS**：快照 <150ms、交互档重建 <50ms 在电气两图仍未达；本切片验证“是否同档”，不承诺修复。
+- **跨机阻断项（Task 6 复审登账；语料 gitignore → CI 不可见，仅本机可复现）**：DXF 往返保真两缺陷
+  均为语料 gated（`CorpusTestLocator` 无语料时等价 Skip），CI 看不到红——合并/验收前必须修复或
+  显式披露为接受限制，且换机执行需按 `outputs/perf-baseline/corpus/manifest.json`+SHA 重建同值语料：
+  - **A 类 · 1-ULP 位数漂移**：非零 Insert/Arc 的 rotation/angle 经 `SaveWorking`（文本 DXF）→
+    `Reload` 后漂移 1 ULP，`ComputeHash` 往返不自等——实测 10/12 图。影响：审计/churn 把纯往返误报
+    为变更。检测：`dotnet test tests/CadAgent.Data.Tests --filter DxfRoundTripCorpusTests`（哈希列
+    FAIL）；钉测 `DrawingSessionHashTests.Hash_NonZeroRotation_Drifts_AcrossTextRoundTrip_AClassDefectPin`。
+  - **B 类 · null 块引用 Insert 静默丢失**：DwgReader 读入的块引用未解析 Insert（`Block==null`）
+    被 **DxfWriter 整条不写出**（无异常无通知，`roundtrip-corpus.md` 附录句柄集合差判据
+    `在写出件=no(writer未写出)`；类型直方图 `Insert@E -4/-2`）——design/16#3.7 丢 4 个、
+    structure/15#_t3 丢 2 个。影响：工作副本二开即少实体、15#_t3 census=0 仍丢 → Green≠保真。
+    检测：同上 filter（计数列 FAIL + 本产物附录）；机制探针 `DxfWriterFidelityProbeTests`。
+  - 两类修复面都在 ACadSharp（写出精度/角度换算；null-block Insert 写出丢弃），不在本仓库可改点，
+    是否升版/打补丁/换写出路径留 M4/Task 7 裁定。
 
 ---
 

@@ -1659,7 +1659,7 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
 | plumbing/水初-B户型（有签名）.dwg | 8183→8183 | OK | FAIL | #6885 E\|890099 Insert LG-QQ rotation …119392→…119394（1 ULP） |
 | plumbing/水初-地下室（退1700版）(给排水)（有签名）.dwg | 8162→8162 | OK | FAIL | #661 E\|1378 Insert 建筑-汽车 rotation 2.046681234631465E-10→…4653E-10（1 ULP） |
 | structure/14#_t3.dwg | 290→290 | OK | FAIL | #94386 B\|A$C2A423464\|2056 Insert rotation 1.1747737400101081→…084（1 ULP） |
-| structure/15#_t3.dwg | 440→438 | FAIL | FAIL | #485 E\|572214 Insert(DIM) 消失、块 *A100 实体集变化（且丢 2 实体） |
+| structure/15#_t3.dwg | 440→438 | FAIL | FAIL | 句柄集合差：丢 2 个 Insert@E（E|572214/E|793114，块引用未解析 Block==null，writer 未写出）（首轮「块 *A100 变化」系行序错位假象，修复轮已订正） |
 | structure/16#_t3.dwg | 404→404 | OK | FAIL | #92442 B\|*D8152\|1639 Arc endAngle 5.013739251595456→…457（1 ULP） |
 | structure/17#_t3.dwg | 406→406 | OK | FAIL | #92507 B\|*D8182\|903 Insert rotation 1.2685241782037018→…702（1 ULP） |
 | structure/18#_t3.dwg | 217→217 | OK | FAIL | #94427 B\|A$C2A423464\|1874 Insert rotation 1.1747737400101081→…084（1 ULP） |
@@ -1669,11 +1669,46 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
   rotation/angle 存在 1 ULP 级差异（如 …957 vs …96），哈希投影按 `:R` 全精度收录即显红：
   往返非逐位保真属 ACadSharp DXF 文本序列化/角度单位换算的既有行为，影响是同一图纸
   「存→读→再算哈希」不再自等（churn 检测会误报变更），修复面在写出精度或哈希容差，
-  二者都超 Task 6 授权，**按 spec §10 留待裁定**。**B 实体丢失（2/12）**——
-  design/16#3.7.dwg 丢 4 个顶层实体、structure/15#_t3.dwg 丢 2 个（含 DIM Insert→块 *A100 变化），
-  与 §6.6 census 的 2 例失败同源同图（首开/二开实体数 1263→1259、440→438），疑为
-  TCH_PROXY/proxy 类对象经 working DXF 往返被丢弃；两图 census TotalCount 前后一致（731→731、0→0），
-  即 15#_t3 的丢失发生在 census 不可见处。**均保留为失败（套件红）**，未做任何弱化。
+  二者都超 Task 6 授权，**按 spec §10 留待裁定**。**B 实体丢失（2/12，修复轮句柄集合差定型）**——
+  design/16#3.7.dwg 丢 4 个、structure/15#_t3.dwg 丢 2 个，全部为**模型空间 Insert**（类型直方图
+  `Insert@E -4/-2`），投影行块名字段为空 = `insert.Block == null`（DwgReader 悬空块引用，非 proxy
+  类）；类型限定的写出件探测（group-0 类型+group-5 十六进制句柄配对）判得 **6/6 全部
+  `writer 未写出`**——丢在 ACadSharp DxfWriter 静默弃写，不是 reader、更不是首轮误读的
+  「块 *A100/TCH_PROXY 往返被弃」（该结论源自行序错位假象 + 十进制句柄误配 hex 的假阳性，
+  修复轮已用 DxfWriterFidelityProbeTests + 类型限定判据订正）。两图 census TotalCount 前后一致
+  （731→731、0→0），即丢失发生在 census 不可见处。**均保留为失败（套件红）**，未做任何弱化。
 - §6.6 census 语料状态：12 图 Load 全成功、Unparsed 计数逐图披露（40367 最高）、sidecar 尽力写全 True、
   Green（census=0）5 图 verifiedEmpty 二开成功、只读项目目录（.cadagent 占为文件）不阻断打开且 Save 返回 false——
   仅此 2 图实体数漂移 FAIL（同上 B 类）。表见 `outputs/perf-baseline/generalization/census-corpus.md`。
+
+### M-invariants 修复轮（Task 6 Fix round 1）：复审收口 — 2026-11-28
+
+- 复审 Critical（B 类未定型）收口：`DxfRoundTripCorpusTests` 弃「行序首差」改**句柄集合差**
+  （全空间 `where|handle→类型/投影行` 映射；missing/added + `类型@空间族` 直方图Δ + 丢失句柄
+  写出件探测）。两处判据坑同批修复并写入产物口径说明：①`Handle.ToString()` 十进制 vs DXF
+  十六进制（假阴性）；②写出件句柄重编号，裸 group-5 匹配在 design/16# 假阳性（命中 OBJECTS
+  节 331 硬指针链）→ 类型限定记录配对（group-0 类型 + group-5 hex 句柄，且严格 (code,value)
+  行对锚定——值行恰为 "5" 之类不得当代码行，防把 writer 丢失误判成 reader 丢失）。
+- 定型结论（覆盖首轮误读）：两图丢失均为**模型空间 null 块引用 Insert**——
+  design/16#3.7 `Insert@E -4`（E|607586/677511/712427/712428）、structure/15#_t3 `Insert@E -2`
+  （E|572214/793114），6/6 `在写出件=no(writer未写出)`。机制：DwgReader 悬空块引用 →
+  ACadSharp DxfWriter 静默弃写（无异常无通知）。`DxfWriterFidelityProbeTests` 钉住周边事实：
+  注册命名块 Insert 往返存活（对照）、空块名 BlockRecord 与 null-Block Insert 均不可内存构造
+  （该形态只来自 DwgReader）。「*A100/TCH_PROXY」读数作废。
+- 复审 Important：`DrawingSession.ComputeHash` 文档注释改为实测口径（会话内稳定；文本往返
+  ±ULP 漂移 + null 块 Insert 丢弃）；`DrawingSessionHashTests` 拆零角度平凡夹具
+  （`..._ZeroAngleFixture`）+ 非零角度内存起步漂移钉测（`_AClassDefectPin`，修复后翻 Equal）；
+  spec §10 新增「跨机阻断项」条目（A/B 两类的缺陷名、检测命令、CI 不可见性与语料重建要求）。
+- 复审 Important（§6.3）：`SnapshotCanvasParityTests` 补结构对拍
+  `provider.LastSnapshotDowngraded == (canvas.LastHatchDowngraded > 0)`（seam 脱离零断言）+
+  `comparedSheets > 0` 防空幅面 continue 全体 vacuous。
+- 复审 Minor 收口：§6.1 种子 3→10（对齐 spec 口径，实测增时 ~40s/全量）；
+  `LodSemanticInvarianceTests` 死变量 `_ = frameLog` 删除；`DrawStrike` 全非有限图元整条跳过
+  （修复 Bounds 单位幅面回落 (0,0,1,1) 在单位对角线画虚假删除线的真实缺陷——变异测试证实：
+  撤守卫则新钉测红）；`Adversarial.InMemoryFactories` 物化计数器 + `SelectInMemory` 抽出，
+  `AdversarialArgsTests.SelectInMemory_FilterDoesNotConstruct_...` 把惰性从日志证据升级为断言。
+- 验证（交接复跑实录）：Data **703/705**（同 2 例语料红——DxfRoundTripCorpusTests + CensusCorpusTests，
+  红面已带定型输出；判据加固为严格 (code,value) 行对锚定后 6/6 仍为 `writer 未写出`，产物已重生成）、
+  View **682/682** 全绿、PerfBaseline **78/78** 全绿
+  （日志 `t6f-data.log`/`t6f-view.log`/`t6f-tool.log`）。A/B 两类可分别修复（写出精度/换算 vs
+  null 块写出弃丢），互不纠缠，留 M4/Task 7 裁定。
