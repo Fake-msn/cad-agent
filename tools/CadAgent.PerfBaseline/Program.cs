@@ -46,7 +46,7 @@ internal static class Program
     private const string Usage =
         "usage: CadAgent.PerfBaseline [--out <file.md>] [--synth 20k|80k|200k] [--drawing <path>]... " +
         "[--corpus <dir> [--no-recursive] [--manifest-out <manifest.json>] [--summary <summary.json>]] " +
-        "(no mode = synth 20k/80k/200k)";
+        "[--reserialize <in.json> <out.json>] (no mode = synth 20k/80k/200k)";
 
     private static readonly List<string> Preamble = new();
     private static readonly List<string> Rows = new();
@@ -60,11 +60,20 @@ internal static class Program
 
             if (!TryParseArgs(args, out string? outPath, out IReadOnlyList<string> drawings,
                     out string? synth, out string? corpusDir, out bool recursive,
-                    out string? manifestOut, out string? summaryOut, out string? argError))
+                    out string? manifestOut, out string? summaryOut,
+                    out string? reserializeIn, out string? reserializeOut, out string? argError))
             {
                 Console.Error.WriteLine("error: " + argError);
                 Console.Error.WriteLine(Usage);
                 return 2;
+            }
+
+            if (reserializeIn is not null)
+            {
+                // 纯 JSON 契约迁移（camelCase）：读旧 summary/baseline → 按 BaselineJson.Options 重写。
+                // 不初始化 Avalonia、不跑任何基准；两文件同路径亦安全（先整体读入内存再写）。
+                ReserializeSummary(reserializeIn, reserializeOut!);
+                return 0;
             }
 
             // --out 目标在校验阶段即确定（目录/非法路径提前失败，不白跑长时间基准）。
@@ -160,14 +169,29 @@ internal static class Program
             string full = Path.GetFullPath(summaryOut);
             string? dir = Path.GetDirectoryName(full);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllText(full, JsonSerializer.Serialize(summary,
-                new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(full, JsonSerializer.Serialize(summary, BaselineJson.Options));
             Console.WriteLine("summary: " + Ascii(full));
         }
     }
 
     private static string MachineTag() =>
         $"{RuntimeInformation.OSDescription}|{Environment.ProcessorCount}cpu|headless-skia-{FrameWidth}x{FrameHeight}";
+
+    /// <summary>
+    /// 将既有 summary/baseline JSON 按 camelCase 契约（BaselineJson.Options）原地重写，
+    /// 用于零基准重跑的 schema 迁移（Property name casing 修复，数值逐字节保留）。
+    /// </summary>
+    private static void ReserializeSummary(string input, string output)
+    {
+        string fullIn = Path.GetFullPath(input);
+        string fullOut = Path.GetFullPath(output);
+        var file = JsonSerializer.Deserialize<BaselineFile>(File.ReadAllText(fullIn), BaselineJson.Options)
+            ?? throw new InvalidOperationException("reserialize: input is not a BaselineFile JSON document: " + fullIn);
+        string? dir = Path.GetDirectoryName(fullOut);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        File.WriteAllText(fullOut, JsonSerializer.Serialize(file, BaselineJson.Options));
+        Console.WriteLine(Ascii($"reserialize: {fullIn} drawings={file.Drawings.Count} -> {fullOut}"));
+    }
 
     private static Metrics RunDrawing(string source)
     {
@@ -619,13 +643,15 @@ internal static class Program
     /// </summary>
     private static bool TryParseArgs(string[] args, out string? outPath, out IReadOnlyList<string> drawings,
         out string? synth, out string? corpusDir, out bool recursive, out string? manifestOut,
-        out string? summaryOut, out string? error)
+        out string? summaryOut, out string? reserializeIn, out string? reserializeOut, out string? error)
     {
         outPath = null;
         synth = null;
         corpusDir = null;
         manifestOut = null;
         summaryOut = null;
+        reserializeIn = null;
+        reserializeOut = null;
         recursive = true;
         error = null;
         bool noRecursive = false;
@@ -637,6 +663,19 @@ internal static class Program
             if (arg == "--no-recursive")
             {
                 noRecursive = true;
+                continue;
+            }
+            if (arg == "--reserialize")
+            {
+                if (reserializeIn is not null) { error = "duplicate --reserialize"; return false; }
+                if (i + 2 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal)
+                    || args[i + 2].StartsWith("--", StringComparison.Ordinal))
+                {
+                    error = "missing value for --reserialize (expects <in.json> <out.json>)";
+                    return false;
+                }
+                reserializeIn = args[++i];
+                reserializeOut = args[++i];
                 continue;
             }
             if (arg is not ("--out" or "--synth" or "--drawing" or "--corpus" or "--manifest-out" or "--summary"))
@@ -676,6 +715,17 @@ internal static class Program
                     list.Add(value);
                     break;
             }
+        }
+        if (reserializeIn is not null)
+        {
+            // 纯 schema 迁移模式：与一切基准/输出模式互斥，避免半程副作用。
+            if (corpusDir is not null || list.Count > 0 || synth is not null || outPath is not null
+                || manifestOut is not null || summaryOut is not null || noRecursive)
+            {
+                error = "--reserialize is mutually exclusive with all other modes/outputs";
+                return false;
+            }
+            return true;
         }
         if (corpusDir is null)
         {

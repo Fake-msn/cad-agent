@@ -43,10 +43,6 @@ internal static class Corpus
     {
         string? dir = Path.GetDirectoryName(Path.GetFullPath(outPath));
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        File.WriteAllText(outPath, JsonSerializer.Serialize(manifest, new JsonSerializerOptions
-        {
-            WriteIndented = true,
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        }));
+        File.WriteAllText(outPath, JsonSerializer.Serialize(manifest, BaselineJson.Options));
     }
 }

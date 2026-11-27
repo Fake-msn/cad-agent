@@ -68,4 +68,33 @@ public class CorpusTests : IDisposable
         Assert.Equal("a.dwg", Assert.Single(back.Drawings).Key);
         Assert.Equal(1, back.Drawings["a.dwg"].FrameMs);
     }
+
+    [Fact]
+    public void BaselineFile_SerializesWithCamelCaseKeys_AndRoundTrips()
+    {
+        // spec §7.3：基线 JSON 键必须 camelCase（drawings/frameMs…），且经同配置可完整往返。
+        var file = new BaselineFile(1, "m", new DateTime(2026, 11, 27, 0, 0, 0, DateTimeKind.Utc),
+            "net8.0", "win", 3, new Dictionary<string, BaselineEntry>
+            {
+                ["a.dwg"] = new("a", "drawing", 10, 2, 1.5, 0.1, 2, 3, 4, 5, 6, 7, 8, 9, "ABCD"),
+            });
+
+        string json = JsonSerializer.Serialize(file, BaselineJson.Options);
+
+        Assert.Contains("\"drawings\"", json);
+        Assert.Contains("\"frameMs\"", json);
+        Assert.Contains("\"schemaVersion\"", json);
+        Assert.Contains("\"hitPerItemMs\"", json);
+        Assert.DoesNotContain("\"Drawings\"", json);
+        Assert.DoesNotContain("\"FrameMs\"", json);
+        Assert.DoesNotContain("\"SchemaVersion\"", json);
+
+        var back = JsonSerializer.Deserialize<BaselineFile>(json, BaselineJson.Options)!;
+        var entry = Assert.Single(back.Drawings).Value;
+        Assert.Equal(1, back.SchemaVersion);
+        Assert.Equal(1.5, back.Drawings["a.dwg"].FrameMs);
+        Assert.Equal(0.1, entry.HitPerItemMs);
+        Assert.Equal("ABCD", entry.Sha256);
+        Assert.Equal(file.Drawings["a.dwg"], entry);
+    }
 }

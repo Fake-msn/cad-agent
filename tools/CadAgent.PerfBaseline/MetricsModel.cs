@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CadAgent.View.Rendering;
 
 namespace CadAgent.PerfBaseline;
@@ -79,3 +80,18 @@ internal sealed record BaselineEntry(string Name, string Kind, long SourceBytes,
 /// </summary>
 internal sealed record BaselineFile(int SchemaVersion, string MachineTag, DateTime CapturedAtUtc,
     string Framework, string Os, int Samples, Dictionary<string, BaselineEntry> Drawings);
+
+/// <summary>
+/// 基线/汇总 JSON 的统一序列化配置（spec §7.3：键一律 camelCase，缩进便于 diff）。
+/// PropertyNameCaseInsensitive 仅为兼容历史 PascalCase 产物的 --reserialize 迁移读取，
+/// 写出面永远是 camelCase；后续工具（--baseline/--compare）读入也应复用本配置。
+/// </summary>
+internal static class BaselineJson
+{
+    public static readonly JsonSerializerOptions Options = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+    };
+}
