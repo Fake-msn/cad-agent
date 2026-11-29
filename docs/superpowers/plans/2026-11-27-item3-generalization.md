@@ -1903,3 +1903,12 @@ private int PrepareDanglingInserts();   // 挂占位块记录，返回被保护�
   text-skip 对拍；P/B 占位哈希中性；writer-vs-reader 三态故障注入；工具状态/epsilon/异常类型/隐藏层命中/证据链 Minor。
 - 性能保护：逐图元决策采集改为 `CaptureDecisionsForTests` opt-in（默认关闭，生产零字典分配）；新增默认关闭断言。
 - 验证：PerfBaseline 84/84、View 定向 30/30 + 对拍 2/2、Data 定向 91/91；全 sln build 0 error。
+
+---
+
+## 执行记录 · 合并前审查最终门禁
+
+- scoped 复审剩余项已闭合：决策采集容器改懒分配（默认无字典，provider 用静态空集合）、哈希变异补 `P|layout.Name`、
+  spec/计划测试计数同步。
+- 最终全 sln（`istqb-final-sln.log`，10 工程）：**2549 通过 / 0 失败 / 15 跳过（总 2564）**——
+  Data 786、View 693、PerfBaseline 84、Core 292、Cli 371+1、Acad 167+14、Zwcad 16、Report 31、Llm 33、TArchBridge 76。
