@@ -185,7 +185,7 @@ CadAgent.PerfBaseline --calibrate --corpus <dir> [--out <dir>]
 
 ## 6. 正确性不变量
 
-新增/扩展测试（语料缺失时 `Skip`，CI 仍绿）：
+新增/扩展测试（语料缺失时**静默返回**，CI 仍绿但计为 Passed 而非 Skipped——见 §8「CI 可见性」）：
 
 1. **索引↔线性命中等价**（扩展现有 property 语料）：语料每图抽 2,000 图元 + 合成对抗语料；10 随机种子 × 200 探针 × 容差 {0.5, 5, 50}px；索引结果与独立线性参考全等。
 2. **LOD 语义不变**：同一点击/选中在 Interactive 与 Refined 下命中索引与 SelectedSource 相同。
@@ -230,24 +230,47 @@ CadAgent.PerfBaseline --corpus <dir> [--recursive]
 
 路径：`tools/CadAgent.PerfBaseline/baselines/headless-win11.json`（入库；无图、无绝对路径，仅相对语料键与 SHA-256）。
 
+形态与入库文件逐键一致（下列数值即 `structure/15#_t3.dwg` 真实条目；其余 11 键同形）：
+
 ```json
 {
   "schemaVersion": 1,
-  "machineTag": "win11-headless-skia-1600x1000",
-  "capturedAt": "2026-11-27",
-  "dotnet": "net8.0（记录实际运行时版本）",
+  "machineTag": "Microsoft Windows 10.0.26320|8cpu|headless-skia-1600x1000",
+  "capturedAtUtc": "2026-11-29T06:37:04.357108Z",
+  "framework": ".NET 8.0.34",
+  "os": "Microsoft Windows 10.0.26320",
   "samples": 3,
   "drawings": {
     "structure/15#_t3.dwg": {
-      "sha256": "…",
-      "frameMs": 2.3, "hitPerItemMs": 0.007, "refinedMs": 118.0,
-      "snapshotMs": 205.0, "rebuildMs": 121.0,
-      "loadMs": 4100, "buildMs": 900, "indexMs": 25, "hashMs": 210,
-      "memoryMB": 380
+      "name": "15#_t3.dwg",
+      "kind": "drawing",
+      "sourceBytes": 19711645,
+      "itemCount": 10502,
+      "frameMs": 1.3827,
+      "hitPerItemMs": 0.00064085,
+      "refinedMs": 24.5574,
+      "snapshotMs": 77.3705,
+      "snapshotColdMs": 77.2656,
+      "rebuildMs": 19.2308,
+      "loadMs": 15733.8226,
+      "buildMs": 166.5197,
+      "indexMs": 1.7848,
+      "hashMs": 736.0154,
+      "memoryMb": 537,
+      "sha256": "93C00C9F401F9CF1EE96E62327DF6EE0998670868AF2CC4DF4DC9A5587DAA13F"
     }
   }
 }
 ```
+
+字段口径（以实现为准，Task 1 裁定「实现胜出、示例随实现」）：
+
+- 顶层键固定为 `schemaVersion/machineTag/capturedAtUtc/framework/os/samples/drawings`；
+  `capturedAtUtc` 为 ISO-8601 UTC 时刻（非日期）、`machineTag` 含 OS·CPU·渲染口径。
+- `drawings` 的键 = **正斜杠相对语料路径**（`structure/15#_t3.dwg`），与 `manifest.relativePath` 同口径。
+- 条目内时间单位统一 **毫秒**（`frameMs/hitPerItemMs/refinedMs/snapshotMs/snapshotColdMs/rebuildMs/loadMs/buildMs/indexMs/hashMs`）；
+  `memoryMb` 为整数 MB；`snapshotMs` = **暖值（重复 2 次取最小，判定用）**、`snapshotColdMs` = 冷值信息项。
+- 除时间/内存外另有 `name`（文件名）、`kind`、`sourceBytes`、`itemCount`、`sha256`（大写十六进制）。
 
 规则：基线只在明确“环境/口径未变”时刷新，刷新提交需附报告差异；跨机器比较只作观察，不作 REGRESS 依据（报告注明）。
 
@@ -255,7 +278,13 @@ CadAgent.PerfBaseline --corpus <dir> [--recursive]
 
 ## 8. 测试与门禁边界
 
-- 单元测试：不变量（第 6 节）默认跑；语料依赖用例按 `CADAGENT_GENERALIZATION_CORPUS`（默认 `outputs/perf-baseline/corpus`）存在性 `Skip`。
+- 单元测试：不变量（第 6 节）默认跑；语料依赖用例按 `CADAGENT_GENERALIZATION_CORPUS`（默认 `outputs/perf-baseline/corpus`）存在性**静默返回**。
+- **CI 可见性（重要，勿误读）**：语料不在场时这些用例走 `if (drawings.Count == 0) return;` 直接返回，
+  xUnit 把它们计为 **Passed，而不是 Skipped**——原因是本仓库统一使用 **xUnit 2.5.3**，该版本没有运行时
+  `Assert.Skip`（v2 的跳过只有声明期 `[Fact(Skip = "…")]` 常量条件，无法按“磁盘上有没有语料目录”判定）。
+  因此 **CI 全绿 ≠ 「真实图纸上不变量已验证」**：无语料时第 6 节六类用例一条也没跑。凡引用泛化结论
+  （§13.1/§13.5）都必须注明其证据来自**本机语料在场**运行（`outputs/` 已 gitignore，见 §10 跨机阻断项），
+  跨机验收前按 `outputs/perf-baseline/corpus/manifest.json`+逐图 SHA-256 重建同值语料后复跑。
 - 全 sln 门禁保持绿（当前 2334/0/2）；本切片新增测试不得引入真实计时器/固定 Delay。
 - 性能验收与回归工具均为本地手动执行，不入 CI。
 - 语料与报告在 `outputs/`（ignored）；spec/计划/工具/基线 JSON 入库。
@@ -267,7 +296,7 @@ CadAgent.PerfBaseline --corpus <dir> [--recursive]
 | 里程碑 | 内容 | 验收 |
 |---|---|---|
 | M1 语料与基线 | 复制 12 图 + manifest/SHA；`--corpus` 跑 3 次中位；三专业报告 + summary.json | 12 图全部产出指标；硬目标逐图判定 |
-| M2 不变量 | 索引↔线性扩展、LOD 语义、快照一致、DXF 往返、哈希变异、census 转换 | 语料存在时全绿；缺失时 Skip |
+| M2 不变量 | 索引↔线性扩展、LOD 语义、快照一致、DXF 往返、哈希变异、census 转换 | 语料存在时全绿；缺失时静默返回（Passed，非 Skipped——§8） |
 | M3 阈值配置与校准 | RenderOptions + JSON 载入/校验/警告；消费方改造；`--calibrate` 报告 | 默认值逐值等同；注入 JSON 生效；校准输出建议值 |
 | M4 回归工具与文档 | `--corpus/--compare`、基线 JSON、spec 注记、执行记录 | 对比输出正确；全 sln 绿；非门禁确认 |
 
@@ -282,10 +311,12 @@ CadAgent.PerfBaseline --corpus <dir> [--recursive]
 - **机器口径**：headless 软件光栅、±40% 方差；基线 JSON 的跨机器比较仅观察。
 - **既有 MISS**：快照 <150ms、交互档重建 <50ms 在电气两图仍未达；本切片验证“是否同档”，不承诺修复。
 - **跨机阻断项（Task 6 复审登账；语料 gitignore → CI 不可见，仅本机可复现）**：DXF 往返保真两缺陷
-  均为语料 gated（`CorpusTestLocator` 无语料时等价 Skip），CI 看不到红——合并/验收前必须修复或
+  均为语料 gated（`CorpusTestLocator` 无语料时用例 `return` 静默返回；因 xUnit 2.5.3 无运行时 `Assert.Skip`，
+  CI 里计为 **Passed 而非 Skipped**，见 §8），CI 看不到红——合并/验收前必须修复或
   显式披露为接受限制，且换机执行需按 `outputs/perf-baseline/corpus/manifest.json`+SHA 重建同值语料：
   - **A 类 · 1-ULP 位数漂移**：非零 Insert/Arc 的 rotation/angle 经 `SaveWorking`（文本 DXF）→
-    `Reload` 后漂移 1 ULP，`ComputeHash` 往返不自等——实测 10/12 图。影响：审计/churn 把纯往返误报
+    `Reload` 后漂移 1 ULP，`ComputeHash` 往返不自等——`roundtrip-corpus.md` 哈希列 **12/12 FAIL**，其中
+    纯 A 类（仅哈希红）**10/12**、另 2 图与 B 类叠加。影响：审计/churn 把纯往返误报
     为变更。检测：`dotnet test tests/CadAgent.Data.Tests --filter DxfRoundTripCorpusTests`（哈希列
     FAIL）；钉测 `DrawingSessionHashTests.Hash_NonZeroRotation_Drifts_AcrossTextRoundTrip_AClassDefectPin`。
   - **B 类 · null 块引用 Insert 静默丢失**：DwgReader 读入的块引用未解析 Insert（`Block==null`）
@@ -387,28 +418,51 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
 - p95(HatchPoints) 实测合并建议 **5301**（带内上中位、无插值）vs 默认 **2000**，差约 **2.65×**（放宽降级方向）。
 - **决策：默认值维持（defaults RETAINED，`suggested-render-options.json` applied=false）**。理由：三条 p10 建议
   被下限钉死、信息量≈0；方向一致偏「保留更多图元」，会加重 13.1 定位的冷全量绘制瓶颈（B户型/水初-B 的
-  refined·snapshot MISS 正靠这些降级保护）；不变量全绿、无「现默认过度降级」的正确性证据。人工评审可用
+  refined·snapshot MISS 正靠这些降级保护）；除 §13.5 两例保真红（往返 + census，同一 B 类根因）外四类
+  正确性不变量全绿、无「现默认过度降级」的正确性证据。人工评审可用
   `--render-config` 注入 suggested 节做按专业试验。
 
 ### 13.4 对抗合成（`--adversarial`，1 样本口径）
 
+> 引用口径 = **现行产物** `outputs/perf-baseline/generalization/adversarial.md`（生成 2026-11-28 01:48:03，
+> 即 `RenderModelBuilder.Bounds` 非有限守卫修复 **之后**的重跑，`adversarial.log` 收尾
+> `cases=10 pass=10 fail=0 (non-gating)`、口径 `samples=1 … hits=2000 probeGrid=16x16 tolPx=[0,2,5]`）。
+> 下列每个数字逐字取自该表。
+
 - **10/10 正确性 PASS**：索引↔线性 16×16×3 容差逐点全等、无异常逃逸（含 ±Inf/NaN、零长退化、1e9 离群
-  4/4 定向探针命中、百万级重叠簇）。
-- 最差 refined 冷帧 **1355ms（million-lines，1M 项，记录不判定）**；hit 最差 **0.247ms/次（dense-cluster，
-  10,000 同 bbox 全扫，仍 <2ms）**；pan blit **1.8–3.5ms 全 12 图/场景 PASS**。
+  `outlier probe: 4/4 hits #100000` 定向溢出表探针、10,000 项重叠簇）。
+- 最差 refined 冷帧 **1424.5ms（million-lines，1,000,000 项，index build 316.3ms，记录不判定）**；
+  次高 **many-layers 262.1ms（200,000 项）**；hit 最差 **0.246ms/次（dense-cluster，10,000 同 bbox 全扫
+  37 命中，仍 <2ms）**。
+- pan blit 实测区间 **1.5ms（non-finite）–2.2ms（many-layers）**（9 个有帧数据的场景逐值：million-lines
+  2ms、text-storm 1.7ms、giant-hatch 1.7ms、many-layers 2.2ms、dense-cluster 1.8ms、outliers 1.8ms、
+  non-finite 1.5ms、zero-length 1.8ms、dxf-only 1.9ms；deep-blocks 无帧），全部远优于 50ms 目标；
+  12 图真实语料侧交互帧最慢 3.64ms（§13.1）同样全 PASS。
 - memory 列（PeakWorkingSet64 增量）：million-lines **422MB**、many-layers **90.6MB** 为峰值头两名；
-  text-storm 40.1MB、outliers 36.1MB、其余 ≤6MB（`adversarial.md`）。
-- deep-blocks 对帧/命中口径 **vacuous by design**（`MaxInsertDepth=2` 把 5 层链截为 items=0/skipped=10000，
-  防指数展开属设计行为）；其深展语义由 View 不变量 `Build_TwoLevelNestingWithLeafGeometry` /
-  `Build_FiveLevelChain` 钉全，非本场景度量。
+  text-storm 40.1MB、outliers 36.1MB、giant-hatch 5.8MB、dense-cluster 5.8MB、zero-length 4.2MB、
+  non-finite/deep-blocks/dxf-only 0MB（`adversarial.md`）。
+- deep-blocks 对帧/命中口径 **vacuous by design**：产物注记 `topEntities=10000 expandedItems=0 skipped=10000`
+  → `empty item set (expansion guard?) - probes/frames vacuous`（`MaxInsertDepth=2` 把 5 层链截为空集，
+  防指数展开属设计行为）。该行 PASS 只证明「展开有界、不崩、不误报」，**深度守卫本身由
+  `tests/CadAgent.View.Tests/RenderModelTests.cs` 的
+  `Build_TwoLevelNestingWithLeafGeometry_ExpandsToExactGeometryCount`（items=16/skipped=1）与
+  `Build_FiveLevelChain_DepthGuardZeroItemsAllSkipped`（items=0/skipped=10000）两例钉全，
+  不由 perf 数字承载**。
 
 ### 13.5 正确性不变量（语料在场，全 12 图）
 
 - **索引↔线性**（10 随机种子×200 探针×容差{0.5,5,50}）、**LOD 语义**（Interactive≡Refined 命中/SelectedSource 全等）、
   **快照↔画布**（同 rect/1600×1000/Refined 帧计数 ±1、像素抽样差异率 <2%、降级集合两侧一致且语料确有≥1次真实降级）、
-  **哈希投影变异**（11 类单字段变异必改哈希）、**census 状态**（12 图 Load/二开/只读目录）——全部通过。
+  **哈希投影变异**（11 类单字段变异必改哈希）——全部通过。
+- **census 状态**（`census-corpus.md`）：12 图 Load/二开/只读目录与 sidecar Save 全 True、verified-empty
+  六图二开成功；但**判定列 10/12 OK、2/12 FAIL**——design/16#3.7 二开 1263→1259、structure/15#_t3 440→438，
+  即下条 B 类丢实体在 census 侧同样显红（15#_t3 `TotalCount=0`/verifiedEmpty=True 仍丢 → **Green≠保真**）。
+  Data 703/705 的两例红 = `DxfRoundTripCorpusTests` + `CensusCorpusTests`，与本条同源、不是独立缺陷。
 - **DXF 往返 0/12 通过 → 两类真实缺陷（不弱化、套件红即此）**（`roundtrip-corpus.md`）：
-  - **A 类 · 角度文本往返 1-ULP 漂移（10/12）**：非零 Insert rotation / Arc start·endAngle 经 SaveWorking（文本 DXF）
+  - **计数 OK / 哈希 FAIL 逐列读数**：`哈希` 列 **12/12 FAIL**、`计数` 列 **2/12 FAIL**；即「纯 A 类（计数 OK、
+    仅哈希红）」**10/12**，另 2 图（design/16#3.7、structure/15#_t3）两类叠加（计数 FAIL + 哈希 FAIL，
+    `值漂移行数` 列分别 54 / 1 行）。下文「A 类 10/12」即此纯 A 类口径。
+  - **A 类 · 角度文本往返 1-ULP 漂移**：非零 Insert rotation / Arc start·endAngle 经 SaveWorking（文本 DXF）
     →Reload 后漂移 1 ULP（如 5.55735600025493→…931），`ComputeHash` 往返不自等——审计/churn 会把纯往返误报为变更。
     会话内哈希仍严格稳定（修订缓存），跨往返才不等。钉测 `DrawingSessionHashTests.Hash_NonZeroRotation_Drifts_AcrossTextRoundTrip_AClassDefectPin`
     （Task7 加固：新增「每角度分量 |Δ| ≤ 1e-9」量级断言，使 A 类量级由测试而非语料表承载）。
@@ -422,11 +476,14 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
 
 ### 13.6 结论与边界
 
-- 本切片结论限定为「**同项目 4 专业 12 图**（design/structure/plumbing）已验证」：**交互与命中 12/12 达标**、
+- 本切片结论限定为「**同项目 3 专业 12 图**（design 4 / structure 6 / plumbing 2）已验证」：**交互与命中 12/12 达标**、
   structure 六图四指标全达标（含 verified-empty 真实首证），泛化缺口集中于**冷全量绘制路径**（超密 958k 项 B户型
   refined 1359ms、snapshot 1504ms 与中量 144k 项水初-B refined 216ms）。
   **禁止外推为「任意大图可泛化」**——语料仅一个项目的 12 图，未覆盖异形结构、非天正源、超 GPU/真实窗口口径。
-- **CI 盲区**：语料与往返/census 红均在 gitignore 的 `outputs/` 下，CI 不可见（`CorpusTestLocator` 无语料即等价 Skip）。
-  跨机验收前须按 `outputs/perf-baseline/corpus/manifest.json`+逐图 SHA-256 重建同值语料后复跑（spec §10 跨机阻断项）。
+- **CI 盲区（勿把绿色读成已验证）**：语料与往返/census 红均在 gitignore 的 `outputs/` 下，CI 不可见——
+  `CorpusTestLocator` 无语料时用例 `return` 静默返回，而 **xUnit 2.5.3 没有运行时 `Assert.Skip`**，
+  这些用例在 CI 里报的是 **Passed，不是 Skipped**：绿只说明「没有代码级回归」，**不代表六类不变量在真实图纸上成立**。
+  跨机验收前须按 `outputs/perf-baseline/corpus/manifest.json`+逐图 SHA-256 重建同值语料后复跑
+  （spec §10 跨机阻断项、§8「CI 可见性」）。
 - **基线口径**：`headless-win11.json` 为单机 headless 软件光栅、DPI 隐含、±40% 方差；跨机器比较只作观察，
   不作 REGRESS 依据。快照判定取暖值、冷值仅记录，两列均入库以免混读。

@@ -1589,6 +1589,10 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
 - 真实运行（`--adversarial --out outputs/perf-baseline/generalization/adversarial.md`，rc=0，
   总耗时 ~13s，`generalization/adversarial.log`）：
 
+  > **本表为 Bounds 修复（`ff33ff9`）前的首轮快照，已被同分支重跑取代。**现行产物
+  > `outputs/perf-baseline/generalization/adversarial.md`（生成 2026-11-28 01:48:03，10/10 PASS）才是
+  > spec §13.4 的引用口径，逐值见下文「M-invariants 结果（Task 6）」节的完整重跑表。保留本表只为记录 Task 5 当时的观测。
+
 | case | items | index build | refined frame | pan frame | hit/次(2000) | indexMatchesLinear | noException | status |
 |---|---|---|---|---|---|---|---|---|
 | million-lines | 1,000,000 | 267.5ms | 1355.1ms | 1.8ms | 0.019ms (2000) | PASS | PASS | PASS |
@@ -1603,12 +1607,15 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
 | dxf-only | 50,000 | 24.9ms | 57.3ms | 1.8ms | 0.003ms (1984) | PASS | PASS | PASS |
 
 - **10/10 正确性 PASS**：无异常逃逸、索引↔线性逐点全等（含 ±Inf/NaN、零长退化、1e9 离群、
-  1M 项重叠簇）。LOD 证据面：text-storm refined textSkipped=25,000（1.5px 档全跳）、giant-hatch
+  10,000 项重叠簇）。LOD 证据面：text-storm refined textSkipped=25,000（1.5px 档全跳）、giant-hatch
   hatchDowngraded=1 且 item0 触发选中预算、million/many-layers pan 全 blit。
-- **超 §8 目标的记录（非门禁，只标注）**：million-lines refined 冷帧 1355ms（目标 <150ms，超 9×）与
+- **超 §8 目标的记录（非门禁，只标注）**：首轮 million-lines refined 冷帧 1355ms（目标 <150ms，超 9×）与
   many-layers 252.8ms（超 69%）——百万级 Refined 全量绘制本就是 M1 定位的瓶颈形状，对抗口径
-  1 样本、无预热（首帧含 JIT/Skia 一次性成本）；交互 pan（1.8–3.5ms）与命中（≤0.247ms/次，
-  目标 <2ms）全达标，dense-cluster 命中 0.247ms/次为最重（10,000 同 bbox 候选全扫描仍 <2ms）。
+  1 样本、无预热（首帧含 JIT/Skia 一次性成本）。**现行重跑值**（`adversarial.md`，Bounds 修复后）：
+  million-lines refined 冷帧 **1424.5ms**（index build 316.3ms）、many-layers **262.1ms**、
+  pan blit **1.5–2.2ms**（million-lines 2ms、dense-cluster 1.8ms）、命中最差
+  **0.246ms/次**（dense-cluster，10,000 同 bbox 候选全扫 37 命中仍 <2ms）——结论不变：交互/命中全达标、
+  仅冷全量 refined 越目标。
 - **诚实缺口两条（→ Task 6 输入）**：
   ① `RenderModelBuilder.Bounds` 只跳 NaN、不滤 ±Infinity——非有限场景下返回 ±Inf 矩形，
   生产 fit 会退化（本工具以独立有限凸包回退后才完成该场景验证；View 行为未改，留 Task 6 钉不变量）。
@@ -1620,7 +1627,8 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
 
 - 提交：`fix(view): 幅面包围盒忽略非有限坐标（Task5 移交）`、`test: 泛化正确性不变量（索引/LOD/快照/往返/哈希/census）`、
   `fix(tools): 深度守卫实义场景与 --only 懒建`。
-- 新增不变量（spec §6.1–§6.6，语料缺失时静默等价 Skip、语料在场时真实跑满 12 图；只断正确性、无计时断言）：
+- 新增不变量（spec §6.1–§6.6，语料缺失时 `return` 静默返回——因 xUnit 2.5.3 无运行时 `Assert.Skip`，
+  CI 里计为 **Passed 而非 Skipped**（spec §8「CI 可见性」），语料在场时真实跑满 12 图；只断正确性、无计时断言）：
   `tests/CadAgent.View.Tests/`：`CorpusTestLocator.cs`、`IndexEquivalencePropertyTests.cs`（§6.1：语料 12 图×
   2,000 图元等距抽样×3 种子×200 探针×容差 {0.5,5,50}，含隐藏层对拍面与「均匀+图元锚定」混合取点防零命中误伤；
   对抗替身面；outliers 1e9 定向溢出表探针 4/4）、`LodSemanticInvarianceTests.cs`（§6.2：两档命中索引与
@@ -1644,9 +1652,28 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
   Llm 33/33 全绿；Data 699/701（上述 2 例语料不变量，**套件红按纪律保留**）；Acad.Tests **167/181**——
   8 例失败全为 `Acad*LiveTests` 真机用例（「无可用厂商运行时」/COM 断言，环境性、非本任务 diff 引入，
   留真机环境跟进）。
-- `--adversarial` 重跑（Bounds 修复后，rc=0，10/10 PASS，~14s，`outputs/perf-baseline/generalization/adversarial.md`）：
+- `--adversarial` 重跑（Bounds 修复后，rc=0，10/10 PASS，~14s，`outputs/perf-baseline/generalization/adversarial.md`
+  生成于 2026-11-28 01:48:03 —— **现行口径**，spec §13.4 即引用下表）：
   non-finite 场景不再走独立有限凸包回退（生产修复后直出有限幅面，pan blitOnly=True）；outliers 注记
   `outlier probe: 4/4 hits #100000`；表新增 memory 列（million-lines 422MB、many-layers 90.6MB 为峰值头两名）。
+
+| case | items | index build | refined frame | pan frame | hit/次(2000) | memory | indexMatchesLinear | noException | status |
+|---|---|---|---|---|---|---|---|---|---|
+| million-lines | 1,000,000 | 316.3ms | 1424.5ms | 2ms | 0.019ms (2000) | 422MB | PASS | PASS | PASS |
+| text-storm | 50,000 | 23ms | 64.2ms | 1.7ms | 0.052ms (2000) | 40.1MB | PASS | PASS | PASS |
+| giant-hatch | 1 | 1.4ms | 21.9ms | 1.7ms | 0.000ms (0) | 5.8MB | PASS | PASS | PASS |
+| many-layers | 200,000 | 49.3ms | 262.1ms | 2.2ms | 0.003ms (2000) | 90.6MB | PASS | PASS | PASS |
+| dense-cluster | 10,000 | 2ms | 73.3ms | 1.8ms | 0.246ms (37) | 5.8MB | PASS | PASS | PASS |
+| outliers | 100,001 | 10.9ms | 132.3ms | 1.8ms | 0.001ms (0) | 36.1MB | PASS | PASS | PASS |
+| non-finite | 2,051 | 0.3ms | 8.6ms | 1.5ms | 0.001ms (1457) | 0MB | PASS | PASS | PASS |
+| zero-length | 10,100 | 0.8ms | 16.3ms | 1.8ms | 0.000ms (1761) | 4.2MB | PASS | PASS | PASS |
+| deep-blocks | 0 | 0ms | - | - | - (0) | 0MB | PASS | PASS | PASS |
+| dxf-only | 50,000 | 29.2ms | 51.2ms | 1.9ms | 0.003ms (1984) | 0MB | PASS | PASS | PASS |
+
+  deep-blocks 行如实标注为 vacuous：产物注记 `topEntities=10000 expandedItems=0 skipped=10000` +
+  `empty item set (expansion guard?) - probes/frames vacuous`——该场景**不承载**深度守卫的证明责任，
+  守卫由 `RenderModelTests.Build_TwoLevelNestingWithLeafGeometry_ExpandsToExactGeometryCount` /
+  `Build_FiveLevelChain_DepthGuardZeroItemsAllSkipped` 钉全（见下条移交②）。
 - **§6.4 DXF 往返保真（12 行，全部执行，0/12 通过 → 开放发现）**（逐图全文见
   `outputs/perf-baseline/generalization/roundtrip-corpus.md`）：
 
@@ -1665,7 +1692,8 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
 | structure/18#_t3.dwg | 217→217 | OK | FAIL | #94427 B\|A$C2A423464\|1874 Insert rotation 1.1747737400101081→…084（1 ULP） |
 | structure/19#_t3.dwg | 462→462 | OK | FAIL | #310 E\|1175 Insert jc3 rotation 5.557356014128863→…864（1 ULP） |
 
-  失败分两类：**A 位数漂移（10/12）**——SaveWorking 以文本写出 DXF、Reload 读回后
+  失败分两类（`哈希` 列 12/12 FAIL、`计数` 列 2/12 FAIL，即下表读数）：**A 位数漂移（纯 A 10/12 =
+  计数 OK 仅哈希红；另 2 图 A+B 叠加）**——SaveWorking 以文本写出 DXF、Reload 读回后
   rotation/angle 存在 1 ULP 级差异（如 …957 vs …96），哈希投影按 `:R` 全精度收录即显红：
   往返非逐位保真属 ACadSharp DXF 文本序列化/角度单位换算的既有行为，影响是同一图纸
   「存→读→再算哈希」不再自等（churn 检测会误报变更），修复面在写出精度或哈希容差，
@@ -1750,5 +1778,28 @@ Task6 复审遗留 Minor 加固；`outputs/` 产物不入库。
    增量精绘/快照并发化。
 3. **B户型 类超密图元（958k items）冷全量 refined 1359ms**：现有 LOD 降级（hatch/text 预算）不足以把冷帧压到 150ms，
    需更强 LOD（更激进抽稀/近似）或**分块绘制**（tile 化首屏只画可见块、idle 补全），属独立性能切片。
-4. **跨机验收前**须按 manifest+SHA 重建同值语料复跑往返/census 两红（CI 恒绿盲区，spec §10 阻断项）。
+4. **跨机验收前**须按 manifest+SHA 重建同值语料复跑往返/census 两红（CI 无语料时两红用例静默返回、
+   计为 Passed 而非 Skipped —— 恒绿盲区，spec §8/§10 阻断项）。
 5. AcAd live 真机用例环境性失败（Acad.Tests 8 例）与本分支无关，留真机环境跟进；残留 acad.exe 走 COM 优雅退出。
+
+#### 整分支终审（Ready for pre-merge gate）文档订正 — 2026-11-29
+
+终审判定 Ready for pre-merge gate，仅余文档项，本轮全部落笔（不动代码/测试，不重跑基准）：
+
+1. **spec §13.4 对抗数字换现行口径**：由 Bounds 修复前首轮的 refined 冷帧 1355ms / hit 0.247ms /
+   pan 1.8–3.5ms 改为产物 `adversarial.md`（2026-11-28 01:48 重跑）逐值 —— 1424.5ms、index build 316.3ms、
+   hit 0.246ms、pan 1.5–2.2ms（逐场景列出）、memory 422MB/90.6MB/40.1MB/36.1MB/5.8MB/5.8MB/4.2MB/0MB×3；
+   deep-blocks 行改为引用注记原文 `expandedItems=0 skipped=10000` + `probes/frames vacuous`，并写明守卫
+   由 `RenderModelTests` 两例钉全、不由 perf 承载。计划 M-adversarial 首轮表加「已被重跑取代」横幅并同步
+   结论数字。
+2. **spec §7.3 基线示例对齐实现**（Task 1 裁定的落地）：示例键改为
+   `schemaVersion/machineTag/capturedAtUtc/framework/os/samples/drawings` + 条目 16 键（含 `snapshotMs`
+   暖值 min-of-2、`snapshotColdMs`、`memoryMb`、`sha256`），数值取 `structure/15#_t3.dwg` 真实条目。
+3. **CI 可见性写明**：语料 gated 用例无语料时 `return`，xUnit 2.5.3 无运行时 `Assert.Skip` → CI 报
+   **Passed 而非 Skipped**；spec §6/§8/§9/§10/§13.6 与计划 Task 6 记录同口径改述，避免把绿读成
+   「真实图纸已验证」。
+4. **§13 数字与产物对拍**：§13.1 十二行逐值 = `regression-run.md`/`headless-win11.json`（无差异）；
+   §13.2 = `regression.md`（REGRESS=4/IMPROVE=9/TARGET_MISS=7）、`selfcompare-new.json.md`（0/0/7）；
+   §13.3 = `calibration-report.md`（p10 0.001–0.196 / 0.006–0.047 / 0.006–0.043、p95 合并 5301 上中位、
+   applied=false）；订正 §13.5/§10 往返分类读数：`哈希` 列 **12/12 FAIL**、`计数` 列 **2/12 FAIL**，
+   「A 类 10/12」明确为纯 A（计数 OK）口径。
