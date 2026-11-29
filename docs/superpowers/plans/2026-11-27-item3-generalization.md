@@ -1756,7 +1756,7 @@ Task6 复审遗留 Minor 加固；`outputs/` 产物不入库。
 | T4 校准 `--calibrate` | `3bf0725`·`77ee41a`·`0a510ac` | PerfBaseline 64→70 | 统计族驳回→修复通过 | p10 由锚点外推（Critical）→改排序样本直算；补视口/缓存级；产物原子发布；**defaults RETAINED** |
 | T5 对抗合成 | `354d6f9`·`1e32409` | View 671、PerfBaseline 76 | Approved 无 Critical | 1 样本口径记录不门禁；deep-blocks vacuous 披露诚实；移交 Bounds±Inf/深度实义/缓存键/惰性 |
 | T6 正确性不变量 | `ff33ff9`·`7dcbd71`·`565ec12`·`78f50e6`·`a22bfc0`·`f0965f7`·`509a3d2`·`b92cb4f` | View 682、PerfBaseline 78、Data **703/705** | Approved（§6.3/§6.6 收口） | **DXF 往返 0/12 → A/B 两类真实缺陷定型**（B=writer 静默丢 null 块 Insert、15#_t3 Green 仍丢；A=1-ULP 角度漂移）；语料红列跨机阻断项 |
-| T7 回归/文档/加固 | `headless-win11.json`（基线）· 本 docs 提交 · `test(data,view)` 提交 | Data 703/705、View 682/682、PerfBaseline 78/78 | 全量门禁 2462/2/2（红=往返+census 钉测） | 跨运行对比非门禁（snapshot 口径变更剔除）；三处 Task6 遗留 Minor 收口 |
+| T7 回归/文档/加固 | `headless-win11.json`（基线）· 本 docs 提交 · `test(data,view)` 提交 | Data 703/705、View 682/682、PerfBaseline 78/78 | 全量门禁（项3b 后）**2474/0/2** | 跨运行对比非门禁（snapshot 口径变更剔除）；三处 Task6 遗留 Minor 收口 |
 
 - Task 7 回归产物（`outputs/`，不入库）：`baselines/headless-win11.json`（12 键 camelCase/正斜杠、SHA 齐）、
   `generalization/{regression.md,regression.log}`（M1→新：REGRESS=4 IMPROVE=9 TARGET_MISS=7；剔 snapshot 后
@@ -1871,3 +1871,11 @@ private int PrepareDanglingInserts();   // 挂占位块记录，返回被保护�
 - 口径披露：F12 改变全部图纸哈希值；历史审计条目不追溯重算；1e-12 内几何改动不再可区分。
 - 基线刷新：`headless-win11.json` 按新口径重跑（`t9-baseline-run.md/log`）；冷哈希 +15–40%
   （308→356 / 307→419 / 162→226ms，信息项非判定），其余指标同档。
+
+---
+
+## 执行记录 · 项3b 收口（T8+T9）
+
+- 全量门禁（`t9-sln.log`，10 工程）：**2474 通过 / 0 失败 / 2 跳过（总 2476）**——Data 713（含往返/census 转绿）、
+  View 684、Cli 371+1、Acad 180+1、Zwcad 16、Core 292、PerfBaseline 78、Report 31、Llm 33、TArchBridge 76。
+- 分支待办：push / 更新 PR#37 / 合并前 ISTQB 审查，均需用户显式批准。
