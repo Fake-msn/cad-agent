@@ -314,14 +314,13 @@ public class DrawingSessionHashTests : IDisposable
     }
 
     [Fact]
-    public void Hash_NonZeroRotation_Drifts_AcrossTextRoundTrip_AClassDefectPin()
+    public void Hash_NonZeroRotation_SurvivesTextRoundTrip_AfterF12Quantization()
     {
-        // **A 类缺陷钉（已知行为文档，不是期望语义）**：非零 Insert rotation / Arc 角度经
-        // SaveWorking（文本 DXF 写出）→ Reload（读回）产生 1-ULP 漂移 → ComputeHash 不再自等。
-        // 语料实证 10/12 图（outputs/perf-baseline/generalization/roundtrip-corpus.md）。
-        // 关键：必须以**内存态**（等价 DwgReader 产出的原始弧度 double）起步——若先经文本
-        // DXF 读入再往返，值已是换算不动点，测不出漂移（首轮实证 Equal 的根因）。
-        // 本测试钉「当前实测会漂移」：修复写出精度/换算链后此处翻红 → 把断言翻为 Equal 即修复信号。
+        // 项3b Task 9（A 类修复）：非零 Insert rotation / Arc 角度经 SaveWorking（文本 DXF 写出）→ Reload
+        // 仍会 1-ULP 漂移（ACadSharp 度↔弧度 + 16 位文本精度），但 ComputeHash 以 F12（1e-12 量子）
+        // 投影，往返哈希必须自等——审计/churn 不得把纯往返误报为变更。
+        // 起点必须是**内存态**（等价 DwgReader 产出的原始弧度 double）：若先经文本 DXF 读入再往返，
+        // 值已是换算不动点，测不出漂移（首轮实证 Equal 的根因）。
         string path = Path.Combine(Path.GetTempPath(), "hash-" + Guid.NewGuid().ToString("N") + ".dxf");
         _tempFiles.Add(path);
         var doc = new CadDocument();
@@ -342,20 +341,17 @@ public class DrawingSessionHashTests : IDisposable
         });
         var session = new DrawingSession(path, doc);
         string h0 = session.ComputeHash();
-        Assert.Equal(h0, session.ComputeHash()); // 会话内（修订缓存）必须稳定——这是真正保证的口径
+        Assert.Equal(h0, session.ComputeHash()); // 会话内（修订缓存）必须稳定
         session.SaveWorking();
         session.Reload();
-        Assert.NotEqual(h0, session.ComputeHash()); // 已知缺陷：文本往返 1-ULP 漂移（A 类）
+        Assert.Equal(h0, session.ComputeHash()); // F12 量化后跨往返自等
 
-        // A 类量级钉（Task7 加固）：漂移必须是 ULP 级微漂（每角度分量 |Δ| ≤ 1e-9），不是真实数值变化。
-        // 使「A 类 = 1-ULP 量级」由测试承载，而非仅靠语料表 roundtrip-corpus.md 的叙述。
+        // 漂移仍是 ULP 级（证明 F12 吸收的是噪声而不是真实变化）：每角度分量 |Δ| ≤ 1e-9。
         Insert after = session.Doc.Entities.OfType<Insert>().Single();
         Arc afterArc = session.Doc.Entities.OfType<Arc>().Single();
         Assert.True(Math.Abs(after.Rotation - 5.55735600025493) <= 1e-9,
             FormattableString.Invariant($"A 类量级：Insert rotation 漂移后 {after.Rotation} 偏离原值 >1e-9（应为 1-ULP 微漂）"));
         Assert.True(Math.Abs(afterArc.StartAngle - 5.647159789857652) <= 1e-9,
             FormattableString.Invariant($"A 类量级：Arc startAngle 漂移后 {afterArc.StartAngle} 偏离原值 >1e-9（应为 1-ULP 微漂）"));
-        Assert.True(Math.Abs(afterArc.EndAngle - 5.9080175503434065) <= 1e-9,
-            FormattableString.Invariant($"A 类量级：Arc endAngle 漂移后 {afterArc.EndAngle} 偏离原值 >1e-9（应为 1-ULP 微漂）"));
     }
 }

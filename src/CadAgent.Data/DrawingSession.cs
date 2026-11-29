@@ -336,40 +336,40 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
             // 否则块属性定义（其 Value 为默认值）会被泛型文本行吞掉。
             case AttributeDefinition adef:
                 sb.Append(FormattableString.Invariant(
-                    $"|ADEF|{adef.Tag}|{adef.Value}|{adef.Height:R}|{adef.Rotation:R}|{adef.InsertPoint.X:R}|{adef.InsertPoint.Y:R}"));
+                    $"|ADEF|{adef.Tag}|{adef.Value}|{adef.Height:F12}|{adef.Rotation:F12}|{adef.InsertPoint.X:F12}|{adef.InsertPoint.Y:F12}"));
                 break;
             case Line line:
                 sb.Append(FormattableString.Invariant(
-                    $"|{line.StartPoint.X:R}|{line.StartPoint.Y:R}|{line.StartPoint.Z:R}|{line.EndPoint.X:R}|{line.EndPoint.Y:R}|{line.EndPoint.Z:R}"));
+                    $"|{line.StartPoint.X:F12}|{line.StartPoint.Y:F12}|{line.StartPoint.Z:F12}|{line.EndPoint.X:F12}|{line.EndPoint.Y:F12}|{line.EndPoint.Z:F12}"));
                 break;
             case TextEntity text:
                 sb.Append(FormattableString.Invariant(
-                    $"|{text.InsertPoint.X:R}|{text.InsertPoint.Y:R}|{text.InsertPoint.Z:R}|{text.Value}|{text.Height:R}"));
+                    $"|{text.InsertPoint.X:F12}|{text.InsertPoint.Y:F12}|{text.InsertPoint.Z:F12}|{text.Value}|{text.Height:F12}"));
                 break;
             case MText mt:
                 sb.Append(FormattableString.Invariant(
-                    $"|{mt.InsertPoint.X:R}|{mt.InsertPoint.Y:R}|{mt.Value}|{mt.Height:R}"));
+                    $"|{mt.InsertPoint.X:F12}|{mt.InsertPoint.Y:F12}|{mt.Value}|{mt.Height:F12}"));
                 break;
             case LwPolyline lw:
                 sb.Append(FormattableString.Invariant($"|{(lw.IsClosed ? 1 : 0)}"));
                 foreach (var v in lw.Vertices)
                 {
-                    sb.Append(FormattableString.Invariant($"|{v.Location.X:R},{v.Location.Y:R}"));
+                    sb.Append(FormattableString.Invariant($"|{v.Location.X:F12},{v.Location.Y:F12}"));
                 }
                 break;
             case Polyline2D p2:
                 foreach (var v in p2.Vertices)
                 {
-                    sb.Append(FormattableString.Invariant($"|{v.Location.X:R},{v.Location.Y:R},{v.Location.Z:R}"));
+                    sb.Append(FormattableString.Invariant($"|{v.Location.X:F12},{v.Location.Y:F12},{v.Location.Z:F12}"));
                 }
                 break;
             // ACadSharp 3.8.35: Arc : Circle —— Arc 分支必须先于 Circle，否则不可达（编译期实证）。
             case Arc arc:
                 sb.Append(FormattableString.Invariant(
-                    $"|{arc.Center.X:R}|{arc.Center.Y:R}|{arc.Radius:R}|{arc.StartAngle:R}|{arc.EndAngle:R}"));
+                    $"|{arc.Center.X:F12}|{arc.Center.Y:F12}|{arc.Radius:F12}|{arc.StartAngle:F12}|{arc.EndAngle:F12}"));
                 break;
             case Circle circle:
-                sb.Append(FormattableString.Invariant($"|{circle.Center.X:R}|{circle.Center.Y:R}|{circle.Radius:R}"));
+                sb.Append(FormattableString.Invariant($"|{circle.Center.X:F12}|{circle.Center.Y:F12}|{circle.Radius:F12}"));
                 break;
             // Z 保留：旧投影已含 InsertPoint.Z，去掉会丢失 Z 向位移可观测性（承重口径不倒退）。
             // 项3b Task 8：块名为占位块 CADAGENT$NULLBLOCK 时按 null 归一投影——
@@ -379,13 +379,13 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
                 string? blockName = insert.Block?.Name == NullBlockPlaceholderName
                     ? null : insert.Block?.Name;
                 sb.Append(FormattableString.Invariant(
-                    $"|{blockName}|{insert.InsertPoint.X:R}|{insert.InsertPoint.Y:R}|{insert.InsertPoint.Z:R}|{insert.XScale:R}|{insert.YScale:R}|{insert.ZScale:R}|{insert.Rotation:R}"));
+                    $"|{blockName}|{insert.InsertPoint.X:F12}|{insert.InsertPoint.Y:F12}|{insert.InsertPoint.Z:F12}|{insert.XScale:F12}|{insert.YScale:F12}|{insert.ZScale:F12}|{insert.Rotation:F12}"));
                 // 属性值（图号/轴号等）是纸面可见内容，必须进哈希；层/位置/字高是可见排版，
                 // 移动 ATTRIB 不改值也必须可观测。按 Tag 排序保证确定性。
                 foreach (var attr in insert.Attributes.OrderBy(a => a.Tag, StringComparer.Ordinal))
                 {
                     sb.Append(FormattableString.Invariant(
-                        $"|A|{attr.Tag}|{attr.Value}|{attr.Layer?.Name ?? "0"}|{attr.InsertPoint.X:R},{attr.InsertPoint.Y:R}|{attr.Height:R}"));
+                        $"|A|{attr.Tag}|{attr.Value}|{attr.Layer?.Name ?? "0"}|{attr.InsertPoint.X:F12},{attr.InsertPoint.Y:F12}|{attr.Height:F12}"));
                 }
                 break;
             }
