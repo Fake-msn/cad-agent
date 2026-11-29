@@ -515,10 +515,11 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
 
 ### 13.7 PR#37 fix wave 2 最终门禁（2026-11-30，语料在场）
 
-- 定向证据：Data `DxfRoundTripCorpusTests|CorpusTestLocatorTests` **28/28**；View parity/provider/viewport/cache/locator **55/55**
-  （`pr37-fix3-data-targeted.log`、`pr37-fix3-view-targeted.log`）。
-- 最终全 sln 连绿两次（`pr37-wave2-final-gate1.log`、`pr37-wave2-final-gate2.log`）：两轮均为
-  **2612 通过 / 0 失败 / 15 跳过（总 2627）**；Core 292、Data 822、View 714、Cli 371+1 skip、Acad 167+14 skip、
+- 定向证据：复审补丁后 Data `DxfRoundTripCorpusTests|CorpusTestLocatorTests|CensusCorpusTests` **33/33**；
+  View parity/provider/viewport/cache/LOD/locator **57/57**
+  （`pr37-wave2-postfix-data-targeted.log`、`pr37-wave2-postfix-view-targeted.log`）。
+- 最终全 sln 连绿两次（`pr37-wave2-gate1-rerun.log`、`pr37-wave2-gate2-rerun.log`）：两轮均为
+  **2613 通过 / 0 失败 / 15 跳过（总 2628）**；Core 292、Data 823、View 714、Cli 371+1 skip、Acad 167+14 skip、
   Zwcad 16、PerfBaseline 90、Llm 33、Report 31、TArchBridge 76。
 - 当前不变量读数：DXF 往返 12/12 的实体数、独立语义签名、投影哈希均一致；快照模型全幅/半幅瓦片与可渲染布局
   （本批为合成布局）同 Refined 帧计数 ±1、decision/bbox/text-skip/降级集合一致，像素抽样差异率 <2%；
@@ -528,5 +529,7 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
   2. 实测往返漂移为 1-ULP，未出现跨 `2π` 样本；模归一属于预防性容差，不声称为已观测根因。
   3. 顶层 Ellipse/Spline/Dimension/Leader/Image 等未单列类型只纳入公共字段，独立签名不是逐类型全字段保真证明。
   4. 非有理样条 Z/权重归一与有理样条权重双通道逻辑已由内存判别测试钉住，但未走有理样条真实 DXF 往返。
-  5. `CorpusTestLocator` 因 internal 可见性在 Data/View 两份同文，后续须同步维护；消息负例锚英文子串，改文案需同步测试。
-  6. 本轮布局快照改为 `ComposeLayout`，修正内容口径；未重跑性能基线，现有 `headless-win11.json` 仍描述模型幅面口径。
+  5. 属性级丢失键可发现，但 writer/reader 机制诊断只对实体记录定型，未对 `A|` 属性逐条判责；本轮语料丢失为 0，不能从绿灯推断该机制已实战验证。
+  6. `DxfRecordName` 由类型 Theory 钉住，但本轮真实数据无丢失，映射表尚未在真实丢失路径上触发；未来首次使用时仍须核对写出件。
+  7. `CorpusTestLocator` 因 internal 可见性在 Data/View 两份同文，后续须同步维护；消息负例锚英文子串，改文案需同步测试。
+  8. 本轮布局快照与主画布统一经 `FindViewportByHandle + ComposeSheetLayout`，修正内容口径；未重跑性能基线，现有 `headless-win11.json` 仍描述模型幅面口径。

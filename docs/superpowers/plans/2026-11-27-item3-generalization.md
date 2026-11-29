@@ -1927,9 +1927,9 @@ private int PrepareDanglingInserts();   // 挂占位块记录，返回被保护�
 
 ## 执行记录 · PR#37 fix wave 2 最终门禁（2026-11-30）
 
-- 独立复审：无 Blocker。提交前必办项已闭合：三程序集 ACadSharp IO 串行；往返语义签名 2π/近零/类型映射与判别力；布局 provider 与主画布 `ComposeLayout` 同源；idle 提前触发/补足分支；语料根路径与实数负例；临时清理失败告警。
-- 定向验证：Data **28/28**（`pr37-fix3-data-targeted.log`），View **55/55**（`pr37-fix3-view-targeted.log`）。
-- 最终全 sln 两轮（`pr37-wave2-final-gate1.log`、`pr37-wave2-final-gate2.log`）：两轮均为 **2612 通过 / 0 失败 / 15 跳过（总 2627）**。
-  分工程：Core 292、Data 822、View 714、Cli 371+1 skip、Acad 167+14 skip、Zwcad 16、PerfBaseline 90、Llm 33、Report 31、TArchBridge 76。
+- 独立复审：无 Blocker。提交前必办项已闭合；复审补丁进一步把 `FindViewportByHandle`/`ComposeSheetLayout` 抽成生产单点，MainWindow/provider/tests 共用，并补齐清理告警、RecordInDxf 空行剔除、AllInserts 占位块排除与陈旧注释订正。
+- 定向验证：Data **33/33**（`pr37-wave2-postfix-data-targeted.log`），View **57/57**（`pr37-wave2-postfix-view-targeted.log`）。
+- 最终全 sln 两轮（`pr37-wave2-gate1-rerun.log`、`pr37-wave2-gate2-rerun.log`）：两轮均为 **2613 通过 / 0 失败 / 15 跳过（总 2628）**。
+  分工程：Core 292、Data 823、View 714、Cli 371+1 skip、Acad 167+14 skip、Zwcad 16、PerfBaseline 90、Llm 33、Report 31、TArchBridge 76。
 - 当前口径：DXF 往返 12/12 的实体数 + 独立语义签名 + 投影哈希全 OK；真实语料模型全幅/半幅瓦片与可渲染布局均走快照↔画布对拍，本批无真实可渲染布局时由合成夹具保证 facet 非 vacuous。
 - 残余与适用边界详见 spec §13.7；性能基线未因布局内容同源修复重跑，历史数字不冒充新布局 provider 的性能读数。
