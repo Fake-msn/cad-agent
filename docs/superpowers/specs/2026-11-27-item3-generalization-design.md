@@ -367,7 +367,7 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
 > 对比 `outputs/perf-baseline/generalization/{regression.md,selfcompare-new.json.md}`；M1 首轮
 > `outputs/perf-baseline/generalization/summary.json`（2026-11-27）；校准 `calibration-report.md`/
 > `suggested-render-options.json`；对抗 `adversarial.md`；不变量 `roundtrip-corpus.md`/`census-corpus.md`
-> 与 `dotnet test`（合并前审查修复后 Data 787/786、View 693/693、PerfBaseline 84/84；全 sln 2550/0/15，日志 `outputs/perf-baseline/istqb-final2-sln.log`）。
+> 与 `dotnet test`（合并前审查修复后 Data 787/787、View 693/693、PerfBaseline 84/84；全 sln 2550/0/15，日志 `outputs/perf-baseline/istqb-final2-sln.log`）。
 > 判定口径（spec §2.2）：交互帧 <50ms、命中 <2ms/次、Refined <150ms、快照 RenderPng **暖值** <150ms；
 > 模拟重建/加载只记录不判定。snapshot 列按来源标 **暖(冷)**，新基线暖值即 `snapshotMs`（判定用）、
 > 冷值为 `snapshotColdMs`（信息项）。
