@@ -947,6 +947,7 @@ internal static class Program
         string sheetId = session.Sheets[0].SheetId; // 幅面注册（懒构建）不计入快照耗时
         byte[] png = null!;
         m.SnapshotMs = Ms(() => png = provider.RenderPng(sheetId, bounds, FrameWidth, FrameHeight));
+        m.SnapshotColdMs = m.SnapshotMs;
         m.SnapshotKb = png.Length / 1024;
         // 信息项：重复快照（字体/几何一次性初始化后）；快照耗时方差较大，取 2 次最小值。
         double warm1 = Ms(() => _ = provider.RenderPng(sheetId, bounds, FrameWidth, FrameHeight));
@@ -1171,7 +1172,7 @@ internal static class Program
                                 $"status={status}"));
     }
 
-    private static string Status(Metrics m)
+    internal static string Status(Metrics m)
     {
         var parts = new List<string>();
         bool frameOk = m.InteractiveFrameMs < InteractiveTargetMs;

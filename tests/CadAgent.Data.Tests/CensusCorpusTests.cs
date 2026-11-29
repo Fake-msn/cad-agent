@@ -17,6 +17,7 @@ public class CensusCorpusTests
     [Fact]
     public void Census_CorpusStates_LoadReopenAndSidecarBestEffort()
     {
+        CorpusTestLocator.EnsureValid();
         var drawings = CorpusTestLocator.Drawings();
         if (drawings.Count == 0) return; // CI 无语料：等价 Skip（不 Assert.Fail）
 
@@ -53,13 +54,14 @@ public class CensusCorpusTests
                 var reopen = DrawingSession.Load(src, persisted, verifiedEmpty);
                 int censusSecond = reopen.Unparsed.TotalCount;
 
-                bool ok = censusSecond == censusFirst && reopen.Doc.Entities.Count == session.Doc.Entities.Count;
+                bool ok = saved && censusSecond == censusFirst && reopen.Doc.Entities.Count == session.Doc.Entities.Count
+                    && verifiedEmpty == (censusFirst == 0);
                 table.AppendLine(string.Format(System.Globalization.CultureInfo.InvariantCulture,
                     "| {0} | {1} | {2} | {3} | {4} | {5} | {6} |",
                     rel, session.Doc.Entities.Count, censusFirst, saved, verifiedEmpty,
                     reopen.Doc.Entities.Count, ok ? "OK" : "FAIL"));
                 if (!ok)
-                    failures.Add($"{rel}: census {censusFirst}->{censusSecond}, entities {session.Doc.Entities.Count}->{reopen.Doc.Entities.Count}");
+                    failures.Add($"{rel}: census {censusFirst}->{censusSecond}, saved={saved}, verifiedEmpty={verifiedEmpty}");
             }
             catch (Exception ex)
             {
@@ -78,10 +80,89 @@ public class CensusCorpusTests
             $"census 语料状态失败 {failures.Count}/{drawings.Count} 图:\n" + string.Join("\n", failures));
     }
 
+    [Fact]
+    public void Census_GreenToYellowSourceReplacement_InvalidatesTrustAndRewritesSidecar()
+    {
+        CorpusTestLocator.EnsureValid();
+        string yellow = Path.Combine(CorpusTestLocator.RepoRoot, "outputs", "perf-baseline", "specimens", "地下室强电系统图.dwg");
+        if (!File.Exists(yellow))
+        {
+            Console.WriteLine($"SKIP artifact: Green→Yellow transition requires missing specimen: {yellow}");
+            return; // artifact gate: 缺真实 Yellow 标本，仅跳过本迁移子例。
+        }
+
+        string? green = null;
+        foreach (string candidate in CorpusTestLocator.Drawings().Where(p => p.Contains("structure", StringComparison.OrdinalIgnoreCase)))
+        {
+            string copy = CopyToTemp(candidate);
+            var probe = DrawingSession.Load(copy);
+            if (probe.Unparsed.TotalCount == 0) { green = copy; break; }
+            TryDeleteTree(Path.GetDirectoryName(copy)!);
+        }
+        Assert.True(green is not null, "No Green structure specimen found; transition scenario requires one.");
+        string project = Path.GetDirectoryName(green)!;
+        string sidecar = Path.Combine(project, ".cadagent", "unparsed.json");
+        try
+        {
+            var first = DrawingSession.Load(green);
+            Assert.Equal(0, first.Unparsed.TotalCount);
+            Assert.True(UnparsedCensusStore.Save(project, green, first.Unparsed));
+            var trusted = UnparsedCensusStore.LoadTrusted(project, green, out bool before);
+            Assert.True(before);
+            Assert.Equal(0, trusted.TotalCount);
+
+            File.Copy(yellow, green, overwrite: true);
+            var stale = UnparsedCensusStore.LoadTrusted(project, green, out bool after);
+            Assert.False(after, "Replaced source must invalidate verifiedEmpty.");
+            Assert.Equal(0, stale.TotalCount);
+            var reopened = DrawingSession.Load(green, stale, after);
+            Assert.True(reopened.Unparsed.TotalCount > 0, "Yellow source must rebuild non-empty census.");
+            Assert.True(UnparsedCensusStore.Save(project, green, reopened.Unparsed));
+
+            using var json = System.Text.Json.JsonDocument.Parse(File.ReadAllText(sidecar));
+            string newHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(green)));
+            Assert.Equal(newHash, json.RootElement.GetProperty("SourceHash").GetString());
+            Assert.False(json.RootElement.GetProperty("VerifiedEmpty").GetBoolean());
+            Assert.NotEmpty(json.RootElement.GetProperty("Classes").EnumerateArray());
+            Assert.True(UnparsedCensusStore.LoadTrusted(project, green, out bool verified).TotalCount > 0);
+            Assert.False(verified);
+        }
+        finally { TryDeleteTree(project); }
+    }
+
+    [Fact]
+    public void Census_ForgedVerifiedEmptyWithNonEmptyClasses_FailsClosed()
+    {
+        string source = DxfFixture.CreateTempDxf(doc =>
+            doc.Entities.Add(new ACadSharp.Entities.Line { StartPoint = new CSMath.XYZ(0, 0, 0), EndPoint = new CSMath.XYZ(10, 0, 0) }));
+        string project = Path.Combine(Path.GetTempPath(), "forged-census-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(project);
+        try
+        {
+            var census = new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_FORGED", 1) });
+            Assert.True(UnparsedCensusStore.Save(project, source, census));
+            string sidecar = Path.Combine(project, ".cadagent", "unparsed.json");
+            var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(sidecar))!;
+            json["VerifiedEmpty"] = true;
+            File.WriteAllText(sidecar, json.ToJsonString());
+
+            var loaded = UnparsedCensusStore.LoadTrusted(project, source, out bool verifiedEmpty);
+            Assert.False(verifiedEmpty);
+            Assert.Equal(1, loaded.TotalCount);
+        }
+        finally
+        {
+            TryDeleteTree(project);
+            File.Delete(source);
+            File.Delete(source + ".working.dxf");
+        }
+    }
+
     /// <summary>brief 钉法：.cadagent 路径被文件占据（模拟只读项目目录，无需 ACL）→ Save 尽力写返回 false、不抛。</summary>
     [Fact]
     public void Load_WhenCadagentPathIsAFile_StillOpens()
     {
+        CorpusTestLocator.EnsureValid();
         var drawings = CorpusTestLocator.Drawings();
         if (drawings.Count == 0) return; // 无语料静默跳过（CI 无新增 skip 计数）
 

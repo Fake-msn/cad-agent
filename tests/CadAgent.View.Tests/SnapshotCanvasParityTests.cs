@@ -38,6 +38,7 @@ public class SnapshotCanvasParityTests
     [AvaloniaFact]
     public void Snapshot_AndCanvas_Agree_CorpusGated()
     {
+        CorpusTestLocator.EnsureValid();
         var drawings = CorpusTestLocator.Drawings();
         if (drawings.Count == 0) return; // CI 无语料：等价 Skip（不 Assert.Fail）
 

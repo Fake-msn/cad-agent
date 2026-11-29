@@ -20,6 +20,7 @@ public class IndexEquivalencePropertyTests
     [Fact]
     public void FirstHit_Corpus_MatchesLinearReference()
     {
+        CorpusTestLocator.EnsureValid();
         var drawings = CorpusTestLocator.Drawings();
         if (drawings.Count == 0) return; // CI 无语料：等价 Skip（不 Assert.Fail）
 
@@ -46,6 +47,7 @@ public class IndexEquivalencePropertyTests
                 {
                     var rnd = new Random(seed);
                     int hits = 0;
+                    int hiddenHits = 0;
                     for (int p = 0; p < 200; p++)
                     {
                         if (!ProbeOf(p, rnd, bounds, items, index, out double x, out double y)) continue;
@@ -58,9 +60,11 @@ public class IndexEquivalencePropertyTests
                             // 隐藏层过滤面：同一探针在 hidden 生效下再对拍一次。
                             int? expectedH = LinearFirstHit(index, items, x, y, tol, hidden);
                             Assert.Equal(expectedH, index.FirstHit(x, y, tol, hidden));
+                            if (expectedH is not null) hiddenHits++;
                         }
                     }
                     Assert.True(hits > 0, $"{path} seed={seed} 无命中，等价不可信");
+                    Assert.True(hiddenHits > 0, $"{path} seed={seed} 隐藏层过滤无命中，不能证明非空等价");
                 }
             }
             finally { TryDeleteTree(tempDir); }

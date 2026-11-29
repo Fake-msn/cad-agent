@@ -182,19 +182,32 @@ public class CorpusTests : IDisposable
         Assert.Equal("AA", manifest.Files[0].Sha256);
     }
 
+    [Fact]
+    public void Reserialize_MalformedJson_ThrowsJsonException_AndLeavesOutputUntouched()
+    {
+        string infile = Path.Combine(_root, "bad.json");
+        string outfile = Path.Combine(_root, "out.json");
+        File.WriteAllText(infile, "not json at all {{{");
+        File.WriteAllText(outfile, "SENTINEL-KEEP-ME");
+        Assert.IsAssignableFrom<JsonException>(Record.Exception(() => Program.Reserialize(infile, outfile)));
+        Assert.Equal("SENTINEL-KEEP-ME", File.ReadAllText(outfile));
+    }
+
     [Theory]
-    [InlineData("not json at all {{{")]                    // 语法损坏
     [InlineData("{\"schemaVersion\":9,\"drawings\":{}}")]  // schemaVersion 不符
     [InlineData("{\"schemaVersion\":1,\"machineTag\":\"m\",\"capturedAtUtc\":\"2026-11-27T00:00:00Z\",\"framework\":\"f\",\"os\":\"o\",\"samples\":3,\"drawings\":null}")] // drawings 缺失
     [InlineData("{\"schemaVersion\":1,\"machineTag\":\"m\",\"capturedAtUtc\":\"2026-11-27T00:00:00Z\",\"framework\":\"f\",\"os\":\"o\",\"samples\":3,\"drawings\":{\"\":{\"name\":\"x\",\"kind\":\"drawing\",\"sourceBytes\":1,\"itemCount\":1,\"frameMs\":1,\"hitPerItemMs\":1,\"refinedMs\":1,\"snapshotMs\":1,\"rebuildMs\":1,\"loadMs\":1,\"buildMs\":1,\"indexMs\":1,\"hashMs\":1,\"memoryMb\":1,\"sha256\":null}}}")] // 空键
-    public void Reserialize_InvalidInput_Throws_AndLeavesOutputUntouched(string badInput)
+    [InlineData("{\"files\":[null]}")] // null 清单条目
+    [InlineData("{\"files\":[{\"relativePath\":\"a\\\\b.dwg\",\"bytes\":1,\"sha256\":\"AA\"},{\"relativePath\":\"a/b.dwg\",\"bytes\":1,\"sha256\":\"AA\"}]}")] // 归一后碰撞
+    [InlineData("{\"machineTag\":\"m\",\"capturedAtUtc\":\"2026-11-27T00:00:00Z\",\"framework\":\"f\",\"os\":\"o\",\"samples\":3,\"drawings\":{\"a.dwg\":{\"kind\":\"drawing\",\"sourceBytes\":1,\"itemCount\":1,\"frameMs\":1,\"hitPerItemMs\":1,\"refinedMs\":1,\"snapshotMs\":1,\"rebuildMs\":1,\"loadMs\":1,\"buildMs\":1,\"indexMs\":1,\"hashMs\":1,\"memoryMb\":1,\"sha256\":null}}}")] // 缺必填 schemaVersion
+    public void Reserialize_InvalidShape_ThrowsInvalidOperation_AndLeavesOutputUntouched(string badInput)
     {
         string infile = Path.Combine(_root, "bad.json");
         string outfile = Path.Combine(_root, "out.json");
         File.WriteAllText(infile, badInput);
         File.WriteAllText(outfile, "SENTINEL-KEEP-ME");
 
-        Assert.ThrowsAny<Exception>(() => Program.Reserialize(infile, outfile));
+        Assert.Throws<InvalidOperationException>(() => Program.Reserialize(infile, outfile));
 
         Assert.Equal("SENTINEL-KEEP-ME", File.ReadAllText(outfile));
     }

@@ -34,6 +34,8 @@ internal sealed class Metrics
     public long HashRevision = -1;
     public bool HashEqual;
     public double SnapshotMs;
+    /// <summary>冷首渲观测值；目标判定只消费 SnapshotWarmMs。</summary>
+    public double SnapshotColdMs;
     public int SnapshotKb;
     public double SnapshotWarmMs;
     public double RefinedFrameMs;

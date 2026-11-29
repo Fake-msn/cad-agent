@@ -30,6 +30,10 @@ public sealed class RenderItemIndex
     private readonly RenderItem[] _items;
     private readonly Box[] _boxes;
     private readonly int _cellsX, _cellsY;
+
+    /// <summary>测试观测 seam：实际网格划分数（不参与生产判定）。</summary>
+    internal int CellsX => _cellsX;
+    internal int CellsY => _cellsY;
     private readonly double _gridMinX, _gridMinY, _gridMaxX, _gridMaxY, _cellSize;
     private readonly bool _hasContent;
     private readonly List<int>?[] _cells;

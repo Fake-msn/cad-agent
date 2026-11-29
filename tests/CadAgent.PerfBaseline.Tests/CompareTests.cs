@@ -122,6 +122,35 @@ public class CompareTests : IDisposable
         Assert.True(c.TargetMiss);
     }
 
+    [Theory]
+    [InlineData(149.9999999995, true)]  // target-0.5e-9：比较器 epsilon 余量内，仍算未达
+    [InlineData(149.999999998, false)]  // target-2e-9：epsilon 外，不算未达
+    public void CompareEntries_TargetEpsilonBoundary_IsPinned(double snapshotWarm, bool miss)
+    {
+        var result = Compare.CompareEntries(Entry(), Entry(snap: snapshotWarm), 20);
+        Assert.Equal(miss, result.Single(c => c.Metric == "snapshotMs").TargetMiss);
+    }
+
+    [Fact]
+    public void Status_WarmSnapshotUnderTarget_ColdOverTargetStillPasses_AndRecordMetricsStayInfo()
+    {
+        var m = new Metrics
+        {
+            Name = "status", Kind = "drawing", Targets = true,
+            InteractiveFrameMs = 10, HitMedianPerCallMs = 0.1, RefinedFrameMs = 20,
+            SnapshotColdMs = 600, SnapshotMs = 100, SnapshotWarmMs = 100,
+            InteractiveRebuildMedianMs = 900, InteractiveRebuildRebuilt = true,
+            HashRepeatMs = 800, SourceUntouched = true, NoSourceReread = true,
+        };
+        string status = Program.Status(m);
+        Assert.Contains("snapshot PASS", status);
+        Assert.DoesNotContain("snapshot TARGET", status);
+        Assert.Contains("rebuild INFO", status);
+        Assert.Contains("hashRepeat INFO", status);
+        Assert.DoesNotContain("rebuild TARGET", status);
+        Assert.DoesNotContain("hashRepeat TARGET", status);
+    }
+
     [Fact]
     public void CompareEntries_RebuildIsInfoOnly()
     {

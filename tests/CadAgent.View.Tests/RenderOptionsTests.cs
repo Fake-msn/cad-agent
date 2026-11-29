@@ -7,6 +7,7 @@ using Avalonia.Headless.XUnit;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using CadAgent.View.Controls;
 using CadAgent.View.Rendering;
 using CadAgent.View.ViewModels;
@@ -230,16 +231,148 @@ public class RenderOptionsTests
         }
     }
 
-    [AvaloniaFact]
-    public void DefaultOptions_RenderIdenticalToLegacySeamPath()
+    [Fact]
+    public void IndexOptions_CustomCellRange_ChangesActualGridDimensions()
     {
-        // 默认注入路径（显式传 RenderOptions.Default）与不传参数逐像素一致：默认零变化。
-        IReadOnlyList<RenderItem> items = InjectionItems();
-        WriteableBitmap implicitDefault = RenderFrame(items, options: null, out _);
-        WriteableBitmap explicitDefault = RenderFrame(items, RenderOptions.Default, out _);
-        using (implicitDefault)
-        using (explicitDefault)
-            Assert.Equal(0, DifferingPixels(implicitDefault, explicitDefault, 8));
+        IReadOnlyList<RenderItem> items = new[] { Line("A", 0, 0, 100, 100), Line("B", 10, 10, 90, 90) };
+        var small = new RenderItemIndex(items, RenderOptions.Default with
+        {
+            Index = new IndexOptions { MinCellsPerAxis = 2, MaxCellsPerAxis = 2, MaxCellsPerItem = 64 },
+        });
+        var large = new RenderItemIndex(items, RenderOptions.Default with
+        {
+            Index = new IndexOptions { MinCellsPerAxis = 7, MaxCellsPerAxis = 7, MaxCellsPerItem = 64 },
+        });
+        Assert.Equal(2, small.CellsX);
+        Assert.Equal(2, small.CellsY);
+        Assert.Equal(7, large.CellsX);
+        Assert.Equal(7, large.CellsY);
+    }
+
+    [Fact]
+    public void QualityThresholds_CustomValues_ChangeAllDecisionOutcomes()
+    {
+        var defaults = new QualityOptions();
+        var custom = new QualityOptions
+        {
+            Refined = defaults.Refined with { TextSkipBelowPx = 1, TextSimplifyBelowPx = 3, HatchMinAreaPx2 = 100, HatchMaxPoints = 2, TinyExtentPx = 2 },
+            Interactive = defaults.Interactive with { TextSkipBelowPx = 8, TextSimplifyBelowPx = 12, HatchMinAreaPx2 = 200, HatchMaxPoints = 1, TinyExtentPx = 4 },
+        };
+        foreach (RenderQuality quality in new[] { RenderQuality.Refined, RenderQuality.Interactive })
+        {
+            bool refined = quality == RenderQuality.Refined;
+            Assert.NotEqual(RenderItemDrawer.DecideText(5, quality), RenderItemDrawer.DecideText(5, quality, custom));
+            Assert.NotEqual(RenderItemDrawer.DecideHatch(2, 50, quality), RenderItemDrawer.DecideHatch(2, 50, quality, custom));
+            Assert.NotEqual(RenderItemDrawer.DecideTiny(1.5, quality), RenderItemDrawer.DecideTiny(1.5, quality, custom));
+            Assert.Equal(RenderDecision.Skip, RenderItemDrawer.DecideText(refined ? 0.5 : 7, quality, custom));
+            Assert.Equal(RenderDecision.Simplified, RenderItemDrawer.DecideTiny(0.5, quality, custom));
+        }
+    }
+
+    [Fact]
+    public void SelectionOptions_CustomBudgets_ChangeOverBudgetDecision()
+    {
+        var projection = new CanvasProjection(0, 0, 1, 0, 0, 0, 0, 200, 200);
+        var item = new RenderItem(RenderKind.Polyline, new[] { (0.0, 0.0), (60.0, 0.0), (60.0, 60.0) }, "0", 0xFFFFFF, null, 0, 0, "P");
+        Assert.False(RenderItemDrawer.IsOverBudget(projection, item));
+        Assert.True(RenderItemDrawer.IsOverBudget(projection, item, new SelectionOptions { MaxViewportFraction = 0.01 }));
+        Assert.True(RenderItemDrawer.IsOverBudget(projection, item, new SelectionOptions { MaxPoints = 2 }));
+    }
+
+    [AvaloniaFact]
+    public void QualityThresholds_CustomSimplifyStep_ChangesKeptVertexCount()
+    {
+        var item = new RenderItem(RenderKind.Polyline,
+            Enumerable.Range(0, 101).Select(i => ((double)i, 0.0)).ToArray(), "0", 0xFFFFFF, null, 0, 0, "P");
+        var projection = new CanvasProjection(0, 0, 1, 20, 50, 0, 0, 200, 100);
+        var pens = new PenResolver();
+        int Kept(double step)
+        {
+            var options = RenderOptions.Default with
+            {
+                Quality = new QualityOptions { Refined = new QualityOptions().Refined with { SimplifyStepPx = step }, Interactive = new QualityOptions().Interactive },
+            };
+            using var bitmap = new RenderTargetBitmap(new PixelSize(200, 100));
+            using var context = bitmap.CreateDrawingContext();
+            var drawer = new RenderItemDrawer(options);
+            drawer.Draw(context, projection, new[] { item }, null, RenderQuality.Refined, pens, null, null, null, cull: false);
+            return drawer.LastSimplifiedVertexCount;
+        }
+        Assert.True(Kept(0.01) > Kept(4));
+        Assert.Equal(101, Kept(0.01));
+        Assert.Equal(26, Kept(4));
+    }
+
+    [AvaloniaTheory]
+    [InlineData(0, true)]
+    [InlineData(128, false)]
+    public void CacheOptions_CustomMargin_ControlsPanBlitVersusRebuild(int margin, bool rebuild)
+    {
+        var options = RenderOptions.Default with { Cache = new CacheOptions { MarginPx = margin, IdleRefineMs = 150 } };
+        var vm = new CanvasViewModel(InjectionItems(), options);
+        var canvas = new DrawingCanvas(vm, options);
+        var window = new Window { Width = 300, Height = 200, Content = canvas };
+        window.Show();
+        try
+        {
+            Dispatcher.UIThread.RunJobs();
+            window.CaptureRenderedFrame();
+            int before = canvas.BaseRenderCount;
+            Assert.True(before > 0);
+            vm.PanBy(0, 10);
+            Dispatcher.UIThread.RunJobs();
+            window.CaptureRenderedFrame();
+            Assert.Equal(rebuild, canvas.BaseRenderCount > before);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(0.5, false)]
+    [InlineData(5, true)]
+    public void InteractionOptions_CustomPickTolerance_IsConsumedByMainWindowToolClick(double tolerance, bool selected)
+    {
+        string path = CadAgent.Data.Tests.DxfFixture.CreateTempDxf(doc =>
+            doc.Entities.Add(new ACadSharp.Entities.Line { StartPoint = new CSMath.XYZ(0, 0, 0), EndPoint = new CSMath.XYZ(100, 0, 0) }));
+        string project = Path.Combine(Path.GetTempPath(), "pick-options-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(project);
+        var vm = new MainViewModel(path, project);
+        var options = RenderOptions.Default with { Interaction = new InteractionOptions { WheelZoomBase = 1.2, PickTolerancePx = tolerance } };
+        var window = new MainWindow(vm, renderOptions: options);
+        window.Show();
+        try
+        {
+            Dispatcher.UIThread.RunJobs();
+            var canvasVm = window.Canvas!;
+            var canvas = window.GetVisualDescendants().OfType<DrawingCanvas>().Single();
+            var moveTool = window.GetVisualDescendants().OfType<Button>().Single(b => (b.Content as string) == "Move");
+            moveTool.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            (double sx, double sy) = canvasVm.WorldToScreen(50, 0);
+            var point = canvas.TranslatePoint(new Point(sx, sy + 3), window)!.Value;
+            window.MouseDown(point, Avalonia.Input.MouseButton.Left);
+            window.MouseUp(point, Avalonia.Input.MouseButton.Left);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(selected, canvasVm.SelectedHandle is not null);
+        }
+        finally
+        {
+            window.Close();
+            File.Delete(path);
+            File.Delete(path + ".working.dxf");
+            try { Directory.Delete(project, true); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public void Validate_MinGreaterThanMax_CorrectsMaximumAndWarns()
+    {
+        var result = (RenderOptions.Default with
+        {
+            Index = new IndexOptions { MinCellsPerAxis = 4096, MaxCellsPerAxis = 99999 },
+        }).Validate();
+        Assert.True(result.Options.Index.MaxCellsPerAxis >= result.Options.Index.MinCellsPerAxis);
+        Assert.Contains(result.Warnings, w => w.Contains("index.maxCellsPerAxis", StringComparison.Ordinal)
+            && w.Contains("corrected", StringComparison.Ordinal));
     }
 
     // ---- M-3（Task3 复审）：Validate 后对偶不变式 skip < simplify 恒成立 ----

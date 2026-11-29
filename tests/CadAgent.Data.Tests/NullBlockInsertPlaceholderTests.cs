@@ -5,7 +5,9 @@ using ACadSharp.Entities;
 using ACadSharp.IO;
 using ACadSharp.Objects;
 using ACadSharp.Tables;
+using CadAgent.Data.Semantic;
 using CadAgent.Data.Sheets;
+using CadAgent.Data.Vision;
 using CSMath;
 
 namespace CadAgent.Data.Tests;
@@ -250,6 +252,56 @@ public class NullBlockInsertPlaceholderTests
         n += s.Doc.BlockRecords.Where(b => b.Layout is null)
             .Sum(b => b.Entities.OfType<Insert>().Count());
         return n;
+    }
+
+    [Fact]
+    public void ConsumerPipeline_PlaceholderInsertAttribute_EvidenceAndVisionGroundTruthUseQuestionMark()
+    {
+        var doc = new CadDocument();
+        var frame = new BlockRecord("FRAME");
+        frame.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1000, 0, 0) });
+        frame.Entities.Add(new Line { StartPoint = new XYZ(1000, 0, 0), EndPoint = new XYZ(1000, 700, 0) });
+        frame.Entities.Add(new Line { StartPoint = new XYZ(1000, 700, 0), EndPoint = new XYZ(0, 700, 0) });
+        frame.Entities.Add(new Line { StartPoint = new XYZ(0, 700, 0), EndPoint = new XYZ(0, 0, 0) });
+        doc.BlockRecords.Add(frame);
+        var frameInsert = new Insert(frame);
+        frameInsert.Attributes.Add(new AttributeEntity { Tag = "图号", Value = "E-01" });
+        doc.Entities.Add(frameInsert);
+        doc.Entities.Add(new TextEntity { InsertPoint = new XYZ(500, 650, 0), Value = "一层照明平面图", Height = 30 });
+        var dangling = MakeNullBlockInsert("EQUIP-照明", new XYZ(100, 100, 0), 0);
+        dangling.Attributes.Add(new AttributeEntity { Tag = "A", Value = "深照型灯" });
+        doc.Entities.Add(dangling);
+        string path = DxfFixture.WriteTempDxf(doc); // writer 会丢悬空项；会话从原始 doc 起步，SaveWorking 必须占位保留
+        try
+        {
+            var session = new DrawingSession(path, doc);
+            Assert.Null(session.Doc.Entities.OfType<Insert>().Single(i => i.Layer?.Name == "EQUIP-照明").Block);
+            AssertConsumerEvidence(session.Doc);
+            session.SaveWorking();
+            session.Reload();
+            AssertConsumerEvidence(session.Doc);
+        }
+        finally { TryDelete(path); }
+    }
+
+    private static void AssertConsumerEvidence(CadDocument doc)
+    {
+        var sheets = SheetRegistryBuilder.Build(doc);
+        var overlay = new CadAgent.Core.SemanticOverlay();
+        BlockAttributeSeeder.Seed(doc, overlay, sheets);
+        var annotation = Assert.Single(overlay.Annotations);
+        Assert.Contains("(块 ?)", annotation.Evidence);
+        Assert.DoesNotContain(DrawingSession.NullBlockPlaceholderName, annotation.Evidence, StringComparison.Ordinal);
+
+        var walked = BlockWalker.Walk(doc, sheets).ToList();
+        var vision = new CadAgent.Data.Vision.VisionReadResult(new[]
+        {
+            new CadAgent.Data.Vision.VisionClaim("深照型灯", "tile-1", 0.8),
+        });
+        var checkedResult = CadAgent.Data.Vision.VisionCrossChecker.Check(vision, overlay, walked, sheets[0].SheetId);
+        var seeded = Assert.Single(checkedResult.Seeded);
+        Assert.Contains("(块 ?)", seeded.Evidence);
+        Assert.DoesNotContain(DrawingSession.NullBlockPlaceholderName, seeded.Evidence, StringComparison.Ordinal);
     }
 
     // ---------- helpers ----------

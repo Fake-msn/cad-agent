@@ -169,6 +169,9 @@ public sealed class RenderItemDrawer
     /// <summary>本帧实际进入绘制路径的图元数（BeginFrame 清零；裁剪后小于 Items.Count）。</summary>
     internal int LastDrawnItemCount { get; private set; }
 
+    /// <summary>测试观测 seam：最近一次折线抽稀保留的顶点数。</summary>
+    internal int LastSimplifiedVertexCount { get; private set; }
+
     // ---- LOD 决策（阈值唯一来源）----
 
     /// <summary>文本：Refined &lt;2 跳过 / 2–6 简化条 / ≥6 字形；Interactive &lt;4 / 4–10 / ≥10。
@@ -444,7 +447,11 @@ public sealed class RenderItemDrawer
         IReadOnlyList<(double X, double Y)> pts = item.Points;
         int n = pts.Count;
         List<int>? kept = n > 2 ? _simplifyScratch : null;
-        if (kept is not null) SimplifyInto(pts, stepPx, p.Scale, kept);
+        if (kept is not null)
+        {
+            SimplifyInto(pts, stepPx, p.Scale, kept);
+            LastSimplifiedVertexCount = kept.Count;
+        }
 
         var geo = new StreamGeometry();
         using (StreamGeometryContext g = geo.Open())

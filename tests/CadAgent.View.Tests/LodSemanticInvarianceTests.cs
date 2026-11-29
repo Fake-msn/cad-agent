@@ -62,6 +62,7 @@ public class LodSemanticInvarianceTests
     [AvaloniaFact]
     public void Lod_Quality_DoesNotChangeHitOrSelection_CorpusGated()
     {
+        CorpusTestLocator.EnsureValid();
         var drawings = CorpusTestLocator.Drawings();
         if (drawings.Count == 0) return; // CI 无语料：等价 Skip（不 Assert.Fail）
 
