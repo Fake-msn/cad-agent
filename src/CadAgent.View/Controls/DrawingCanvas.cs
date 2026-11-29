@@ -153,6 +153,16 @@ public sealed class DrawingCanvas : Control
     /// <summary>测试 seam：本帧绘制器实际绘制（通过包围盒）的图元数；裁剪后小于 Items.Count。</summary>
     internal int LastDrawnItemCount => _drawer.LastDrawnItemCount;
 
+    /// <summary>测试观测 seam：默认关闭逐图元决策采集，生产渲染不承担字典分配。</summary>
+    internal bool CaptureDrawerDecisionsForTests
+    {
+        set
+        {
+            _drawer.CaptureDecisionsForTests = value;
+            _cacheDrawer.CaptureDecisionsForTests = value;
+        }
+    }
+
     /// <summary>最近帧逐图元 LOD 决策（快照逐项对拍 seam）。</summary>
     internal IReadOnlyDictionary<string, RenderDecision> LastItemDecisions => _drawer.LastItemDecisions;
 

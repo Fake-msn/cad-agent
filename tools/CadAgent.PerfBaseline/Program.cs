@@ -1176,11 +1176,11 @@ internal static class Program
     {
         var parts = new List<string>();
         bool frameOk = m.InteractiveFrameMs < InteractiveTargetMs;
-        bool rebuildOk = m.InteractiveRebuildMedianMs < InteractiveTargetMs;
+        double rebuildMs = m.InteractiveRebuildMedianMs;
         bool hitOk = m.HitMedianPerCallMs < HitTargetMs;
         bool refinedOk = m.RefinedFrameMs < RefinedTargetMs;
-        bool snapOk = m.SnapshotMs < SnapshotTargetMs;
-        string info = $"INFO (frame {(frameOk ? "PASS" : "TARGET")}, rebuild {(rebuildOk ? "PASS" : "TARGET")}, " +
+        bool snapOk = m.SnapshotWarmMs < SnapshotTargetMs;
+        string info = $"INFO (frame {(frameOk ? "PASS" : "TARGET")}, rebuild {rebuildMs:0.#}ms(record-only), " +
                       $"hit {(hitOk ? "PASS" : "TARGET")}, refined {(refinedOk ? "PASS" : "TARGET")}, " +
                       $"snapshot {(snapOk ? "PASS" : "TARGET")})";
         if (!m.Targets)
@@ -1188,15 +1188,15 @@ internal static class Program
             parts.Add(info);
             return string.Join("; ", parts);
         }
-        // 真实图：全部目标（含二开语义/哈希）。合成：spec §7 只要求交互帧 + 命中（重建为 §8 交互语义，并列 INFO）。
+        // 真实图：帧/命中/refined/暖快照判目标；模拟重建与哈希重复仅记录（spec §2.2/§7）。
         parts.Add(frameOk ? "frame PASS" : "frame TARGET");
         parts.Add(hitOk ? "hit PASS" : "hit TARGET");
         if (m.Kind == "drawing")
         {
-            parts.Add(rebuildOk ? "rebuild PASS" : "rebuild TARGET");
+            parts.Add($"rebuild INFO {rebuildMs:0.#}ms");
             parts.Add(refinedOk ? "refined PASS" : "refined TARGET");
             parts.Add(snapOk ? "snapshot PASS" : "snapshot TARGET");
-            parts.Add(m.HashRepeatMs < 1 ? "hash PASS" : "hash TARGET");
+            parts.Add($"hashRepeat INFO {m.HashRepeatMs:0.###}ms");
             parts.Add(m.SourceUntouched == true ? "srcUntouched PASS" : "srcUntouched TARGET");
             parts.Add(m.NoSourceReread == true ? "noReread PASS" : "noReread TARGET");
             parts.Add(m.InteractiveRebuildRebuilt ? "rebuildVerified PASS" : "rebuildVerified TARGET");

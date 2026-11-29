@@ -28,10 +28,16 @@ public sealed record RenderOptions
     {
         var warnings = new List<string>();
         int minCells = Check("index.minCellsPerAxis", Index.MinCellsPerAxis, 1, 4096, 32, warnings);
+        int maxCells = Check("index.maxCellsPerAxis", Index.MaxCellsPerAxis, minCells, 4096, 512, warnings);
+        if (maxCells < minCells)
+        {
+            warnings.Add($"index.maxCellsPerAxis={maxCells} < minCellsPerAxis={minCells}, corrected to {minCells}");
+            maxCells = minCells;
+        }
         var index = new IndexOptions
         {
             MinCellsPerAxis = minCells,
-            MaxCellsPerAxis = Check("index.maxCellsPerAxis", Index.MaxCellsPerAxis, minCells, 4096, 512, warnings),
+            MaxCellsPerAxis = maxCells,
             MaxCellsPerItem = Check("index.maxCellsPerItem", Index.MaxCellsPerItem, 1, 1024, 64, warnings),
         };
         return new RenderOptionsLoadResult(new RenderOptions

@@ -181,6 +181,9 @@ public sealed class RenderItemDrawer
     /// <summary>最近帧因 LOD 跳过文本的句柄集合（BeginFrame 清零）。</summary>
     internal IReadOnlySet<string> LastSkippedTextHandles => _lastSkippedTextHandles;
 
+    /// <summary>测试观测 seam：默认关闭；开启后才记录逐图元决策/bbox，生产帧零额外分配。</summary>
+    internal bool CaptureDecisionsForTests { get; set; }
+
     /// <summary>测试观测 seam：最近一次折线抽稀保留的顶点数。</summary>
     internal int LastSimplifiedVertexCount { get; private set; }
 
@@ -384,7 +387,10 @@ public sealed class RenderItemDrawer
         _lastSkippedTextHandles.Clear();
     }
 
-    private void SetDecision(RenderItem item, RenderDecision decision) => _lastDecisions[item.Handle] = decision;
+    private void SetDecision(RenderItem item, RenderDecision decision)
+    {
+        if (CaptureDecisionsForTests) _lastDecisions[item.Handle] = decision;
+    }
 
     private void DrawItemCore(
         DrawingContext ctx, CanvasProjection p, RenderItem item, Pen pen,
@@ -396,7 +402,8 @@ public sealed class RenderItemDrawer
             return;
         }
         LastDrawnItemCount++; // 已通过包围盒（含裁剪后索引路径）；Draw/DrawOne 共用
-        _lastDrawnBounds[item.Handle] = new Rect(box.MinX, box.MinY, box.MaxX - box.MinX, box.MaxY - box.MinY);
+        if (CaptureDecisionsForTests)
+            _lastDrawnBounds[item.Handle] = new Rect(box.MinX, box.MinY, box.MaxX - box.MinX, box.MaxY - box.MinY);
         SetDecision(item, RenderDecision.Full);
         pen = pens.ForItem(item, pen, p.Scale);
         double extent = Math.Max(box.MaxX - box.MinX, box.MaxY - box.MinY);
@@ -505,7 +512,7 @@ public sealed class RenderItemDrawer
         if (decision == RenderDecision.Skip)
         {
             LastTextSkipped++;
-            _lastSkippedTextHandles.Add(item.Handle);
+            if (CaptureDecisionsForTests) _lastSkippedTextHandles.Add(item.Handle);
             return;
         }
         (double sx, double sy) = p.WorldToScreen(item.Points[0].X, item.Points[0].Y);

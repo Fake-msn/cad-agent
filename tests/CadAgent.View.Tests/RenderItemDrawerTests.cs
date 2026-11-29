@@ -624,4 +624,22 @@ public class RenderItemDrawerTests
             return min;
         }
     }
+
+    [AvaloniaFact]
+    public void DecisionCapture_DefaultOff_DoesNotAllocatePerItemMaps()
+    {
+        var drawer = new RenderItemDrawer();
+        var item = Line(0, 0, 10, 10);
+        var projection = CanvasProjection.FitView((0, 0, 10, 10), 200, 200);
+
+        RenderPixels(ctx =>
+        {
+            drawer.BeginFrame();
+            drawer.DrawOne(ctx, projection, item, new Pen(Brushes.White, 1), RenderQuality.Refined);
+        });
+
+        Assert.False(drawer.CaptureDecisionsForTests);
+        Assert.Empty(drawer.LastItemDecisions);
+        Assert.Empty(drawer.LastItemDrawnBounds);
+    }
 }

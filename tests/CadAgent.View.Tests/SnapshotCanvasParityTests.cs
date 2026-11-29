@@ -64,7 +64,7 @@ public class SnapshotCanvasParityTests
                 if (items.Count == 0) continue; // 空幅面（如纯布局图）：对拍 vacuous，交由其他语料断言
 
                 // ---- 快照路 ----
-                var provider = new RenderSnapshotProvider(session);
+                var provider = new RenderSnapshotProvider(session) { CaptureDecisionsForTests = true };
                 byte[] png = provider.RenderPng(sheet.SheetId, rect, W, H);
                 int snapCount = provider.LastSnapshotItemCount;
                 Assert.True(snapCount >= 0, $"{rel}: provider seam 未写入（LastSnapshotItemCount={snapCount}）");
@@ -75,7 +75,7 @@ public class SnapshotCanvasParityTests
                 // 否则视口锚定到图元包围盒而非幅面 rect，产生整体位移假差异（首轮实证 3% 差异率根因）。
                 var vm = new CanvasViewModel(items);
                 vm.Fit(rect, W, H);
-                var canvas = new DrawingCanvas(vm);
+                var canvas = new DrawingCanvas(vm) { CaptureDrawerDecisionsForTests = true };
                 var host = new Window
                 {
                     Width = W,

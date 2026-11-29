@@ -26,6 +26,9 @@ public sealed class RenderSnapshotProvider : IRenderSnapshot
     private static readonly object _initLock = new();
     private readonly DrawingSession _session;
     private readonly IReadOnlyList<RenderItem> _modelItems;
+
+    /// <summary>测试观测 seam：默认关闭逐图元决策采集；仅快照对拍测试开启。</summary>
+    internal bool CaptureDecisionsForTests { get; set; }
     private readonly RenderOptions _options;
 
     /// <summary>options null → 内置默认（默认零变化）；注入即快照绘制器/索引同批生效。</summary>
@@ -86,11 +89,11 @@ public sealed class RenderSnapshotProvider : IRenderSnapshot
         public IReadOnlyDictionary<string, Rect> DrawnBounds => _drawer.LastItemDrawnBounds;
         public IReadOnlySet<string> SkippedTextHandles => _drawer.LastSkippedTextHandles;
 
-        public SnapshotControl(IReadOnlyList<RenderItem> items, CanvasProjection projection, RenderOptions options)
+        public SnapshotControl(IReadOnlyList<RenderItem> items, CanvasProjection projection, RenderOptions options, bool captureDecisions)
         {
             _items = items;
             _projection = projection;
-            _drawer = new RenderItemDrawer(options);
+            _drawer = new RenderItemDrawer(options) { CaptureDecisionsForTests = captureDecisions };
             ClipToBounds = true;
         }
 
@@ -165,7 +168,7 @@ public sealed class RenderSnapshotProvider : IRenderSnapshot
 
         // 投影以请求 rect 为准（世界/纸面矩形→w×h 像素，Fit 同口径：0.9 留白+居中）。
         CanvasProjection projection = CanvasProjection.FitView(rect, w, h);
-        var control = new SnapshotControl(items, projection, _options);
+        var control = new SnapshotControl(items, projection, _options, CaptureDecisionsForTests);
         control.Measure(new Size(w, h));
         control.Arrange(new Rect(0, 0, w, h));
         // R11③：using 确定性释放——RenderTargetBitmap 非托管像素面（约 19.6MB/瓦×82 瓦级）

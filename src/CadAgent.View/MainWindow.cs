@@ -107,9 +107,6 @@ public sealed class MainWindow : Window
     /// 字高输入框可覆盖，非法/≤0 输入回落此值）。</summary>
     private const double DefaultTextHeight = 3.5;
 
-    /// <summary>T9 工具点击命中容差（设备像素，与 DrawingCanvas.PickTolerancePixels 同口径）。</summary>
-    private const double PickTolerancePixels = 5;
-
     /// <summary>项2 Plan-3 T6：子图元模式关闭时布局幅面块子图元的行内拒绝文案
     /// （模式开启后编辑块定义，全实例生效——Plan-3 已落地，旧「后续切片」文案退役）。</summary>
     private const string BlockChildToggleOffMessage = "块子图元需开启「子图元」模式（全实例生效）";
@@ -2552,7 +2549,7 @@ public sealed class MainWindow : Window
                 return true;
 
             case EditTool.Move:
-                int? hit = Canvas.HitTest(wx, wy, PickTolerancePixels / Canvas.Scale);
+                int? hit = Canvas.HitTest(wx, wy, Canvas.Options.Interaction.PickTolerancePx / Canvas.Scale);
                 if (hit is int i)
                 {
                     RenderItem hitItem = Canvas.Items[i];
@@ -2616,7 +2613,7 @@ public sealed class MainWindow : Window
             case EditTool.Delete:
             case EditTool.ChangeLayer:
                 // 选择允许任何图元（含视口框/纸面）；执行前置守卫在工具栏确认/层下拉。
-                Canvas.Select(Canvas.HitTest(wx, wy, PickTolerancePixels / Canvas.Scale));
+                Canvas.Select(Canvas.HitTest(wx, wy, Canvas.Options.Interaction.PickTolerancePx / Canvas.Scale));
                 return true;
 
             case EditTool.SetText:
@@ -2635,7 +2632,7 @@ public sealed class MainWindow : Window
     /// </summary>
     private bool ApplySetTextClick(double wx, double wy)
     {
-        int? hitIndex = Canvas!.HitTest(wx, wy, PickTolerancePixels / Canvas.Scale);
+        int? hitIndex = Canvas!.HitTest(wx, wy, Canvas.Options.Interaction.PickTolerancePx / Canvas.Scale);
         RenderItem? target = hitIndex is int idx ? Canvas.Items[idx] : Canvas.SelectedItem;
         if (target is null)
         {
