@@ -285,7 +285,7 @@ CadAgent.PerfBaseline --corpus <dir> [--recursive]
   因此 **CI 全绿 ≠ 「真实图纸上不变量已验证」**：无语料时第 6 节六类用例一条也没跑。凡引用泛化结论
   （§13.1/§13.5）都必须注明其证据来自**本机语料在场**运行（`outputs/` 已 gitignore，见 §10 跨机阻断项），
   跨机验收前按 `outputs/perf-baseline/corpus/manifest.json`+逐图 SHA-256 重建同值语料后复跑。
-- 全 sln 门禁基线（本切片起点）2334/0/2；项3b（T8/T9）+ 合并前审查修复后最终净门禁 **2549 通过 / 0 失败 / 15 跳过（总 2564）**——语料不变量 `DxfRoundTripCorpusTests` + `CensusCorpusTests` 已随 T8/T9 转绿，10 个测试工程全绿（Core 292 / View 693 / Data 786 / Cli 371+1跳 / Acad 167+14跳（真机环境不可用）/ Zwcad 16 / PerfBaseline 84 / Report 31 / Llm 33 / TArchBridge 76）。本切片新增测试不得引入真实计时器/固定 Delay。
+- 全 sln 门禁基线（本切片起点）2334/0/2；项3b（T8/T9）+ 合并前审查修复后最终净门禁 **2550 通过 / 0 失败 / 15 跳过（总 2565）**——语料不变量 `DxfRoundTripCorpusTests` + `CensusCorpusTests` 已随 T8/T9 转绿，10 个测试工程全绿（Core 292 / View 693 / Data 787 / Cli 371+1跳 / Acad 167+14跳（真机环境不可用）/ Zwcad 16 / PerfBaseline 84 / Report 31 / Llm 33 / TArchBridge 76）。本切片新增测试不得引入真实计时器/固定 Delay。
 - 性能验收与回归工具均为本地手动执行，不入 CI。
 - 语料与报告在 `outputs/`（ignored）；spec/计划/工具/基线 JSON 入库。
 
@@ -367,7 +367,7 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
 > 对比 `outputs/perf-baseline/generalization/{regression.md,selfcompare-new.json.md}`；M1 首轮
 > `outputs/perf-baseline/generalization/summary.json`（2026-11-27）；校准 `calibration-report.md`/
 > `suggested-render-options.json`；对抗 `adversarial.md`；不变量 `roundtrip-corpus.md`/`census-corpus.md`
-> 与 `dotnet test`（合并前审查修复后 Data 786/786、View 693/693、PerfBaseline 84/84；全 sln 2549/0/15，日志 `outputs/perf-baseline/istqb-final-sln.log`）。
+> 与 `dotnet test`（合并前审查修复后 Data 787/786、View 693/693、PerfBaseline 84/84；全 sln 2550/0/15，日志 `outputs/perf-baseline/istqb-final2-sln.log`）。
 > 判定口径（spec §2.2）：交互帧 <50ms、命中 <2ms/次、Refined <150ms、快照 RenderPng **暖值** <150ms；
 > 模拟重建/加载只记录不判定。snapshot 列按来源标 **暖(冷)**，新基线暖值即 `snapshotMs`（判定用）、
 > 冷值为 `snapshotColdMs`（信息项）。

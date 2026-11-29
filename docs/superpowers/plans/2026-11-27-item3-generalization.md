@@ -1910,5 +1910,5 @@ private int PrepareDanglingInserts();   // 挂占位块记录，返回被保护�
 
 - scoped 复审剩余项已闭合：决策采集容器改懒分配（默认无字典，provider 用静态空集合）、哈希变异补 `P|layout.Name`、
   spec/计划测试计数同步。
-- 最终全 sln（`istqb-final-sln.log`，10 工程）：**2549 通过 / 0 失败 / 15 跳过（总 2564）**——
-  Data 786、View 693、PerfBaseline 84、Core 292、Cli 371+1、Acad 167+14、Zwcad 16、Report 31、Llm 33、TArchBridge 76。
+- 最终全 sln（`istqb-final2-sln.log`，10 工程）：**2550 通过 / 0 失败 / 15 跳过（总 2565）**——
+  Data 787、View 693、PerfBaseline 84、Core 292、Cli 371+1、Acad 167+14、Zwcad 16、Report 31、Llm 33、TArchBridge 76。
