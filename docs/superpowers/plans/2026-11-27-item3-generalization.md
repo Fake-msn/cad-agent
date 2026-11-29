@@ -1756,7 +1756,7 @@ Task6 复审遗留 Minor 加固；`outputs/` 产物不入库。
 | T4 校准 `--calibrate` | `3bf0725`·`77ee41a`·`0a510ac` | PerfBaseline 64→70 | 统计族驳回→修复通过 | p10 由锚点外推（Critical）→改排序样本直算；补视口/缓存级；产物原子发布；**defaults RETAINED** |
 | T5 对抗合成 | `354d6f9`·`1e32409` | View 671、PerfBaseline 76 | Approved 无 Critical | 1 样本口径记录不门禁；deep-blocks vacuous 披露诚实；移交 Bounds±Inf/深度实义/缓存键/惰性 |
 | T6 正确性不变量 | `ff33ff9`·`7dcbd71`·`565ec12`·`78f50e6`·`a22bfc0`·`f0965f7`·`509a3d2`·`b92cb4f` | View 682、PerfBaseline 78、Data **703/705** | Approved（§6.3/§6.6 收口） | **DXF 往返 0/12 → A/B 两类真实缺陷定型**（B=writer 静默丢 null 块 Insert、15#_t3 Green 仍丢；A=1-ULP 角度漂移）；语料红列跨机阻断项 |
-| T7 回归/文档/加固 | `headless-win11.json`（基线）· 本 docs 提交 · `test(data,view)` 提交 | Data 703/705、View 682/682、PerfBaseline 78/78 | 主控跑全量门禁 | 跨运行对比非门禁（snapshot 口径变更剔除）；三处 Task6 遗留 Minor 收口 |
+| T7 回归/文档/加固 | `headless-win11.json`（基线）· 本 docs 提交 · `test(data,view)` 提交 | Data 703/705、View 682/682、PerfBaseline 78/78 | 全量门禁 2462/2/2（红=往返+census 钉测） | 跨运行对比非门禁（snapshot 口径变更剔除）；三处 Task6 遗留 Minor 收口 |
 
 - Task 7 回归产物（`outputs/`，不入库）：`baselines/headless-win11.json`（12 键 camelCase/正斜杠、SHA 齐）、
   `generalization/{regression.md,regression.log}`（M1→新：REGRESS=4 IMPROVE=9 TARGET_MISS=7；剔 snapshot 后
