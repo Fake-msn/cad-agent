@@ -139,7 +139,7 @@ public static class VisionCrossChecker
                     break;
                 case Insert ins:
                     bool isFrame = SheetRegistryBuilder.IsFrameInsert(ins);
-                    string blockName = ins.Block?.Name ?? "?";
+                    string blockName = DrawingSession.BlockNameOrUnresolved(ins);
                     foreach (var att in ins.Attributes)
                     {
                         if (string.IsNullOrWhiteSpace(att.Value)) continue;

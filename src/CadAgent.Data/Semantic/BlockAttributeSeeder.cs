@@ -45,7 +45,7 @@ public static class BlockAttributeSeeder
             if (aValue is null) continue;
             var cls = AttributeSemantics.ClassForAttributeValue("A", aValue);
             if (cls == SemanticClass.Unknown) continue; // 未知不猜
-            string blockName = ins.Block?.Name ?? "?";
+            string blockName = DrawingSession.BlockNameOrUnresolved(ins);
             string evidence = $"块属性 A={aValue} (块 {blockName})";
             if (extras.Count > 0) evidence += "；" + string.Join("；", extras);
             overlay.UpsertAnnotation(new SemanticAnnotation(

@@ -147,7 +147,8 @@ public class DxfRoundTripCorpusTests
                 foreach (var e in block.Entities.OfType<ACadSharp.Entities.Insert>()) yield return e;
     }
 
-    /// <summary>单实体深投影（字段集与 ComputeHash.ProjectEntity 同口径，FormattableString "R" 同格式）。</summary>
+    /// <summary>单实体深投影（字段集同 ComputeHash.ProjectEntity；刻意保留 "R" 以便观测原始 1-ULP 漂移——
+    /// 哈希侧已改 F12 量化，本投影不参与哈希判定）。</summary>
     private static string Proj(string prefix, ACadSharp.Entities.Entity e)
     {
         var sb = new StringBuilder(FormattableString.Invariant(

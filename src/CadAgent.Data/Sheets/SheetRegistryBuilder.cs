@@ -18,7 +18,7 @@ public static class SheetRegistryBuilder
 
     /// <summary>图框 Insert 判定（Build 与 Sheets 缓存指纹共用同一口径）。</summary>
     internal static bool IsFrameInsert(Insert i) =>
-        i.Block != null &&
+        i.Block != null && !DrawingSession.IsPlaceholderBlock(i.Block) &&
         (FrameMarkers.Any(m => i.Block.Name.Contains(m, StringComparison.OrdinalIgnoreCase))
          || i.Attributes.Any(a => a.Tag == "图号"));
 

@@ -5,6 +5,7 @@ using ACadSharp.Entities;
 using ACadSharp.IO;
 using ACadSharp.Objects;
 using ACadSharp.Tables;
+using CadAgent.Data.Sheets;
 using CSMath;
 
 namespace CadAgent.Data.Tests;
@@ -322,5 +323,63 @@ public class NullBlockInsertPlaceholderTests
             }
         }
         return false;
+    }
+
+    // ---------- T8 复审：幂等 / 占位名不外泄 / 幅面判定中性 ----------
+
+    [Fact]
+    public void Session_SaveWorkingTwice_IsIdempotent_NoDuplicatePlaceholder()
+    {
+        string path = DanglingDxfPath();
+        try
+        {
+            var session = DrawingSession.Load(path);
+            session.SaveWorking();
+            int blocksAfterFirst = session.Doc.BlockRecords.Count;
+            int danglingAfterFirst = session.DanglingInsertCount;
+            Assert.Equal(1, session.Doc.BlockRecords.Count(DrawingSession.IsPlaceholderBlock));
+
+            session.SaveWorking(); // 悬空已解析为占位 → 第二次零增量
+
+            Assert.Equal(blocksAfterFirst, session.Doc.BlockRecords.Count);
+            Assert.Equal(danglingAfterFirst, session.DanglingInsertCount);
+            Assert.Equal(1, session.Doc.BlockRecords.Count(DrawingSession.IsPlaceholderBlock));
+        }
+        finally { TryDelete(path); }
+    }
+
+    [Fact]
+    public void Summarize_DoesNotLeakPlaceholderBlockName()
+    {
+        string path = DanglingDxfPath();
+        try
+        {
+            var session = DrawingSession.Load(path);
+            session.SaveWorking(); // 触发挂占位
+            string text = DrawingSummarizer.Summarize(session, null);
+            Assert.DoesNotContain(DrawingSession.NullBlockPlaceholderName, text, StringComparison.Ordinal);
+        }
+        finally { TryDelete(path); }
+    }
+
+    [Fact]
+    public void SheetRegistry_PlaceholderInsertWithSheetNoAttribute_IsNotFrame()
+    {
+        // 挂占位后 Block!=null，若幅面判定不识别占位会误计为图框（假幅面/指纹漂移）。
+        var placeholder = new BlockRecord(DrawingSession.NullBlockPlaceholderName);
+        var ins = new Insert(placeholder) { InsertPoint = new XYZ(0, 0, 0) };
+        ins.Attributes.Add(new AttributeEntity { Tag = "图号", Value = "1" });
+        Assert.False(SheetRegistryBuilder.IsFrameInsert(ins));
+    }
+
+    [Fact]
+    public void BlockNameOrUnresolved_MapsPlaceholderAndNullToQuestionMark()
+    {
+        var placeholder = new BlockRecord(DrawingSession.NullBlockPlaceholderName);
+        Assert.Equal("?", DrawingSession.BlockNameOrUnresolved(new Insert(placeholder)));
+        Assert.Equal("?", DrawingSession.BlockNameOrUnresolved(MakeNullBlockInsert("0", XYZ.Zero, 0)));
+
+        var normal = new BlockRecord("图框A1");
+        Assert.Equal("图框A1", DrawingSession.BlockNameOrUnresolved(new Insert(normal)));
     }
 }

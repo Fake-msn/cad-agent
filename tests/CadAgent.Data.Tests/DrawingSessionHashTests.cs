@@ -317,7 +317,7 @@ public class DrawingSessionHashTests : IDisposable
     public void Hash_NonZeroRotation_SurvivesTextRoundTrip_AfterF12Quantization()
     {
         // 项3b Task 9（A 类修复）：非零 Insert rotation / Arc 角度经 SaveWorking（文本 DXF 写出）→ Reload
-        // 仍会 1-ULP 漂移（ACadSharp 度↔弧度 + 16 位文本精度），但 ComputeHash 以 F12（1e-12 量子）
+        // 仍会 1-ULP 漂移（ACadSharp 度↔弧度换算的文本精度损失），但 ComputeHash 以 F12（绝对 1e-12 量子）
         // 投影，往返哈希必须自等——审计/churn 不得把纯往返误报为变更。
         // 起点必须是**内存态**（等价 DwgReader 产出的原始弧度 double）：若先经文本 DXF 读入再往返，
         // 值已是换算不动点，测不出漂移（首轮实证 Equal 的根因）。
@@ -346,12 +346,19 @@ public class DrawingSessionHashTests : IDisposable
         session.Reload();
         Assert.Equal(h0, session.ComputeHash()); // F12 量化后跨往返自等
 
-        // 漂移仍是 ULP 级（证明 F12 吸收的是噪声而不是真实变化）：每角度分量 |Δ| ≤ 1e-9。
+        // 前提：原始 double 确实发生了漂移（否则本测会“空转通过”——上游若修好漂移，此处先红，
+        // 提醒把该用例降级为回归观测而不是继续声称覆盖 A 类）。
         Insert after = session.Doc.Entities.OfType<Insert>().Single();
         Arc afterArc = session.Doc.Entities.OfType<Arc>().Single();
+        Assert.NotEqual(5.55735600025493, after.Rotation);
+        Assert.NotEqual(5.647159789857652, afterArc.StartAngle);
+
+        // 漂移必须是 ULP 级（证明 F12 吸收的是噪声而不是真实变化）：每角度分量 |Δ| ≤ 1e-9。
         Assert.True(Math.Abs(after.Rotation - 5.55735600025493) <= 1e-9,
             FormattableString.Invariant($"A 类量级：Insert rotation 漂移后 {after.Rotation} 偏离原值 >1e-9（应为 1-ULP 微漂）"));
         Assert.True(Math.Abs(afterArc.StartAngle - 5.647159789857652) <= 1e-9,
             FormattableString.Invariant($"A 类量级：Arc startAngle 漂移后 {afterArc.StartAngle} 偏离原值 >1e-9（应为 1-ULP 微漂）"));
+        Assert.True(Math.Abs(afterArc.EndAngle - 5.9080175503434065) <= 1e-9,
+            FormattableString.Invariant($"A 类量级：Arc endAngle 漂移后 {afterArc.EndAngle} 偏离原值 >1e-9（应为 1-ULP 微漂）"));
     }
 }

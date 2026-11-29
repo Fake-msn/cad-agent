@@ -19,6 +19,23 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
     /// </summary>
     public const string NullBlockPlaceholderName = "CADAGENT$NULLBLOCK";
 
+    /// <summary>
+    /// 占位块判定的**唯一谓词**（T8 复审：全仓禁止再写块名字符串比较）：
+    /// <paramref name="block"/> 非空且块名 == <see cref="NullBlockPlaceholderName"/>。
+    /// 占位块引用在语义上等价于 <c>Block==null</c> 的悬空引用（挂占位只是写出保真动作）——
+    /// 幅面判定/摘要/证据文本/哈希投影凡遇此谓词为真，一律按「未解析」处理，不得读成内容。
+    /// </summary>
+    public static bool IsPlaceholderBlock(BlockRecord? block) =>
+        block is not null && block.Name == NullBlockPlaceholderName;
+
+    /// <summary>
+    /// Insert 块名的证据/展示口径（seeder Evidence、视觉 GT Source 共用）：
+    /// 未解析（Block==null）与占位块统一投影为 "?"——同一实体跨 SaveWorking/Reload
+    /// （悬空→占位）证据文本逐字不变，占位名不泄漏进任何对外文本。
+    /// </summary>
+    public static string BlockNameOrUnresolved(Insert insert) =>
+        IsPlaceholderBlock(insert.Block) ? "?" : insert.Block?.Name ?? "?";
+
     public CadDocument Doc { get; private set; }
     public string SourcePath { get; }
 
@@ -171,7 +188,7 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
     /// <summary>悬空披露计数重扫（不挂占位、不改文档；挂占位在 PrepareDanglingInserts/SaveWorking）。</summary>
     private void RefreshDanglingCount() =>
         DanglingInsertCount = EnumerateAllInserts(Doc)
-            .Count(i => i.Block is null || i.Block.Name == NullBlockPlaceholderName);
+            .Count(i => i.Block is null || IsPlaceholderBlock(i.Block));
 
     /// <summary>
     /// DXF 读取 + 通知 census 捕获（R11）：用户 DXF 源可能含天正 TCH_*，ACadSharp DXF 读取器
@@ -232,14 +249,14 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
     /// （可行性探针：NullBlockInsertPlaceholderTests.Probe_*，句柄字符串跨写出读回逐字不变）。
     /// 扫描面与 ComputeHash 同源：模型 Doc.Entities + 纸面布局关联块 + 非布局 BlockRecords。
     /// 占位块自身不进 B| 哈希投影、悬空 Insert 的 E| 块名段按占位名归一为 null——
-    /// 保真动作不得被审计读成内容变更。幂等：重复调用零增量。
+    /// 保真动作不得被审计读成内容变更。幂等：重复调用零增量（占位块记录复用、不重复建）。
     /// </summary>
     private int PrepareDanglingInserts()
     {
         var dangling = EnumerateAllInserts(Doc).Where(i => i.Block is null).ToList();
         if (dangling.Count > 0)
         {
-            var placeholder = Doc.BlockRecords.FirstOrDefault(b => b.Name == NullBlockPlaceholderName);
+            var placeholder = Doc.BlockRecords.FirstOrDefault(IsPlaceholderBlock);
             if (placeholder is null)
             {
                 placeholder = new BlockRecord(NullBlockPlaceholderName);
@@ -248,8 +265,7 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
             foreach (var ins in dangling) AttachBlock(ins, placeholder);
         }
         // 披露口径含历史占位：working 件重开后悬空已解析为占位引用，仍须计入 N。
-        DanglingInsertCount = EnumerateAllInserts(Doc)
-            .Count(i => i.Block is null || i.Block.Name == NullBlockPlaceholderName);
+        RefreshDanglingCount();
         return dangling.Count;
     }
 
@@ -262,7 +278,7 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
                 if (layout.IsPaperSpace && layout.AssociatedBlock is not null)
                     foreach (var e in layout.AssociatedBlock.Entities.OfType<Insert>()) yield return e;
         foreach (var block in doc.BlockRecords)
-            if (block.Layout is null && block.Name != NullBlockPlaceholderName)
+            if (block.Layout is null && !IsPlaceholderBlock(block))
                 foreach (var e in block.Entities.OfType<Insert>()) yield return e;
     }
 
@@ -271,12 +287,15 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
     /// 覆盖全空间（T5）：图层 + 模型空间实体（E|）+ 各布局的纸面实体（P|）+ 块定义实体（B|）
     /// + 插入的属性值（A|）——纸面/块/属性编辑必须可观测，否则 audit 显示假 "no change"。
     /// Excludes volatile header fields ($HANDSEED, Julian-date doubles) so the hash
-    /// reflects real content changes only. Doubles use round-trip "R" format, invariant culture.
-    /// 稳定口径（Task6 §6.4 语料实测订正）：**会话内**（修订号不变/未换 Doc）哈希严格稳定，
-    /// CaptureState/RestoreState 字节级往返同哈希；但跨 **SaveWorking+Reload 的文本 DXF 往返**
-    /// 不保证逐位相等——实测 10/12 语料图 Insert/Arc 的 rotation/angle 出现 1-ULP 漂移
-    /// （文本精度 + 度↔弧度换算，A 类），且悬空块引用 Insert 会被 DxfWriter 静默丢弃（B 类）。
-    /// 两类缺陷均未修复前，不得把「往返后哈希相等」当作本方法的保证（spec §10 跨机阻断项）。
+    /// reflects real content changes only. 项3b Task 9：浮点以 invariant "F12" 投影——**12 位小数、
+    /// 绝对 1e-12 量子**（不是 12 位有效数字）。稳定口径：**会话内**（修订号不变/未换 Doc）哈希严格稳定，
+    /// CaptureState/RestoreState 字节级往返同哈希；跨 SaveWorking+Reload 的文本 DXF 往返在 Task 8/9 后
+    /// 亦自等（语料 12/12 计数+哈希 OK）。
+    /// **F12 的适用边界（必须知道）**：量子是绝对的，|v| ≥ 2^13（≈8192）时 1 ULP ≥ ~1.8e-12 已超过量子，
+    /// 故大量级坐标若出现 1-ULP 漂移**仍会改变哈希**。当前安全来自 ACadSharp 3.8.35 对非角度 double
+    /// （坐标/半径/缩放/字高，含 1e5–3.5e6）往返逐位精确写出——探针实测 0 漂移；实际漂移只发生在
+    /// Insert.Rotation / Arc.StartAngle 的度↔弧度换算（量级 ~2π）。升级 ACadSharp 或向投影加入
+    /// OCS 变换/派生几何字段时必须重验本口径（NullBlockInsertPlaceholderTests/DxfWriterFidelityProbeTests 有探针）。
     /// 项3 §5：结果按修订号缓存——命中须条目修订 == 当前修订，重复计算 O(1)；
     /// 绕过引擎的变更须先 InvalidateHash（见接口契约）。缓存非同步原语：正确性来自
     /// 修订标签（计算先捕获 rev，失效后当前 rev 已变 → 陈旧条目不命中），良性竞态永不返回旧值。
@@ -311,7 +330,7 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
         // 按 BlockRecord.Layout 排除，避免块定义投影双计；无布局的普通块才是 B| 行。
         // 项3b Task 8：占位块按名排除——悬空保留是保真动作不是内容，其（空）块定义不进哈希。
         foreach (var block in Doc.BlockRecords
-                     .Where(b => b.Layout is null && b.Name != NullBlockPlaceholderName)
+                     .Where(b => b.Layout is null && !IsPlaceholderBlock(b))
                      .OrderBy(b => b.Name, StringComparer.Ordinal))
         {
             if (string.IsNullOrEmpty(block.Name)) continue;
@@ -376,8 +395,7 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
             // 悬空 Insert 挂占位是保真动作，不得被审计/churn 读成块名变更（哈希跨保存往返稳定）。
             case Insert insert:
             {
-                string? blockName = insert.Block?.Name == NullBlockPlaceholderName
-                    ? null : insert.Block?.Name;
+                string? blockName = IsPlaceholderBlock(insert.Block) ? null : insert.Block?.Name;
                 sb.Append(FormattableString.Invariant(
                     $"|{blockName}|{insert.InsertPoint.X:F12}|{insert.InsertPoint.Y:F12}|{insert.InsertPoint.Z:F12}|{insert.XScale:F12}|{insert.YScale:F12}|{insert.ZScale:F12}|{insert.Rotation:F12}"));
                 // 属性值（图号/轴号等）是纸面可见内容，必须进哈希；层/位置/字高是可见排版，
