@@ -1869,8 +1869,9 @@ private int PrepareDanglingInserts();   // 挂占位块记录，返回被保护�
 - 语料：`dotnet test --filter DxfRoundTrip|CensusCorpus|NullBlock|Hash_NonZeroRotation` → **14/14 通过**；
   `roundtrip-corpus.md` 12/12 计数+哈希 OK（`t9-corpus.log`）。Data 套件红面归零。
 - 口径披露：F12 改变全部图纸哈希值；历史审计条目不追溯重算；1e-12 内几何改动不再可区分。
-- 基线刷新：`headless-win11.json` 按新口径重跑（`t9-baseline-run.md/log`）；冷哈希 +15–40%
-  （308→356 / 307→419 / 162→226ms，信息项非判定），其余指标同档。
+- 基线刷新：`headless-win11.json` 按新口径重跑（`t9-baseline-run.md/log`）；冷哈希变化 −39%…+68%
+  （18#_t3 160→270ms 最重，信息项非判定），其余指标同档。**F12 边界**：量子为绝对 1e-12，`|v|≥2^13` 时 1 ULP 超量子，
+  大坐标漂移仍会改哈希；当前安全依赖 ACadSharp 对非角度 double 精确写出（探针 0 漂移），升级须重验。
 
 ---
 

@@ -474,7 +474,7 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
     ——DxfWriter 整条不写出、无异常无通知。**15#_t3 census=0（Green）仍丢 2 实体 → Green≠保真**，直接冲击
     sidecar 信任与工作副本可编辑性。检测：`dotnet test tests/CadAgent.Data.Tests --filter DxfRoundTripCorpusTests`。
   - **已选修复方向（用户裁定，同 PR 内闭合 项3b）**：B 类 → 写出**占位实体保留句柄**（保数据、reader 读回为可识别未解析
-    引用；拒写方案未选）；A 类 → `ComputeHash` 投影角度 **F12 量化**（12 位有效数字吸收 1-ULP 噪声）。
+    引用；拒写方案未选）；A 类 → `ComputeHash` 投影浮点 **F12 量化**（12 位小数＝**绝对 1e-12 量子**，吸收观测到的 1-ULP 角度漂移）。
     **验收口径：DXF 往返 12/12 转绿**（计数列 + 哈希列全 OK），届时两套件红归零、`_AClassDefectPin` 由 NotEqual 翻 Equal。
   - **Task 8 已修复（B 类，占位保留）**：`DrawingSession.PrepareDanglingInserts()` 在 `SaveWorking`/`CaptureState`
     前把 `Block==null` 的 Insert 挂到空块记录 `CADAGENT$NULLBLOCK`（`Insert.Block` 非公共 setter → 反射赋值；setter
@@ -486,9 +486,15 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
     语料 12/12 往返计数+哈希全 OK，`CensusCorpusTests` 同步转绿，Data 套件红面归零。
     **口径披露**：所有图纸哈希值因此改变（F12 文本≠R 文本）；历史审计条目保持原值、不追溯重算；
     1e-12 以内的几何改动不再可区分（施工图毫米量级下远低于任何可见/可审计变更）；
-    回归基线 `headless-win11.json` 已按新口径重刷。**代价（信息项、非判定指标）**：冷哈希耗时上升约 15–40%
-    （16#3.7 308→356ms、17#3.7 307→419ms、14#_t3 162→226ms；F12 文本化比 R 慢），仍在亚秒级，且哈希缓存命中
-    重复计算 O(1) 不受影响。
+    回归基线 `headless-win11.json` 已按新口径重刷。**代价（信息项、非判定指标）**：冷哈希耗时变化区间
+    **−39%…+68%**（抽样 16#3.7 308→356ms、17#3.7 307→419ms、14#_t3 162→226ms、18#_t3 160→270ms；F12 文本化比 R 慢，
+    部分图因旧基线噪声偏高反而下降），仍在亚秒级，且哈希缓存命中重复计算 O(1) 不受影响。
+    **F12 适用边界（必须随代码一起读）**：量子是绝对的，`|v| ≥ 2^13(≈8192)` 时 1 ULP ≥ ~1.8e-12 已超过量子，
+    大量级坐标若出现 1-ULP 漂移**仍会改变哈希**。当前安全依赖 ACadSharp 3.8.35 对非角度 double（坐标/半径/缩放/字高，
+    含 1e5–3.5e6）往返逐位精确写出——探针实测 0 漂移，实际漂移只在 Insert.Rotation / Arc.StartAngle 的度↔弧度换算。
+    升级 ACadSharp 或向投影加入 OCS 变换/派生几何字段时必须重验。
+    **残余（披露）**：`DeepReadViewModel` 用 overlay 盖章的旧 R 口径哈希对比现哈希 → 旧 overlay 报
+    `IsCurrentDrawing=false`，直到下轮 `--explode` 重刷；属一次性迁移成本，不影响审计链（链只校验 AuditEntry 自身哈希）。
 
 ### 13.6 结论与边界
 
