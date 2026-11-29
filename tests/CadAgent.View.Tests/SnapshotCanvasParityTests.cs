@@ -109,6 +109,39 @@ public class SnapshotCanvasParityTests
                 // 快照 LastSnapshotDowngraded seam 此前零断言，现与画布直绘抽屉同判据对拍。
                 bool canvasDowngraded = canvas.LastHatchDowngraded > 0;
                 Assert.Equal(provider.LastSnapshotDowngraded, canvasDowngraded);
+
+                // §6.3 逐项结构对拍：快照预裁剪、画布按视口 cull，因此按渲染句柄取交集；
+                // 但交集必须非平凡，防止只匹到 1 个图元却声称整幅结构一致。
+                string[] common = provider.LastSnapshotDecisions.Keys
+                    .Intersect(canvas.LastItemDecisions.Keys, StringComparer.Ordinal)
+                    .OrderBy(h => h, StringComparer.Ordinal).ToArray();
+                Assert.True(common.Length > 100 || common.Length > canvas.LastItemDecisions.Count * 0.10,
+                    $"{rel}: 逐项对拍交集仅 {common.Length}/{canvas.LastItemDecisions.Count}，比较集 vacuous");
+                foreach (string handle in common)
+                    Assert.Equal(canvas.LastItemDecisions[handle], provider.LastSnapshotDecisions[handle]);
+
+                string[] snapBoxes = provider.LastSnapshotDrawnBounds.Keys
+                    .Where(h => common.Contains(h, StringComparer.Ordinal)).OrderBy(h => h, StringComparer.Ordinal).ToArray();
+                string[] canvasBoxes = canvas.LastItemDrawnBounds.Keys
+                    .Where(h => common.Contains(h, StringComparer.Ordinal)).OrderBy(h => h, StringComparer.Ordinal).ToArray();
+                Assert.Equal(canvasBoxes, snapBoxes);
+                foreach (string handle in snapBoxes)
+                {
+                    Rect a = provider.LastSnapshotDrawnBounds[handle];
+                    Rect b = canvas.LastItemDrawnBounds[handle];
+                    Assert.True(Math.Abs(a.X - b.X) <= 1e-6 && Math.Abs(a.Y - b.Y) <= 1e-6
+                        && Math.Abs(a.Width - b.Width) <= 1e-6 && Math.Abs(a.Height - b.Height) <= 1e-6,
+                        $"{rel}: bbox 漂移 handle={handle} snapshot={a} canvas={b}");
+                }
+                var snapSkipped = provider.LastSnapshotSkippedTextHandles
+                    .Where(h => common.Contains(h, StringComparer.Ordinal)).ToHashSet(StringComparer.Ordinal);
+                var canvasSkipped = canvas.LastSkippedTextHandles
+                    .Where(h => common.Contains(h, StringComparer.Ordinal)).ToHashSet(StringComparer.Ordinal);
+                Assert.True(snapSkipped.SetEquals(canvasSkipped),
+                    $"{rel}: 文本 skip 集合不一致 snapshot=[{string.Join(',', snapSkipped.Order())}] " +
+                    $"canvas=[{string.Join(',', canvasSkipped.Order())}]");
+                Assert.All(snapSkipped, h => Assert.Equal(RenderDecision.Skip, provider.LastSnapshotDecisions[h]));
+
                 comparedSheets++;
                 if (canvasDowngraded) downgradedSheets++; // 记录一次「两侧一致且确已发生」的真实降级
 

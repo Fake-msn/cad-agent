@@ -153,6 +153,15 @@ public sealed class DrawingCanvas : Control
     /// <summary>测试 seam：本帧绘制器实际绘制（通过包围盒）的图元数；裁剪后小于 Items.Count。</summary>
     internal int LastDrawnItemCount => _drawer.LastDrawnItemCount;
 
+    /// <summary>最近帧逐图元 LOD 决策（快照逐项对拍 seam）。</summary>
+    internal IReadOnlyDictionary<string, RenderDecision> LastItemDecisions => _drawer.LastItemDecisions;
+
+    /// <summary>最近帧逐图元屏幕 bbox（快照逐项对拍 seam）。</summary>
+    internal IReadOnlyDictionary<string, Rect> LastItemDrawnBounds => _drawer.LastItemDrawnBounds;
+
+    /// <summary>最近帧 LOD 跳过文本句柄集合（快照逐项对拍 seam）。</summary>
+    internal IReadOnlySet<string> LastSkippedTextHandles => _drawer.LastSkippedTextHandles;
+
     /// <summary>测试/工具 seam：叠加绘制器本帧跳过的文本数（LOD Skip）。</summary>
     internal int LastTextSkipped => _drawer.LastTextSkipped;
 

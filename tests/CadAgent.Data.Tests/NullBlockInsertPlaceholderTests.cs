@@ -216,6 +216,37 @@ public class NullBlockInsertPlaceholderTests
     }
 
     [Fact]
+    public void Session_ModelPaperAndUserBlockDanglingInserts_PlaceholderRoundTripIsHashNeutral()
+    {
+        // E| 之外再钉 P|/B|：三空间悬空 Insert 都转为占位引用，但保存前后全空间哈希必须不变。
+        var doc = new CadDocument();
+        doc.Entities.Add(MakeNullBlockInsert("DIM", new XYZ(1, 2, 0), 0));
+        var userBlock = new BlockRecord("HOSTBLK");
+        doc.BlockRecords.Add(userBlock);
+        userBlock.Entities.Add(MakeNullBlockInsert("0", new XYZ(3, 4, 0), 0));
+        var layout = new Layout("布局1");
+        doc.Layouts.Add(layout);
+        layout.AssociatedBlock.Entities.Add(MakeNullBlockInsert("0", new XYZ(5, 6, 0), 0));
+        string path = DxfFixture.WriteTempDxf(doc);
+        try
+        {
+            var session = new DrawingSession(path, doc);
+            Assert.Equal(3, session.Doc.Entities.OfType<Insert>().Count(i => i.Block is null)
+                + userBlock.Entities.OfType<Insert>().Count(i => i.Block is null)
+                + layout.AssociatedBlock.Entities.OfType<Insert>().Count(i => i.Block is null));
+            string before = session.ComputeHash();
+
+            session.SaveWorking();
+            session.Reload();
+
+            Assert.Equal(before, session.ComputeHash());
+            Assert.Equal(3, session.DanglingInsertCount);
+            Assert.Equal(3, session.Doc.Entities.OfType<Insert>().Count() + userBlockReferences(session));
+        }
+        finally { TryDelete(path); }
+    }
+
+    [Fact]
     public void Session_PaperAndBlockDanglingInserts_AllProtected()
     {
         // 三空间全覆盖：模型 E / 纸面 P（布局关联块）/ 非布局用户块 B 内的悬空 Insert

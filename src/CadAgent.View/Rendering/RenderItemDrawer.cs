@@ -153,6 +153,9 @@ public sealed class RenderItemDrawer
 
     private readonly PenResolver _fallbackPens = new(); // DrawOne（diff）用：无调用方缓存
     private readonly List<int> _simplifyScratch = new();
+    private readonly Dictionary<string, RenderDecision> _lastDecisions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Rect> _lastDrawnBounds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _lastSkippedTextHandles = new(StringComparer.Ordinal);
 
     /// <summary>不传即默认（与旧无参构造行为逐值一致）。</summary>
     public RenderItemDrawer(RenderOptions? options = null) => _options = options ?? RenderOptions.Default;
@@ -168,6 +171,15 @@ public sealed class RenderItemDrawer
 
     /// <summary>本帧实际进入绘制路径的图元数（BeginFrame 清零；裁剪后小于 Items.Count）。</summary>
     internal int LastDrawnItemCount { get; private set; }
+
+    /// <summary>最近帧逐图元 LOD 决策（按 RenderItem.Handle；BeginFrame 清零）。</summary>
+    internal IReadOnlyDictionary<string, RenderDecision> LastItemDecisions => _lastDecisions;
+
+    /// <summary>最近帧通过屏幕包围盒的图元 bbox（设备像素；BeginFrame 清零）。</summary>
+    internal IReadOnlyDictionary<string, Rect> LastItemDrawnBounds => _lastDrawnBounds;
+
+    /// <summary>最近帧因 LOD 跳过文本的句柄集合（BeginFrame 清零）。</summary>
+    internal IReadOnlySet<string> LastSkippedTextHandles => _lastSkippedTextHandles;
 
     /// <summary>测试观测 seam：最近一次折线抽稀保留的顶点数。</summary>
     internal int LastSimplifiedVertexCount { get; private set; }
@@ -367,14 +379,25 @@ public sealed class RenderItemDrawer
         LastHatchDowngraded = 0;
         LastSelectionDowngraded = false;
         LastDrawnItemCount = 0;
+        _lastDecisions.Clear();
+        _lastDrawnBounds.Clear();
+        _lastSkippedTextHandles.Clear();
     }
+
+    private void SetDecision(RenderItem item, RenderDecision decision) => _lastDecisions[item.Handle] = decision;
 
     private void DrawItemCore(
         DrawingContext ctx, CanvasProjection p, RenderItem item, Pen pen,
         RenderQuality quality, PenResolver pens, TextCache? texts, bool bold)
     {
-        if (!TryScreenBounds(p, item, _options.Text.WidthPerHeight, out ScreenBox box)) return; // 无有效坐标（NaN 角）
+        if (!TryScreenBounds(p, item, _options.Text.WidthPerHeight, out ScreenBox box))
+        {
+            SetDecision(item, RenderDecision.Skip); // 无有效坐标（NaN 角）
+            return;
+        }
         LastDrawnItemCount++; // 已通过包围盒（含裁剪后索引路径）；Draw/DrawOne 共用
+        _lastDrawnBounds[item.Handle] = new Rect(box.MinX, box.MinY, box.MaxX - box.MinX, box.MaxY - box.MinY);
+        SetDecision(item, RenderDecision.Full);
         pen = pens.ForItem(item, pen, p.Scale);
         double extent = Math.Max(box.MaxX - box.MinX, box.MaxY - box.MinY);
 
@@ -386,6 +409,7 @@ public sealed class RenderItemDrawer
                 if (item.Points.Count < 2) return;
                 if (DecideTiny(extent, quality, _options.Quality) == RenderDecision.Simplified)
                 {
+                    SetDecision(item, RenderDecision.Simplified);
                     DrawDot(ctx, pen, (box.MinX + box.MaxX) / 2, (box.MinY + box.MaxY) / 2);
                     return;
                 }
@@ -400,6 +424,7 @@ public sealed class RenderItemDrawer
                 if (r <= 0) return;
                 if (DecideTiny(extent, quality, _options.Quality) == RenderDecision.Simplified)
                 {
+                    SetDecision(item, RenderDecision.Simplified);
                     DrawDot(ctx, pen, (box.MinX + box.MaxX) / 2, (box.MinY + box.MaxY) / 2);
                     return;
                 }
@@ -412,6 +437,7 @@ public sealed class RenderItemDrawer
                 if (item.Points.Count < 3) return;
                 if (DecideTiny(extent, quality, _options.Quality) == RenderDecision.Simplified)
                 {
+                    SetDecision(item, RenderDecision.Simplified);
                     DrawDot(ctx, pen, (box.MinX + box.MaxX) / 2, (box.MinY + box.MaxY) / 2);
                     return;
                 }
@@ -424,6 +450,7 @@ public sealed class RenderItemDrawer
                 if (item.Points.Count < 2) return;
                 if (DecideTiny(extent, quality, _options.Quality) == RenderDecision.Simplified)
                 {
+                    SetDecision(item, RenderDecision.Simplified);
                     DrawDot(ctx, pen, (box.MinX + box.MaxX) / 2, (box.MinY + box.MaxY) / 2);
                     return;
                 }
@@ -474,9 +501,11 @@ public sealed class RenderItemDrawer
         if (item.Points.Count < 1 || string.IsNullOrEmpty(item.Text)) return;
         double fontPx = item.TextHeight * p.Scale;
         RenderDecision decision = DecideText(fontPx, quality, _options.Quality);
+        SetDecision(item, decision);
         if (decision == RenderDecision.Skip)
         {
             LastTextSkipped++;
+            _lastSkippedTextHandles.Add(item.Handle);
             return;
         }
         (double sx, double sy) = p.WorldToScreen(item.Points[0].X, item.Points[0].Y);
@@ -508,6 +537,7 @@ public sealed class RenderItemDrawer
         if (item.Points.Count < 3) return;
         double area = (box.MaxX - box.MinX) * (box.MaxY - box.MinY);
         RenderDecision decision = DecideHatch(item.Points.Count, area, quality, _options.Quality);
+        SetDecision(item, decision);
         if (decision != RenderDecision.Full) LastHatchDowngraded++;
 
         if (decision == RenderDecision.Bbox)

@@ -50,6 +50,18 @@ public sealed class RenderSnapshotProvider : IRenderSnapshot
     /// <inheritdoc cref="LastSnapshotItemCount"/> 的降级对偶：最近帧是否发生 Hatch 包围盒降级。
     internal bool LastSnapshotDowngraded { get; private set; }
 
+    /// <summary>最近快照帧逐图元 LOD 决策（§6.3 与画布按句柄对拍）。</summary>
+    internal IReadOnlyDictionary<string, RenderDecision> LastSnapshotDecisions { get; private set; }
+        = new Dictionary<string, RenderDecision>();
+
+    /// <summary>最近快照帧逐图元屏幕 bbox。</summary>
+    internal IReadOnlyDictionary<string, Rect> LastSnapshotDrawnBounds { get; private set; }
+        = new Dictionary<string, Rect>();
+
+    /// <summary>最近快照帧因 LOD 跳过的文本句柄集合。</summary>
+    internal IReadOnlySet<string> LastSnapshotSkippedTextHandles { get; private set; }
+        = new HashSet<string>();
+
     /// <summary>
     /// 快照专用离屏控件（项3 T4）：深色背景 + Refined 档全量绘制。
     /// 刻意不含位图交互缓存/静止计时器/选中高亮/中心线等叠加——确定性输出。
@@ -69,6 +81,10 @@ public sealed class RenderSnapshotProvider : IRenderSnapshot
 
         /// <summary>本帧是否发生 Hatch 降级（Bbox/Simplified），与画布 LastHatchDowngraded 同口径。</summary>
         public bool LastDowngraded { get; private set; }
+
+        public IReadOnlyDictionary<string, RenderDecision> Decisions => _drawer.LastItemDecisions;
+        public IReadOnlyDictionary<string, Rect> DrawnBounds => _drawer.LastItemDrawnBounds;
+        public IReadOnlySet<string> SkippedTextHandles => _drawer.LastSkippedTextHandles;
 
         public SnapshotControl(IReadOnlyList<RenderItem> items, CanvasProjection projection, RenderOptions options)
         {
@@ -159,6 +175,9 @@ public sealed class RenderSnapshotProvider : IRenderSnapshot
         // Task6 seam：快照帧计数回写（与画布帧计数对拍，§6.3 结构一致性口径）。
         LastSnapshotItemCount = control.LastDrawnItemCount;
         LastSnapshotDowngraded = control.LastDowngraded;
+        LastSnapshotDecisions = control.Decisions;
+        LastSnapshotDrawnBounds = control.DrawnBounds;
+        LastSnapshotSkippedTextHandles = control.SkippedTextHandles;
         using var ms = new MemoryStream();
         rtb.Save(ms);
         return ms.ToArray();

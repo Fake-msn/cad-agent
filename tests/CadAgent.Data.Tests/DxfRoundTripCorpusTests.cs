@@ -63,7 +63,7 @@ public class DxfRoundTripCorpusTests
                 string hashAfter = session.ComputeHash();
                 var rowsAfter = SpaceRows(session);
 
-                DiffResult diff = Diff(rowsBefore, rowsAfter, writtenDxf, state);
+                DiffResult diff = Diff(rowsBefore, rowsAfter, () => ReadWrittenDxf(state, writtenDxf));
 
                 bool countOk = before == after;
                 bool hashOk = hashBefore == hashAfter;
@@ -114,6 +114,45 @@ public class DxfRoundTripCorpusTests
             $"DXF 往返保真失败 {failures.Count}/{drawings.Count} 图（不弱化口径，句柄集合差逐项披露）:\n" +
             string.Join("\n", failures));
     }
+
+    [Fact]
+    public void Diff_ReaderReturnsFalse_ClassifiesMissingNotWriterDropped()
+    {
+        var before = MissingLineRows();
+        var diff = DxfRoundTripCorpusTests.Diff(before, new(), () => (false, null));
+
+        string missing = Assert.Single(diff.Missing);
+        Assert.Contains("在写出件=missing", missing, StringComparison.Ordinal);
+        Assert.DoesNotContain("writer未写出", missing, StringComparison.Ordinal);
+        Assert.DoesNotContain("unreadable", missing, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Diff_ReaderThrows_ClassifiesUnreadableNotMissingOrWriterDropped()
+    {
+        var before = MissingLineRows();
+        var diff = DxfRoundTripCorpusTests.Diff(before, new(),
+            () => throw new IOException("injected reader failure"));
+
+        string missing = Assert.Single(diff.Missing);
+        Assert.Contains("在写出件=unreadable", missing, StringComparison.Ordinal);
+        Assert.DoesNotContain("在写出件=missing", missing, StringComparison.Ordinal);
+        Assert.DoesNotContain("writer未写出", missing, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("0\nINSERT\n330\n48\n", false)]
+    [InlineData("0\nLINE\n5\n48\n", false)]
+    [InlineData("0\nINSERT\n5\n00048\n", true)]
+    public void RecordInDxf_RequiresSameTypeCode0AndCode5Pair(string dxf, bool expected)
+    {
+        Assert.Equal(expected, DxfRoundTripCorpusTests.RecordInDxf(dxf.Split('\n'), "72", "INSERT"));
+    }
+
+    private static Dictionary<string, string> MissingLineRows() => new(StringComparer.Ordinal)
+    {
+        ["E|72"] = "E|72|Line|0|ByLayer|1|2|3|4|5|6",
+    };
 
     /// <summary>全空间句柄→投影行映射（与 ComputeHash 投影同口径的键集：E/P/B 实体 + A 属性）。</summary>
     private static Dictionary<string, string> SpaceRows(DrawingSession session)
@@ -209,18 +248,28 @@ public class DxfRoundTripCorpusTests
         return sb.ToString();
     }
 
-    private sealed record DiffResult(
+    internal sealed record DiffResult(
         List<string> Missing, List<string> Added, string HistogramDelta, int Changed, string FirstChanged);
 
     /// <summary>
     /// 句柄集合差：missing/added 带类型与所属空间；直方图按「类型@空间族」计 after−before 差；
     /// 共有键逐行比对得值漂移（A 类）；missing 实体逐一探测是否出现在写出 DXF（机制判据）。
-    /// 写出件读取状态 <paramref name="state"/> 非 Read（missing/unreadable）时探测不可用，
-    /// 丢失句柄标为对应态而非「writer 未写出」，避免把 IO/文件缺失错怪成静默丢弃。
+    /// <paramref name="readWrittenDxf"/> 返回 false=写出件缺失，抛 IO/访问异常=不可读；
+    /// 两者都不得标成「writer 未写出」。委托按调用注入，无静态 seam 需要复位。
     /// </summary>
-    private static DiffResult Diff(Dictionary<string, string> before, Dictionary<string, string> after,
-        string? writtenDxf, DxfReadState state)
+    internal static DiffResult Diff(Dictionary<string, string> before, Dictionary<string, string> after,
+        Func<(bool Readable, string? Text)> readWrittenDxf)
     {
+        DxfReadState state;
+        string? writtenDxf;
+        try
+        {
+            (bool readable, writtenDxf) = readWrittenDxf();
+            state = readable ? DxfReadState.Read : DxfReadState.Missing;
+        }
+        catch (IOException) { state = DxfReadState.Unreadable; writtenDxf = null; }
+        catch (UnauthorizedAccessException) { state = DxfReadState.Unreadable; writtenDxf = null; }
+
         string[]? writtenLines = state == DxfReadState.Read && !string.IsNullOrEmpty(writtenDxf)
             ? writtenDxf.Split('\n') : null;
         var missing = before.Keys.Where(k => !after.ContainsKey(k))
@@ -299,7 +348,7 @@ public class DxfRoundTripCorpusTests
     /// 其后代码行恰为该 hex 时会被误判「在写出件=yes」，把 writer 丢失错怪成 reader 丢失。
     /// 从首个非空行锚定，代码行只认偶数位；330 硬指针引用是代码 330 不是 5，天然排除。
     /// </summary>
-    private static bool RecordInDxf(string[] lines, string handleDecimal, string type)
+    internal static bool RecordInDxf(string[] lines, string handleDecimal, string type)
     {
         if (lines.Length < 2 || !ulong.TryParse(handleDecimal, out ulong dec)) return false;
         string hex = dec.ToString("X");
@@ -323,6 +372,13 @@ public class DxfRoundTripCorpusTests
 
     /// <summary>写出件读取三态：读成功 / 文件不存在 / 存在但 IO 不可读。</summary>
     private enum DxfReadState { Read, Missing, Unreadable }
+
+    private static (bool Readable, string? Text) ReadWrittenDxf(DxfReadState state, string? text) => state switch
+    {
+        DxfReadState.Read => (true, text),
+        DxfReadState.Missing => (false, null),
+        _ => throw new IOException("working DXF unreadable"),
+    };
 
     /// <summary>
     /// 三态读取 SaveWorking 落盘的 working DXF：<see cref="DxfReadState.Read"/> 携内容；
