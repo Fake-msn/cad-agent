@@ -318,7 +318,8 @@ CadAgent.PerfBaseline --corpus <dir> [--recursive]
     `Reload` 后漂移 1 ULP，`ComputeHash` 往返不自等——`roundtrip-corpus.md` 哈希列 **12/12 FAIL**，其中
     纯 A 类（仅哈希红）**10/12**、另 2 图与 B 类叠加。影响：审计/churn 把纯往返误报
     为变更。检测：`dotnet test tests/CadAgent.Data.Tests --filter DxfRoundTripCorpusTests`（哈希列
-    FAIL）；钉测 `DrawingSessionHashTests.Hash_NonZeroRotation_Drifts_AcrossTextRoundTrip_AClassDefectPin`。
+    FAIL）；原钉测 `Hash_NonZeroRotation_Drifts_AcrossTextRoundTrip_AClassDefectPin` 已在 Task 9 翻为
+    `Hash_NonZeroRotation_SurvivesTextRoundTrip_AfterF12Quantization`（跨往返 Equal + 漂移仍 ≤1e-9）。
   - **B 类 · null 块引用 Insert 静默丢失**：DwgReader 读入的块引用未解析 Insert（`Block==null`）
     被 **DxfWriter 整条不写出**（无异常无通知，`roundtrip-corpus.md` 附录句柄集合差判据
     `在写出件=no(writer未写出)`；类型直方图 `Insert@E -4/-2`）——design/16#3.7 丢 4 个、
@@ -418,7 +419,7 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
 - p95(HatchPoints) 实测合并建议 **5301**（带内上中位、无插值）vs 默认 **2000**，差约 **2.65×**（放宽降级方向）。
 - **决策：默认值维持（defaults RETAINED，`suggested-render-options.json` applied=false）**。理由：三条 p10 建议
   被下限钉死、信息量≈0；方向一致偏「保留更多图元」，会加重 13.1 定位的冷全量绘制瓶颈（B户型/水初-B 的
-  refined·snapshot MISS 正靠这些降级保护）；除 §13.5 两例保真红（往返 + census，同一 B 类根因）外四类
+  refined·snapshot MISS 正靠这些降级保护）；§13.5 两例保真红已由 Task 8/9 关闭（往返 12/12 OK），四类
   正确性不变量全绿、无「现默认过度降级」的正确性证据。人工评审可用
   `--render-config` 注入 suggested 节做按专业试验。
 
@@ -457,14 +458,16 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
 - **census 状态**（`census-corpus.md`）：12 图 Load/二开/只读目录与 sidecar Save 全 True、verified-empty
   六图二开成功；但**判定列 10/12 OK、2/12 FAIL**——design/16#3.7 二开 1263→1259、structure/15#_t3 440→438，
   即下条 B 类丢实体在 census 侧同样显红（15#_t3 `TotalCount=0`/verifiedEmpty=True 仍丢 → **Green≠保真**）。
-  Data 703/705 的两例红 = `DxfRoundTripCorpusTests` + `CensusCorpusTests`，与本条同源、不是独立缺陷。
+  Data 曾为 703/705（两例红 = `DxfRoundTripCorpusTests` + `CensusCorpusTests`，与本条同源）；Task 8/9 后
+  两套件转绿，往返计数+哈希 12/12 OK（`roundtrip-corpus.md`）。
 - **DXF 往返 0/12 通过 → 两类真实缺陷（不弱化、套件红即此）**（`roundtrip-corpus.md`）：
   - **计数 OK / 哈希 FAIL 逐列读数**：`哈希` 列 **12/12 FAIL**、`计数` 列 **2/12 FAIL**；即「纯 A 类（计数 OK、
     仅哈希红）」**10/12**，另 2 图（design/16#3.7、structure/15#_t3）两类叠加（计数 FAIL + 哈希 FAIL，
     `值漂移行数` 列分别 54 / 1 行）。下文「A 类 10/12」即此纯 A 类口径。
   - **A 类 · 角度文本往返 1-ULP 漂移**：非零 Insert rotation / Arc start·endAngle 经 SaveWorking（文本 DXF）
     →Reload 后漂移 1 ULP（如 5.55735600025493→…931），`ComputeHash` 往返不自等——审计/churn 会把纯往返误报为变更。
-    会话内哈希仍严格稳定（修订缓存），跨往返才不等。钉测 `DrawingSessionHashTests.Hash_NonZeroRotation_Drifts_AcrossTextRoundTrip_AClassDefectPin`
+    会话内哈希仍严格稳定（修订缓存）；**Task 9 已修复跨往返不等**：`ProjectEntity` 全部浮点改 F12（1e-12 量子），
+    往返后哈希自等。钉测 `Hash_NonZeroRotation_SurvivesTextRoundTrip_AfterF12Quantization`
     （Task7 加固：新增「每角度分量 |Δ| ≤ 1e-9」量级断言，使 A 类量级由测试而非语料表承载）。
   - **B 类 · DxfWriter 静默丢弃 null 块 Insert = 静默数据丢失（2/12）**：design/16#3.7 丢 4 个、structure/15#_t3 丢 2 个
     模型空间 `Insert@E`（DwgReader 悬空块引用 `Block==null`），类型限定写出件判据 6/6 `在写出件=no(writer未写出)`
@@ -478,7 +481,12 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
     缺失即抛、绝不静默退回丢弃），占位块不进 `B|` 投影、`E|` 块名段按占位名归一 null（保真不被读成内容变更）。
     实测：`design/16#3.7` **1263→1263**、`structure/15#_t3` **440→440**（丢失 0）；探针 `NullBlockInsertPlaceholderTests`
     证句柄字符串逐字保持（`9F5A1`）、图层/插入点/缩放/旋转等值。状态栏披露「悬空块引用 N 个已占位保留」（N=0 不显示）。
-    **残余**：占位块无几何 → 渲染与修复前一致（保数据不保显示）；哈希列仍待 Task 9（F12）转绿。
+    **残余**：占位块无几何 → 渲染与修复前一致（保数据不保显示）。
+  - **Task 9 已修复（A 类，F12 量化）**：`ProjectEntity` 40 处浮点格式由 `R` 改 `F12`（仅哈希投影，命中/编辑语义不变）；
+    语料 12/12 往返计数+哈希全 OK，`CensusCorpusTests` 同步转绿，Data 套件红面归零。
+    **口径披露**：所有图纸哈希值因此改变（F12 文本≠R 文本）；历史审计条目保持原值、不追溯重算；
+    1e-12 以内的几何改动不再可区分（施工图毫米量级下远低于任何可见/可审计变更）；
+    回归基线 `headless-win11.json` 已按新口径重刷（hashMs 与派生判定随之变化）。
 
 ### 13.6 结论与边界
 

@@ -1857,3 +1857,16 @@ private int PrepareDanglingInserts();   // 挂占位块记录，返回被保护�
   字段等值 → 方案可行，无需退回拒写。
 - 语料：实体数 1263→1263、440→440（丢失 0），`CensusCorpusTests` 转绿；`DxfRoundTripCorpusTests` 仍红 1 例
   （哈希 A 类，Task 9 处理）。日志 `outputs/perf-baseline/t8-{corpus,view}.log`。
+
+---
+
+## 执行记录 · Task 9（A 类 F12 量化，项3b 同 PR 内闭合）
+
+- 提交：`fix(data): 哈希投影 F12 量化（A 类往返漂移）`。
+- 实现：`ProjectEntity` 40 处 `:R` → `:F12`（invariant，1e-12 量子；仅哈希投影，命中/编辑语义不变）。
+- 钉测：`Hash_NonZeroRotation_Drifts_AcrossTextRoundTrip_AClassDefectPin` →
+  `Hash_NonZeroRotation_SurvivesTextRoundTrip_AfterF12Quantization`（跨往返 Equal；漂移仍 ≤1e-9 以证明吸收的是噪声）。
+- 语料：`dotnet test --filter DxfRoundTrip|CensusCorpus|NullBlock|Hash_NonZeroRotation` → **14/14 通过**；
+  `roundtrip-corpus.md` 12/12 计数+哈希 OK（`t9-corpus.log`）。Data 套件红面归零。
+- 口径披露：F12 改变全部图纸哈希值；历史审计条目不追溯重算；1e-12 内几何改动不再可区分。
+- 基线刷新：`headless-win11.json` 按新口径重跑（`t9-baseline-run.md/log`），hashMs 与派生判定随之更新。
