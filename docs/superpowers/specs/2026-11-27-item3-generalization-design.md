@@ -189,8 +189,8 @@ CadAgent.PerfBaseline --calibrate --corpus <dir> [--out <dir>]
 
 1. **索引↔线性命中等价**（扩展现有 property 语料）：语料每图抽 2,000 图元 + 合成对抗语料；10 随机种子 × 200 探针 × 容差 {0.5, 5, 50}px；索引结果与独立线性参考全等。
 2. **LOD 语义不变**：同一点击/选中在 Interactive 与 Refined 下命中索引与 SelectedSource 相同。
-3. **快照↔画布一致**：同 bounds/视口（1600×1000）Refined 结构一致（图元数、降级集合、bbox）；像素抽样对拍 ≤ 阈值（沿用现有像素 helper）。
-4. **DXF 往返保真**：语料副本 `Load → SaveWorking → Reload` 后：顶层实体数、全空间 ComputeHash 不变；不一致 → 测试失败并输出首个差异句柄（暴露 Proxy/未知对象往返风险）。
+3. **快照↔画布一致**：布局 provider 与生产画布共用 `ComposeLayout`（纸面图元→视口内模型→锁定视口框），同 bounds/视口（1600×1000）Refined 结构一致（图元数、降级集合、bbox、文本 skip）；真实语料至少覆盖模型全幅与模型半幅 `CropToFrameIntersect` 瓦片，纸面布局优先取真实可渲染幅面、缺失时由合成 `LayoutDxf` 夹具补足；像素抽样对拍 ≤ 阈值。语料在场但空比较集、无真实降级，或合成布局不可渲染时显式失败。
+4. **DXF 往返「实体数 + 独立语义签名 + 投影哈希」**：语料副本 `Load → SaveWorking → Reload` 后，顶层实体数、不调用 `ComputeHash/ProjectEntity` 的独立语义签名、全空间 `ComputeHash` 三者均须不变。签名覆盖公共字段及 Line 端点、Arc/Circle 圆心/半径/角度、折线顶点/bulge/高程、Text/MText 插入/旋转/字高/值、Insert 变换/属性、Hatch 路径几何（边界样条 XY/结点与有理权重；非有理样条的 Z/派生权重不参与几何，写入默认权重不判变更）；double 以 `G12`（12 位有效数字，约 1e-12 相对精度）规范化；所有 double 数值字段执行 `|value|<1e-12` 近零归零，角度另按 DXF 存储语义以 `2π` 取模，作为跨周期写出的预防性容差（本批实测漂移为 1-ULP）；钉测要求约 `2e-9` 相对几何变化必改签名。实体计数与投影哈希仍严格相等，不因容差弱化。未覆盖 OCS 法向/厚度、线型名、文字样式/对齐模式/宽度因子、折线 ConstantWidth/曲线切线、Hatch 图案/关联边界句柄、表格/布局元数据；顶层 Ellipse/Spline/Dimension/Leader/Image 等未单列类型仅公共字段入签名与哈希，其专属几何变更不可检测，故不得声称逐字段完全保真。
 5. **哈希投影变异**：对每个投影字段/实体类型（L/E/P/B/A/ADEF/Insert/Hatch/Unknown/Proxy）做单字段变异，必须改变哈希；取消变异恢复原哈希。
 6. **census 信任转换**：Green→源内容变更→Yellow（重建/覆盖 sidecar）；只读目录可打开；损坏/伪造 sidecar fail-closed（已有，纳入语料级 E2E）。
 
@@ -278,7 +278,7 @@ CadAgent.PerfBaseline --corpus <dir> [--recursive]
 
 ## 8. 测试与门禁边界
 
-- 单元测试：不变量（第 6 节）默认跑；语料依赖用例按 `CADAGENT_GENERALIZATION_CORPUS`（默认 `outputs/perf-baseline/corpus`）存在性**静默返回**。
+- 单元测试：不变量（第 6 节）默认跑；语料依赖用例按 `CADAGENT_GENERALIZATION_CORPUS`（默认 `outputs/perf-baseline/corpus`）存在性**静默返回**。根目录存在但 manifest 缺失、非 12 项、重复/越界路径、长度或 SHA-256 不符时 fail-closed 抛错；Data/View 两套定位器负测分别覆盖这些面。
 - **CI 可见性（重要，勿误读）**：语料不在场时这些用例走 `if (drawings.Count == 0) return;` 直接返回，
   xUnit 把它们计为 **Passed，而不是 Skipped**——原因是本仓库统一使用 **xUnit 2.5.3**，该版本没有运行时
   `Assert.Skip`（v2 的跳过只有声明期 `[Fact(Skip = "…")]` 常量条件，无法按“磁盘上有没有语料目录”判定）。
@@ -304,16 +304,16 @@ CadAgent.PerfBaseline --corpus <dir> [--recursive]
 
 ## 10. 风险与限制
 
-- **往返保真**：`SaveWorking`/`Reload` 对 Proxy/未知对象可能丢结构；M2 测试若失败，按“记录+披露或修复”处理，不得静默跳过。**（Task 6 已定型：丢失面不是 Proxy——是 null 块引用 Insert 被 writer 丢弃 + 非零角度 1-ULP 漂移，见下「跨机阻断项」。）**
+- **往返完整性**：`SaveWorking`/`Reload` 对 Proxy/未知对象可能丢结构；M2 测试若失败，按“记录+披露或修复”处理，不得静默跳过。**（Task 6 已定型：丢失面不是 Proxy——是 null 块引用 Insert 被 writer 丢弃 + 非零角度 1-ULP 漂移，见下「跨机阻断项」。）**
 - **语料偏差**：12 图仍来自同一项目；结论表述为“同项目多专业”，不外推为“任意大图”。
 - **阈值建议的可信度**：启发式校准只能支撑人工决策；不自动应用，避免用性能换正确性。
 - **资源**：12 图约 151MB，运行 20–40 分钟；`%TEMP%` 工作副本可能数 GB，必须清理。
 - **机器口径**：headless 软件光栅、±40% 方差；基线 JSON 的跨机器比较仅观察。
 - **既有 MISS**：快照 <150ms、交互档重建 <50ms 在电气两图仍未达；本切片验证“是否同档”，不承诺修复。
-- **跨机阻断项（Task 6 复审登账；语料 gitignore → CI 不可见，仅本机可复现）**：DXF 往返保真两缺陷
+- **跨机阻断项（Task 6 复审登账；历史缺陷，已由 Task 8/9 与 PR#37 fix wave 2 闭合）**：DXF 往返「实体数 + 独立语义签名 + 投影哈希」两缺陷
   均为语料 gated（`CorpusTestLocator` 无语料时用例 `return` 静默返回；因 xUnit 2.5.3 无运行时 `Assert.Skip`，
-  CI 里计为 **Passed 而非 Skipped**，见 §8），CI 看不到红——合并/验收前必须修复或
-  显式披露为接受限制，且换机执行需按 `outputs/perf-baseline/corpus/manifest.json`+SHA 重建同值语料：
+  CI 里计为 **Passed 而非 Skipped**，见 §8）。以下保留当时判据与影响；当前验收以 §13.6 和 §13.7 为准，
+  换机执行需按 `outputs/perf-baseline/corpus/manifest.json`+SHA 重建同值语料后复跑：
   - **A 类 · 1-ULP 位数漂移**：非零 Insert/Arc 的 rotation/angle 经 `SaveWorking`（文本 DXF）→
     `Reload` 后漂移 1 ULP，`ComputeHash` 往返不自等——`roundtrip-corpus.md` 哈希列 **12/12 FAIL**，其中
     纯 A 类（仅哈希红）**10/12**、另 2 图与 B 类叠加。影响：审计/churn 把纯往返误报
@@ -323,10 +323,10 @@ CadAgent.PerfBaseline --corpus <dir> [--recursive]
   - **B 类 · null 块引用 Insert 静默丢失**：DwgReader 读入的块引用未解析 Insert（`Block==null`）
     被 **DxfWriter 整条不写出**（无异常无通知，`roundtrip-corpus.md` 附录句柄集合差判据
     `在写出件=no(writer未写出)`；类型直方图 `Insert@E -4/-2`）——design/16#3.7 丢 4 个、
-    structure/15#_t3 丢 2 个。影响：工作副本二开即少实体、15#_t3 census=0 仍丢 → Green≠保真。
+    structure/15#_t3 丢 2 个。影响：工作副本二开即少实体、15#_t3 census=0 仍丢 → Green≠往返完整。
     检测：同上 filter（计数列 FAIL + 本产物附录）；机制探针 `DxfWriterFidelityProbeTests`。
-  - 两类修复面都在 ACadSharp（写出精度/角度换算；null-block Insert 写出丢弃），不在本仓库可改点，
-    是否升版/打补丁/换写出路径留 M4/Task 7 裁定。
+  - 当时判断两类修复面都在 ACadSharp（写出精度/角度换算；null-block Insert 写出丢弃），曾留待 M4/Task 7 裁定；
+    最终未升版，Task 8 以占位保留闭合 B 类，Task 9 以 F12 投影量化闭合 A 类，PR#37 fix wave 2 再补独立语义签名与容差钉测。
 
 ---
 
@@ -415,10 +415,10 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
 - 实测 p10 三项**全部低于各自夹取区间下限** → 夹取，无一项落入带内：p10(Hatch 面积 px²)=0.001–0.196 < 0.5、
   p10(MinExtentPx)=0.006–0.047 < 0.25、p10(SegmentPx)=0.006–0.043 < 0.25（`calibration-report.md`，
   12 图 fit 档样本直算，非锚点外推）。建议值 0.5 / 0.25 / 0.25 仅说明语料左尾远比默认更细。
-- p95(HatchPoints) 实测合并建议 **5301**（带内上中位、无插值）vs 默认 **2000**，差约 **2.65×**（放宽降级方向）。
+- p95(HatchPoints) 必须区分两个统计层级：单图内对 Hatch 点样本直接插值得到逐图 p95（例如某图 **5300.8**，保留小数）；再把 12 张图的逐图 p95 排序取跨图上中位，得到合并建议 **5301**（N=12 取第 7 序值；真中位 3570.5）。5301 不是单图 p95，也不是 12 图混合样本的 p95。默认 **2000**，建议约为其 **2.65×**（放宽降级方向）。
 - **决策：默认值维持（defaults RETAINED，`suggested-render-options.json` applied=false）**。理由：三条 p10 建议
   被下限钉死、信息量≈0；方向一致偏「保留更多图元」，会加重 13.1 定位的冷全量绘制瓶颈（B户型/水初-B 的
-  refined·snapshot MISS 正靠这些降级保护）；§13.5 两例保真红已由 Task 8/9 关闭（往返 12/12 OK），四类
+  refined·snapshot MISS 正靠这些降级保护）；§13.5 两例往返红已由 Task 8/9 关闭（往返 12/12 OK），四类
   正确性不变量全绿、无「现默认过度降级」的正确性证据。人工评审可用
   `--render-config` 注入 suggested 节做按专业试验。
 
@@ -451,14 +451,16 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
 
 ### 13.5 正确性不变量（语料在场，全 12 图）
 
+> **历史记录（仅保留 Task 6 审计读数）**：以下「0/12」「两红」「census 10/12」不是当前验收数字；Task 8/9 与 PR#37 fix wave 2 已闭合并补独立语义签名、G12/2π 容差钉测。当前结论以 §13.6 和 §13.7 为准。
+
 - **索引↔线性**（10 随机种子×200 探针×容差{0.5,5,50}）、**LOD 语义**（Interactive≡Refined 命中/SelectedSource 全等）、
-  **快照↔画布**（同 rect/1600×1000/Refined 帧计数 ±1、像素抽样差异率 <2%、降级集合两侧一致且语料确有≥1次真实降级）、
+  **快照↔画布**（模型全幅 + 模型半幅 Intersect 瓦片；可渲染纸面布局按同源 `ComposeLayout` 对拍，本批无真实布局时由合成夹具覆盖；同 rect/1600×1000/Refined 帧计数 ±1、像素抽样差异率 <2%、decision/bbox/文本 skip 与降级集合两侧一致且语料确有≥1次真实降级）、
   **哈希投影变异**（11 类单字段变异必改哈希）——全部通过。
 - **census 状态**（`census-corpus.md`）：12 图 Load/二开/只读目录与 sidecar Save 全 True、verified-empty
   六图二开成功；但**判定列 10/12 OK、2/12 FAIL**——design/16#3.7 二开 1263→1259、structure/15#_t3 440→438，
-  即下条 B 类丢实体在 census 侧同样显红（15#_t3 `TotalCount=0`/verifiedEmpty=True 仍丢 → **Green≠保真**）。
+  即下条 B 类丢实体在 census 侧同样显红（15#_t3 `TotalCount=0`/verifiedEmpty=True 仍丢 → **Green≠往返完整**）。
   Data 曾为 703/705（两例红 = `DxfRoundTripCorpusTests` + `CensusCorpusTests`，与本条同源）；Task 8/9 后
-  两套件转绿，往返计数+哈希 12/12 OK（`roundtrip-corpus.md`）。
+  两套件转绿，往返实体数 + 独立语义签名 + 投影哈希 12/12 OK（`roundtrip-corpus.md`）。
 - **DXF 往返 0/12 通过 → 两类真实缺陷（不弱化、套件红即此）**（`roundtrip-corpus.md`）：
   - **计数 OK / 哈希 FAIL 逐列读数**：`哈希` 列 **12/12 FAIL**、`计数` 列 **2/12 FAIL**；即「纯 A 类（计数 OK、
     仅哈希红）」**10/12**，另 2 图（design/16#3.7、structure/15#_t3）两类叠加（计数 FAIL + 哈希 FAIL，
@@ -470,19 +472,21 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
     （Task7 加固：新增「每角度分量 |Δ| ≤ 1e-9」量级断言，使 A 类量级由测试而非语料表承载）。
   - **B 类 · DxfWriter 静默丢弃 null 块 Insert = 静默数据丢失（2/12）**：design/16#3.7 丢 4 个、structure/15#_t3 丢 2 个
     模型空间 `Insert@E`（DwgReader 悬空块引用 `Block==null`），类型限定写出件判据 6/6 `在写出件=no(writer未写出)`
-    ——DxfWriter 整条不写出、无异常无通知。**15#_t3 census=0（Green）仍丢 2 实体 → Green≠保真**，直接冲击
+    ——DxfWriter 整条不写出、无异常无通知。**15#_t3 census=0（Green）仍丢 2 实体 → Green≠往返完整**，直接冲击
     sidecar 信任与工作副本可编辑性。检测：`dotnet test tests/CadAgent.Data.Tests --filter DxfRoundTripCorpusTests`。
   - **已选修复方向（用户裁定，同 PR 内闭合 项3b）**：B 类 → 写出**占位实体保留句柄**（保数据、reader 读回为可识别未解析
     引用；拒写方案未选）；A 类 → `ComputeHash` 投影浮点 **F12 量化**（12 位小数＝**绝对 1e-12 量子**，吸收观测到的 1-ULP 角度漂移）。
-    **验收口径：DXF 往返 12/12 转绿**（计数列 + 哈希列全 OK），届时两套件红归零、`_AClassDefectPin` 由 NotEqual 翻 Equal。
+    **验收口径：DXF 往返 12/12 转绿**（Task 8/9 的计数 + 投影哈希；PR#37 fix wave 2 起再加独立语义签名），届时两套件红归零、`_AClassDefectPin` 由 NotEqual 翻 Equal。
   - **Task 8 已修复（B 类，占位保留）**：`DrawingSession.PrepareDanglingInserts()` 在 `SaveWorking`/`CaptureState`
     前把 `Block==null` 的 Insert 挂到空块记录 `CADAGENT$NULLBLOCK`（`Insert.Block` 非公共 setter → 反射赋值；setter
-    缺失即抛、绝不静默退回丢弃），占位块不进 `B|` 投影、`E|` 块名段按占位名归一 null（保真不被读成内容变更）。
+    缺失即抛、绝不静默退回丢弃），占位块不进 `B|` 投影、`E|` 块名段按占位名归一 null（占位机制不被读成内容变更）。
     实测：`design/16#3.7` **1263→1263**、`structure/15#_t3` **440→440**（丢失 0）；探针 `NullBlockInsertPlaceholderTests`
     证句柄字符串逐字保持（`9F5A1`）、图层/插入点/缩放/旋转等值。状态栏披露「悬空块引用 N 个已占位保留」（N=0 不显示）。
     **残余**：占位块无几何 → 渲染与修复前一致（保数据不保显示）。
   - **Task 9 已修复（A 类，F12 量化）**：`ProjectEntity` 40 处浮点格式由 `R` 改 `F12`（仅哈希投影，命中/编辑语义不变）；
-    语料 12/12 往返计数+哈希全 OK，`CensusCorpusTests` 同步转绿，Data 套件红面归零。
+    语料 12/12 往返实体数 + 独立语义签名 + 投影哈希全 OK，`CensusCorpusTests` 同步转绿，Data 套件红面归零。
+    **PR#37 fix wave 2 独立签名容差**：另走字段遍历，不使用 `ComputeHash/ProjectEntity`；double 以 `G12`
+    （12 位有效数字，约 1e-12 相对精度）吸收 1-ULP 角度/缩放文本漂移，所有数值统一以 `|value|<1e-12` 归零；角度另按 DXF 的 `2π` 周期取模，作为跨周期写出的预防性容差。钉测同时证明 1-ULP 与负/近 \(2\pi\) 噪声不改签名、约 2e-9 相对几何变化必改签名；Hatch 路径几何（含边界样条 XY/结点与有理权重）、文字旋转、折线 bulge/高程仍在覆盖面内。非有理 Hatch 样条的 Z/派生权重不参与几何，写出默认权重不判变更。未单列实体类型仅公共字段入签名，故不宣称逐字段完全保真；「在写出件」诊断改按 .NET→DXF group-0 类型名映射，未映射类型落 third state，不误判 writer 丢弃。实体数和投影哈希断言保持严格相等。
     **口径披露**：所有图纸哈希值因此改变（F12 文本≠R 文本）；历史审计条目保持原值、不追溯重算；
     1e-12 以内的几何改动不再可区分（施工图毫米量级下远低于任何可见/可审计变更）；
     回归基线 `headless-win11.json` 已按新口径重刷。**代价（信息项、非判定指标）**：冷哈希耗时变化区间
@@ -508,3 +512,21 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
   （spec §10 跨机阻断项、§8「CI 可见性」）。
 - **基线口径**：`headless-win11.json` 为单机 headless 软件光栅、DPI 隐含、±40% 方差；跨机器比较只作观察，
   不作 REGRESS 依据。快照判定取暖值、冷值仅记录，两列均入库以免混读。
+
+### 13.7 PR#37 fix wave 2 最终门禁（2026-11-30，语料在场）
+
+- 定向证据：Data `DxfRoundTripCorpusTests|CorpusTestLocatorTests` **28/28**；View parity/provider/viewport/cache/locator **55/55**
+  （`pr37-fix3-data-targeted.log`、`pr37-fix3-view-targeted.log`）。
+- 最终全 sln 连绿两次（`pr37-wave2-final-gate1.log`、`pr37-wave2-final-gate2.log`）：两轮均为
+  **2612 通过 / 0 失败 / 15 跳过（总 2627）**；Core 292、Data 822、View 714、Cli 371+1 skip、Acad 167+14 skip、
+  Zwcad 16、PerfBaseline 90、Llm 33、Report 31、TArchBridge 76。
+- 当前不变量读数：DXF 往返 12/12 的实体数、独立语义签名、投影哈希均一致；快照模型全幅/半幅瓦片与可渲染布局
+  （本批为合成布局）同 Refined 帧计数 ±1、decision/bbox/text-skip/降级集合一致，像素抽样差异率 <2%；
+  Data/View/PerfBaseline 三程序集已启用 IO 串行，语料定位器负例闭合 manifest/数量/路径/长度/SHA 五类 fail-closed 分支。
+- **残余（不阻断当前测试结论，不得省略）**：
+  1. 角度 `2π` 归一主要覆盖 DXF 模语义；ACadSharp 若用 `end=start` 表示整圆，则独立签名单靠角度无法区分整圆与零扫掠，现有哈希严格值仍提供第二道网。
+  2. 实测往返漂移为 1-ULP，未出现跨 `2π` 样本；模归一属于预防性容差，不声称为已观测根因。
+  3. 顶层 Ellipse/Spline/Dimension/Leader/Image 等未单列类型只纳入公共字段，独立签名不是逐类型全字段保真证明。
+  4. 非有理样条 Z/权重归一与有理样条权重双通道逻辑已由内存判别测试钉住，但未走有理样条真实 DXF 往返。
+  5. `CorpusTestLocator` 因 internal 可见性在 Data/View 两份同文，后续须同步维护；消息负例锚英文子串，改文案需同步测试。
+  6. 本轮布局快照改为 `ComposeLayout`，修正内容口径；未重跑性能基线，现有 `headless-win11.json` 仍描述模型幅面口径。

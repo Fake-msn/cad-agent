@@ -46,7 +46,7 @@
 | `tests/CadAgent.View.Tests/IndexEquivalencePropertyTests.cs`（新） | 语料+对抗语料索引↔线性全等 |
 | `tests/CadAgent.View.Tests/LodSemanticInvarianceTests.cs`（新） | LOD 不改命中/选择 |
 | `tests/CadAgent.View.Tests/SnapshotCanvasParityTests.cs`（新） | 快照↔画布结构/像素对拍（语料 gated） |
-| `tests/CadAgent.Data.Tests/DxfRoundTripCorpusTests.cs`（新） | 往返保真（语料 gated） |
+| `tests/CadAgent.Data.Tests/DxfRoundTripCorpusTests.cs`（新） | 往返「实体数 + 独立语义签名 + 投影哈希」（语料 gated） |
 | `tests/CadAgent.Data.Tests/HashProjectionMutationTests.cs`（新） | 每投影字段变异必改哈希 |
 | `tests/CadAgent.Data.Tests/CensusCorpusTests.cs`（新） | 语料 census 状态/二开不重读/只读目录 |
 | `tests/CadAgent.View.Tests/CorpusTestLocator.cs`（新） | 语料路径/缺失 Skip 共用 helper |
@@ -1301,15 +1301,16 @@ internal bool LastSnapshotDowngraded { get; private set; }
 internal int LastDrawnItemCount => _drawer.LastDrawnItemCount;
 ```
 
-`SnapshotControl.Render` 末尾写入 drawer 计数。测试对每张语料图：同 bounds/1600×1000 下，`provider.RenderPng` 与 `DrawingCanvas`（ForceRefined、DisableCache）渲染帧：
+`SnapshotControl.Render` 末尾写入 drawer 计数。布局 provider 与生产画布同源使用 `ComposeLayout`（纸面图元→视口内模型→锁定视口框）。测试对每张语料图至少覆盖模型全幅和模型半幅 `CropToFrameIntersect` 瓦片；纸面布局若真实语料可渲染则纳入，本批缺失时由合成 `LayoutDxf` 夹具补足，不把真实语料缺失伪装成已覆盖。同 bounds/1600×1000 下，`provider.RenderPng` 与 `DrawingCanvas`（ForceRefined、DisableCache）渲染帧：
 - `LastSnapshotItemCount == canvas.LastDrawnItemCount`（允许 ±1，仅容边界舍入）
+- decision/bbox/文本 skip/降级集合两侧一致，且比较集与真实降级不得 vacuous。
 - 像素抽样（每 16×16 取 1 点）差异率 < 2%。
 
-- [ ] **Step 5: DXF 往返保真（语料 gated）**
+- [ ] **Step 5: DXF 往返「实体数 + 独立语义签名 + 投影哈希」（语料 gated）**
 
 ```csharp
 [Fact]
-public void SaveWorking_Reload_PreservesEntityCountAndHash()
+public void SaveWorking_Reload_PreservesEntityCountSemanticSignatureAndProjectedHash()
 {
     foreach (string path in CorpusTestLocator.Drawings())
     {
@@ -1317,15 +1318,20 @@ public void SaveWorking_Reload_PreservesEntityCountAndHash()
         var session = DrawingSession.Load(copy);
         int before = session.Doc.Entities.Count;
         string hashBefore = session.ComputeHash();
+        string signatureBefore = SemanticSignature(session);
         session.SaveWorking();
         session.Reload();
         int after = session.Doc.Entities.Count;
         string hashAfter = session.ComputeHash();
+        string signatureAfter = SemanticSignature(session);
         Assert.True(before == after, $"{path}: entities {before} -> {after}");
-        Assert.True(hashBefore == hashAfter, $"{path}: hash changed after roundtrip");
+        Assert.True(signatureBefore == signatureAfter, $"{path}: independent semantic signature changed after roundtrip");
+        Assert.True(hashBefore == hashAfter, $"{path}: projected hash changed after roundtrip");
     }
 }
 ```
+
+独立签名不调用 `ComputeHash/ProjectEntity`；所有 double 以 `G12`（12 位有效数字，约 1e-12 相对精度）和 `|value|<1e-12` 近零归零吸收 1-ULP 文本漂移，角度另按 `2π` 取模作为 DXF 跨周期写出的预防性容差（本批实测仍是 1-ULP），并以约 2e-9 相对几何变化钉测判别力。Hatch 边界样条覆盖 XY/结点与有理权重；非有理样条的 Z/派生权重不参与几何。未单列实体类型只纳入公共字段。实体计数和投影哈希仍严格相等。
 
 若某图失败：保留失败并输出首个差异句柄；按 spec §10 决定修复或披露，不得 `Skip` 掩盖。
 
@@ -1523,9 +1529,9 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
   产物 `generalization/suggested-render-options.json`（applied=false，suggested 节可直接 --render-config 注入）
   与 `generalization/calibration-report.md`（每图三档 p50/p90/p99 表 + 每建议值 rationale）。
 
-| 字段 | 默认 | 建议（各图建议中位） | 依据（atFit 分布） |
+| 字段 | 默认 | 建议（逐图建议的跨图上中位） | 依据（atFit 分布） |
 |---|---|---|---|
-| quality.refined.hatchMaxPoints | 2000 | ~~5842~~ → **5301**（Fix1 实测口径） | ~~p95 由 p50/p90/p99 锚点插值~~ → 实测 p95(HatchPoints) 逐图 624–6784（fit 档），上中位 5301（N=12 偶数取第 7 序值，真中位 3570.5） |
+| quality.refined.hatchMaxPoints | 2000 | ~~5842~~ → **5301**（跨图上中位） | ~~p95 由 p50/p90/p99 锚点插值~~ → 单图内逐图 p95(HatchPoints) 实测插值范围 624–6784（某图 5300.8）；12 个逐图 p95 再排序取上中位 5301（第 7 序值，真中位 3570.5） |
 | quality.refined.hatchMinAreaPx2 | 4 | ~~0.5~~（外推伪值）→ **0.5**（实测夹取） | ~~p10 外推恒 ≤0~~ → 实测 p10(Hatch 面积 px²) 逐图 0.001–0.196，全部低于区间下限 0.5 → 夹取 |
 | quality.refined.tinyExtentPx | 0.5 | ~~0.25~~（外推伪值）→ **0.25**（实测夹取） | 实测 p10(MinExtentPx) 逐图 0.006–0.047 < 0.25 → 夹取 |
 | quality.refined.simplifyStepPx | 0.5 | ~~0.25~~（外推伪值）→ **0.25**（实测夹取） | 实测 p10(SegmentPx) 逐图 0.006–0.043 < 0.25 → 夹取 |
@@ -1558,7 +1564,7 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
 | p10(Hatch 面积 px²) | 0.001–0.196 | 默认 4：9/12 图 ≥p95（其中 5 图 ≥p99），2 图落在 p50–p90 | 0.5（12/12 夹下限） |
 | p10(MinExtentPx) | 0.006–0.047 | 默认 0.5：9/12 图在 p50–p90 段 | 0.25（12/12 夹下限） |
 | p10(SegmentPx) | 0.006–0.043 | 默认 0.5：9/12 图在 p50–p90 段，3 图 ≥p90 | 0.25（12/12 夹下限） |
-| p95(HatchPoints) | 624–6784 | 默认 2000：12/12 图在 p90–p99 段 | 5301（带内实测直通，无插值；上中位） |
+| p95(HatchPoints) | 单图内插值 624–6784（含 5300.8） | 默认 2000：12/12 图在 p90–p99 段 | 5301（12 个逐图 p95 的跨图上中位，非单图 p95/非混合样本 p95） |
 
 - 视口级统计（spec §4，16×16 网格探针近似选中候选）：fit 可见图元 9,889–958,135/图
   （B户型 958k 最重）、视口内 Hatch 点 ≤5.50M、文本 ≤6,059 项；点击选中候选极稀疏
@@ -1568,8 +1574,8 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
   = 20%/30%/50% 帧，与 M1 blit 帧全 PASS 相互印证；无按图差异，不构成阈值调整依据。
 - **维持默认的决定在实测口径下重申**：实测 p10 三项仍全部落在各自区间下限之外（0.001–0.196 <
   0.5；0.006–0.047 < 0.25；0.006–0.043 < 0.25），**没有任何一项实测 p10 落入带内**，
-  「夹下限、信息量≈0」的旧结论不再依赖伪造外推而由真实样本确认；p95(HatchPoints)=5301 为
-  带内实测值但仍是「放宽降级」方向单一侧证据，不足以推翻 ②③ 两条既有理由。结论不变：
+  「夹下限、信息量≈0」的旧结论不再依赖伪造外推而由真实样本确认；单图 p95(HatchPoints) 可为 5300.8，
+  合并建议 5301 则是 12 个逐图 p95 的跨图上中位，两者不得混称。该建议仍是「放宽降级」方向单一侧证据，不足以推翻 ②③ 两条既有理由。结论不变：
   defaults RETAINED，suggested 仅存档（`applied=false`）。
 
 ### M-adversarial（Task 5）：对抗合成场景与索引一致性 — 2026-11-28
@@ -1625,6 +1631,8 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
 
 ### M-invariants 结果（Task 6）：正确性不变量 — 2026-11-28
 
+> **历史记录（仅保留 Task 6 审计读数）**：以下「往返 0/12」「两红」不是当前验收；Task 8/9 已闭合 A/B 缺陷，PR#37 fix wave 2 起验收改为「实体数 + 独立语义签名 + 投影哈希」。最终结果以文末「PR37 fix wave 2 最终门禁」为准。
+
 - 提交：`fix(view): 幅面包围盒忽略非有限坐标（Task5 移交）`、`test: 泛化正确性不变量（索引/LOD/快照/往返/哈希/census）`、
   `fix(tools): 深度守卫实义场景与 --only 懒建`。
 - 新增不变量（spec §6.1–§6.6，语料缺失时 `return` 静默返回——因 xUnit 2.5.3 无运行时 `Assert.Skip`，
@@ -1647,7 +1655,7 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
   另补对抗内存列（spec §5 输出行，PeakWorkingSet64 窗口增量）与非有限场景缓存键复核（pan blitOnly 已恢复 True）。
 - 测试计数（语料在场，本机全量）：Core **292/292**（7s，t6-core.log）、View **681/681**（3m57s，t6-view-final.log，
   671→+10 例）、PerfBaseline **77/77**（894ms，t6-tool.log，76→+1）、Data **699/701**（4m1s，t6-data-final.log，
-  687→+14 例）——唯一 2 例失败均为语料级保真不变量（下列开放发现），未弱化、未跳过。
+  687→+14 例）——唯一 2 例失败均为语料级往返不变量（下列开放发现），未弱化、未跳过。
 - 全 sln 门禁（`t6-sln.log`，rc=1）：Cli 371/372（skip1）、Zwcad 16/16、Report 31/31、TArchBridge 76/76、
   Llm 33/33 全绿；Data 699/701（上述 2 例语料不变量，**套件红按纪律保留**）；Acad.Tests **167/181**——
   8 例失败全为 `Acad*LiveTests` 真机用例（「无可用厂商运行时」/COM 断言，环境性、非本任务 diff 引入，
@@ -1674,7 +1682,7 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
   `empty item set (expansion guard?) - probes/frames vacuous`——该场景**不承载**深度守卫的证明责任，
   守卫由 `RenderModelTests.Build_TwoLevelNestingWithLeafGeometry_ExpandsToExactGeometryCount` /
   `Build_FiveLevelChain_DepthGuardZeroItemsAllSkipped` 钉全（见下条移交②）。
-- **§6.4 DXF 往返保真（12 行，全部执行，0/12 通过 → 开放发现）**（逐图全文见
+- **§6.4 DXF 往返「实体数 + 独立语义签名 + 投影哈希」（12 行，全部执行，0/12 通过 → 开放发现）**（逐图全文见
   `outputs/perf-baseline/generalization/roundtrip-corpus.md`）：
 
 | 图纸 | 实体数 before→after | 计数 | 哈希 | 首差异（截断） |
@@ -1695,7 +1703,7 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
   失败分两类（`哈希` 列 12/12 FAIL、`计数` 列 2/12 FAIL，即下表读数）：**A 位数漂移（纯 A 10/12 =
   计数 OK 仅哈希红；另 2 图 A+B 叠加）**——SaveWorking 以文本写出 DXF、Reload 读回后
   rotation/angle 存在 1 ULP 级差异（如 …957 vs …96），哈希投影按 `:R` 全精度收录即显红：
-  往返非逐位保真属 ACadSharp DXF 文本序列化/角度单位换算的既有行为，影响是同一图纸
+  往返并非逐字段完全一致属 ACadSharp DXF 文本序列化/角度单位换算的既有行为，影响是同一图纸
   「存→读→再算哈希」不再自等（churn 检测会误报变更），修复面在写出精度或哈希容差，
   二者都超 Task 6 授权，**按 spec §10 留待裁定**。**B 实体丢失（2/12，修复轮句柄集合差定型）**——
   design/16#3.7.dwg 丢 4 个、structure/15#_t3.dwg 丢 2 个，全部为**模型空间 Insert**（类型直方图
@@ -1742,6 +1750,8 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
   null 块写出弃丢），互不纠缠，留 M4/Task 7 裁定。
 
 ### M4（Task 7）：回归工具、验收闭环与文档 — 2026-11-29
+
+> **历史记录（已被最终记录取代）**：本节 4/9/7、自比 0/0/7 与「两红/残留风险」均保留当时审计口径；现行跨运行与门禁结论以文末最终记录为准，不得据历史数字判定当前状态。
 
 Task 7 为文档/收口任务（全量解决方案门禁由主控另跑）。入库物 = 基线 JSON + spec §13 + 计划执行记录 + 三处
 Task6 复审遗留 Minor 加固；`outputs/` 产物不入库。
@@ -1841,7 +1851,7 @@ private int PrepareDanglingInserts();   // 挂占位块记录，返回被保护�
 - [ ] **Step 2 实现**：`ProjectEntity` 内所有 `:R` 浮点插值改为 `:F12`（invariant，1e-12 量子），覆盖 Line 端点、Text/MText 插入点与字高、Polyline 顶点、Arc/Circle 圆心/半径/角度、Insert 插入点/三轴缩放/旋转、ADEF 字段、属性插入点/字高。**命中/编辑语义不变**（仅投影文本化）。
 - [ ] **Step 3 口径披露**：spec §12/§13.5 记录：历史审计条目哈希值保持原样、不追溯重算；分辨率 1e-12 以内的改动不再可见；`_AClassDefectPin` 由 `NotEqual` 改为 `Equal`（含 ≤1e-9 量级断言删除或改为等值断言）。
 - [ ] **Step 4 回归基线刷新**：语料重跑 `--corpus outputs/perf-baseline/corpus --write-baseline tools/CadAgent.PerfBaseline/baselines/headless-win11.json`（哈希量化后 hashMs 与派生判定会变），并在 plan 记录新旧 hashMs 对照。
-- [ ] **Step 5 全量门禁**（含语料在场）：预期 2466/0/2（两项红色转绿）。
+- [ ] **Step 5 全量门禁**（含语料在场；历史预期，已被最终记录取代）：预期 2466/0/2（两项红色转绿）。
 - [ ] **Step 6 提交**：`fix(data): 哈希投影 F12 量化（A 类往返漂移）`
 
 
@@ -1906,9 +1916,20 @@ private int PrepareDanglingInserts();   // 挂占位块记录，返回被保护�
 
 ---
 
-## 执行记录 · 合并前审查最终门禁
+## 执行记录 · 合并前审查最终门禁（历史，PR#37 fix wave 2 前）
 
 - scoped 复审剩余项已闭合：决策采集容器改懒分配（默认无字典，provider 用静态空集合）、哈希变异补 `P|layout.Name`、
   spec/计划测试计数同步。
 - 最终全 sln（`istqb-final2-sln.log`，10 工程）：**2550 通过 / 0 失败 / 15 跳过（总 2565）**——
   Data 787、View 693、PerfBaseline 84、Core 292、Cli 371+1、Acad 167+14、Zwcad 16、Report 31、Llm 33、TArchBridge 76。
+
+---
+
+## 执行记录 · PR#37 fix wave 2 最终门禁（2026-11-30）
+
+- 独立复审：无 Blocker。提交前必办项已闭合：三程序集 ACadSharp IO 串行；往返语义签名 2π/近零/类型映射与判别力；布局 provider 与主画布 `ComposeLayout` 同源；idle 提前触发/补足分支；语料根路径与实数负例；临时清理失败告警。
+- 定向验证：Data **28/28**（`pr37-fix3-data-targeted.log`），View **55/55**（`pr37-fix3-view-targeted.log`）。
+- 最终全 sln 两轮（`pr37-wave2-final-gate1.log`、`pr37-wave2-final-gate2.log`）：两轮均为 **2612 通过 / 0 失败 / 15 跳过（总 2627）**。
+  分工程：Core 292、Data 822、View 714、Cli 371+1 skip、Acad 167+14 skip、Zwcad 16、PerfBaseline 90、Llm 33、Report 31、TArchBridge 76。
+- 当前口径：DXF 往返 12/12 的实体数 + 独立语义签名 + 投影哈希全 OK；真实语料模型全幅/半幅瓦片与可渲染布局均走快照↔画布对拍，本批无真实可渲染布局时由合成夹具保证 facet 非 vacuous。
+- 残余与适用边界详见 spec §13.7；性能基线未因布局内容同源修复重跑，历史数字不冒充新布局 provider 的性能读数。
