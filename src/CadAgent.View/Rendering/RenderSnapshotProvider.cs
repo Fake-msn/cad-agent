@@ -54,16 +54,16 @@ public sealed class RenderSnapshotProvider : IRenderSnapshot
     internal bool LastSnapshotDowngraded { get; private set; }
 
     /// <summary>最近快照帧逐图元 LOD 决策（§6.3 与画布按句柄对拍）。</summary>
-    internal IReadOnlyDictionary<string, RenderDecision> LastSnapshotDecisions { get; private set; }
-        = new Dictionary<string, RenderDecision>();
+    private static readonly IReadOnlyDictionary<string, RenderDecision> EmptySnapshotDecisions = new Dictionary<string, RenderDecision>();
+    private static readonly IReadOnlyDictionary<string, Rect> EmptySnapshotBounds = new Dictionary<string, Rect>();
+    private static readonly IReadOnlySet<string> EmptySnapshotSkippedText = new HashSet<string>();
+    internal IReadOnlyDictionary<string, RenderDecision> LastSnapshotDecisions { get; private set; } = EmptySnapshotDecisions;
 
     /// <summary>最近快照帧逐图元屏幕 bbox。</summary>
-    internal IReadOnlyDictionary<string, Rect> LastSnapshotDrawnBounds { get; private set; }
-        = new Dictionary<string, Rect>();
+    internal IReadOnlyDictionary<string, Rect> LastSnapshotDrawnBounds { get; private set; } = EmptySnapshotBounds;
 
     /// <summary>最近快照帧因 LOD 跳过的文本句柄集合。</summary>
-    internal IReadOnlySet<string> LastSnapshotSkippedTextHandles { get; private set; }
-        = new HashSet<string>();
+    internal IReadOnlySet<string> LastSnapshotSkippedTextHandles { get; private set; } = EmptySnapshotSkippedText;
 
     /// <summary>
     /// 快照专用离屏控件（项3 T4）：深色背景 + Refined 档全量绘制。

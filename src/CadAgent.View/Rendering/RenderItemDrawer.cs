@@ -153,9 +153,13 @@ public sealed class RenderItemDrawer
 
     private readonly PenResolver _fallbackPens = new(); // DrawOne（diff）用：无调用方缓存
     private readonly List<int> _simplifyScratch = new();
-    private readonly Dictionary<string, RenderDecision> _lastDecisions = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Rect> _lastDrawnBounds = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _lastSkippedTextHandles = new(StringComparer.Ordinal);
+    private static readonly IReadOnlyDictionary<string, RenderDecision> EmptyDecisions = new Dictionary<string, RenderDecision>();
+    private static readonly IReadOnlyDictionary<string, Rect> EmptyDrawnBounds = new Dictionary<string, Rect>();
+    private static readonly IReadOnlySet<string> EmptySkippedTextHandles = new HashSet<string>();
+    private Dictionary<string, RenderDecision>? _lastDecisions;
+    private Dictionary<string, Rect>? _lastDrawnBounds;
+    private HashSet<string>? _lastSkippedTextHandles;
+    private bool _captureDecisions;
 
     /// <summary>不传即默认（与旧无参构造行为逐值一致）。</summary>
     public RenderItemDrawer(RenderOptions? options = null) => _options = options ?? RenderOptions.Default;
@@ -173,16 +177,40 @@ public sealed class RenderItemDrawer
     internal int LastDrawnItemCount { get; private set; }
 
     /// <summary>最近帧逐图元 LOD 决策（按 RenderItem.Handle；BeginFrame 清零）。</summary>
-    internal IReadOnlyDictionary<string, RenderDecision> LastItemDecisions => _lastDecisions;
+    internal IReadOnlyDictionary<string, RenderDecision> LastItemDecisions => _lastDecisions ?? EmptyDecisions;
 
     /// <summary>最近帧通过屏幕包围盒的图元 bbox（设备像素；BeginFrame 清零）。</summary>
-    internal IReadOnlyDictionary<string, Rect> LastItemDrawnBounds => _lastDrawnBounds;
+    internal IReadOnlyDictionary<string, Rect> LastItemDrawnBounds => _lastDrawnBounds ?? EmptyDrawnBounds;
 
     /// <summary>最近帧因 LOD 跳过文本的句柄集合（BeginFrame 清零）。</summary>
-    internal IReadOnlySet<string> LastSkippedTextHandles => _lastSkippedTextHandles;
+    internal IReadOnlySet<string> LastSkippedTextHandles => _lastSkippedTextHandles ?? EmptySkippedTextHandles;
 
-    /// <summary>测试观测 seam：默认关闭；开启后才记录逐图元决策/bbox，生产帧零额外分配。</summary>
-    internal bool CaptureDecisionsForTests { get; set; }
+    /// <summary>测试观测 seam：默认关闭且不分配采集容器；开启后才记录逐图元决策/bbox。</summary>
+    internal bool CaptureDecisionsForTests
+    {
+        get => _captureDecisions;
+        set
+        {
+            _captureDecisions = value;
+            if (value)
+            {
+                _lastDecisions ??= new Dictionary<string, RenderDecision>(StringComparer.Ordinal);
+                _lastDrawnBounds ??= new Dictionary<string, Rect>(StringComparer.Ordinal);
+                _lastSkippedTextHandles ??= new HashSet<string>(StringComparer.Ordinal);
+            }
+            else
+            {
+                _lastDecisions?.Clear();
+                _lastDrawnBounds?.Clear();
+                _lastSkippedTextHandles?.Clear();
+                _lastDecisions = null;
+                _lastDrawnBounds = null;
+                _lastSkippedTextHandles = null;
+            }
+        }
+    }
+
+    internal bool HasDecisionCaptureBuffer => _lastDecisions is not null;
 
     /// <summary>测试观测 seam：最近一次折线抽稀保留的顶点数。</summary>
     internal int LastSimplifiedVertexCount { get; private set; }
@@ -382,14 +410,14 @@ public sealed class RenderItemDrawer
         LastHatchDowngraded = 0;
         LastSelectionDowngraded = false;
         LastDrawnItemCount = 0;
-        _lastDecisions.Clear();
-        _lastDrawnBounds.Clear();
-        _lastSkippedTextHandles.Clear();
+        _lastDecisions?.Clear();
+        _lastDrawnBounds?.Clear();
+        _lastSkippedTextHandles?.Clear();
     }
 
     private void SetDecision(RenderItem item, RenderDecision decision)
     {
-        if (CaptureDecisionsForTests) _lastDecisions[item.Handle] = decision;
+        if (_lastDecisions is not null) _lastDecisions[item.Handle] = decision;
     }
 
     private void DrawItemCore(
@@ -402,7 +430,7 @@ public sealed class RenderItemDrawer
             return;
         }
         LastDrawnItemCount++; // 已通过包围盒（含裁剪后索引路径）；Draw/DrawOne 共用
-        if (CaptureDecisionsForTests)
+        if (_lastDrawnBounds is not null)
             _lastDrawnBounds[item.Handle] = new Rect(box.MinX, box.MinY, box.MaxX - box.MinX, box.MaxY - box.MinY);
         SetDecision(item, RenderDecision.Full);
         pen = pens.ForItem(item, pen, p.Scale);
@@ -512,7 +540,7 @@ public sealed class RenderItemDrawer
         if (decision == RenderDecision.Skip)
         {
             LastTextSkipped++;
-            if (CaptureDecisionsForTests) _lastSkippedTextHandles.Add(item.Handle);
+            _lastSkippedTextHandles?.Add(item.Handle);
             return;
         }
         (double sx, double sy) = p.WorldToScreen(item.Points[0].X, item.Points[0].Y);

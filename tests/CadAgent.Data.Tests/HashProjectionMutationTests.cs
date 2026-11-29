@@ -335,4 +335,26 @@ public class HashProjectionMutationTests
     }
 
     private sealed record Fixture(DrawingSession Session, Action Mutate, Action Restore);
+
+    [Fact]
+    public void Hash_Changes_WhenPaperLayoutNameChanges_AndRestores()
+    {
+        var doc = new CadDocument();
+        var layout = new Layout("L1");
+        doc.Layouts.Add(layout);
+        layout.AssociatedBlock.Entities.Add(new Line
+        {
+            StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0),
+        });
+        var session = new DrawingSession("mem", doc);
+        string before = session.ComputeHash();
+
+        layout.Name = "L2"; // P| 前缀里的 layout.Name 必须进入哈希
+        session.InvalidateHash();
+        Assert.NotEqual(before, session.ComputeHash());
+
+        layout.Name = "L1";
+        session.InvalidateHash();
+        Assert.Equal(before, session.ComputeHash());
+    }
 }

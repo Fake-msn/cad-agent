@@ -639,6 +639,7 @@ public class RenderItemDrawerTests
         });
 
         Assert.False(drawer.CaptureDecisionsForTests);
+        Assert.False(drawer.HasDecisionCaptureBuffer);
         Assert.Empty(drawer.LastItemDecisions);
         Assert.Empty(drawer.LastItemDrawnBounds);
     }
