@@ -1803,3 +1803,57 @@ Task6 复审遗留 Minor 加固；`outputs/` 产物不入库。
    §13.3 = `calibration-report.md`（p10 0.001–0.196 / 0.006–0.047 / 0.006–0.043、p95 合并 5301 上中位、
    applied=false）；订正 §13.5/§10 往返分类读数：`哈希` 列 **12/12 FAIL**、`计数` 列 **2/12 FAIL**，
    「A 类 10/12」明确为纯 A（计数 OK）口径。
+
+---
+
+### Task 8: 占位保留悬空块 Insert（B 类静默丢实体）
+
+**Files:**
+- Modify: `src/CadAgent.Data/DrawingSession.cs`
+- Create: `tests/CadAgent.Data.Tests/NullBlockInsertPlaceholderTests.cs`
+- Modify: `tests/CadAgent.Data.Tests/DxfRoundTripCorpusTests.cs`（转绿验收）+ `CensusCorpusTests.cs`
+
+**Interfaces:**
+```csharp
+// DrawingSession 新增（写入前预处理，只读语义不变）
+public const string NullBlockPlaceholderName = "CADAGENT$NULLBLOCK";
+public int DanglingInsertCount { get; private set; }
+private int PrepareDanglingInserts();   // 挂占位块记录，返回被保护实体数
+```
+
+- [ ] **Step 1 探针（先证可行，失败即停并回报，不得改成拒写）**：合成一个 `Insert` 指向不存在块名的 DXF → `DxfReader` 读回（`Block` 为 null）→ `PrepareDanglingInserts()` → `DxfWriter.Write` → 再读回。断言：实体数守恒、**句柄字符串保持原值**、图层/插入点/缩放/旋转逐字段等值、块名变为占位名。若句柄被重编号或仍被丢弃 → 停止本任务并回报证据。
+- [ ] **Step 2 失败测试（RED）**：`PrepareDanglingInserts` 未实现前，`SaveWorking → Reload` 后 `Doc.Entities.Count` 减少。
+- [ ] **Step 3 实现（GREEN）**：`SaveWorking` 与 `CaptureState` 写盘前调用 `PrepareDanglingInserts()`：遍历 `Doc.Entities`、各 paper layout 关联块、`BlockRecords`（`Layout is null`）中的 `Insert`，对 `insert.Block is null` 者：若 `Doc.BlockRecords` 无 `CADAGENT$NULLBLOCK` 则新建空块记录，赋 `insert.Block = placeholder`；计数写入 `DanglingInsertCount`。占位块**不参与** `ComputeHash` 的 `B|` 行投影（按名排除），避免占位本身被读成内容变更。
+- [ ] **Step 4 语料验收**：`DxfRoundTripCorpusTests` 与 `CensusCorpusTests` 12/12 转绿；`roundtrip-corpus.md` 重新生成并把 B 类结论改为「已修复（占位保留）」，A 类段落保留至 Task 9。
+- [ ] **Step 5 披露**：View 状态栏/`DrawingSummary` 暴露 `悬空块引用 N 个已占位保留`（N=0 时不显示）；spec §13.5 B 类条目标注修复方案与残余风险（占位块渲染无几何 → 与修复前视觉一致）。
+- [ ] **Step 6 提交**：`fix(data): 悬空块 Insert 占位保留（B 类静默丢实体）`
+
+---
+
+### Task 9: ComputeHash 投影量化（A 类 1-ULP 漂移）
+
+**Files:**
+- Modify: `src/CadAgent.Data/DrawingSession.cs`（`ProjectEntity` 全部浮点格式化）
+- Modify: `tests/CadAgent.Data.Tests/DxfRoundTripCorpusTests.cs`、`DrawingSessionHashTests.cs`
+- Modify: `tools/CadAgent.PerfBaseline/baselines/headless-win11.json`（哈希口径变更 → 重跑刷新）
+
+- [ ] **Step 1 失败测试**：非零 rotation 的 Insert / 起始角非整的 Arc，经 `SaveWorking → Reload` 后 `ComputeHash` 必须等值（当前 NotEqual）。
+- [ ] **Step 2 实现**：`ProjectEntity` 内所有 `:R` 浮点插值改为 `:F12`（invariant，1e-12 量子），覆盖 Line 端点、Text/MText 插入点与字高、Polyline 顶点、Arc/Circle 圆心/半径/角度、Insert 插入点/三轴缩放/旋转、ADEF 字段、属性插入点/字高。**命中/编辑语义不变**（仅投影文本化）。
+- [ ] **Step 3 口径披露**：spec §12/§13.5 记录：历史审计条目哈希值保持原样、不追溯重算；分辨率 1e-12 以内的改动不再可见；`_AClassDefectPin` 由 `NotEqual` 改为 `Equal`（含 ≤1e-9 量级断言删除或改为等值断言）。
+- [ ] **Step 4 回归基线刷新**：语料重跑 `--corpus outputs/perf-baseline/corpus --write-baseline tools/CadAgent.PerfBaseline/baselines/headless-win11.json`（哈希量化后 hashMs 与派生判定会变），并在 plan 记录新旧 hashMs 对照。
+- [ ] **Step 5 全量门禁**（含语料在场）：预期 2466/0/2（两项红色转绿）。
+- [ ] **Step 6 提交**：`fix(data): 哈希投影 F12 量化（A 类往返漂移）`
+
+
+---
+
+## 执行记录 · Task 8（B 类占位保留，项3b 同 PR 内闭合）
+
+- 提交：见 git log（`fix(data): 悬空块 Insert 占位保留（B 类静默丢实体）`）。
+- 实现：`PrepareDanglingInserts()` 于 `SaveWorking`/`CaptureState` 前挂 `CADAGENT$NULLBLOCK`（反射 set 非公共
+  `Insert.Block`，setter 缺失即抛）；`DanglingInsertCount` 于 Load/Reload/RestoreState 刷新；占位块排除 `B|` 投影、
+  `E|` 块名段按占位名归一 null；状态栏披露（N=0 不显示）。
+- 探针（`NullBlockInsertPlaceholderTests`）：null-Block Insert 被 writer 整条弃写；挂占位后写出+读回句柄字符串逐字保持、
+  字段等值 → 方案可行，无需退回拒写。
+- 语料：实体数 1263→1263、440→440（丢失 0），`CensusCorpusTests` 转绿；`DxfRoundTripCorpusTests` 仍红 1 例
+  （哈希 A 类，Task 9 处理）。日志 `outputs/perf-baseline/t8-{corpus,view}.log`。

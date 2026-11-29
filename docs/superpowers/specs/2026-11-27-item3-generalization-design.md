@@ -470,9 +470,15 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
     模型空间 `Insert@E`（DwgReader 悬空块引用 `Block==null`），类型限定写出件判据 6/6 `在写出件=no(writer未写出)`
     ——DxfWriter 整条不写出、无异常无通知。**15#_t3 census=0（Green）仍丢 2 实体 → Green≠保真**，直接冲击
     sidecar 信任与工作副本可编辑性。检测：`dotnet test tests/CadAgent.Data.Tests --filter DxfRoundTripCorpusTests`。
-  - **已选修复方向（用户裁定，另分支 项3b）**：B 类 → 写出**占位实体保留句柄**（保数据、reader 读回为可识别未解析
+  - **已选修复方向（用户裁定，同 PR 内闭合 项3b）**：B 类 → 写出**占位实体保留句柄**（保数据、reader 读回为可识别未解析
     引用；拒写方案未选）；A 类 → `ComputeHash` 投影角度 **F12 量化**（12 位有效数字吸收 1-ULP 噪声）。
     **验收口径：DXF 往返 12/12 转绿**（计数列 + 哈希列全 OK），届时两套件红归零、`_AClassDefectPin` 由 NotEqual 翻 Equal。
+  - **Task 8 已修复（B 类，占位保留）**：`DrawingSession.PrepareDanglingInserts()` 在 `SaveWorking`/`CaptureState`
+    前把 `Block==null` 的 Insert 挂到空块记录 `CADAGENT$NULLBLOCK`（`Insert.Block` 非公共 setter → 反射赋值；setter
+    缺失即抛、绝不静默退回丢弃），占位块不进 `B|` 投影、`E|` 块名段按占位名归一 null（保真不被读成内容变更）。
+    实测：`design/16#3.7` **1263→1263**、`structure/15#_t3` **440→440**（丢失 0）；探针 `NullBlockInsertPlaceholderTests`
+    证句柄字符串逐字保持（`9F5A1`）、图层/插入点/缩放/旋转等值。状态栏披露「悬空块引用 N 个已占位保留」（N=0 不显示）。
+    **残余**：占位块无几何 → 渲染与修复前一致（保数据不保显示）；哈希列仍待 Task 9（F12）转绿。
 
 ### 13.6 结论与边界
 
