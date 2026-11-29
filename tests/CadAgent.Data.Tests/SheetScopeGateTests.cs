@@ -18,6 +18,7 @@ namespace CadAgent.Data.Tests;
 /// targetHandle null → 操作级同幅过滤；两参/无 sheetId 路径行为保持（legacy）。
 /// 检测器/推断产出经 WalkedEntity.SheetId stamp；跨幅拒绝审计留痕（spec §9 无旁路）。
 /// </summary>
+[Collection("ACadSharp IO")]
 public class SheetScopeGateTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), $"sheetscope-{Guid.NewGuid():N}");
@@ -32,7 +33,15 @@ public class SheetScopeGateTests : IDisposable
     {
         _audit.Dispose();
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-        Directory.Delete(_dir, true);
+        // Windows 杀毒/索引器会短暂持有刚关闭的 sqlite/快照文件；清理必须有界重试，
+        // 否则 sln 并行下偶发 Directory.Delete 失败把绿色业务测试误报为红。
+        IOException? last = null;
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            try { Directory.Delete(_dir, true); return; }
+            catch (IOException ex) { last = ex; Thread.Sleep(50 * (attempt + 1)); }
+        }
+        throw new IOException($"临时目录清理失败（4 次重试后）: {_dir}", last);
     }
 
     // ---------- 纯 overlay 闸口（三参作用域） ----------

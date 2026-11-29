@@ -20,6 +20,7 @@ namespace CadAgent.Data.Tests;
 /// 届时把断言翻向「存活」即为修复信号。正常注册的 Insert 作为对照必须存活
 /// （钉住「只有空块名/悬空引用丢，普通图元不受影响」）。
 /// </summary>
+[Collection("ACadSharp IO")]
 public class DxfWriterFidelityProbeTests
 {
     [Fact]

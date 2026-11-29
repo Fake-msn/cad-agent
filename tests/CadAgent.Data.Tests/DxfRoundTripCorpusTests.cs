@@ -16,6 +16,7 @@ namespace CadAgent.Data.Tests;
 /// 逐图结果（12 行表 + 定型附录）尽力写 <c>outputs/perf-baseline/generalization/roundtrip-corpus.md</c>
 /// （写盘失败不影响测试判定）。无计时断言。
 /// </summary>
+[Collection("ACadSharp IO")]
 public class DxfRoundTripCorpusTests
 {
     [Fact]

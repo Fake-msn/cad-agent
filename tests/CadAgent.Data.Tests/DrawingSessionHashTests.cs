@@ -10,6 +10,7 @@ namespace CadAgent.Data.Tests;
 /// Task 5 (项2 承重): ComputeHash 投影必须覆盖纸面空间、块定义、插入属性值——
 /// 否则纸面/块编辑后哈希不变，audit 会显示 "no change"。
 /// </summary>
+[Collection("ACadSharp IO")]
 public class DrawingSessionHashTests : IDisposable
 {
     private readonly List<string> _tempFiles = new();

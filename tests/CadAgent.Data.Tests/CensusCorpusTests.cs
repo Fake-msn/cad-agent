@@ -11,6 +11,7 @@ namespace CadAgent.Data.Tests;
 /// ③ 只读项目目录（.cadagent 被占为文件）不阻断打开、sidecar 尽力写不抛（返回 false）。
 /// 逐图结果尽力写 <c>outputs/perf-baseline/generalization/census-corpus.md</c>。无计时断言。
 /// </summary>
+[Collection("ACadSharp IO")]
 public class CensusCorpusTests
 {
     [Fact]

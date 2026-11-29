@@ -19,6 +19,7 @@ namespace CadAgent.Data.Tests;
 /// <see cref="DrawingSession.NullBlockPlaceholderName"/>，让 writer 有块可指、整条写出；
 /// 拒写方案未选。探针先行钉可行性（句柄/图层/插入点/缩放/旋转跨写出读回逐字段等值）。
 /// </summary>
+[Collection("ACadSharp IO")]
 public class NullBlockInsertPlaceholderTests
 {
     /// <summary>
