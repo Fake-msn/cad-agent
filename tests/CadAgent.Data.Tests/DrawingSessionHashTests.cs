@@ -346,5 +346,16 @@ public class DrawingSessionHashTests : IDisposable
         session.SaveWorking();
         session.Reload();
         Assert.NotEqual(h0, session.ComputeHash()); // 已知缺陷：文本往返 1-ULP 漂移（A 类）
+
+        // A 类量级钉（Task7 加固）：漂移必须是 ULP 级微漂（每角度分量 |Δ| ≤ 1e-9），不是真实数值变化。
+        // 使「A 类 = 1-ULP 量级」由测试承载，而非仅靠语料表 roundtrip-corpus.md 的叙述。
+        Insert after = session.Doc.Entities.OfType<Insert>().Single();
+        Arc afterArc = session.Doc.Entities.OfType<Arc>().Single();
+        Assert.True(Math.Abs(after.Rotation - 5.55735600025493) <= 1e-9,
+            FormattableString.Invariant($"A 类量级：Insert rotation 漂移后 {after.Rotation} 偏离原值 >1e-9（应为 1-ULP 微漂）"));
+        Assert.True(Math.Abs(afterArc.StartAngle - 5.647159789857652) <= 1e-9,
+            FormattableString.Invariant($"A 类量级：Arc startAngle 漂移后 {afterArc.StartAngle} 偏离原值 >1e-9（应为 1-ULP 微漂）"));
+        Assert.True(Math.Abs(afterArc.EndAngle - 5.9080175503434065) <= 1e-9,
+            FormattableString.Invariant($"A 类量级：Arc endAngle 漂移后 {afterArc.EndAngle} 偏离原值 >1e-9（应为 1-ULP 微漂）"));
     }
 }

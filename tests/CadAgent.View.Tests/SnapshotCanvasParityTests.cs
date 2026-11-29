@@ -23,7 +23,9 @@ namespace CadAgent.View.Tests;
 /// 两路投影同源（CanvasProjection.FitView ≡ vm.Fit 口径，0.9 留白+居中），差异只可能来自
 /// 裁剪/降级/绘制管线漂移——正是本不变量要抓的。结构对拍含降级集合：
 /// <c>provider.LastSnapshotDowngraded == canvas.LastHatchDowngraded &gt; 0</c>（spec §6.3「降级集合」面），
-/// 且至少一个幅面被真实对拍（防空幅面 continue 全体 vacuous）。语料缺失静默返回；无计时断言。
+/// 且至少一个幅面被真实对拍（防空幅面 continue 全体 vacuous），并要求语料里至少发生过一次真实降级
+/// （两侧同为 false 时等值断言仍绿 → 用存在性断言把「降级 facet 从未执行」逼成红，Task7 加固）。
+/// 语料缺失静默返回；无计时断言。
 /// </summary>
 public class SnapshotCanvasParityTests
 {
@@ -40,6 +42,7 @@ public class SnapshotCanvasParityTests
         if (drawings.Count == 0) return; // CI 无语料：等价 Skip（不 Assert.Fail）
 
         int comparedSheets = 0; // 防空幅面 continue 把整测 vacuous 化（Task6 复审 Minor）
+        int downgradedSheets = 0; // 防「两侧同为 false」让降级集合对拍全体 vacuous（Task7 加固）
         foreach (string path in drawings)
         {
             string rel = Path.GetRelativePath(CorpusTestLocator.Resolve()!, path);
@@ -106,6 +109,7 @@ public class SnapshotCanvasParityTests
                 bool canvasDowngraded = canvas.LastHatchDowngraded > 0;
                 Assert.Equal(provider.LastSnapshotDowngraded, canvasDowngraded);
                 comparedSheets++;
+                if (canvasDowngraded) downgradedSheets++; // 记录一次「两侧一致且确已发生」的真实降级
 
                 // ---- 像素抽样对拍 ----
                 (double Rate, string First) diff = PixelDiff(png, canvasPng);
@@ -118,6 +122,12 @@ public class SnapshotCanvasParityTests
             }
         }
         Assert.True(comparedSheets > 0, "语料在场却全部空幅面 continue：对拍 vacuous，不变量未真正执行");
+        // 存在性断言（Task7 加固）：降级集合对拍两侧同为 false 时 Assert.Equal 仍绿 → 须确认语料里
+        // 至少一个幅面真的发生过一次 Hatch 降级（LastSnapshotDowngraded==LastHatchDowngraded>0==true），
+        // 否则 §6.3「降级集合」facet 从未被执行、断言沦为同义反复。此事实不达标即红，不得静默。
+        Assert.True(downgradedSheets > 0,
+            $"语料在场、对拍 {comparedSheets} 幅面，却无一次真实 Hatch 降级（LastSnapshotDowngraded/LastHatchDowngraded 恒 false）：" +
+            "降级集合 facet 从未被执行（vacuous）。请核实语料确无降级并显式记录该事实，而非让本不变量静默通过。");
     }
 
     /// <summary>布局幅面源（与 provider 同口径）：sheet 关联视口 → BuildViewport 纸面坐标。</summary>

@@ -10,8 +10,9 @@ namespace CadAgent.Data.Tests;
 /// 尾部对齐假象。改为**句柄集合差**：对哈希投影覆盖的全部空间（模型 E / 纸面 P / 块定义 B /
 /// 插入属性 A）建 `where|handle → (类型, 行)` 映射，报告
 /// ①丢失句柄（before 有 after 无）②新增句柄 ③类型直方图差（如 `Insert@E -2`）
-/// ④丢失句柄是否出现在 DxfWriter 实际写出的 working DXF 文本中（区分「writer 未写出」与
-/// 「reader 未读回」两种机制）⑤共有句柄的首个值漂移行（A 类 1-ULP 证据）。
+/// ④丢失句柄是否出现在 DxfWriter 实际写出的 working DXF 文本中（区分「writer 未写出」/
+/// 「reader 未读回」两种机制；并对写出件缺失、IO 不可读单列 **unreadable 第三态**——写出件不可判时
+/// 不得被当成「writer 未写出」，该态同时写入产物）⑤共有句柄的首个值漂移行（A 类 1-ULP 证据）。
 /// 逐图结果（12 行表 + 定型附录）尽力写 <c>outputs/perf-baseline/generalization/roundtrip-corpus.md</c>
 /// （写盘失败不影响测试判定）。无计时断言。
 /// </summary>
@@ -32,8 +33,11 @@ public class DxfRoundTripCorpusTests
         table.AppendLine();
         table.AppendLine("定型口径：`where|handle` 全空间句柄映射（E 模型 / P 纸面 / B 块定义 / A 插入属性）。");
         table.AppendLine("「丢失」= before 有、after 无；「在写出件」= 丢失句柄是否作为**同类型记录**（group-0 类型");
-        table.AppendLine("+group-5 十六进制句柄配对）出现在 SaveWorking 写出的 working DXF 中——写出件会重编句柄，");
-        table.AppendLine("裸 group-5 匹配曾在 design/16# 上假阳性（命中 OBJECTS 节 331 硬指针链）。`no`=writer 未写出；`yes`=reader 读回丢。");
+        table.AppendLine("+group-5 十六进制句柄配对）出现在 SaveWorking 写出的 working DXF 中。存活实体句柄跨往返**保持不变**");
+        table.AppendLine("（共有句柄可按 E|handle 对齐即证，非「写出件重编句柄」）；但丢失句柄的 hex 仍可能作为其他记录");
+        table.AppendLine("的所有者/硬指针（group 330/331/5）出现在 OBJECTS 节——故裸 group-5 匹配不安全，必须类型限定 + 记录内配对");
+        table.AppendLine("（design/16# 首轮即此假阳性：hex 行前后是 331 硬指针链，非该实体）。");
+        table.AppendLine("`no`=writer 未写出；`yes`=reader 读回丢；`missing`/`unreadable`=写出件不存在或读取失败，写出件不可判、不作 writer 丢弃结论。");
         table.AppendLine();
         table.AppendLine("| 图纸 | 实体数 before | 实体数 after | 计数 | 哈希 | 丢失 | 新增 | 类型直方图Δ | 值漂移行数 | 首值漂移 |");
         table.AppendLine("|---|---|---|---|---|---|---|---|---|---|");
@@ -50,13 +54,14 @@ public class DxfRoundTripCorpusTests
                 var rowsBefore = SpaceRows(session);
                 session.SaveWorking();
                 // SaveWorking 落盘的 working DXF（.dwg 源 → *.working.dxf）：丢失句柄是否真被写出。
-                string writtenDxf = SafeRead(session.SourcePath);
+                // 三态读取——读成功 / 写出件缺失 / IO 不可读：后两者都不得被误当成「writer 未写出」。
+                (DxfReadState state, string? writtenDxf) = SafeRead(session.SourcePath);
                 session.Reload();
                 int after = session.Doc.Entities.Count;
                 string hashAfter = session.ComputeHash();
                 var rowsAfter = SpaceRows(session);
 
-                DiffResult diff = Diff(rowsBefore, rowsAfter, writtenDxf);
+                DiffResult diff = Diff(rowsBefore, rowsAfter, writtenDxf, state);
 
                 bool countOk = before == after;
                 bool hashOk = hashBefore == hashAfter;
@@ -73,7 +78,10 @@ public class DxfRoundTripCorpusTests
                     foreach (string m in diff.Missing) appendix.AppendLine($"- 丢失：{m}");
                     foreach (string a in diff.Added) appendix.AppendLine($"- 新增：{a}");
                     appendix.AppendLine($"- 类型直方图Δ（after−before）：{diff.HistogramDelta}");
-                    appendix.AppendLine($"- 机制判据：丢失句柄在写出件中的出现情况见上（no=writer 未写出；yes=reader 未读回）");
+                    appendix.AppendLine($"- 机制判据：丢失句柄在写出件中的出现情况见上（no=writer 未写出；yes=reader 未读回；missing/unreadable=写出件不可判）");
+                    if (state != DxfReadState.Read)
+                        appendix.AppendLine($"- **写出件读取状态 = {state}**（{session.SourcePath}）：无法读取写出件，" +
+                            "上面各丢失句柄的「在写出件」按该态标注，**不得据此断定 writer 静默丢弃**——需人工复核读盘环境");
                     if (diff.Changed > 0)
                         appendix.AppendLine($"- 共有句柄值漂移：{diff.Changed} 行，示例 {diff.FirstChanged}");
                     appendix.AppendLine();
@@ -204,10 +212,14 @@ public class DxfRoundTripCorpusTests
     /// <summary>
     /// 句柄集合差：missing/added 带类型与所属空间；直方图按「类型@空间族」计 after−before 差；
     /// 共有键逐行比对得值漂移（A 类）；missing 实体逐一探测是否出现在写出 DXF（机制判据）。
+    /// 写出件读取状态 <paramref name="state"/> 非 Read（missing/unreadable）时探测不可用，
+    /// 丢失句柄标为对应态而非「writer 未写出」，避免把 IO/文件缺失错怪成静默丢弃。
     /// </summary>
-    private static DiffResult Diff(Dictionary<string, string> before, Dictionary<string, string> after, string writtenDxf)
+    private static DiffResult Diff(Dictionary<string, string> before, Dictionary<string, string> after,
+        string? writtenDxf, DxfReadState state)
     {
-        string[]? writtenLines = string.IsNullOrEmpty(writtenDxf) ? null : writtenDxf.Split('\n');
+        string[]? writtenLines = state == DxfReadState.Read && !string.IsNullOrEmpty(writtenDxf)
+            ? writtenDxf.Split('\n') : null;
         var missing = before.Keys.Where(k => !after.ContainsKey(k))
             .OrderBy(k => k, StringComparer.Ordinal).ToList();
         var added = after.Keys.Where(k => !before.ContainsKey(k))
@@ -240,8 +252,13 @@ public class DxfRoundTripCorpusTests
             string fam = Family(k);
             string handle = k.Split('|')[^1];
             string probe = fam == "A" ? "attr"
-                : RecordInDxf(writtenLines ?? Array.Empty<string>(), handle, type)
-                    ? "在写出件=yes(reader丢)" : "在写出件=no(writer未写出)";
+                : state switch
+                {
+                    DxfReadState.Read => RecordInDxf(writtenLines ?? Array.Empty<string>(), handle, type)
+                        ? "在写出件=yes(reader丢)" : "在写出件=no(writer未写出)",
+                    DxfReadState.Missing => "在写出件=missing(写出件不存在，writer/reader 不可判)",
+                    _ => "在写出件=unreadable(读取失败，writer/reader 不可判)",
+                };
             return $"{k} {type} [{probe}] 行={Tail(before[k])}";
         }).ToList();
         var addedDesc = added.Select(k => $"{k} {TypeOf(after[k], k)}").ToList();
@@ -271,8 +288,10 @@ public class DxfRoundTripCorpusTests
     /// <summary>
     /// 类型限定记录探测：丢失实体是否作为**同类型记录**被写出（group-0 类型 + group-5 句柄）。
     /// 三个已知坑：①ACadSharp Handle.ToString() 十进制而 DXF 写十六进制（探针实证 72↔48）；
-    /// ②写出件会**重编句柄**——裸 group-5 匹配命中 OBJECTS 节里同值的新记录（首轮 design/16#
-    /// 假阳性实证：hex 行前后是 331 硬指针链，非实体）。必须按 `0 &lt;Type&gt; ... 5 &lt;hex&gt;` 记录内配对；
+    /// ②存活实体句柄**跨往返保持不变**（非「重编」——共有句柄可按 E|handle 对齐即证），但丢失句柄的
+    /// 十六进制值仍可能作为其他记录的所有者/硬指针（group 330/331/5）出现在 OBJECTS 节里，裸 group-5
+    /// 匹配会命中这些同值指针行（首轮 design/16# 假阳性实证：hex 行前后是 331 硬指针链，非实体本身）。
+    /// 必须按 `0 &lt;Type&gt; ... 5 &lt;hex&gt;` 记录内配对；
     /// ③配对必须强制 (code,value) 行奇偶锚定——否则某实体的值行恰为 "5"（如颜色=5）、
     /// 其后代码行恰为该 hex 时会被误判「在写出件=yes」，把 writer 丢失错怪成 reader 丢失。
     /// 从首个非空行锚定，代码行只认偶数位；330 硬指针引用是代码 330 不是 5，天然排除。
@@ -299,9 +318,21 @@ public class DxfRoundTripCorpusTests
         return false;
     }
 
-    private static string SafeRead(string path)
+    /// <summary>写出件读取三态：读成功 / 文件不存在 / 存在但 IO 不可读。</summary>
+    private enum DxfReadState { Read, Missing, Unreadable }
+
+    /// <summary>
+    /// 三态读取 SaveWorking 落盘的 working DXF：<see cref="DxfReadState.Read"/> 携内容；
+    /// 文件不存在 → <see cref="DxfReadState.Missing"/>；存在但读取抛 IOException（锁定/IO 故障）
+    /// → <see cref="DxfReadState.Unreadable"/>。调用方必须区分后两者与「读到空内容」——
+    /// 写出件不可判时不得据此断定 DxfWriter 静默丢弃（Task6 复审遗留 Minor 加固）。
+    /// </summary>
+    private static (DxfReadState State, string? Text) SafeRead(string path)
     {
-        try { return File.ReadAllText(path); } catch (IOException) { return ""; }
+        if (!File.Exists(path)) return (DxfReadState.Missing, null);
+        try { return (DxfReadState.Read, File.ReadAllText(path)); }
+        catch (IOException) { return (DxfReadState.Unreadable, null); }
+        catch (UnauthorizedAccessException) { return (DxfReadState.Unreadable, null); }
     }
 
     private static string CopyToTemp(string source)
