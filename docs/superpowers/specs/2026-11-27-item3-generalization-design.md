@@ -324,3 +324,109 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
 5. spec/计划/基线与执行记录入库；全 sln 门禁绿。
 
 最终合并仍需用户显式批准。
+
+---
+
+## 13. 泛化验证结果
+
+> 数据来源（全部为生成文件，非估算/占位）：12 图基线 `tools/CadAgent.PerfBaseline/baselines/headless-win11.json`
+> （capturedAtUtc 2026-11-29，schemaVersion 1，camelCase/正斜杠键，`.NET 8.0.34` · Win10.0.26320 · 8cpu ·
+> headless Skia 1600×1000，逐图 SHA-256 与 `outputs/perf-baseline/corpus/manifest.json` 一致）；跨运行
+> 对比 `outputs/perf-baseline/generalization/{regression.md,selfcompare-new.json.md}`；M1 首轮
+> `outputs/perf-baseline/generalization/summary.json`（2026-11-27）；校准 `calibration-report.md`/
+> `suggested-render-options.json`；对抗 `adversarial.md`；不变量 `roundtrip-corpus.md`/`census-corpus.md`
+> 与 `dotnet test`（Data 703/705、View 682/682、PerfBaseline 78/78，日志 `outputs/perf-baseline/t7-{data,view,tool}.log`）。
+> 判定口径（spec §2.2）：交互帧 <50ms、命中 <2ms/次、Refined <150ms、快照 RenderPng **暖值** <150ms；
+> 模拟重建/加载只记录不判定。snapshot 列按来源标 **暖(冷)**，新基线暖值即 `snapshotMs`（判定用）、
+> 冷值为 `snapshotColdMs`（信息项）。
+
+### 13.1 十二图逐图指标（项3b 现状 run，2026-11-29）
+
+| 相对路径 | items | frame med | per-hit | refined | snapshot 暖(冷) | 模拟 rebuild med | frame/hit/refined/snapshot（50/2/150/150） |
+|---|---|---|---|---|---|---|---|
+| design/16#3.7.dwg | 46,937 | 2.85ms | 0.0037ms | 101.6ms | 230.8 (451.3)ms | 75.0ms | ✓/✓/✓/**snapshot MISS** |
+| design/17#3.7.dwg | 48,166 | 3.32ms | 0.0033ms | 78.6ms | 189.5 (195.0)ms | 71.8ms | ✓/✓/✓/**snapshot MISS** |
+| design/B户型 3.7.dwg | 958,135 | 1.89ms | 0.0105ms | 1359.0ms | 1504.2 (1508.8)ms | 1209.0ms | ✓/✓/**refined MISS**/**snapshot MISS** |
+| design/图纸目录.dwg | 57,252 | 3.64ms | 0.0009ms | 114.6ms | 327.0 (380.9)ms | 83.0ms | ✓/✓/✓/**snapshot MISS** |
+| plumbing/水初-B户型（有签名）.dwg | 143,785 | 2.51ms | 0.0019ms | 216.3ms | 289.0 (292.5)ms | 200.2ms | ✓/✓/**refined MISS**/**snapshot MISS** |
+| plumbing/水初-地下室（退1700版）(给排水)（有签名）.dwg | 48,170 | 1.78ms | 0.0017ms | 83.4ms | 149.7 (153.3)ms | 80.9ms | ✓/✓/✓/✓（暖 149.7<150，冷 153.3>150） |
+| structure/14#_t3.dwg | 10,361 | 1.59ms | 0.0006ms | 22.2ms | 76.7 (79.1)ms | 19.5ms | 全 ✓（verified-empty 信任路径） |
+| structure/15#_t3.dwg | 10,502 | 1.38ms | 0.0006ms | 24.6ms | 77.4 (77.3)ms | 19.2ms | 全 ✓ |
+| structure/16#_t3.dwg | 12,130 | 2.79ms | 0.0003ms | 25.8ms | 74.3 (80.7)ms | 22.1ms | 全 ✓ |
+| structure/17#_t3.dwg | 12,464 | 1.73ms | 0.0010ms | 22.7ms | 75.2 (75.2)ms | 19.7ms | 全 ✓ |
+| structure/18#_t3.dwg | 9,889 | 1.61ms | 0.0006ms | 18.8ms | 72.2 (72.2)ms | 17.5ms | 全 ✓ |
+| structure/19#_t3.dwg | 14,844 | 2.21ms | 0.0010ms | 34.2ms | 92.2 (84.9)ms | 27.5ms | 全 ✓ |
+
+- 达标面：**frame 12/12、hit 12/12** 全 PASS（blit 复用帧最慢 3.64ms、命中最慢 0.0105ms/次）；
+  **refined 10/12**（B户型 1359.0ms、水初-B 216.3ms 越 150ms）；**snapshot（暖）7/12**（16#、17#、
+  B户型、图纸目录、水初-B 越 150ms；水初-地下室暖 149.7ms 恰达标、冷 153.3ms 不达标——判定按暖值）。
+- TARGET 合计 **7**（refined 2 + snapshot 暖 5），与新基线 selfcompare 的 `TARGET_MISS=7` 逐行一致
+  （`selfcompare-new.json.md`）。structure 六图（含 14#_t3 verified-empty 真实首证）四指标全达标。
+
+### 13.2 M1 → 回归 run 跨运行差异（非门禁，仅作观察）
+
+- 工具汇总（`--baseline summary.json --compare-current headless-win11.json --tolerance 20`，rc=0）：
+  **REGRESS=4 IMPROVE=9 TARGET_MISS=7**（`regression.md`/`regression.log`）。
+- **口径变更须先剔除**：M1 `summary.json` 的 `snapshotMs` 存**冷值**，新基线存**暖值**——二者差即冷/暖差，
+  非性能变化。故 **snapshotMs 不计入本次 REGRESS/IMPROVE 证据**；其中 16#(603→231)、B户型(2085→1504)、
+  图纸目录(412→327) 三行是「IMPROVE+TARGET_MISS」，实为冷→暖口径产物，**不得读作真实改善**。
+- **剔除 snapshot 后的跨运行口径**：REGRESS=4、IMPROVE=6、TARGET_MISS=2（仅 refined）。四条 REGRESS 全为
+  毫秒级 blit 帧/命中噪声（16# frame 2.19→2.85、17# frame 2.22→3.32、17# hit 0.003→0.003、
+  16#_t3 frame 2.13→2.79），幅度落在 §10 登记的 **±40% 单机方差**带内，**无信号级退化**；六条 IMPROVE 亦为
+  blit 帧/命中抖动。refined/snapshot 的绝对目标判定两次运行结论一致：**B户型 refined（M1 1517→新 1359，
+  均 MISS）、snapshot（均 MISS）一致；水初-B refined（216→216，均 MISS）、snapshot（均 MISS）一致**——
+  冷全量绘制瓶颈跨运行可复现，非偶发。
+- 自反对照（同新基线自比 `--baseline new --compare-current new`）：REGRESS=0 IMPROVE=0 TARGET_MISS=7
+  （`selfcompare-new.json.md`），证明差异全部来自跨运行方差而非判定逻辑漂移。
+
+### 13.3 阈值校准结论（`--calibrate`，只建议）
+
+- 实测 p10 三项**全部低于各自夹取区间下限** → 夹取，无一项落入带内：p10(Hatch 面积 px²)=0.001–0.196 < 0.5、
+  p10(MinExtentPx)=0.006–0.047 < 0.25、p10(SegmentPx)=0.006–0.043 < 0.25（`calibration-report.md`，
+  12 图 fit 档样本直算，非锚点外推）。建议值 0.5 / 0.25 / 0.25 仅说明语料左尾远比默认更细。
+- p95(HatchPoints) 实测合并建议 **5301**（带内上中位、无插值）vs 默认 **2000**，差约 **2.65×**（放宽降级方向）。
+- **决策：默认值维持（defaults RETAINED，`suggested-render-options.json` applied=false）**。理由：三条 p10 建议
+  被下限钉死、信息量≈0；方向一致偏「保留更多图元」，会加重 13.1 定位的冷全量绘制瓶颈（B户型/水初-B 的
+  refined·snapshot MISS 正靠这些降级保护）；不变量全绿、无「现默认过度降级」的正确性证据。人工评审可用
+  `--render-config` 注入 suggested 节做按专业试验。
+
+### 13.4 对抗合成（`--adversarial`，1 样本口径）
+
+- **10/10 正确性 PASS**：索引↔线性 16×16×3 容差逐点全等、无异常逃逸（含 ±Inf/NaN、零长退化、1e9 离群
+  4/4 定向探针命中、百万级重叠簇）。
+- 最差 refined 冷帧 **1355ms（million-lines，1M 项，记录不判定）**；hit 最差 **0.247ms/次（dense-cluster，
+  10,000 同 bbox 全扫，仍 <2ms）**；pan blit **1.8–3.5ms 全 12 图/场景 PASS**。
+- memory 列（PeakWorkingSet64 增量）：million-lines **422MB**、many-layers **90.6MB** 为峰值头两名；
+  text-storm 40.1MB、outliers 36.1MB、其余 ≤6MB（`adversarial.md`）。
+- deep-blocks 对帧/命中口径 **vacuous by design**（`MaxInsertDepth=2` 把 5 层链截为 items=0/skipped=10000，
+  防指数展开属设计行为）；其深展语义由 View 不变量 `Build_TwoLevelNestingWithLeafGeometry` /
+  `Build_FiveLevelChain` 钉全，非本场景度量。
+
+### 13.5 正确性不变量（语料在场，全 12 图）
+
+- **索引↔线性**（10 随机种子×200 探针×容差{0.5,5,50}）、**LOD 语义**（Interactive≡Refined 命中/SelectedSource 全等）、
+  **快照↔画布**（同 rect/1600×1000/Refined 帧计数 ±1、像素抽样差异率 <2%、降级集合两侧一致且语料确有≥1次真实降级）、
+  **哈希投影变异**（11 类单字段变异必改哈希）、**census 状态**（12 图 Load/二开/只读目录）——全部通过。
+- **DXF 往返 0/12 通过 → 两类真实缺陷（不弱化、套件红即此）**（`roundtrip-corpus.md`）：
+  - **A 类 · 角度文本往返 1-ULP 漂移（10/12）**：非零 Insert rotation / Arc start·endAngle 经 SaveWorking（文本 DXF）
+    →Reload 后漂移 1 ULP（如 5.55735600025493→…931），`ComputeHash` 往返不自等——审计/churn 会把纯往返误报为变更。
+    会话内哈希仍严格稳定（修订缓存），跨往返才不等。钉测 `DrawingSessionHashTests.Hash_NonZeroRotation_Drifts_AcrossTextRoundTrip_AClassDefectPin`
+    （Task7 加固：新增「每角度分量 |Δ| ≤ 1e-9」量级断言，使 A 类量级由测试而非语料表承载）。
+  - **B 类 · DxfWriter 静默丢弃 null 块 Insert = 静默数据丢失（2/12）**：design/16#3.7 丢 4 个、structure/15#_t3 丢 2 个
+    模型空间 `Insert@E`（DwgReader 悬空块引用 `Block==null`），类型限定写出件判据 6/6 `在写出件=no(writer未写出)`
+    ——DxfWriter 整条不写出、无异常无通知。**15#_t3 census=0（Green）仍丢 2 实体 → Green≠保真**，直接冲击
+    sidecar 信任与工作副本可编辑性。检测：`dotnet test tests/CadAgent.Data.Tests --filter DxfRoundTripCorpusTests`。
+  - **已选修复方向（用户裁定，另分支 项3b）**：B 类 → 写出**占位实体保留句柄**（保数据、reader 读回为可识别未解析
+    引用；拒写方案未选）；A 类 → `ComputeHash` 投影角度 **F12 量化**（12 位有效数字吸收 1-ULP 噪声）。
+    **验收口径：DXF 往返 12/12 转绿**（计数列 + 哈希列全 OK），届时两套件红归零、`_AClassDefectPin` 由 NotEqual 翻 Equal。
+
+### 13.6 结论与边界
+
+- 本切片结论限定为「**同项目 4 专业 12 图**（design/structure/plumbing）已验证」：**交互与命中 12/12 达标**、
+  structure 六图四指标全达标（含 verified-empty 真实首证），泛化缺口集中于**冷全量绘制路径**（超密 958k 项 B户型
+  refined 1359ms、snapshot 1504ms 与中量 144k 项水初-B refined 216ms）。
+  **禁止外推为「任意大图可泛化」**——语料仅一个项目的 12 图，未覆盖异形结构、非天正源、超 GPU/真实窗口口径。
+- **CI 盲区**：语料与往返/census 红均在 gitignore 的 `outputs/` 下，CI 不可见（`CorpusTestLocator` 无语料即等价 Skip）。
+  跨机验收前须按 `outputs/perf-baseline/corpus/manifest.json`+逐图 SHA-256 重建同值语料后复跑（spec §10 跨机阻断项）。
+- **基线口径**：`headless-win11.json` 为单机 headless 软件光栅、DPI 隐含、±40% 方差；跨机器比较只作观察，
+  不作 REGRESS 依据。快照判定取暖值、冷值仅记录，两列均入库以免混读。

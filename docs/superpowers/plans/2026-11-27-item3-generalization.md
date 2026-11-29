@@ -1712,3 +1712,43 @@ git commit -m "docs(spec): 项3 泛化验证结果与回归基线"
   View **682/682** 全绿、PerfBaseline **78/78** 全绿
   （日志 `t6f-data.log`/`t6f-view.log`/`t6f-tool.log`）。A/B 两类可分别修复（写出精度/换算 vs
   null 块写出弃丢），互不纠缠，留 M4/Task 7 裁定。
+
+### M4（Task 7）：回归工具、验收闭环与文档 — 2026-11-29
+
+Task 7 为文档/收口任务（全量解决方案门禁由主控另跑）。入库物 = 基线 JSON + spec §13 + 计划执行记录 + 三处
+Task6 复审遗留 Minor 加固；`outputs/` 产物不入库。
+
+#### Task 1–7 汇总（提交 · 测试计数 · review · Ruling）
+
+| 任务 | 实现/收口提交 | 套件测试计数（语料在场） | Review 结论 | 关键 Ruling |
+|---|---|---|---|---|
+| T1 语料/`--corpus`/summary | `0a1d74b`·`33d5a66`·`c5008f8` | PerfBaseline 5 | 规格✅ 无 Critical | 键统一正斜杠（spec 胜）、`--reserialize` 先验后写并入 T2；顶层键名以实现为准 |
+| T2 非门禁 `--compare` | `c50040b`·`f9870a8`·`a850e85` | PerfBaseline 41→44 | 通过 无 Critical | 判定带对称闭区间、TARGET_MISS 严格不覆盖判定、snapshotMs=暖+snapshotColdMs 信息项；selfcompare REGRESS=0/IMPROVE=0/TARGET_MISS=8 |
+| T3 RenderOptions | `813bd25`·`b52f355`·`34d2c58` | View 655→667、Data 687、PerfBaseline 48 | Approved（I-1 闭环） | STJ 嵌套整体替换 → 改可空 DTO 叠加保 partial overlay；像素判别注入证据（tiny=1000 亮像素降 >4×） |
+| T4 校准 `--calibrate` | `3bf0725`·`77ee41a`·`0a510ac` | PerfBaseline 64→70 | 统计族驳回→修复通过 | p10 由锚点外推（Critical）→改排序样本直算；补视口/缓存级；产物原子发布；**defaults RETAINED** |
+| T5 对抗合成 | `354d6f9`·`1e32409` | View 671、PerfBaseline 76 | Approved 无 Critical | 1 样本口径记录不门禁；deep-blocks vacuous 披露诚实；移交 Bounds±Inf/深度实义/缓存键/惰性 |
+| T6 正确性不变量 | `ff33ff9`·`7dcbd71`·`565ec12`·`78f50e6`·`a22bfc0`·`f0965f7`·`509a3d2`·`b92cb4f` | View 682、PerfBaseline 78、Data **703/705** | Approved（§6.3/§6.6 收口） | **DXF 往返 0/12 → A/B 两类真实缺陷定型**（B=writer 静默丢 null 块 Insert、15#_t3 Green 仍丢；A=1-ULP 角度漂移）；语料红列跨机阻断项 |
+| T7 回归/文档/加固 | `headless-win11.json`（基线）· 本 docs 提交 · `test(data,view)` 提交 | Data 703/705、View 682/682、PerfBaseline 78/78 | 主控跑全量门禁 | 跨运行对比非门禁（snapshot 口径变更剔除）；三处 Task6 遗留 Minor 收口 |
+
+- Task 7 回归产物（`outputs/`，不入库）：`baselines/headless-win11.json`（12 键 camelCase/正斜杠、SHA 齐）、
+  `generalization/{regression.md,regression.log}`（M1→新：REGRESS=4 IMPROVE=9 TARGET_MISS=7；剔 snapshot 后
+  REGRESS=4 全噪声、IMPROVE=6、TARGET_MISS=2）、`selfcompare-new.json.md`（新基线自比 0/0/7）。
+- Task 7 三处 Minor 加固（各自钉测、`dotnet test` 复绿）：
+  ① `DxfRoundTripCorpusTests.SafeRead` 由「失败=不存在」同判改**三态**（Read/Missing/Unreadable），写出件不可判时
+     丢失句柄标 `missing`/`unreadable` 而非「writer 未写出」，并写入产物附录；正常 6/6 仍 Read→`no(writer未写出)`。
+  ② 订正「写出件会重编句柄」不实注释——实测存活实体句柄**跨往返保持**（共有句柄可按 E|handle 对齐即证），
+     裸 group-5 假阳性源于丢失句柄 hex 出现在其他记录 331 硬指针链，非重编。
+  ③ A 类钉测新增「每角度分量 |Δ| ≤ 1e-9」数值断言（量级由测试承载）；`SnapshotCanvasParityTests` 新增
+     `downgradedSheets > 0` **存在性断言**（两侧同 false 时降级 facet 不得静默通过；语料确有降级、断言绿）。
+
+#### 残留风险 / 后续项
+
+1. **项3b 两项修复（另分支，未在本切片实施）**：B 类工作副本静默丢实体 → 写出占位实体保句柄；A 类 1-ULP →
+   ComputeHash 投影 F12 量化。验收 = DXF 往返 12/12 转绿（`_AClassDefectPin` NotEqual 翻 Equal 为修复信号）。
+2. **快照 / 交互档重建 TARGET 未达**：warm snapshot 在 16#/17#/B户型/图纸目录/水初-B 五图 ≥150ms（B户型 1504ms）、
+   模拟重建多图 >50ms（B户型 1209ms）——本切片只验证「是否同档」并定位瓶颈，不承诺修复；后续按专业分块/
+   增量精绘/快照并发化。
+3. **B户型 类超密图元（958k items）冷全量 refined 1359ms**：现有 LOD 降级（hatch/text 预算）不足以把冷帧压到 150ms，
+   需更强 LOD（更激进抽稀/近似）或**分块绘制**（tile 化首屏只画可见块、idle 补全），属独立性能切片。
+4. **跨机验收前**须按 manifest+SHA 重建同值语料复跑往返/census 两红（CI 恒绿盲区，spec §10 阻断项）。
+5. AcAd live 真机用例环境性失败（Acad.Tests 8 例）与本分支无关，留真机环境跟进；残留 acad.exe 走 COM 优雅退出。
