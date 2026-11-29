@@ -1,15 +1,24 @@
 using System.Globalization;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using ACadSharp;
 using ACadSharp.Entities;
 using ACadSharp.IO;
+using ACadSharp.Tables;
 using CadAgent.Core;
 
 namespace CadAgent.Data;
 
 public sealed class DrawingSession : IDrawingSession, IHashRevision
 {
+    /// <summary>
+    /// 项3b Task 8：悬空块引用 Insert（DwgReader 产出 Block==null）写出前的占位块记录名。
+    /// DxfWriter 对 Block==null 的 Insert 整条不写出（B 类静默丢实体，spec §13.5），
+    /// 写盘前把这类 Insert 挂到本空块记录上即可保实体与句柄存活（用户裁定：占位保留，非拒写）。
+    /// </summary>
+    public const string NullBlockPlaceholderName = "CADAGENT$NULLBLOCK";
+
     public CadDocument Doc { get; private set; }
     public string SourcePath { get; }
 
@@ -122,11 +131,11 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
                 // （LoadDxf 通知 census 此处丢弃：working 无 TCH 通知，证据走 persisted/R9 重建。）
                 var (workingDoc, _) = LoadDxf(workingPath);
                 if (persisted is { TotalCount: > 0 })
-                    return new DrawingSession(workingPath, workingDoc, persisted);
+                    return Scanned(new DrawingSession(workingPath, workingDoc, persisted));
                 // 项3 §5.1：sidecar v2 已验证空 census（源哈希/size/mtime 全匹配）→ 信任 Empty，
                 // 不重读源 DWG（二次打开 Green 图免 6–12s 源解析；源缺失也合法——指纹已核验过）。
                 if (trustEmptySource)
-                    return new DrawingSession(workingPath, workingDoc, UnparsedCensus.Empty);
+                    return Scanned(new DrawingSession(workingPath, workingDoc, UnparsedCensus.Empty));
                 // R9：persisted Empty/缺（切片前物化的陈旧 working + 新项目无 sidecar）——
                 // 此前直接 Empty 放行 = 假 Green 旁路（intake exit 0 + run tx-commit）。
                 if (!File.Exists(path))
@@ -135,7 +144,7 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
                 // 源存在 → 从源 DWG 通知一次性重建 census（只取 census，doc 丢弃——
                 // working 仍是持久编辑态，绝不重物化）；调用方 LoadWithCensus 既有逻辑回写 sidecar。
                 var (_, rebuilt) = LoadDwg(path);
-                return new DrawingSession(workingPath, workingDoc, rebuilt);
+                return Scanned(new DrawingSession(workingPath, workingDoc, rebuilt));
             }
             // First load only: materialize the working DXF from the read-only original.
             var (dwgDoc, census) = LoadDwg(path);
@@ -149,8 +158,20 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
         // R11：用户 DXF 源含 TCH → 通知 census 为直接证据（优先于 sidecar）；无通知
         // （plain DXF / 引擎 working DXF）→ 回退 persisted（T3 sidecar 恢复，无 census 行为逐字保持）。
         var dxfCensus = fresh.TotalCount > 0 ? fresh : persisted;
-        return new DrawingSession(WorkingPathFor(path), doc, dxfCensus);
+        return Scanned(new DrawingSession(WorkingPathFor(path), doc, dxfCensus));
     }
+
+    /// <summary>项3b Task 8：载入态只扫描悬空引用刷披露计数（不物化不改文档——只读语义不变）。</summary>
+    private static DrawingSession Scanned(DrawingSession session)
+    {
+        session.RefreshDanglingCount();
+        return session;
+    }
+
+    /// <summary>悬空披露计数重扫（不挂占位、不改文档；挂占位在 PrepareDanglingInserts/SaveWorking）。</summary>
+    private void RefreshDanglingCount() =>
+        DanglingInsertCount = EnumerateAllInserts(Doc)
+            .Count(i => i.Block is null || i.Block.Name == NullBlockPlaceholderName);
 
     /// <summary>
     /// DXF 读取 + 通知 census 捕获（R11）：用户 DXF 源可能含天正 TCH_*，ACadSharp DXF 读取器
@@ -178,6 +199,71 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
         reader.OnNotification += (_, e) => messages.Add(e.Message);
         var doc = reader.Read();
         return (doc, UnparsedCensus.FromNotifications(messages));
+    }
+
+    /// <summary>
+    /// 项3b Task 8：被占位保留的悬空块引用 Insert 数（B 类静默丢实体防护的披露计数）。
+    /// 口径 = <see cref="PrepareDanglingInserts"/> 实际挂占位数 + 载入/重载时 working 件中
+    /// 已引用 <see cref="NullBlockPlaceholderName"/> 的历史占位数（跨重开稳定披露）。
+    /// Load（DWG/DXF/working 三分支）、Reload、RestoreState 后刷新；0=无悬空引用。
+    /// </summary>
+    public int DanglingInsertCount { get; private set; }
+
+    /// <summary>
+    /// Insert.Block 只有非公共 setter（ACadSharp 3.8.35；DxfWriterFidelityProbeTests 钉住
+    /// 「null-Block Insert 不可公开构造」）→ 挂占位块记录经反射 set_Block。
+    /// setter 缺失（上游改版破坏形态）即抛——占位保留不可行时**显式失败**，绝不静默退回丢弃。
+    /// </summary>
+    private static readonly MethodInfo? InsertBlockSetter =
+        typeof(Insert).GetProperty(nameof(Insert.Block))!.GetSetMethod(nonPublic: true);
+
+    private static void AttachBlock(Insert insert, BlockRecord block)
+    {
+        if (InsertBlockSetter is null)
+            throw new InvalidOperationException(
+                "ACadSharp Insert.Block 无可访问 setter：悬空块占位保留不可行（升级需重验 Task8 探针）");
+        InsertBlockSetter.Invoke(insert, new object?[] { block });
+    }
+
+    /// <summary>
+    /// 项3b Task 8（B 类修复，spec §13.5）：写盘/捕获前把悬空块引用 Insert（DwgReader 产出
+    /// Block==null，DxfWriter 对其**整条不写出**=静默数据丢失）挂到空块记录
+    /// <see cref="NullBlockPlaceholderName"/>，使实体、句柄、图层、位置、缩放、旋转全部保真写出
+    /// （可行性探针：NullBlockInsertPlaceholderTests.Probe_*，句柄字符串跨写出读回逐字不变）。
+    /// 扫描面与 ComputeHash 同源：模型 Doc.Entities + 纸面布局关联块 + 非布局 BlockRecords。
+    /// 占位块自身不进 B| 哈希投影、悬空 Insert 的 E| 块名段按占位名归一为 null——
+    /// 保真动作不得被审计读成内容变更。幂等：重复调用零增量。
+    /// </summary>
+    private int PrepareDanglingInserts()
+    {
+        var dangling = EnumerateAllInserts(Doc).Where(i => i.Block is null).ToList();
+        if (dangling.Count > 0)
+        {
+            var placeholder = Doc.BlockRecords.FirstOrDefault(b => b.Name == NullBlockPlaceholderName);
+            if (placeholder is null)
+            {
+                placeholder = new BlockRecord(NullBlockPlaceholderName);
+                Doc.BlockRecords.Add(placeholder);
+            }
+            foreach (var ins in dangling) AttachBlock(ins, placeholder);
+        }
+        // 披露口径含历史占位：working 件重开后悬空已解析为占位引用，仍须计入 N。
+        DanglingInsertCount = EnumerateAllInserts(Doc)
+            .Count(i => i.Block is null || i.Block.Name == NullBlockPlaceholderName);
+        return dangling.Count;
+    }
+
+    /// <summary>全空间 Insert 枚举（模型 E / 纸面 P / 非布局块 B——同 ComputeHash 覆盖集）。</summary>
+    private static IEnumerable<Insert> EnumerateAllInserts(CadDocument doc)
+    {
+        foreach (var e in doc.Entities.OfType<Insert>()) yield return e;
+        if (doc.Layouts is not null)
+            foreach (var layout in doc.Layouts)
+                if (layout.IsPaperSpace && layout.AssociatedBlock is not null)
+                    foreach (var e in layout.AssociatedBlock.Entities.OfType<Insert>()) yield return e;
+        foreach (var block in doc.BlockRecords)
+            if (block.Layout is null && block.Name != NullBlockPlaceholderName)
+                foreach (var e in block.Entities.OfType<Insert>()) yield return e;
     }
 
     /// <summary>
@@ -223,8 +309,9 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
         }
         // 布局关联块（*Model_Space/*Paper_Space/各*_Space 及用户布局块）已由 E|/P| 行投影，
         // 按 BlockRecord.Layout 排除，避免块定义投影双计；无布局的普通块才是 B| 行。
+        // 项3b Task 8：占位块按名排除——悬空保留是保真动作不是内容，其（空）块定义不进哈希。
         foreach (var block in Doc.BlockRecords
-                     .Where(b => b.Layout is null)
+                     .Where(b => b.Layout is null && b.Name != NullBlockPlaceholderName)
                      .OrderBy(b => b.Name, StringComparer.Ordinal))
         {
             if (string.IsNullOrEmpty(block.Name)) continue;
@@ -285,9 +372,14 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
                 sb.Append(FormattableString.Invariant($"|{circle.Center.X:R}|{circle.Center.Y:R}|{circle.Radius:R}"));
                 break;
             // Z 保留：旧投影已含 InsertPoint.Z，去掉会丢失 Z 向位移可观测性（承重口径不倒退）。
+            // 项3b Task 8：块名为占位块 CADAGENT$NULLBLOCK 时按 null 归一投影——
+            // 悬空 Insert 挂占位是保真动作，不得被审计/churn 读成块名变更（哈希跨保存往返稳定）。
             case Insert insert:
+            {
+                string? blockName = insert.Block?.Name == NullBlockPlaceholderName
+                    ? null : insert.Block?.Name;
                 sb.Append(FormattableString.Invariant(
-                    $"|{insert.Block?.Name}|{insert.InsertPoint.X:R}|{insert.InsertPoint.Y:R}|{insert.InsertPoint.Z:R}|{insert.XScale:R}|{insert.YScale:R}|{insert.ZScale:R}|{insert.Rotation:R}"));
+                    $"|{blockName}|{insert.InsertPoint.X:R}|{insert.InsertPoint.Y:R}|{insert.InsertPoint.Z:R}|{insert.XScale:R}|{insert.YScale:R}|{insert.ZScale:R}|{insert.Rotation:R}"));
                 // 属性值（图号/轴号等）是纸面可见内容，必须进哈希；层/位置/字高是可见排版，
                 // 移动 ATTRIB 不改值也必须可观测。按 Tag 排序保证确定性。
                 foreach (var attr in insert.Attributes.OrderBy(a => a.Tag, StringComparer.Ordinal))
@@ -296,6 +388,7 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
                         $"|A|{attr.Tag}|{attr.Value}|{attr.Layer?.Name ?? "0"}|{attr.InsertPoint.X:R},{attr.InsertPoint.Y:R}|{attr.Height:R}"));
                 }
                 break;
+            }
             case Hatch hatch:
                 sb.Append(FormattableString.Invariant($"|{hatch.IsSolid}|{hatch.Paths.Count}"));
                 break;
@@ -312,6 +405,8 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
 
     public void SaveWorking()
     {
+        // 项3b Task 8：悬空块 Insert 先挂占位（B 类：DxfWriter 对 Block==null 整条弃写=静默丢实体）。
+        PrepareDanglingInserts();
         // 原子写（合并前审查 Critical#1）：先写 tmp 再 Move——写中途崩溃不损持久工作副本
         // （spec §12 load-if-exists 持久状态；同 SemanticOverlay/LlmConfigStore/Anchor 模式）。
         string tmp = SourcePath + ".tmp";
@@ -325,12 +420,15 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
         _sheets = null; // 文档整体替换→幅面登记簿缓存失效，下次访问重建
         _sheetsFingerprint = null;
         InvalidateHash(); // 文档整体替换→哈希缓存失效（项3 §5）
+        RefreshDanglingCount(); // 文档整体替换→悬空披露计数重扫（working 件占位引用仍计入）
         // Unparsed census 保持原值：working DXF 无 TCH 对象/通知，重读不产生新证据（首载或 sidecar 值仍有效）。
     }
 
     /// <summary>步级 undo（3b-ii）：内存 DXF 序列化捕获模型状态，不触磁盘文件。</summary>
     public byte[] CaptureState()
     {
+        // 项3b Task 8：undo 栈同样经 DxfWriter——悬空 Insert 不挂占位即被弃写（步骤恢复后实体蒸发）。
+        PrepareDanglingInserts();
         using var ms = new MemoryStream();
         DxfWriter.Write(ms, Doc);
         return ms.ToArray();
@@ -345,6 +443,7 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
         _sheets = null; // undo 恢复整体替换文档→幅面登记簿缓存失效
         _sheetsFingerprint = null;
         InvalidateHash(); // 文档整体替换→哈希缓存失效（项3 §5）
+        RefreshDanglingCount(); // 文档整体替换→悬空披露计数重扫
         // Unparsed census 保持原值：内存 DXF 无 TCH（undo 不改变源图未解析对象事实）。
     }
 

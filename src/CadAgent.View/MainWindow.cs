@@ -247,6 +247,16 @@ public sealed class MainWindow : Window
     /// <summary>Task 3：渲染配置载入警告状态栏注（非空即拼到 _baseStatus 尾部；无告警为空串）。</summary>
     private string _renderConfigNote = "";
 
+    /// <summary>
+    /// 项3b Task 8：悬空块引用占位保留披露（B 类防静默丢实体的诚实注记）。
+    /// N&gt;0 → 「悬空块引用 N 个已占位保留」拼入 _baseStatus 尾部；N=0 → 空串（状态栏逐字不变）。
+    /// 残余风险披露口径：占位块无几何，渲染结果与修复前一致（保的是数据不是显示）。
+    /// </summary>
+    private string DanglingNote =>
+        _session is { DanglingInsertCount: > 0 } s
+            ? $" | 悬空块引用 {s.DanglingInsertCount} 个已占位保留"
+            : "";
+
     // I-1（Task3 复审）：缩略图/快照路径与主画布同一批生效配置（ctor 注入优先，
     // 否则 vm.RenderOptions=env CADAGENT_RENDER_CONFIG 载入结果）。null → provider 自带默认。
     private CadAgent.View.Rendering.RenderOptions? _thumbnailRenderOptions;
@@ -307,7 +317,7 @@ public sealed class MainWindow : Window
         sessionGate ??= new SemaphoreSlim(1, 1);
         _sessionGate = sessionGate;
 
-        _baseStatus = $"{vm.Title} — {items.Count} render items" + _renderConfigNote;
+        _baseStatus = $"{vm.Title} — {items.Count} render items" + _renderConfigNote + DanglingNote;
         var status = new TextBlock { Margin = new Thickness(8, 4), Text = $"{_baseStatus} | Zoom {Canvas.Zoom:0.##}x | 幅面 {_currentSheetName}" };
         Status = status;
 
@@ -2758,7 +2768,7 @@ public sealed class MainWindow : Window
         // 切换幅面清除跨空间残留预览锚点/Move 基准（纸面/模型坐标不得混用）。
         Canvas.SetPendingPoint(null);
         _moveBase = null;
-        _baseStatus = $"{_title} — {items.Count} render items" + _renderConfigNote;
+        _baseStatus = $"{_title} — {items.Count} render items" + _renderConfigNote + DanglingNote;
         if (refit && _canvasControl is { Bounds.Width: > 0, Bounds.Height: > 0 })
             Canvas.Fit(RenderModelBuilder.Bounds(items), _canvasControl.Bounds.Width, _canvasControl.Bounds.Height);
         Canvas.Invalidate();
