@@ -1756,7 +1756,7 @@ Task6 复审遗留 Minor 加固；`outputs/` 产物不入库。
 | T4 校准 `--calibrate` | `3bf0725`·`77ee41a`·`0a510ac` | PerfBaseline 64→70 | 统计族驳回→修复通过 | p10 由锚点外推（Critical）→改排序样本直算；补视口/缓存级；产物原子发布；**defaults RETAINED** |
 | T5 对抗合成 | `354d6f9`·`1e32409` | View 671、PerfBaseline 76 | Approved 无 Critical | 1 样本口径记录不门禁；deep-blocks vacuous 披露诚实；移交 Bounds±Inf/深度实义/缓存键/惰性 |
 | T6 正确性不变量 | `ff33ff9`·`7dcbd71`·`565ec12`·`78f50e6`·`a22bfc0`·`f0965f7`·`509a3d2`·`b92cb4f` | View 682、PerfBaseline 78、Data **703/705** | Approved（§6.3/§6.6 收口） | **DXF 往返 0/12 → A/B 两类真实缺陷定型**（B=writer 静默丢 null 块 Insert、15#_t3 Green 仍丢；A=1-ULP 角度漂移）；语料红列跨机阻断项 |
-| T7 回归/文档/加固 | `headless-win11.json`（基线）· 本 docs 提交 · `test(data,view)` 提交 | Data 703/705、View 682/682、PerfBaseline 78/78 | 全量门禁（项3b 后）**2474/0/2** | 跨运行对比非门禁（snapshot 口径变更剔除）；三处 Task6 遗留 Minor 收口 |
+| T7 回归/文档/加固 | `headless-win11.json`（基线）· 本 docs 提交 · `test(data,view)` 提交 | Data 703/705、View 682/682、PerfBaseline 78/78 | 全量门禁（稳定性修复后）**2465/0/15** | 跨运行对比非门禁（snapshot 口径变更剔除）；三处 Task6 遗留 Minor 收口 |
 
 - Task 7 回归产物（`outputs/`，不入库）：`baselines/headless-win11.json`（12 键 camelCase/正斜杠、SHA 齐）、
   `generalization/{regression.md,regression.log}`（M1→新：REGRESS=4 IMPROVE=9 TARGET_MISS=7；剔 snapshot 后
@@ -1880,3 +1880,12 @@ private int PrepareDanglingInserts();   // 挂占位块记录，返回被保护�
 - 全量门禁（`t9-sln.log`，10 工程）：**2474 通过 / 0 失败 / 2 跳过（总 2476）**——Data 713（含往返/census 转绿）、
   View 684、Cli 371+1、Acad 180+1、Zwcad 16、Core 292、PerfBaseline 78、Report 31、Llm 33、TArchBridge 76。
 - 分支待办：push / 更新 PR#37 / 合并前 ISTQB 审查，均需用户显式批准。
+
+---
+
+## 执行记录 · 最终稳定性门禁
+
+- 两轮 sln 并行各出现一个不同 Data flake（ACadSharp DxfTablesSectionReader 静态竞态 NRE；SheetScopeGate 临时目录文件占用）。
+  修复：`AcadIoCollection` 禁用 6 个 ACadSharp IO 测试类并行；SheetScopeGate.Dispose 4 次有界重试（`f7d167e`）。
+- 最终全 sln（`t89f-sln-final.log`，10 工程）：**2465 通过 / 0 失败 / 15 跳过（总 2480）**。
+  跳过 = 14 个 Acad 真机环境用例（无可用运行时）+ 1 个 Cli 真实标本 gate；Data 717/717、View 684/684。

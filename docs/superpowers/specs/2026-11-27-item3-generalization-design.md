@@ -285,7 +285,7 @@ CadAgent.PerfBaseline --corpus <dir> [--recursive]
   因此 **CI 全绿 ≠ 「真实图纸上不变量已验证」**：无语料时第 6 节六类用例一条也没跑。凡引用泛化结论
   （§13.1/§13.5）都必须注明其证据来自**本机语料在场**运行（`outputs/` 已 gitignore，见 §10 跨机阻断项），
   跨机验收前按 `outputs/perf-baseline/corpus/manifest.json`+逐图 SHA-256 重建同值语料后复跑。
-- 全 sln 门禁基线（本切片起点）2334/0/2；项3b（T8/T9）后实测收口 **2474 通过 / 0 失败 / 2 跳过（总 2476）**——语料不变量 `DxfRoundTripCorpusTests` + `CensusCorpusTests` 已随 T8/T9 转绿，10 个测试工程全绿（Core 292 / View 684 / Data 713 / Cli 371+1跳 / Acad 180+1跳 / Zwcad 16 / PerfBaseline 78 / Report 31 / Llm 33 / TArchBridge 76）。本切片新增测试不得引入真实计时器/固定 Delay。
+- 全 sln 门禁基线（本切片起点）2334/0/2；项3b（T8/T9）后最终净门禁 **2465 通过 / 0 失败 / 15 跳过（总 2480）**——语料不变量 `DxfRoundTripCorpusTests` + `CensusCorpusTests` 已随 T8/T9 转绿，10 个测试工程全绿（Core 292 / View 684 / Data 717 / Cli 371+1跳 / Acad 167+14跳（真机环境不可用）/ Zwcad 16 / PerfBaseline 78 / Report 31 / Llm 33 / TArchBridge 76）。本切片新增测试不得引入真实计时器/固定 Delay。
 - 性能验收与回归工具均为本地手动执行，不入 CI。
 - 语料与报告在 `outputs/`（ignored）；spec/计划/工具/基线 JSON 入库。
 
