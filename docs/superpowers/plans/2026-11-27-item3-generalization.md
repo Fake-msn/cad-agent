@@ -1889,3 +1889,17 @@ private int PrepareDanglingInserts();   // 挂占位块记录，返回被保护�
   修复：`AcadIoCollection` 禁用 6 个 ACadSharp IO 测试类并行；SheetScopeGate.Dispose 4 次有界重试（`f7d167e`）。
 - 最终全 sln（`t89f-sln-final.log`，10 工程）：**2465 通过 / 0 失败 / 15 跳过（总 2480）**。
   跳过 = 14 个 Acad 真机环境用例（无可用运行时）+ 1 个 Cli 真实标本 gate；Data 717/717、View 684/684。
+
+---
+
+## 执行记录 · 合并前 ISTQB 双透镜修复（2026-11-29）
+
+- 透镜 A（测试质量）与 B（覆盖/回归）均 Yes-with-fixes、无 Critical。
+- 生产修复：MainWindow 工具点击容差统一读 `Canvas.Options.Interaction.PickTolerancePx`；PerfBaseline 状态判据改用暖快照，
+  rebuild/hash-repeat 仅 INFO；RenderOptions 回退后强制 `maxCellsPerAxis >= minCellsPerAxis`；spec §13 全面对齐当前
+  `headless-win11.json`（TARGET_MISS=8、水初-地下室暖快照 155.6ms=MISS、跨运行 REGRESS=5/IMPROVE=4）。
+- 判别性加固：RenderOptions 冻结 legacy 常量并逐组行为注入；语料根存在时强制 manifest 12 图+SHA 校验；
+  census 纳入 saved/verifiedEmpty 判定并补 Green→Yellow/伪造 sidecar；哈希投影逐字段变异矩阵；快照逐项 decision/bbox/
+  text-skip 对拍；P/B 占位哈希中性；writer-vs-reader 三态故障注入；工具状态/epsilon/异常类型/隐藏层命中/证据链 Minor。
+- 性能保护：逐图元决策采集改为 `CaptureDecisionsForTests` opt-in（默认关闭，生产零字典分配）；新增默认关闭断言。
+- 验证：PerfBaseline 84/84、View 定向 30/30 + 对拍 2/2、Data 定向 91/91；全 sln build 0 error。

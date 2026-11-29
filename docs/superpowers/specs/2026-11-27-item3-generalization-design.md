@@ -367,7 +367,7 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
 > 对比 `outputs/perf-baseline/generalization/{regression.md,selfcompare-new.json.md}`；M1 首轮
 > `outputs/perf-baseline/generalization/summary.json`（2026-11-27）；校准 `calibration-report.md`/
 > `suggested-render-options.json`；对抗 `adversarial.md`；不变量 `roundtrip-corpus.md`/`census-corpus.md`
-> 与 `dotnet test`（Data 703/705、View 682/682、PerfBaseline 78/78，日志 `outputs/perf-baseline/t7-{data,view,tool}.log`）。
+> 与 `dotnet test`（最终 Data 717/717、View 684/684、PerfBaseline 78/78；全 sln 2465/0/15，日志 `outputs/perf-baseline/t89f-sln-final.log`）。
 > 判定口径（spec §2.2）：交互帧 <50ms、命中 <2ms/次、Refined <150ms、快照 RenderPng **暖值** <150ms；
 > 模拟重建/加载只记录不判定。snapshot 列按来源标 **暖(冷)**，新基线暖值即 `snapshotMs`（判定用）、
 > 冷值为 `snapshotColdMs`（信息项）。
@@ -376,40 +376,39 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
 
 | 相对路径 | items | frame med | per-hit | refined | snapshot 暖(冷) | 模拟 rebuild med | frame/hit/refined/snapshot（50/2/150/150） |
 |---|---|---|---|---|---|---|---|
-| design/16#3.7.dwg | 46,937 | 2.85ms | 0.0037ms | 101.6ms | 230.8 (451.3)ms | 75.0ms | ✓/✓/✓/**snapshot MISS** |
-| design/17#3.7.dwg | 48,166 | 3.32ms | 0.0033ms | 78.6ms | 189.5 (195.0)ms | 71.8ms | ✓/✓/✓/**snapshot MISS** |
-| design/B户型 3.7.dwg | 958,135 | 1.89ms | 0.0105ms | 1359.0ms | 1504.2 (1508.8)ms | 1209.0ms | ✓/✓/**refined MISS**/**snapshot MISS** |
-| design/图纸目录.dwg | 57,252 | 3.64ms | 0.0009ms | 114.6ms | 327.0 (380.9)ms | 83.0ms | ✓/✓/✓/**snapshot MISS** |
-| plumbing/水初-B户型（有签名）.dwg | 143,785 | 2.51ms | 0.0019ms | 216.3ms | 289.0 (292.5)ms | 200.2ms | ✓/✓/**refined MISS**/**snapshot MISS** |
-| plumbing/水初-地下室（退1700版）(给排水)（有签名）.dwg | 48,170 | 1.78ms | 0.0017ms | 83.4ms | 149.7 (153.3)ms | 80.9ms | ✓/✓/✓/✓（暖 149.7<150，冷 153.3>150） |
-| structure/14#_t3.dwg | 10,361 | 1.59ms | 0.0006ms | 22.2ms | 76.7 (79.1)ms | 19.5ms | 全 ✓（verified-empty 信任路径） |
-| structure/15#_t3.dwg | 10,502 | 1.38ms | 0.0006ms | 24.6ms | 77.4 (77.3)ms | 19.2ms | 全 ✓ |
-| structure/16#_t3.dwg | 12,130 | 2.79ms | 0.0003ms | 25.8ms | 74.3 (80.7)ms | 22.1ms | 全 ✓ |
-| structure/17#_t3.dwg | 12,464 | 1.73ms | 0.0010ms | 22.7ms | 75.2 (75.2)ms | 19.7ms | 全 ✓ |
-| structure/18#_t3.dwg | 9,889 | 1.61ms | 0.0006ms | 18.8ms | 72.2 (72.2)ms | 17.5ms | 全 ✓ |
-| structure/19#_t3.dwg | 14,844 | 2.21ms | 0.0010ms | 34.2ms | 92.2 (84.9)ms | 27.5ms | 全 ✓ |
+| design/16#3.7.dwg | 46,937 | 2.68ms | 0.0039ms | 99.1ms | 224.1 (524.1)ms | 74.0ms | ✓/✓/✓/**snapshot MISS** |
+| design/17#3.7.dwg | 48,166 | 2.28ms | 0.0027ms | 79.3ms | 180.0 (184.1)ms | 70.8ms | ✓/✓/✓/**snapshot MISS** |
+| design/B户型 3.7.dwg | 958,135 | 2.62ms | 0.0114ms | 1382.4ms | 1516.8 (1532.5)ms | 1223.7ms | ✓/✓/**refined MISS**/**snapshot MISS** |
+| design/图纸目录.dwg | 57,252 | 3.28ms | 0.0010ms | 114.9ms | 333.2 (404.1)ms | 88.1ms | ✓/✓/✓/**snapshot MISS** |
+| plumbing/水初-B户型（有签名）.dwg | 143,785 | 3.03ms | 0.0022ms | 218.4ms | 288.4 (302.8)ms | 198.0ms | ✓/✓/**refined MISS**/**snapshot MISS** |
+| plumbing/水初-地下室（退1700版）(给排水)（有签名）.dwg | 48,170 | 2.94ms | 0.0018ms | 90.5ms | 155.6 (154.7)ms | 80.2ms | ✓/✓/✓/**snapshot MISS** |
+| structure/14#_t3.dwg | 10,361 | 2.85ms | 0.0007ms | 26.6ms | 78.6 (78.2)ms | 21.3ms | ✓/✓/✓/✓ |
+| structure/15#_t3.dwg | 10,502 | 2.37ms | 0.0006ms | 24.6ms | 78.2 (78.6)ms | 19.6ms | ✓/✓/✓/✓ |
+| structure/16#_t3.dwg | 12,130 | 2.40ms | 0.0003ms | 26.3ms | 79.9 (101.5)ms | 22.2ms | ✓/✓/✓/✓ |
+| structure/17#_t3.dwg | 12,464 | 3.22ms | 0.0012ms | 21.7ms | 77.1 (77.6)ms | 20.9ms | ✓/✓/✓/✓ |
+| structure/18#_t3.dwg | 9,889 | 2.37ms | 0.0007ms | 24.0ms | 75.1 (74.1)ms | 18.7ms | ✓/✓/✓/✓ |
+| structure/19#_t3.dwg | 14,844 | 2.34ms | 0.0008ms | 27.9ms | 85.3 (85.4)ms | 23.5ms | ✓/✓/✓/✓ |
 
-- 达标面：**frame 12/12、hit 12/12** 全 PASS（blit 复用帧最慢 3.64ms、命中最慢 0.0105ms/次）；
-  **refined 10/12**（B户型 1359.0ms、水初-B 216.3ms 越 150ms）；**snapshot（暖）7/12**（16#、17#、
-  B户型、图纸目录、水初-B 越 150ms；水初-地下室暖 149.7ms 恰达标、冷 153.3ms 不达标——判定按暖值）。
-- TARGET 合计 **7**（refined 2 + snapshot 暖 5），与新基线 selfcompare 的 `TARGET_MISS=7` 逐行一致
-  （`selfcompare-new.json.md`）。structure 六图（含 14#_t3 verified-empty 真实首证）四指标全达标。
+- 达标面：**frame 12/12、hit 12/12** 全 PASS；**refined 10/12**（B户型 1382.4ms、水初-B 218.4ms 越 150ms）；
+  **snapshot（暖）6/12**（16#、17#、B户型、图纸目录、水初-B、水初-地下室越 150ms；水初-地下室暖 155.6ms，按暖值判定为 MISS）。
+- TARGET 合计 **8**（refined 2 + snapshot 暖 6），与当前基线 selfcompare 的 `TARGET_MISS=8` 逐行一致
+  （`selfcompare-current.md`）。structure 六图（含 14#_t3 verified-empty 真实首证）四指标全达标。
 
 ### 13.2 M1 → 回归 run 跨运行差异（非门禁，仅作观察）
 
 - 工具汇总（`--baseline summary.json --compare-current headless-win11.json --tolerance 20`，rc=0）：
-  **REGRESS=4 IMPROVE=9 TARGET_MISS=7**（`regression.md`/`regression.log`）。
+  **REGRESS=5 IMPROVE=4 TARGET_MISS=8**（`regression-current.md`/`regression-current.log`）。
 - **口径变更须先剔除**：M1 `summary.json` 的 `snapshotMs` 存**冷值**，新基线存**暖值**——二者差即冷/暖差，
-  非性能变化。故 **snapshotMs 不计入本次 REGRESS/IMPROVE 证据**；其中 16#(603→231)、B户型(2085→1504)、
-  图纸目录(412→327) 三行是「IMPROVE+TARGET_MISS」，实为冷→暖口径产物，**不得读作真实改善**。
-- **剔除 snapshot 后的跨运行口径**：REGRESS=4、IMPROVE=6、TARGET_MISS=2（仅 refined）。四条 REGRESS 全为
-  毫秒级 blit 帧/命中噪声（16# frame 2.19→2.85、17# frame 2.22→3.32、17# hit 0.003→0.003、
-  16#_t3 frame 2.13→2.79），幅度落在 §10 登记的 **±40% 单机方差**带内，**无信号级退化**；六条 IMPROVE 亦为
-  blit 帧/命中抖动。refined/snapshot 的绝对目标判定两次运行结论一致：**B户型 refined（M1 1517→新 1359，
+  非性能变化。故 **snapshotMs 不计入本次 REGRESS/IMPROVE 证据**；其中 16#(603→224)、B户型(2085→1517)、
+  图纸目录(412→333) 三行是「IMPROVE+TARGET_MISS」，实为冷→暖口径产物，**不得读作真实改善**。
+- **剔除 snapshot 后的跨运行口径**：REGRESS=5、IMPROVE=2、TARGET_MISS=2（仅 refined）。五条 REGRESS 全为
+  毫秒级 blit 帧噪声（16# 2.19→2.68、水初-B 2.29→3.03、14#_t3 2.24→2.85、17#_t3 2.42→3.22、
+  18#_t3 1.86→2.37），幅度落在 §10 登记的 **±40% 单机方差**带内，**无信号级退化**；两条 IMPROVE 亦为
+  blit 帧抖动。refined/snapshot 的绝对目标判定两次运行结论一致：**B户型 refined（M1 1517→新 1382，
   均 MISS）、snapshot（均 MISS）一致；水初-B refined（216→216，均 MISS）、snapshot（均 MISS）一致**——
   冷全量绘制瓶颈跨运行可复现，非偶发。
-- 自反对照（同新基线自比 `--baseline new --compare-current new`）：REGRESS=0 IMPROVE=0 TARGET_MISS=7
-  （`selfcompare-new.json.md`），证明差异全部来自跨运行方差而非判定逻辑漂移。
+- 自反对照（同新基线自比 `--baseline new --compare-current new`）：REGRESS=0 IMPROVE=0 TARGET_MISS=8
+  （`selfcompare-current.md`），证明差异全部来自跨运行方差而非判定逻辑漂移。
 
 ### 13.3 阈值校准结论（`--calibrate`，只建议）
 
@@ -500,9 +499,9 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
 
 - 本切片结论限定为「**同项目 3 专业 12 图**（design 4 / structure 6 / plumbing 2）已验证」：**交互与命中 12/12 达标**、
   structure 六图四指标全达标（含 verified-empty 真实首证），泛化缺口集中于**冷全量绘制路径**（超密 958k 项 B户型
-  refined 1359ms、snapshot 1504ms 与中量 144k 项水初-B refined 216ms）。
+  refined 1382ms、snapshot 1517ms 与中量 144k 项水初-B refined 216ms）。
   **禁止外推为「任意大图可泛化」**——语料仅一个项目的 12 图，未覆盖异形结构、非天正源、超 GPU/真实窗口口径。
-- **CI 盲区（勿把绿色读成已验证）**：语料与往返/census 红均在 gitignore 的 `outputs/` 下，CI 不可见——
+- **CI 盲区（勿把绿色读成已验证）**：真实语料及其往返/census 证据均在 gitignore 的 `outputs/` 下，CI 不可见——
   `CorpusTestLocator` 无语料时用例 `return` 静默返回，而 **xUnit 2.5.3 没有运行时 `Assert.Skip`**，
   这些用例在 CI 里报的是 **Passed，不是 Skipped**：绿只说明「没有代码级回归」，**不代表六类不变量在真实图纸上成立**。
   跨机验收前须按 `outputs/perf-baseline/corpus/manifest.json`+逐图 SHA-256 重建同值语料后复跑
