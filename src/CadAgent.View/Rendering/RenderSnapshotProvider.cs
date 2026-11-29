@@ -6,13 +6,15 @@ using Avalonia.Media.Imaging;
 using Avalonia.Themes.Fluent;
 using CadAgent.Data;
 using CadAgent.Data.Vision;
+using CadAgent.View.Editing;
 
 namespace CadAgent.View.Rendering;
 
 /// <summary>
 /// 离屏渲染 provider（生产接线 T2）：幅面瓦片矩形→PNG。Avalonia.Headless 平台
 /// （UseHeadlessDrawing=false+UseSkia，HeadlessTestApp 同模式）一次初始化；
-/// 模型幅面=CropToFrame 裁剪；布局幅面=BuildViewport 纸面坐标再裁剪。
+/// 模型幅面=CropToFrame 裁剪；布局幅面=ComposeLayout（纸面→视口内模型→视口框）再裁剪，
+/// 与生产画布的 `ItemsForSheet → ComposeLayout` 布局内容同口径。
 /// R1 平台守卫：会话已初始化平台（View.Tests headless / 生产窗口模式 Application.Current）
 /// → 复用现有平台跳过 SetupWithoutStarting；仅未初始化时（生产 headless 入口进程）才建平台。
 /// 窗口模式不受影响——守卫仅 provider 调用触发。
@@ -26,6 +28,7 @@ public sealed class RenderSnapshotProvider : IRenderSnapshot
     private static readonly object _initLock = new();
     private readonly DrawingSession _session;
     private readonly IReadOnlyList<RenderItem> _modelItems;
+    private readonly Dictionary<string, IReadOnlyList<RenderItem>> _layoutSources = new(StringComparer.Ordinal);
 
     /// <summary>测试观测 seam：默认关闭逐图元决策采集；仅快照对拍测试开启。</summary>
     internal bool CaptureDecisionsForTests { get; set; }
@@ -139,6 +142,16 @@ public sealed class RenderSnapshotProvider : IRenderSnapshot
         }
     }
 
+    private static ACadSharp.Entities.Viewport? FindViewport(ACadSharp.CadDocument doc, string? handle)
+    {
+        if (handle is null || doc.Layouts is null) return null;
+        foreach (var layout in doc.Layouts)
+            foreach (var vp in layout.AssociatedBlock?.Entities
+                         .OfType<ACadSharp.Entities.Viewport>() ?? Enumerable.Empty<ACadSharp.Entities.Viewport>())
+                if (vp.Handle.ToString() == handle) return vp;
+        return null;
+    }
+
     public byte[] RenderPng(string sheetId, (double MinX, double MinY, double MaxX, double MaxY) rect, int w, int h)
     {
         var sheet = _session.Sheets.FirstOrDefault(s => s.SheetId == sheetId)
@@ -151,13 +164,17 @@ public sealed class RenderSnapshotProvider : IRenderSnapshot
         }
         else
         {
-            string? vpHandle = sheet.TitleAttributes.GetValueOrDefault("viewportHandle");
-            var vp = _session.Doc.Layouts.Select(l => l.AssociatedBlock)
-                .Where(b => b != null).SelectMany(b => b!.Entities)
-                .OfType<ACadSharp.Entities.Viewport>()
-                .FirstOrDefault(v => v.Handle.ToString() == vpHandle)
-                ?? throw new ArgumentException($"布局幅面缺视口: {sheetId}", nameof(sheetId));
-            source = RenderModelBuilder.BuildViewport(_session.Doc, vp);
+            if (!_layoutSources.TryGetValue(sheet.SheetId, out IReadOnlyList<RenderItem>? layoutSource))
+            {
+                string? vpHandle = sheet.TitleAttributes.GetValueOrDefault("viewportHandle");
+                var vp = FindViewport(_session.Doc, vpHandle)
+                    ?? throw new ArgumentException($"布局幅面缺视口: {sheetId}", nameof(sheetId));
+                var viewportContext = EditRouting.ContextFrom(vp);
+                layoutSource = RenderModelBuilder.ComposeLayout(
+                    _session.Doc, sheet.LayoutName!, viewportContext is null ? null : vp);
+                _layoutSources[sheet.SheetId] = layoutSource;
+            }
+            source = layoutSource;
         }
         // R6（视觉接线 T3）：瓦片级（rect≠幅面 bounds）用几何相交裁剪——穿越瓦片的长导线
         // 锚点在瓦片外，锚点裁剪会整体缺失（电缆可见性缺口）；幅面级（rect==FrameBounds，

@@ -188,6 +188,13 @@ public sealed class DrawingCanvas : Control
     /// <summary>测试 seam：同步走「静止 → Refined 重建缓存」路径（与计时器到点同一实现）。</summary>
     internal void ForceRefinedForTests() => RefineNow();
 
+    /// <summary>测试 seam：把静止截止点设为指定毫秒数后调用真实 idle 回调，不依赖墙钟等待。</summary>
+    internal void TriggerIdleForTests(long remainingMs = 0)
+    {
+        _interactionUntil = Environment.TickCount64 + remainingMs;
+        OnIdleTick(this, EventArgs.Empty);
+    }
+
     /// <summary>
     /// 静止精绘延迟（毫秒）：未覆盖时取配置值 <c>cache.idleRefineMs</c>（默认 150，逐值等于旧常量）；
     /// 测试 seam 显式赋值后仍优先于配置值（含置 0 → 不装真实计时器）。
@@ -201,6 +208,9 @@ public sealed class DrawingCanvas : Control
 
     /// <summary>测试 seam：静止计时器是否在跑（RefineNow/detach/Close 后须为 false）。</summary>
     internal bool HasIdleTimer => _idleTimer is not null;
+
+    /// <summary>测试 seam：静止计时器配置间隔（无计时器时为 null）。</summary>
+    internal int? IdleTimerIntervalMs => _idleTimer is null ? null : checked((int)_idleTimer.Interval.TotalMilliseconds);
 
     /// <summary>测试 seam：是否驻留缓存位图（未挂树/直绘/diff 路径须为 false）。</summary>
     internal bool HasCacheBitmap => _cacheBitmap is not null;

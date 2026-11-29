@@ -71,6 +71,7 @@ public class LodSemanticInvarianceTests
             string tempDir = Path.Combine(Path.GetTempPath(), "lod-case-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
             string copy = Path.Combine(tempDir, Path.GetFileName(path));
+            Window? host = null;
             try
             {
                 File.Copy(path, copy);
@@ -79,7 +80,7 @@ public class LodSemanticInvarianceTests
                 var vm = new CanvasViewModel(items);
                 vm.Fit(RenderModelBuilder.Bounds(items), 800, 600);
                 var canvas = new DrawingCanvas(vm);
-                var host = new Window
+                host = new Window
                 {
                     Width = 800,
                     Height = 600,
@@ -125,12 +126,15 @@ public class LodSemanticInvarianceTests
                         Assert.Equal(sources, probeSources);
                     }
                 }
-                host.Close();
-                Dispatcher.UIThread.RunJobs();
                 Assert.True(hits.Count(h => h is not null) > 0, $"{path}: LOD 语料探针零命中，等价 vacuous");
             }
             finally
             {
+                if (host is not null)
+                {
+                    host.Close();
+                    Dispatcher.UIThread.RunJobs();
+                }
                 try { Directory.Delete(tempDir, recursive: true); } catch (IOException) { }
             }
         }

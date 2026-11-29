@@ -1,3 +1,6 @@
+using ACadSharp.Entities;
+using ACadSharp.Objects;
+using ACadSharp.Tables;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -8,15 +11,20 @@ using Avalonia.Platform;
 using Avalonia.Threading;
 using CadAgent.Core;
 using CadAgent.Data;
+using CadAgent.Data.Tests;
 using CadAgent.View.Controls;
+using CadAgent.View.Editing;
 using CadAgent.View.Rendering;
 using CadAgent.View.ViewModels;
+using CSMath;
 
 namespace CadAgent.View.Tests;
 
 /// <summary>
 /// 项3泛化 Task 6 §6.3：快照↔画布一致性（语料 gated）。
-/// 同一份图元、同一 rect（首幅面 FrameBounds）、同一视口 1600×1000、同为 Refined 档：
+/// 同一份图元、同一 rect、同一视口 1600×1000、同为 Refined 档：
+/// 真实语料至少覆盖模型全幅/半幅 Intersect 瓦片；纸面布局优先取真实语料首个可渲染幅面，
+/// 本批语料无可用视口时由独立合成布局夹具保证 facet 非 vacuous，不把缺失伪装成真实覆盖。
 /// <see cref="RenderSnapshotProvider.RenderPng"/>（SnapshotControl 直出）与
 /// <see cref="DrawingCanvas"/>（DisableCache 直绘、Refined）必须结构一致
 /// （实绘帧计数 ±1，仅容边界舍入）且像素抽样（每 16×16 取 1 点）差异率 &lt; 2%。
@@ -42,11 +50,10 @@ public class SnapshotCanvasParityTests
         var drawings = CorpusTestLocator.Drawings();
         if (drawings.Count == 0) return; // CI 无语料：等价 Skip（不 Assert.Fail）
 
-        int comparedSheets = 0; // 防空幅面 continue 把整测 vacuous 化（Task6 复审 Minor）
-        int downgradedSheets = 0; // 防「两侧同为 false」让降级集合对拍全体 vacuous（Task7 加固）
+        int comparedSheets = 0, modelTiles = 0, layoutSheets = 0, downgradedSheets = 0;
         foreach (string path in drawings)
         {
-            string rel = Path.GetRelativePath(CorpusTestLocator.Resolve()!, path);
+            string rel = Path.GetRelativePath(CorpusTestLocator.Resolve()!, path).Replace('\\', '/');
             string tempDir = Path.Combine(Path.GetTempPath(), "parity-case-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
             string copy = Path.Combine(tempDir, Path.GetFileName(path));
@@ -54,125 +61,176 @@ public class SnapshotCanvasParityTests
             {
                 File.Copy(path, copy);
                 var session = DrawingSession.Load(copy);
-                var sheet = session.Sheets.FirstOrDefault(s => s.LayoutName == null) ?? session.Sheets.FirstOrDefault();
-                Assert.NotNull(sheet); // 语料每图至少一个幅面（M1 基线前提；无幅面=登记簿泛化失败）
-                var rect = sheet!.FrameBounds;
-                IReadOnlyList<RenderItem> source = sheet.LayoutName == null
-                    ? RenderModelBuilder.Build(session)
-                    : BuildViewportSource(session, sheet);
-                var items = RenderModelBuilder.CropToFrame(source, rect);
-                if (items.Count == 0) continue; // 空幅面（如纯布局图）：对拍 vacuous，交由其他语料断言
+                var model = session.Sheets.FirstOrDefault(s => s.LayoutName == null);
+                Assert.True(model is not null, $"{rel}: 语料图纸缺模型幅面");
 
-                // ---- 快照路 ----
-                var provider = new RenderSnapshotProvider(session) { CaptureDecisionsForTests = true };
-                byte[] png = provider.RenderPng(sheet.SheetId, rect, W, H);
-                int snapCount = provider.LastSnapshotItemCount;
-                Assert.True(snapCount >= 0, $"{rel}: provider seam 未写入（LastSnapshotItemCount={snapCount}）");
-
-                // ---- 画布路（同图元/同 rect/同尺寸/Refined/直绘） ----
-                // 注意顺序：DrawingCanvas.OnSizeChanged 会在挂树首帧用 Bounds(Items) 自动 Fit——
-                // 必须先 Show+RunJobs 让该回调落地，再显式 vm.Fit(rect)（与快照 FitView(rect) 同参），
-                // 否则视口锚定到图元包围盒而非幅面 rect，产生整体位移假差异（首轮实证 3% 差异率根因）。
-                var vm = new CanvasViewModel(items);
-                vm.Fit(rect, W, H);
-                var canvas = new DrawingCanvas(vm) { CaptureDrawerDecisionsForTests = true };
-                var host = new Window
-                {
-                    Width = W,
-                    Height = H,
-                    SystemDecorations = SystemDecorations.None,
-                    Content = canvas,
-                };
-                host.Show();
-                Dispatcher.UIThread.RunJobs();
-                canvas.Measure(new Size(W, H));
-                canvas.Arrange(new Rect(0, 0, W, H));
-                vm.Fit(rect, W, H); // 覆写自动 fit（OnSizeChanged 可能已按内容包围盒重 Fit）
-                canvas.DisableCacheForTests = true;
-                canvas.SetQualityForTests(RenderQuality.Refined);
-                byte[] canvasPng;
-                using (var rtb = new RenderTargetBitmap(new PixelSize(W, H)))
-                {
-                    rtb.Render(canvas);
-                    using var ms = new MemoryStream();
-                    rtb.Save(ms);
-                    canvasPng = ms.ToArray();
-                }
-                host.Close();
-                Dispatcher.UIThread.RunJobs();
-                int canvasCount = canvas.LastDrawnItemCount;
-
-                // ---- 结构一致 ----
-                Assert.True(Math.Abs(snapCount - canvasCount) <= 1,
-                    $"{rel}: 帧计数漂移 snapshot={snapCount} canvas={canvasCount}（允许 ±1 边界舍入）");
-                // §6.3 结构对拍补齐（Task6 复审 Important）：降级集合行为两侧一致——
-                // 快照 LastSnapshotDowngraded seam 此前零断言，现与画布直绘抽屉同判据对拍。
-                bool canvasDowngraded = canvas.LastHatchDowngraded > 0;
-                Assert.Equal(provider.LastSnapshotDowngraded, canvasDowngraded);
-
-                // §6.3 逐项结构对拍：快照预裁剪、画布按视口 cull，因此按渲染句柄取交集；
-                // 但交集必须非平凡，防止只匹到 1 个图元却声称整幅结构一致。
-                string[] common = provider.LastSnapshotDecisions.Keys
-                    .Intersect(canvas.LastItemDecisions.Keys, StringComparer.Ordinal)
-                    .OrderBy(h => h, StringComparer.Ordinal).ToArray();
-                Assert.True(common.Length > 100 || common.Length > canvas.LastItemDecisions.Count * 0.10,
-                    $"{rel}: 逐项对拍交集仅 {common.Length}/{canvas.LastItemDecisions.Count}，比较集 vacuous");
-                foreach (string handle in common)
-                    Assert.Equal(canvas.LastItemDecisions[handle], provider.LastSnapshotDecisions[handle]);
-
-                string[] snapBoxes = provider.LastSnapshotDrawnBounds.Keys
-                    .Where(h => common.Contains(h, StringComparer.Ordinal)).OrderBy(h => h, StringComparer.Ordinal).ToArray();
-                string[] canvasBoxes = canvas.LastItemDrawnBounds.Keys
-                    .Where(h => common.Contains(h, StringComparer.Ordinal)).OrderBy(h => h, StringComparer.Ordinal).ToArray();
-                Assert.Equal(canvasBoxes, snapBoxes);
-                foreach (string handle in snapBoxes)
-                {
-                    Rect a = provider.LastSnapshotDrawnBounds[handle];
-                    Rect b = canvas.LastItemDrawnBounds[handle];
-                    Assert.True(Math.Abs(a.X - b.X) <= 1e-6 && Math.Abs(a.Y - b.Y) <= 1e-6
-                        && Math.Abs(a.Width - b.Width) <= 1e-6 && Math.Abs(a.Height - b.Height) <= 1e-6,
-                        $"{rel}: bbox 漂移 handle={handle} snapshot={a} canvas={b}");
-                }
-                var snapSkipped = provider.LastSnapshotSkippedTextHandles
-                    .Where(h => common.Contains(h, StringComparer.Ordinal)).ToHashSet(StringComparer.Ordinal);
-                var canvasSkipped = canvas.LastSkippedTextHandles
-                    .Where(h => common.Contains(h, StringComparer.Ordinal)).ToHashSet(StringComparer.Ordinal);
-                Assert.True(snapSkipped.SetEquals(canvasSkipped),
-                    $"{rel}: 文本 skip 集合不一致 snapshot=[{string.Join(',', snapSkipped.Order())}] " +
-                    $"canvas=[{string.Join(',', canvasSkipped.Order())}]");
-                Assert.All(snapSkipped, h => Assert.Equal(RenderDecision.Skip, provider.LastSnapshotDecisions[h]));
-
+                IReadOnlyList<RenderItem> modelSource = RenderModelBuilder.Build(session);
+                var fullRect = model!.FrameBounds;
+                var fullItems = RenderModelBuilder.CropToFrame(modelSource, fullRect);
+                Assert.True(fullItems.Count > 0, $"{rel}: 模型全幅裁剪为空");
+                if (CompareScenario(session, model, fullRect, fullItems, rel + "/model-full")) downgradedSheets++;
                 comparedSheets++;
-                if (canvasDowngraded) downgradedSheets++; // 记录一次「两侧一致且确已发生」的真实降级
 
-                // ---- 像素抽样对拍 ----
-                (double Rate, string First) diff = PixelDiff(png, canvasPng);
-                Assert.True(diff.Rate < MaxDiffRate,
-                    $"{rel}: 像素抽样差异率 {diff.Rate:P2} ≥ {MaxDiffRate:P0}（snapshot vs canvas）；首差异 {diff.First}");
+                // 模型半幅瓦片：至少一张图走 CropToFrameIntersect，覆盖跨瓦片几何而非仅锚点裁剪。
+                if (modelTiles == 0)
+                {
+                    var halfRect = (fullRect.MinX, fullRect.MinY,
+                        (fullRect.MinX + fullRect.MaxX) / 2, (fullRect.MinY + fullRect.MaxY) / 2);
+                    var tileItems = RenderModelBuilder.CropToFrameIntersect(modelSource, halfRect);
+                    if (tileItems.Count > 0)
+                    {
+                        if (CompareScenario(session, model, halfRect, tileItems, rel + "/model-half-intersect")) downgradedSheets++;
+                        comparedSheets++;
+                        modelTiles++;
+                    }
+                }
+
+                // 纸面布局全幅：真实语料若有可渲染布局则优先纳入；无布局时仍由合成夹具覆盖，不要求本批语料凭空提供。
+                if (layoutSheets == 0)
+                    foreach (var layout in session.Sheets.Where(s => s.LayoutName != null))
+                    {
+                        var layoutItems = RenderModelBuilder.CropToFrame(BuildLayoutSource(session, layout), layout.FrameBounds);
+                        if (layoutItems.Count == 0) continue;
+                        if (CompareScenario(session, layout, layout.FrameBounds, layoutItems, rel + "/layout-full")) downgradedSheets++;
+                        comparedSheets++;
+                        layoutSheets++;
+                        break;
+                    }
             }
             finally
             {
-                try { Directory.Delete(tempDir, recursive: true); } catch (IOException) { }
+                try { Directory.Delete(tempDir, recursive: true); }
+                catch (IOException ex) { Console.WriteLine($"WARN temp cleanup failed: {tempDir}: {ex.GetType().Name}: {ex.Message}"); }
             }
         }
-        Assert.True(comparedSheets > 0, "语料在场却全部空幅面 continue：对拍 vacuous，不变量未真正执行");
-        // 存在性断言（Task7 加固）：降级集合对拍两侧同为 false 时 Assert.Equal 仍绿 → 须确认语料里
-        // 至少一个幅面真的发生过一次 Hatch 降级（LastSnapshotDowngraded==LastHatchDowngraded>0==true），
-        // 否则 §6.3「降级集合」facet 从未被执行、断言沦为同义反复。此事实不达标即红，不得静默。
+        Assert.True(modelTiles > 0, "语料在场却未执行任何模型半幅瓦片对拍");
+        Assert.True(comparedSheets > 0, "语料在场却全部空幅面：对拍 vacuous");
         Assert.True(downgradedSheets > 0,
-            $"语料在场、对拍 {comparedSheets} 幅面，却无一次真实 Hatch 降级（LastSnapshotDowngraded/LastHatchDowngraded 恒 false）：" +
-            "降级集合 facet 从未被执行（vacuous）。请核实语料确无降级并显式记录该事实，而非让本不变量静默通过。");
+            $"语料在场、对拍 {comparedSheets} 幅面/瓦片，却无一次真实 Hatch 降级：降级集合 facet 未执行（vacuous）");
     }
 
-    /// <summary>布局幅面源（与 provider 同口径）：sheet 关联视口 → BuildViewport 纸面坐标。</summary>
-    private static IReadOnlyList<RenderItem> BuildViewportSource(DrawingSession session, SheetRecord sheet)
+    [AvaloniaFact]
+    public void Snapshot_AndCanvas_Agree_SyntheticPaperLayout()
+    {
+        string path = DxfFixture.CreateTempDxf(doc =>
+        {
+            doc.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1000, 0, 0) });
+            doc.Entities.Add(new Line { StartPoint = new XYZ(5000, 5000, 0), EndPoint = new XYZ(6000, 5000, 0) });
+            var layout = new Layout("布局1");
+            doc.Layouts.Add(layout);
+            layout.AddViewport(new Viewport
+            {
+                Center = new XYZ(500, 350, 0), Width = 1000, Height = 700,
+                ViewTarget = new XYZ(0, 0, 0), ViewHeight = 200,
+            });
+        });
+        try
+        {
+            var session = DrawingSession.Load(path);
+            var layout = session.Sheets.Single(s => s.LayoutName != null);
+            var rect = layout.FrameBounds;
+            var items = RenderModelBuilder.CropToFrame(BuildLayoutSource(session, layout), rect);
+            Assert.NotEmpty(items);
+            CompareScenario(session, layout, rect, items, "synthetic/layout-full");
+        }
+        finally
+        {
+            File.Delete(path);
+            File.Delete(path + ".working.dxf");
+        }
+    }
+
+    private static bool CompareScenario(DrawingSession session, SheetRecord sheet,
+        (double MinX, double MinY, double MaxX, double MaxY) rect, IReadOnlyList<RenderItem> items, string label)
+    {
+        var provider = new RenderSnapshotProvider(session) { CaptureDecisionsForTests = true };
+        byte[] png = provider.RenderPng(sheet.SheetId, rect, W, H);
+        int snapCount = provider.LastSnapshotItemCount;
+        Assert.True(snapCount > 0, $"{label}: provider 空帧（LastSnapshotItemCount={snapCount}）");
+
+        var vm = new CanvasViewModel(items);
+        vm.Fit(rect, W, H);
+        var canvas = new DrawingCanvas(vm) { CaptureDrawerDecisionsForTests = true };
+        var host = new Window
+        {
+            Width = W, Height = H, SystemDecorations = SystemDecorations.None, Content = canvas,
+        };
+        try
+        {
+            host.Show();
+            Dispatcher.UIThread.RunJobs();
+            canvas.Measure(new Size(W, H));
+            canvas.Arrange(new Rect(0, 0, W, H));
+            vm.Fit(rect, W, H); // 覆写挂树首帧按内容包围盒的自动 fit
+            canvas.DisableCacheForTests = true;
+            canvas.SetQualityForTests(RenderQuality.Refined);
+            byte[] canvasPng;
+            using (var rtb = new RenderTargetBitmap(new PixelSize(W, H)))
+            {
+                rtb.Render(canvas);
+                using var ms = new MemoryStream();
+                rtb.Save(ms);
+                canvasPng = ms.ToArray();
+            }
+            int canvasCount = canvas.LastDrawnItemCount;
+            Assert.True(Math.Abs(snapCount - canvasCount) <= 1,
+                $"{label}: 帧计数漂移 snapshot={snapCount} canvas={canvasCount}（允许 ±1）");
+            bool canvasDowngraded = canvas.LastHatchDowngraded > 0;
+            Assert.Equal(provider.LastSnapshotDowngraded, canvasDowngraded);
+
+            string[] common = provider.LastSnapshotDecisions.Keys
+                .Intersect(canvas.LastItemDecisions.Keys, StringComparer.Ordinal)
+                .OrderBy(h => h, StringComparer.Ordinal).ToArray();
+            var commonSet = common.ToHashSet(StringComparer.Ordinal);
+            Assert.True(common.Length > 100 || common.Length > canvas.LastItemDecisions.Count * 0.10,
+                $"{label}: 逐项对拍交集仅 {common.Length}/{canvas.LastItemDecisions.Count}，比较集 vacuous");
+            foreach (string handle in common)
+                Assert.Equal(canvas.LastItemDecisions[handle], provider.LastSnapshotDecisions[handle]);
+
+            string[] snapBoxes = provider.LastSnapshotDrawnBounds.Keys
+                .Where(h => commonSet.Contains(h)).OrderBy(h => h, StringComparer.Ordinal).ToArray();
+            string[] canvasBoxes = canvas.LastItemDrawnBounds.Keys
+                .Where(h => commonSet.Contains(h)).OrderBy(h => h, StringComparer.Ordinal).ToArray();
+            Assert.Equal(canvasBoxes, snapBoxes);
+            foreach (string handle in snapBoxes)
+            {
+                Rect a = provider.LastSnapshotDrawnBounds[handle];
+                Rect b = canvas.LastItemDrawnBounds[handle];
+                Assert.True(Math.Abs(a.X - b.X) <= 1e-6 && Math.Abs(a.Y - b.Y) <= 1e-6
+                    && Math.Abs(a.Width - b.Width) <= 1e-6 && Math.Abs(a.Height - b.Height) <= 1e-6,
+                    $"{label}: bbox 漂移 handle={handle} snapshot={a} canvas={b}");
+            }
+            var snapSkipped = provider.LastSnapshotSkippedTextHandles
+                .Where(h => commonSet.Contains(h)).ToHashSet(StringComparer.Ordinal);
+            var canvasSkipped = canvas.LastSkippedTextHandles
+                .Where(h => commonSet.Contains(h)).ToHashSet(StringComparer.Ordinal);
+            Assert.True(snapSkipped.SetEquals(canvasSkipped),
+                $"{label}: 文本 skip 集合不一致 snapshot=[{string.Join(',', snapSkipped.Order())}] canvas=[{string.Join(',', canvasSkipped.Order())}]");
+            Assert.All(snapSkipped, h => Assert.Equal(RenderDecision.Skip, provider.LastSnapshotDecisions[h]));
+
+            (double Rate, string First) diff = PixelDiff(png, canvasPng);
+            Assert.True(diff.Rate < MaxDiffRate,
+                $"{label}: 像素抽样差异率 {diff.Rate:P2} ≥ {MaxDiffRate:P0}；首差异 {diff.First}");
+            return canvasDowngraded;
+        }
+        finally
+        {
+            host.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+    }
+
+    /// <summary>布局幅面源（与 provider/MainWindow 同口径）：纸面图元 → 视口内模型 → 锁定视口框。</summary>
+    private static IReadOnlyList<RenderItem> BuildLayoutSource(DrawingSession session, SheetRecord sheet)
     {
         string? vpHandle = sheet.TitleAttributes.GetValueOrDefault("viewportHandle");
         var vp = session.Doc.Layouts.Select(l => l.AssociatedBlock)
             .Where(b => b != null).SelectMany(b => b!.Entities)
             .OfType<ACadSharp.Entities.Viewport>()
             .FirstOrDefault(v => v.Handle.ToString() == vpHandle);
-        return vp is null ? Array.Empty<RenderItem>() : RenderModelBuilder.BuildViewport(session.Doc, vp);
+        if (vp is null) return Array.Empty<RenderItem>();
+        var ctx = EditRouting.ContextFrom(vp);
+        return RenderModelBuilder.ComposeLayout(session.Doc, sheet.LayoutName!, ctx is null ? null : vp);
     }
 
     /// <summary>两 PNG 每 16×16 取 1 点，任通道差 &gt; <see cref="ChannelEpsilon"/> 记差异；返回（差异率, 首差异诊断）。</summary>

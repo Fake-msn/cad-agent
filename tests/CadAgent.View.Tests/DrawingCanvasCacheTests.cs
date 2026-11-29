@@ -16,8 +16,7 @@ namespace CadAgent.View.Tests;
 /// <summary>
 /// 项3 Task 3 headless coverage: 位图平移缓存 + 两阶段精绘。
 /// 真实 Skia 帧（UseHeadlessDrawing=false）像素对比；计数 seam 判定缓存是否复用。
-/// 静止精绘默认 150ms；测试置 IdleRefineMs=5000 避免墙钟到点，用 ForceRefinedForTests 同步走同一路径。
-/// 仅两个测试（未消费点击 / 短间隔计时器）用 20ms 真实计时器到点验证。
+/// 静止精绘由 TriggerIdleForTests 同步触发；计时器仅断言存在性/配置间隔/停止，不等待墙钟。
 /// </summary>
 public class DrawingCanvasCacheTests
 {
@@ -150,22 +149,6 @@ public class DrawingCanvasCacheTests
                 if (differs) count++;
             }
         return count;
-    }
-
-    /// <summary>
-    /// 轮询直到 <paramref name="until"/> 为真（最多 2 秒），每 10ms 泵一次 Dispatcher，
-    /// 让真实 DispatcherTimer 在 Dispatcher 主循环中推进（RunJobs 自身不推进计时器）。
-    /// 取代固定 Task.Delay 等待：条件型等待既可早退也不受机器负载影响而假失败。
-    /// </summary>
-    private static async Task PumpUntilAsync(Func<bool> until, int capMs = 2000)
-    {
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        while (!until() && sw.ElapsedMilliseconds < capMs)
-        {
-            await Task.Delay(10);
-            Dispatcher.UIThread.RunJobs();
-        }
-        Dispatcher.UIThread.RunJobs();
     }
 
     // ---- 1. 缓存 blit 与直绘等价 ----
@@ -313,6 +296,7 @@ public class DrawingCanvasCacheTests
             // 显示的是 Refined 位图按比例缩放 → 不标「概览」（只有交互档位图才标）
             Assert.Null(canvas.LastRenderNote);
             Assert.True(canvas.HasIdleTimer, "交互期须装真实静止计时器");
+            Assert.Equal(5_000, canvas.IdleTimerIntervalMs);
             Assert.Equal(baseline, canvas.BaseRenderCount); // 交互期只缩放旧位图
 
             vm.ZoomAt(3, 120, 100); // 继续放大 → 旧位图更明显的插值差
@@ -628,6 +612,7 @@ public class DrawingCanvasCacheTests
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(RenderQuality.Interactive, canvas.Quality);
             Assert.True(canvas.HasIdleTimer, "交互期须已装静止计时器");
+            Assert.Equal(5_000, canvas.IdleTimerIntervalMs);
 
             canvas.ForceRefinedForTests(); // 同步生效（不等计时器）
             Assert.Equal(RenderQuality.Refined, canvas.Quality);
@@ -717,7 +702,7 @@ public class DrawingCanvasCacheTests
     // ---- 8a. 未消费的点击（选择）不算交互 ----
 
     [AvaloniaFact]
-    public async Task SelectClick_Unconsumed_NoInteraction_NoIdleTimer_NoRebuild()
+    public void SelectClick_Unconsumed_NoInteraction_NoIdleTimer_NoRebuild()
     {
         var line = Line(0, 0, 10, 0);
         (Window window, DrawingCanvas canvas, CanvasViewModel vm) = Show(new[] { line }, 200, 200);
@@ -740,13 +725,6 @@ public class DrawingCanvasCacheTests
             Assert.Equal(RenderQuality.Refined, canvas.Quality);
             Assert.False(canvas.HasIdleTimer, "选择不得装静止计时器");
 
-            // 若误标交互，20ms 静止计时器会在此期间到点并重建（计数/注记会变）——
-            // 轮询最多 500ms 等待「不应发生」的计数变化（发生即失败，未发生则早退）。
-            await PumpUntilAsync(() => canvas.BaseRenderCount != baseline, capMs: 500);
-            Capture(window);
-            Assert.Equal(RenderQuality.Refined, canvas.Quality);
-            Assert.False(canvas.HasIdleTimer);
-            Assert.Null(canvas.LastRenderNote);
             Assert.Equal(baseline, canvas.BaseRenderCount); // 选择点击不得触发精绘重建
 
             // handler 缺失（VM-only 画布）同样只选择、不交互
@@ -755,7 +733,6 @@ public class DrawingCanvasCacheTests
             Dispatcher.UIThread.RunJobs();
             window.MouseDown(new Point(x, y), MouseButton.Left);
             window.MouseUp(new Point(x, y), MouseButton.Left);
-            await PumpUntilAsync(() => canvas.BaseRenderCount != baseline, capMs: 500);
             Capture(window);
 
             Assert.Equal(0, vm.SelectedIndex);
@@ -829,13 +806,13 @@ public class DrawingCanvasCacheTests
         finally { window.Close(); }
     }
 
-    // ---- 8d. 短间隔真实计时器确实到点精绘（无视图变化则不重建）----
+    // ---- 8d. idle seam 确定性覆盖提前触发补足、到点停止与精绘 ----
 
     [AvaloniaFact]
-    public async Task IdleTimer_ShortInterval_FiresRefine_WithoutViewChangeNoRebuild()
+    public void IdleTimer_TriggerCallback_RearmsThenRefinesWithoutViewChangeNoRebuild()
     {
         (Window window, DrawingCanvas canvas, CanvasViewModel vm) = Show(NormalItems());
-        canvas.IdleRefineMs = 20; // 短间隔：真实验证计时器会到点（非「不装计时器」的空断言）
+        canvas.IdleRefineMs = 10_000; // 仅验证配置与回调；测试等待由 seam 控制，不依赖墙钟
         try
         {
             vm.ToolClickHandler = (_, _) => true; // 消费但不改视图
@@ -847,9 +824,16 @@ public class DrawingCanvasCacheTests
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(RenderQuality.Interactive, canvas.Quality);
             Assert.True(canvas.HasIdleTimer, "IdleRefineMs>0 时交互须装真实计时器");
+            Assert.Equal(10_000, canvas.IdleTimerIntervalMs);
 
-            await PumpUntilAsync(() => !canvas.HasIdleTimer);
-            Assert.False(canvas.HasIdleTimer, "静止计时器须在短间隔后到点");
+            canvas.TriggerIdleForTests(remainingMs: 123);
+            Assert.True(canvas.HasIdleTimer, "提前触发须重新装表补足静止时间");
+            Assert.Equal(123, canvas.IdleTimerIntervalMs);
+            Assert.Equal(RenderQuality.Interactive, canvas.Quality);
+            Assert.Equal(baseline, canvas.BaseRenderCount);
+
+            canvas.TriggerIdleForTests();
+            Assert.False(canvas.HasIdleTimer, "到点 idle 回调须停止计时器");
             Assert.Equal(RenderQuality.Refined, canvas.Quality);
             Assert.Equal(baseline, canvas.BaseRenderCount); // 视图/质量未变 → 精绘不重建
 

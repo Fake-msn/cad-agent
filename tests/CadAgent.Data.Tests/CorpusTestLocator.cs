@@ -23,10 +23,16 @@ internal static class CorpusTestLocator
     public static string RepoRoot => FindRepoRoot();
 
     /// <summary>每个根目录每进程至多校验一次（Lazy 同时缓存校验异常）。根目录缺失返回 false。</summary>
-    public static bool EnsureValid() => Resolve() is not { } root || Validation(root).Value;
+    public static bool EnsureValid() => Resolve() is not { } root || EnsureValid(root);
 
-    private static Lazy<bool> Validation(string root) => Validations.GetOrAdd(root,
+    /// <summary>显式根目录校验入口；Lazy 缓存以完整路径为键，测试之间不共享校验结果。</summary>
+    internal static bool EnsureValid(string root) => Validation(NormalizeRoot(root)).Value;
+
+    private static Lazy<bool> Validation(string root) => Validations.GetOrAdd(NormalizeRoot(root),
         static r => new(() => Validate(r)));
+
+    private static string NormalizeRoot(string root) => Path.GetFullPath(root)
+        .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
     private static bool Validate(string root)
     {
@@ -57,7 +63,7 @@ internal static class CorpusTestLocator
         foreach ((string relative, (long bytes, string sha)) in expected)
         {
             string path = Path.GetFullPath(Path.Combine(root, relative));
-            if (!path.StartsWith(Path.GetFullPath(root) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
+            if (!path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
                 throw new InvalidDataException($"Corpus manifest drawing missing or outside root: {relative}");
             var info = new FileInfo(path);
             if (info.Length != bytes)
@@ -81,7 +87,14 @@ internal static class CorpusTestLocator
     public static IReadOnlyList<string> Drawings()
     {
         if (Resolve() is not { } root || !EnsureValid()) return Array.Empty<string>();
-        return Directory.EnumerateFiles(root, "*.dwg", SearchOption.AllDirectories)
-            .OrderBy(f => Path.GetRelativePath(root, f), StringComparer.Ordinal).ToList();
+        return Drawings(root);
+    }
+
+    internal static IReadOnlyList<string> Drawings(string root)
+    {
+        string fullRoot = NormalizeRoot(root);
+        if (!EnsureValid(fullRoot)) return Array.Empty<string>();
+        return Directory.EnumerateFiles(fullRoot, "*.dwg", SearchOption.AllDirectories)
+            .OrderBy(f => Path.GetRelativePath(fullRoot, f), StringComparer.Ordinal).ToList();
     }
 }

@@ -9,6 +9,7 @@ namespace CadAgent.Data.Tests;
 /// ② 「二开移走源」：Green 图（census=0）经 v2 sidecar VerifiedEmpty 信任载入成功（免重读源，
 ///    R9 语义扩展）；Yellow 图（census&gt;0）经 sidecar persisted 恢复成功——两态 census 计数首开/二开一致；
 /// ③ 只读项目目录（.cadagent 被占为文件）不阻断打开、sidecar 尽力写不抛（返回 false）。
+/// Green→Yellow 迁移从已校验语料中选择真实 Yellow（Unparsed.TotalCount>0）；语料在场却无 Yellow 时显式失败，不 vacuous 跳过。
 /// 逐图结果尽力写 <c>outputs/perf-baseline/generalization/census-corpus.md</c>。无计时断言。
 /// </summary>
 [Collection("ACadSharp IO")]
@@ -71,7 +72,8 @@ public class CensusCorpusTests
             }
             finally
             {
-                try { Directory.Delete(project, recursive: true); } catch (IOException) { }
+                try { Directory.Delete(project, recursive: true); }
+                catch (IOException ex) { Console.WriteLine($"WARN temp cleanup failed: {project}: {ex.GetType().Name}: {ex.Message}"); }
             }
         }
 
@@ -84,50 +86,68 @@ public class CensusCorpusTests
     public void Census_GreenToYellowSourceReplacement_InvalidatesTrustAndRewritesSidecar()
     {
         CorpusTestLocator.EnsureValid();
-        string yellow = Path.Combine(CorpusTestLocator.RepoRoot, "outputs", "perf-baseline", "specimens", "地下室强电系统图.dwg");
-        if (!File.Exists(yellow))
-        {
-            Console.WriteLine($"SKIP artifact: Green→Yellow transition requires missing specimen: {yellow}");
-            return; // artifact gate: 缺真实 Yellow 标本，仅跳过本迁移子例。
-        }
+        var drawings = CorpusTestLocator.Drawings();
+        if (drawings.Count == 0) return; // CI 无语料：保留既有静默 skip。
 
-        string? green = null;
-        foreach (string candidate in CorpusTestLocator.Drawings().Where(p => p.Contains("structure", StringComparison.OrdinalIgnoreCase)))
-        {
-            string copy = CopyToTemp(candidate);
-            var probe = DrawingSession.Load(copy);
-            if (probe.Unparsed.TotalCount == 0) { green = copy; break; }
-            TryDeleteTree(Path.GetDirectoryName(copy)!);
-        }
-        Assert.True(green is not null, "No Green structure specimen found; transition scenario requires one.");
-        string project = Path.GetDirectoryName(green)!;
-        string sidecar = Path.Combine(project, ".cadagent", "unparsed.json");
+        string? yellow = null;
         try
         {
-            var first = DrawingSession.Load(green);
-            Assert.Equal(0, first.Unparsed.TotalCount);
-            Assert.True(UnparsedCensusStore.Save(project, green, first.Unparsed));
-            var trusted = UnparsedCensusStore.LoadTrusted(project, green, out bool before);
-            Assert.True(before);
-            Assert.Equal(0, trusted.TotalCount);
+            foreach (string candidate in drawings)
+            {
+                string copy = CopyToTemp(candidate);
+                bool keep = false;
+                try
+                {
+                    var probe = DrawingSession.Load(copy);
+                    if (probe.Unparsed.TotalCount > 0) { yellow = copy; keep = true; break; }
+                }
+                finally { if (!keep) TryDeleteTree(Path.GetDirectoryName(copy)!); }
+            }
+            Assert.True(yellow is not null, "语料在场但无 Yellow（Unparsed.TotalCount>0）标本；Green→Yellow 迁移场景不可 vacuous 通过。");
 
-            File.Copy(yellow, green, overwrite: true);
-            var stale = UnparsedCensusStore.LoadTrusted(project, green, out bool after);
-            Assert.False(after, "Replaced source must invalidate verifiedEmpty.");
-            Assert.Equal(0, stale.TotalCount);
-            var reopened = DrawingSession.Load(green, stale, after);
-            Assert.True(reopened.Unparsed.TotalCount > 0, "Yellow source must rebuild non-empty census.");
-            Assert.True(UnparsedCensusStore.Save(project, green, reopened.Unparsed));
+            string? green = null;
+            foreach (string candidate in drawings.Where(p => p.Contains("structure", StringComparison.OrdinalIgnoreCase)))
+            {
+                string copy = CopyToTemp(candidate);
+                bool keep = false;
+                try
+                {
+                    var probe = DrawingSession.Load(copy);
+                    if (probe.Unparsed.TotalCount == 0) { green = copy; keep = true; break; }
+                }
+                finally { if (!keep) TryDeleteTree(Path.GetDirectoryName(copy)!); }
+            }
+            Assert.True(green is not null, "No Green structure specimen found; transition scenario requires one.");
+            string project = Path.GetDirectoryName(green)!;
+            string sidecar = Path.Combine(project, ".cadagent", "unparsed.json");
+            try
+            {
+                var first = DrawingSession.Load(green);
+                Assert.Equal(0, first.Unparsed.TotalCount);
+                Assert.True(UnparsedCensusStore.Save(project, green, first.Unparsed));
+                var trusted = UnparsedCensusStore.LoadTrusted(project, green, out bool before);
+                Assert.True(before);
+                Assert.Equal(0, trusted.TotalCount);
 
-            using var json = System.Text.Json.JsonDocument.Parse(File.ReadAllText(sidecar));
-            string newHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(green)));
-            Assert.Equal(newHash, json.RootElement.GetProperty("SourceHash").GetString());
-            Assert.False(json.RootElement.GetProperty("VerifiedEmpty").GetBoolean());
-            Assert.NotEmpty(json.RootElement.GetProperty("Classes").EnumerateArray());
-            Assert.True(UnparsedCensusStore.LoadTrusted(project, green, out bool verified).TotalCount > 0);
-            Assert.False(verified);
+                File.Copy(yellow!, green, overwrite: true);
+                var stale = UnparsedCensusStore.LoadTrusted(project, green, out bool after);
+                Assert.False(after, "Replaced source must invalidate verifiedEmpty.");
+                Assert.Equal(0, stale.TotalCount);
+                var reopened = DrawingSession.Load(green, stale, after);
+                Assert.True(reopened.Unparsed.TotalCount > 0, "Yellow source must rebuild non-empty census.");
+                Assert.True(UnparsedCensusStore.Save(project, green, reopened.Unparsed));
+
+                using var json = System.Text.Json.JsonDocument.Parse(File.ReadAllText(sidecar));
+                string newHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(green)));
+                Assert.Equal(newHash, json.RootElement.GetProperty("SourceHash").GetString());
+                Assert.False(json.RootElement.GetProperty("VerifiedEmpty").GetBoolean());
+                Assert.NotEmpty(json.RootElement.GetProperty("Classes").EnumerateArray());
+                Assert.True(UnparsedCensusStore.LoadTrusted(project, green, out bool verified).TotalCount > 0);
+                Assert.False(verified);
+            }
+            finally { TryDeleteTree(project); }
         }
-        finally { TryDeleteTree(project); }
+        finally { if (yellow is not null) TryDeleteTree(Path.GetDirectoryName(yellow)!); }
     }
 
     [Fact]
@@ -198,7 +218,8 @@ public class CensusCorpusTests
 
     private static void TryDeleteTree(string dir)
     {
-        try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+        try { Directory.Delete(dir, recursive: true); }
+        catch (IOException ex) { Console.WriteLine($"WARN temp cleanup failed: {dir}: {ex.GetType().Name}: {ex.Message}"); }
     }
 
     private static void TryWrite(string fileName, string content)

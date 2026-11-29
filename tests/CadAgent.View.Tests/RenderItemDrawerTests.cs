@@ -487,26 +487,26 @@ public class RenderItemDrawerTests
         Assert.False(RenderItemDrawer.IsOverBudget(Projection(10), withSeparators));
     }
 
-    // ---- IsOverBudget 视口分支（合并前审查）：24% vs 26% 包围盒；点数少但盒大 ----
+    // ---- IsOverBudget 视口分支：25% 等号与刚越界 ----
 
     private static RenderItem Poly(uint rgb, params (double X, double Y)[] pts) =>
         new(RenderKind.Polyline, pts, "0", rgb, null, 0, 0, "P");
 
     [Fact]
-    public void IsOverBudget_ViewportFraction_24PercentNotOver_26PercentOver()
+    public void IsOverBudget_ViewportFraction_25PercentNotOver_JustOverDowngrades()
     {
-        // 投影 200×200 视口 = 40000px²，25% 阈值 = 10000px²；scale=1 世界=屏幕。
+        // 投影 200×200 视口 = 40000px²，25% 闭边界 = 10000px²；scale=1 世界=屏幕。
         CanvasProjection p = Projection(scale: 1);
-        RenderItem at24 = Poly(0xFFFFFF, (0, 0), (100, 0), (100, 96), (0, 96));   // 9600 = 24%
-        RenderItem at26 = Poly(0xFFFFFF, (0, 0), (104, 0), (104, 100), (0, 100)); // 10400 = 26%
-        Assert.False(RenderItemDrawer.IsOverBudget(p, at24));
-        Assert.True(RenderItemDrawer.IsOverBudget(p, at26));
+        RenderItem at25 = Poly(0xFFFFFF, (0, 0), (100, 0), (100, 100), (0, 100));
+        RenderItem justOver = Poly(0xFFFFFF, (0, 0), (100.0001, 0), (100.0001, 100), (0, 100));
+        Assert.False(RenderItemDrawer.IsOverBudget(p, at25));
+        Assert.True(RenderItemDrawer.IsOverBudget(p, justOver));
 
         // Hatch 同口径（≤2000 点，仅包围盒决定）。
-        RenderItem hatch24 = Hatch(0xFFFFFF, false, (0, 0), (100, 0), (100, 96), (0, 96));
-        RenderItem hatch26 = Hatch(0xFFFFFF, false, (0, 0), (104, 0), (104, 100), (0, 100));
-        Assert.False(RenderItemDrawer.IsOverBudget(p, hatch24));
-        Assert.True(RenderItemDrawer.IsOverBudget(p, hatch26));
+        RenderItem hatch25 = Hatch(0xFFFFFF, false, (0, 0), (100, 0), (100, 100), (0, 100));
+        RenderItem hatchJustOver = Hatch(0xFFFFFF, false, (0, 0), (100.0001, 0), (100.0001, 100), (0, 100));
+        Assert.False(RenderItemDrawer.IsOverBudget(p, hatch25));
+        Assert.True(RenderItemDrawer.IsOverBudget(p, hatchJustOver));
     }
 
     [Fact]

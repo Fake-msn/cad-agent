@@ -207,6 +207,8 @@ public class RenderSnapshotPerfTests
             sw.Stop();
             Console.WriteLine($"[perf] 20k items: load={swLoad.ElapsedMilliseconds}ms, RenderPng 800x600={sw.ElapsedMilliseconds}ms, {png.Length} bytes");
             Assert.True(png.Length > 100);
+            Assert.True(provider.LastSnapshotItemCount > 0, "20k 图元快照不得为空帧");
+            Assert.True(BrightPixelsIn(png, 0, 0, 799, 599) > 100, "快照必须包含非背景亮像素，不能只凭 PNG 长度判非空");
         }
         finally { File.Delete(path); }
     }

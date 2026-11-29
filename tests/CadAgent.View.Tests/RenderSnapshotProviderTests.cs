@@ -147,6 +147,10 @@ public class RenderSnapshotProviderTests
             byte[] png = provider.RenderPng(sheet.SheetId, sheet.FrameBounds, 400, 300);
             Assert.True(png.Length > 100);
             Assert.Equal(0x89, png[0]); Assert.Equal(0x50, png[1]); // PNG signature
+            Assert.True(provider.LastSnapshotItemCount > 0, "布局幅面快照不得为空帧");
+            Assert.True(provider.LastSnapshotItemCount >= 5,
+                "布局幅面快照须使用 ComposeLayout（模型 + 4 条视口框），不得只画 BuildViewport 内容");
+            Assert.True(BrightPixels(png) > 50, "布局视口近线必须产生非背景亮像素");
         }
         finally { File.Delete(path); }
     }
