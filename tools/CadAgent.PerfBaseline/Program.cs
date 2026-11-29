@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using ACadSharp;
@@ -177,6 +178,12 @@ internal static class Program
             Console.WriteLine("FAILED: " + Ascii(ex.GetType().Name + ": " + ex.Message));
             return 1;
         }
+    }
+
+    private static string Sha256Of(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(stream));
     }
 
     private static BaselineFile ReadBaselineArg(string path)
@@ -780,7 +787,10 @@ internal static class Program
         try
         {
             File.Copy(source, copy, overwrite: true);
-            return BenchDrawing(source, copy, tempRoot, renderOptions);
+            string sha256 = Sha256Of(copy); // 绑定实际载入的字节副本，而非基准结束后可能变化的源文件
+            Metrics metrics = BenchDrawing(source, copy, tempRoot, renderOptions);
+            metrics.Sha256 = sha256;
+            return metrics;
         }
         finally
         {
@@ -802,6 +812,7 @@ internal static class Program
                 Kind = "synth",
             };
             WriteSynthDxf(dxf, entityCount, ms => writeMs = ms);
+            metrics.Sha256 = Sha256Of(dxf);
             metrics.WriteMs = writeMs;
             metrics.SourceBytes = new FileInfo(dxf).Length;
 

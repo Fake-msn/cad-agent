@@ -14,9 +14,11 @@ internal enum Verdict { Pass, Regress, Improve, Missing, New, Info }
 internal sealed record MetricComparison(string Metric, double? Before, double? After, Verdict Verdict, bool TargetMiss = false);
 
 /// <summary>对比报告：markdown 表 + 汇总行 + 分类计数（REGRESS/IMPROVE 按 Verdict、TARGET_MISS 按
-/// 标志并行计数；口径=判定行/指标行，每图 11 行；供 CLI/测试断言，不参与退出码）。</summary>
+/// 标志并行计数；口径=判定行/指标行，每图 11 行；供 CLI/测试断言，不参与退出码）。
+/// ContentMismatch=SHA-256 缺失/不匹配的共有图数；EnvironmentMismatches=仅观察的环境字段。</summary>
 internal sealed record CompareReport(
-    string Markdown, string SummaryLine, int Regress, int Improve, int TargetMiss, int Missing, int Added);
+    string Markdown, string SummaryLine, int Regress, int Improve, int TargetMiss, int Missing, int Added,
+    int ContentMismatch, IReadOnlyList<string> EnvironmentMismatches);
 
 /// <summary>
 /// 非门禁基线对比（spec §7.1/§7.2）：容差带判定 + 绝对目标标注（并存） + 仅记录指标。
@@ -86,14 +88,40 @@ internal static class Compare
     /// 全量对比报告（spec §7.1 表格式）：current 逐图逐指标（Ordinal 排序），
     /// baseline 独有图补 Missing 行；汇总行恒为 REGRESS=n IMPROVE=n TARGET_MISS=n。
     /// 两侧键都假定已经 BaselineJson.ReadSummary 归一为正斜杠（反斜杠键基线归一后仍可匹配）。
+    /// 共有图必须先通过 SHA-256 内容校验；缺失/不匹配时只输出 CONTENT_MISMATCH，不产生计时判定。
+    /// MachineTag/framework/samples 差异只输出 ENV_MISMATCH 观察行，不阻断计时判定且不影响退出码。
     /// </summary>
     public static CompareReport BuildReport(BaselineFile baseline, BaselineFile current, double tolerancePercent)
     {
         var lines = new List<string> { "| drawing | metric | before | after | verdict |", "|---|---|---|---|---|" };
-        int regress = 0, improve = 0, miss = 0, missing = 0, added = 0;
+        int regress = 0, improve = 0, miss = 0, missing = 0, added = 0, contentMismatch = 0;
+        var environmentMismatches = EnvironmentMismatches(baseline, current);
+        foreach (string field in environmentMismatches)
+        {
+            string before = field switch
+            {
+                "machineTag" => baseline.MachineTag,
+                "framework" => baseline.Framework,
+                _ => baseline.Samples.ToString(CultureInfo.InvariantCulture),
+            };
+            string after = field switch
+            {
+                "machineTag" => current.MachineTag,
+                "framework" => current.Framework,
+                _ => current.Samples.ToString(CultureInfo.InvariantCulture),
+            };
+            lines.Add(ObservationRow("*", field, before, after, "ENV_MISMATCH"));
+        }
         foreach ((string key, BaselineEntry after) in current.Drawings.OrderBy(k => k.Key, StringComparer.Ordinal))
         {
             baseline.Drawings.TryGetValue(key, out BaselineEntry? before);
+            if (before is not null && !SameSha256(before.Sha256, after.Sha256))
+            {
+                contentMismatch++;
+                lines.Add(ObservationRow(key, "sha256", before.Sha256 ?? "missing", after.Sha256 ?? "missing",
+                    "CONTENT_MISMATCH"));
+                continue; // 内容身份未确认前不得输出任何 REGRESS/IMPROVE/TARGET_MISS
+            }
             foreach (MetricComparison c in CompareEntries(before, after, tolerancePercent))
             {
                 if (c.Verdict == Verdict.Regress) regress++;
@@ -114,10 +142,40 @@ internal static class Compare
             }
         }
         string summary = $"REGRESS={regress} IMPROVE={improve} TARGET_MISS={miss}";
+        var observations = new List<string>();
+        if (contentMismatch > 0) observations.Add($"CONTENT_MISMATCH={contentMismatch}");
+        if (environmentMismatches.Count > 0)
+            observations.Add($"ENV_MISMATCH={string.Join('+', environmentMismatches)}");
+        if (observations.Count > 0) summary = string.Join(' ', observations) + " " + summary;
         lines.Add("");
         lines.Add(summary);
-        return new CompareReport(string.Join(Environment.NewLine, lines), summary, regress, improve, miss, missing, added);
+        return new CompareReport(string.Join(Environment.NewLine, lines), summary, regress, improve, miss, missing, added,
+            contentMismatch, environmentMismatches);
     }
+
+    private static IReadOnlyList<string> EnvironmentMismatches(BaselineFile baseline, BaselineFile current)
+    {
+        var fields = new List<string>(3);
+        if (!string.Equals(baseline.MachineTag, current.MachineTag, StringComparison.Ordinal)) fields.Add("machineTag");
+        if (!string.Equals(baseline.Framework, current.Framework, StringComparison.Ordinal)) fields.Add("framework");
+        if (baseline.Samples != current.Samples) fields.Add("samples");
+        return fields;
+    }
+
+    private static bool SameSha256(string? before, string? after) =>
+        IsSha256(before) && IsSha256(after)
+        && string.Equals(before, after, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsSha256(string? value) =>
+        value is { Length: 64 } && value.All(Uri.IsHexDigit);
+
+    private static string ObservationRow(string key, string metric, string before, string after, string verdict) =>
+        $"| {Cell(key)} | {Cell(metric)} | {Cell(before)} | {Cell(after)} | {verdict} |";
+
+    private static string Cell(string value) => value
+        .Replace("|", "\\|", StringComparison.Ordinal)
+        .Replace("\r", " ", StringComparison.Ordinal)
+        .Replace("\n", " ", StringComparison.Ordinal);
 
     private static string Row(string key, MetricComparison c) =>
         $"| {key} | {c.Metric} | {Fmt(c.Before)} | {Fmt(c.After)} | {c.Verdict}{(c.TargetMiss ? "+TARGET_MISS" : "")} |";

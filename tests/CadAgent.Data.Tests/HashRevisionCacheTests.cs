@@ -75,6 +75,41 @@ public class HashRevisionCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task ComputeHash_InvalidatedDuringProjection_CannotPublishStaleCacheAndNextCallRecomputes()
+    {
+        var s = NewSession();
+        using var projectionEntered = new ManualResetEventSlim(false);
+        using var releaseProjection = new ManualResetEventSlim(false);
+        s.HashProjectionGateForTests = () =>
+        {
+            projectionEntered.Set();
+            if (!releaseProjection.Wait(TimeSpan.FromSeconds(10)))
+                throw new TimeoutException("hash projection gate was not released");
+        };
+
+        Task<string> oldComputation = Task.Run(s.ComputeHash);
+        try
+        {
+            Assert.True(projectionEntered.Wait(TimeSpan.FromSeconds(10)), "old ComputeHash did not reach projection gate");
+            s.InvalidateHash();
+            s.Doc.Entities.Add(new Line { StartPoint = new XYZ(20, 20, 0), EndPoint = new XYZ(30, 30, 0) });
+        }
+        finally
+        {
+            releaseProjection.Set();
+        }
+
+        string oldHash = await oldComputation.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(1, s.HashComputeCount);
+        Assert.Null(s.HashCacheRevisionForTests); // 旧修订计算不得在失效后重新填入缓存
+        string freshHash = s.ComputeHash();
+        Assert.Equal(oldHash, freshHash); // 旧投影看到的是失效后的同一文档内容
+        Assert.Equal(2, s.HashComputeCount); // 下一次调用必须重算，不得命中陈旧条目
+        Assert.Equal(1, s.Revision);
+        Assert.Equal(1, s.HashCacheRevisionForTests);
+    }
+
+    [Fact]
     public void CacheEntry_TaggedOldRevision_IsNotServed()
     {
         // 修订标签：陈旧条目（失效前写入/写读竞态）即便非空也不得命中。

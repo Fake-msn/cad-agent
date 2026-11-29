@@ -23,14 +23,18 @@ public class CompareTests : IDisposable
     [Fact]
     public void ToEntry_SnapshotColumnsUseWarmCaliberForJudging()
     {
-        var m = new Metrics { SnapshotMs = 603, SnapshotWarmMs = 192 };
+        var m = new Metrics { SnapshotMs = 603, SnapshotWarmMs = 192, Sha256 = Sha256 };
         var e = m.ToEntry();
         Assert.Equal(192, e.SnapshotMs);      // 判定列 = 暖 min-of-2
         Assert.Equal(603, e.SnapshotColdMs);  // 冷首渲 = 仅记录
+        Assert.Equal(Sha256, e.Sha256);       // 内容指纹必须进入对比契约
     }
 
-    private static BaselineEntry Entry(double frame = 10, double hit = 1, double refined = 100, double snap = 100, double snapCold = 200) =>
-        new("d", "drawing", 1, 1, frame, hit, refined, snap, snapCold, 50, 1, 1, 1, 1, 1, null);
+    private const string Sha256 = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF";
+
+    private static BaselineEntry Entry(double frame = 10, double hit = 1, double refined = 100, double snap = 100, double snapCold = 200,
+        string? sha256 = Sha256) =>
+        new("d", "drawing", 1, 1, frame, hit, refined, snap, snapCold, 50, 1, 1, 1, 1, 1, sha256);
 
     private static BaselineFile Bf(params (string Key, BaselineEntry Entry)[] entries) =>
         new(1, "m", new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), "net8", "win", 3,
@@ -211,6 +215,57 @@ public class CompareTests : IDisposable
         Assert.Equal(1, r.TargetMiss);
     }
 
+    [Fact]
+    public void BuildReport_ChangedSha_EmitsContentMismatchAndSuppressesTimingVerdicts()
+    {
+        var baseline = Bf(("design/a.dwg", Entry(frame: 10, sha256: Sha256)));
+        var current = Bf(("design/a.dwg", Entry(frame: 20, hit: 0.5, sha256: new string('F', 64))));
+        var r = Compare.BuildReport(baseline, current, 20);
+
+        Assert.Equal(0, r.Regress);
+        Assert.Equal(0, r.Improve);
+        Assert.Equal(0, r.TargetMiss);
+        Assert.Contains("CONTENT_MISMATCH=1", r.SummaryLine);
+        Assert.Contains("| design/a.dwg | sha256 |", r.Markdown);
+        Assert.Contains("CONTENT_MISMATCH", r.Markdown);
+        Assert.DoesNotContain("frameMs", r.Markdown);
+        Assert.DoesNotContain("hitPerItemMs", r.Markdown);
+    }
+
+    [Fact]
+    public void BuildReport_MissingSha_FailsClosedWithoutTimingVerdicts()
+    {
+        var r = Compare.BuildReport(Bf(("a", Entry(sha256: null))), Bf(("a", Entry(sha256: null))), 20);
+        Assert.Equal(0, r.Regress);
+        Assert.Equal(0, r.Improve);
+        Assert.Contains("CONTENT_MISMATCH=1", r.SummaryLine);
+        Assert.DoesNotContain("frameMs", r.Markdown);
+    }
+
+    [Theory]
+    [InlineData("machineTag")]
+    [InlineData("framework")]
+    [InlineData("samples")]
+    public void BuildReport_EnvironmentMismatch_IsObservationOnlyAndKeepsTimingVerdicts(string field)
+    {
+        var baseline = Bf(("a", Entry(frame: 10)));
+        BaselineFile current = field switch
+        {
+            "machineTag" => baseline with { MachineTag = "other-machine" },
+            "framework" => baseline with { Framework = "net9" },
+            _ => baseline with { Samples = 5 },
+        };
+        current = current with { Drawings = new Dictionary<string, BaselineEntry>(current.Drawings, StringComparer.Ordinal) };
+        current.Drawings["a"] = Entry(frame: 20);
+        var r = Compare.BuildReport(baseline, current, 20);
+
+        Assert.Equal(1, r.Regress); // 环境差异不阻断计时判定
+        Assert.Contains($"ENV_MISMATCH={field}", r.SummaryLine);
+        Assert.Contains($"| * | {field} |", r.Markdown);
+        Assert.Contains("| a | frameMs | 10 | 20 | Regress |", r.Markdown);
+        Assert.DoesNotContain("CONTENT_MISMATCH", r.SummaryLine);
+    }
+
     // ---- 反斜杠键基线：归一后仍可匹配（钉住「归一后匹配」行为，而非拒绝） ----
 
     [Fact]
@@ -222,7 +277,7 @@ public class CompareTests : IDisposable
              "framework":"net8","os":"win","samples":3,
              "drawings":{"design\\sub\\a.dwg":{"name":"a.dwg","kind":"drawing","sourceBytes":1,"itemCount":1,
                "frameMs":10,"hitPerItemMs":1,"refinedMs":100,"snapshotMs":100,"rebuildMs":50,
-               "loadMs":1,"buildMs":1,"indexMs":1,"hashMs":1,"memoryMb":1,"sha256":null}}}
+               "loadMs":1,"buildMs":1,"indexMs":1,"hashMs":1,"memoryMb":1,"sha256":"0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"}}}
             """;
         var baseline = BaselineJson.ReadSummary(legacyJson, "test");
 
@@ -253,6 +308,26 @@ public class CompareTests : IDisposable
         string md = System.IO.File.ReadAllText(o);
         Assert.Contains("| design/a.dwg | frameMs | 10 | 11 | Regress |", md); // +10% > 5%
         Assert.Contains("REGRESS=1 IMPROVE=0 TARGET_MISS=0", md);
+    }
+
+    [Fact]
+    public void Cli_CompareCurrent_ContentAndEnvironmentMismatch_Exit0_AndWritesObservations()
+    {
+        string b = Path.Combine(_root, "b.json"), c = Path.Combine(_root, "c.json"), o = Path.Combine(_root, "cmp.md");
+        var baseline = Bf(("design/a.dwg", Entry(frame: 10)));
+        var current = baseline with { MachineTag = "other-machine", Framework = "net9", Samples = 5 };
+        current = current with { Drawings = new Dictionary<string, BaselineEntry>(current.Drawings, StringComparer.Ordinal) };
+        current.Drawings["design/a.dwg"] = Entry(frame: 20, sha256: new string('F', 64));
+        System.IO.File.WriteAllText(b, System.Text.Json.JsonSerializer.Serialize(baseline, BaselineJson.Options));
+        System.IO.File.WriteAllText(c, System.Text.Json.JsonSerializer.Serialize(current, BaselineJson.Options));
+
+        int rc = Program.Run(new[] { "--baseline", b, "--compare-current", c, "--out", o });
+
+        Assert.Equal(0, rc); // 内容/环境观察与计时判定均不设退出门禁
+        string md = System.IO.File.ReadAllText(o);
+        Assert.Contains("CONTENT_MISMATCH=1", md);
+        Assert.Contains("ENV_MISMATCH=machineTag+framework+samples", md);
+        Assert.DoesNotContain("frameMs", md); // SHA 不同时不产生计时行
     }
 
     [Fact]

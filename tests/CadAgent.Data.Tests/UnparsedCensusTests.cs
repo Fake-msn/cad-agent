@@ -255,6 +255,72 @@ public class UnparsedCensusTests
         finally { Directory.Delete(dir, true); }
     }
 
+    [Fact]
+    public void Constructor_TotalAcrossClassesExceedsInt_RejectsWithoutOverflow()
+    {
+        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
+            new UnparsedCensus(new[]
+            {
+                new UnparsedClassBrief("TCH_A", int.MaxValue),
+                new UnparsedClassBrief("TCH_B", int.MaxValue),
+            }));
+        Assert.Contains("count", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(10_000_001)]
+    [InlineData(int.MaxValue)]
+    public void Constructor_NegativeOrOverLimitCount_RejectsBeforeBriefAllocation(int count)
+    {
+        Assert.Throws<InvalidOperationException>(() =>
+            new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_WALL", count) }));
+    }
+
+    [Fact]
+    public void FromNotifications_OverLimit_RejectsWhileStreaming()
+    {
+        const string message = "Unlisted object with DXF name TCH_WALL has been read as an UnknownEntity";
+        long observed = 0;
+        IEnumerable<string> Messages()
+        {
+            for (long i = 0; i <= 10_000_000; i++)
+            {
+                observed++;
+                yield return message;
+            }
+        }
+
+        Assert.Throws<InvalidOperationException>(() => UnparsedCensus.FromNotifications(Messages()));
+        Assert.Equal(10_000_001, observed); // 达上限立即拒绝，不继续枚举或展开 brief
+    }
+
+    [Theory]
+    [InlineData("[{\"CppClassName\":\"TCH_WALL\",\"Count\":-1}]")]
+    [InlineData("[{\"CppClassName\":\"TCH_WALL\",\"Count\":10000001}]")]
+    [InlineData("[{\"CppClassName\":\"TCH_A\",\"Count\":2147483647},{\"CppClassName\":\"TCH_B\",\"Count\":2147483647}]")]
+    public void Sidecar_ExtremeCounts_LoadAndTrustedRejectWithoutBriefAllocation(string classesJson)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "census-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string src = Path.Combine(dir, "a.dwg");
+            File.WriteAllText(src, "v1");
+            WriteRawSidecar(dir, src, classesJson);
+
+            var loaded = UnparsedCensusStore.Load(dir, src);
+            var trusted = UnparsedCensusStore.LoadTrusted(dir, src, out bool verifiedEmpty);
+            Assert.Empty(loaded.Classes);
+            Assert.Equal(0, loaded.TotalCount);
+            Assert.Empty(trusted.Classes);
+            Assert.Equal(0, trusted.TotalCount);
+            Assert.False(verifiedEmpty);
+            Assert.Null(new DrawingSession("mem.dxf", new ACadSharp.CadDocument(), loaded).Summarize().Unparsed);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     /// <summary>手写 sidecar（path/hash 与源匹配，Classes 段可控）：合成损坏/异常 census 载荷。</summary>
     private static void WriteRawSidecar(string dir, string src, string? classesJson)
     {

@@ -43,6 +43,10 @@ public class RenderItemDrawerTests
     private static CanvasProjection Projection(double scale = 20) =>
         new(0, 0, scale, 0, 0, 0, 0, 200, 200);
 
+    /// <summary>世界原点位于屏幕 (100,100)，用于识别非有限坐标被误投影成原点。</summary>
+    private static CanvasProjection CenteredProjection() =>
+        new(-10, -10, 10, 0, 0, 0, 0, 200, 200);
+
     // ---- decision thresholds ----
 
     [Theory]
@@ -368,6 +372,61 @@ public class RenderItemDrawerTests
             drawer.Draw(ctx, Projection(), new[] { bad }, null, RenderQuality.Refined,
                 new PenResolver(), null, null, null));
         Assert.True(frame.MaxBrightness(100, 100) < 90);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(double.NaN, 1)]
+    [InlineData(double.PositiveInfinity, 1)]
+    [InlineData(1, double.NegativeInfinity)]
+    public void NonFiniteLineEndpoint_SkipsWholeLineWithoutOriginArtifacts(double x, double y)
+    {
+        var item = Line(0, 0, x, y);
+        var drawer = new RenderItemDrawer();
+        PixelBuffer frame = RenderPixels(ctx =>
+            drawer.Draw(ctx, CenteredProjection(), new[] { item }, null, RenderQuality.Refined,
+                new PenResolver(), null, null, null));
+
+        Assert.True(frame.RegionMaxBrightness(0, 0, 199, 199) < 90,
+            "非有限端点线段必须整条跳过，不得落到原点或异常屏幕坐标");
+    }
+
+    [AvaloniaTheory]
+    [InlineData(double.NaN, double.NaN)]
+    [InlineData(double.PositiveInfinity, 1)]
+    [InlineData(1, double.NegativeInfinity)]
+    public void NonFinitePolylinePoint_BreaksPathAndDrawsFiniteSegmentsOnBothSides(double x, double y)
+    {
+        var item = Poly(0xFFFFFF, (1, 1), (3, 1), (x, y), (7, 1), (9, 1));
+        var drawer = new RenderItemDrawer();
+        PixelBuffer frame = RenderPixels(ctx =>
+            drawer.Draw(ctx, CenteredProjection(), new[] { item }, null, RenderQuality.Refined,
+                new PenResolver(), null, null, null));
+
+        Assert.True(frame.MaxBrightness(120, 90) > 100, "断点前的有限线段必须绘制");
+        Assert.True(frame.MaxBrightness(180, 90) > 100, "断点后的有限线段必须绘制");
+        Assert.True(frame.RegionMaxBrightness(140, 86, 160, 94) < 90,
+            "断点两侧不得连接，也不得产生原点假线");
+    }
+
+    [AvaloniaTheory]
+    [InlineData(double.NaN, double.NaN)]
+    [InlineData(double.PositiveInfinity, 1)]
+    [InlineData(1, double.NegativeInfinity)]
+    public void NonFiniteHatchPoint_SeparatesPathsAndFillsFiniteIslands(double x, double y)
+    {
+        var item = Hatch(0xFFFFFF, true,
+            (1, 1), (3, 1), (3, 3), (1, 3),
+            (x, y),
+            (7, 1), (9, 1), (9, 3), (7, 3));
+        var drawer = new RenderItemDrawer();
+        PixelBuffer frame = RenderPixels(ctx =>
+            drawer.Draw(ctx, CenteredProjection(), new[] { item }, null, RenderQuality.Refined,
+                new PenResolver(), null, null, null));
+
+        Assert.True(frame.MaxBrightness(120, 80) > 100, "断点前的有限 Hatch 路径必须填充");
+        Assert.True(frame.MaxBrightness(180, 80) > 100, "断点后的有限 Hatch 路径必须填充");
+        Assert.True(frame.RegionMaxBrightness(140, 70, 160, 90) < 90,
+            "NaN/Inf 不得把两个有限边界连接成跨断点填充");
     }
 
     [AvaloniaFact]

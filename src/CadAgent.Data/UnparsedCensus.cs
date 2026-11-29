@@ -11,10 +11,42 @@ public sealed record UnparsedClassBrief(string CppClassName, int Count);
 /// 读取器通知 census：ACadSharp 3.8.35 将未列自定义类（天正 TCH_*）读为 UnknownEntity
 /// 但不暴露进文档对象图（实证：通知数千/对象图 0）→ 准入闸口必须消费本 census 防假 Green。
 /// </summary>
-public sealed record UnparsedCensus(IReadOnlyList<UnparsedClassBrief> Classes)
+public sealed record UnparsedCensus
 {
+    /// <summary>单图未解析对象总数上限：在展开 brief 前拒绝伪造计数，避免溢出与内存爆破。</summary>
+    public const int MaxTotalCount = 10_000_000;
+
+    public IReadOnlyList<UnparsedClassBrief> Classes { get; }
+    private readonly int _totalCount;
+
+    public UnparsedCensus(IReadOnlyList<UnparsedClassBrief> classes)
+    {
+        ArgumentNullException.ThrowIfNull(classes);
+        // 快照防止调用方在验证后修改原 List/数组，绕过总数约束。
+        var snapshot = classes.ToArray();
+        _totalCount = ValidateTotal(snapshot);
+        Classes = snapshot;
+    }
+
+    /// <summary>仅在 long/checked 验证通过后收敛为公开 int。</summary>
+    public int TotalCount => _totalCount;
+
+    private static int ValidateTotal(IReadOnlyList<UnparsedClassBrief> classes)
+    {
+        long total = 0;
+        foreach (var brief in classes)
+        {
+            if (brief is null || brief.Count < 0)
+                throw new InvalidOperationException("Invalid unparsed census count: class/count must be non-null and non-negative");
+            total = checked(total + brief.Count);
+            if (total > MaxTotalCount)
+                throw new InvalidOperationException(
+                    $"Unparsed census count {total} exceeds MaxTotalCount {MaxTotalCount}");
+        }
+        return checked((int)total);
+    }
+
     public static readonly UnparsedCensus Empty = new(Array.Empty<UnparsedClassBrief>());
-    public int TotalCount => Classes.Sum(c => c.Count);
 
     // 通知文本三变体（ACadSharp v3.8.35 源码 + 合成 DXF 实证核实）：
     // DWG（DwgReader）："Unlisted object with DXF name {name} has been read as an UnknownEntity"；
@@ -27,18 +59,23 @@ public sealed record UnparsedCensus(IReadOnlyList<UnparsedClassBrief> Classes)
 
     public static UnparsedCensus FromNotifications(IEnumerable<string> messages)
     {
-        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var counts = new Dictionary<string, long>(StringComparer.Ordinal);
+        long total = 0;
         foreach (var m in messages)
         {
             var match = UnknownEntityMsg.Match(m);
             if (!match.Success) continue;
             // alternation 两分支各占一组：DWG→组1，DXF→组2（取成功者）
             string name = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
-            counts.TryGetValue(name, out int c);
-            counts[name] = c + 1;
+            counts.TryGetValue(name, out long c);
+            counts[name] = checked(c + 1);
+            total = checked(total + 1);
+            if (total > MaxTotalCount)
+                throw new InvalidOperationException(
+                    $"Unparsed census count {total} exceeds MaxTotalCount {MaxTotalCount}");
         }
         return new UnparsedCensus(counts.OrderByDescending(kv => kv.Value)
-            .Select(kv => new UnparsedClassBrief(kv.Key, kv.Value)).ToList());
+            .Select(kv => new UnparsedClassBrief(kv.Key, checked((int)kv.Value))).ToList());
     }
 }
 
@@ -84,9 +121,9 @@ public static class UnparsedCensusStore
         {
             var sc = JsonSerializer.Deserialize<Sidecar>(File.ReadAllText(p));
             // Fix Round 1（R4 闭合）：JSON 合法 + path/hash 匹配但 Classes null/缺失 → TotalCount NRE；
-            // 负 Count → Summarize 的 Enumerable.Repeat 抛。两者均视为损坏载荷降级 Empty。
+            // 负 Count/溢出/超上限 → 拒绝展开 brief。损坏载荷一律降级 Empty。
             if (sc == null || sc.SourcePath != Path.GetFullPath(sourcePath) || sc.SourceHash != HashOf(sourcePath)
-                || sc.Classes == null || sc.Classes.Any(c => c.Count < 0))
+                || sc.Classes == null)
                 return UnparsedCensus.Empty;
             return new UnparsedCensus(sc.Classes);
         }
@@ -115,9 +152,9 @@ public static class UnparsedCensusStore
             // 空 census + 指纹不符：信任必失败，无需付源哈希成本（调用方回退 R9 重读源）。
             if (!sizeMtimeMatch && (sc.Classes is null || sc.Classes.Count == 0)) return UnparsedCensus.Empty;
 
-            if (sc.SourceHash != HashOf(sourcePath) || sc.Classes == null || sc.Classes.Any(c => c.Count < 0))
+            if (sc.SourceHash != HashOf(sourcePath) || sc.Classes == null)
                 return UnparsedCensus.Empty;
-            var census = new UnparsedCensus(sc.Classes);
+            var census = new UnparsedCensus(sc.Classes); // 负值/溢出/超上限在此失败关闭，不进入 brief 展开
             verifiedEmpty = sc.VerifiedEmpty && census.TotalCount == 0 && sizeMtimeMatch;
             return census;
         }

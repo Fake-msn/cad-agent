@@ -442,13 +442,19 @@ public sealed class RenderItemDrawer
             case RenderKind.Line:
             {
                 if (item.Points.Count < 2) return;
+                if (!TryScreenPoint(p, item.Points[0], out Point start)
+                    || !TryScreenPoint(p, item.Points[1], out Point end))
+                {
+                    SetDecision(item, RenderDecision.Skip);
+                    return;
+                }
                 if (DecideTiny(extent, quality, _options.Quality) == RenderDecision.Simplified)
                 {
                     SetDecision(item, RenderDecision.Simplified);
                     DrawDot(ctx, pen, (box.MinX + box.MaxX) / 2, (box.MinY + box.MaxY) / 2);
                     return;
                 }
-                ctx.DrawLine(pen, ScreenPoint(p, item.Points[0]), ScreenPoint(p, item.Points[1]));
+                ctx.DrawLine(pen, start, end);
                 return;
             }
 
@@ -483,13 +489,7 @@ public sealed class RenderItemDrawer
             case RenderKind.Polyline:
             {
                 if (item.Points.Count < 2) return;
-                if (DecideTiny(extent, quality, _options.Quality) == RenderDecision.Simplified)
-                {
-                    SetDecision(item, RenderDecision.Simplified);
-                    DrawDot(ctx, pen, (box.MinX + box.MaxX) / 2, (box.MinY + box.MaxY) / 2);
-                    return;
-                }
-                DrawPolyline(ctx, p, item, pen, quality);
+                DrawPolyline(ctx, p, item, pen, quality, box);
                 return;
             }
 
@@ -503,28 +503,70 @@ public sealed class RenderItemDrawer
         }
     }
 
-    private void DrawPolyline(DrawingContext ctx, CanvasProjection p, RenderItem item, Pen pen, RenderQuality quality)
+    private void DrawPolyline(
+        DrawingContext ctx, CanvasProjection p, RenderItem item, Pen pen, RenderQuality quality, ScreenBox box)
     {
         double stepPx = _options.Quality.For(quality).SimplifyStepPx;
         IReadOnlyList<(double X, double Y)> pts = item.Points;
         int n = pts.Count;
-        List<int>? kept = n > 2 ? _simplifyScratch : null;
-        if (kept is not null)
+        bool broken = HasInvalidScreenPoint(p, pts);
+        double extent = Math.Max(box.MaxX - box.MinX, box.MaxY - box.MinY);
+        // 断点路径不做整条抽稀/微点降级：只保留有限连续段，避免跨 NaN/Inf 连接。
+        if (!broken && DecideTiny(extent, quality, _options.Quality) == RenderDecision.Simplified)
         {
-            SimplifyInto(pts, stepPx, p.Scale, kept);
-            LastSimplifiedVertexCount = kept.Count;
+            SetDecision(item, RenderDecision.Simplified);
+            DrawDot(ctx, pen, (box.MinX + box.MaxX) / 2, (box.MinY + box.MaxY) / 2);
+            return;
         }
 
         var geo = new StreamGeometry();
         using (StreamGeometryContext g = geo.Open())
         {
-            g.BeginFigure(ScreenPoint(p, pts[0]), false);
-            if (kept is not null)
-                for (int k = 1; k < kept.Count; k++) g.LineTo(ScreenPoint(p, pts[kept[k]]));
+            if (!broken)
+            {
+                List<int>? kept = n > 2 ? _simplifyScratch : null;
+                if (kept is not null)
+                {
+                    SimplifyInto(pts, stepPx, p.Scale, kept);
+                    LastSimplifiedVertexCount = kept.Count;
+                }
+                g.BeginFigure(ScreenPoint(p, pts[0]), false);
+                if (kept is not null)
+                    for (int k = 1; k < kept.Count; k++) g.LineTo(ScreenPoint(p, pts[kept[k]]));
+                else
+                    for (int k = 1; k < n; k++) g.LineTo(ScreenPoint(p, pts[k]));
+                // Closed=true（整圆 tessellation）连回首点；重复首点自闭合的既有闭合多段线行为不变。
+                g.EndFigure(item.Closed);
+            }
             else
-                for (int k = 1; k < n; k++) g.LineTo(ScreenPoint(p, pts[k]));
-            // Closed=true（整圆 tessellation）连回首点；重复首点自闭合的既有闭合多段线行为不变。
-            g.EndFigure(item.Closed);
+            {
+                bool inFigure = false;
+                int vertices = 0;
+                Point first = default;
+                foreach ((double x, double y) in pts)
+                {
+                    if (!TryScreenPoint(p, (x, y), out Point screen))
+                    {
+                        if (inFigure && vertices >= 2) g.EndFigure(false);
+                        inFigure = false;
+                        vertices = 0;
+                        continue;
+                    }
+                    if (!inFigure)
+                    {
+                        first = screen;
+                        inFigure = true;
+                        vertices = 1;
+                    }
+                    else
+                    {
+                        if (vertices == 1) g.BeginFigure(first, false);
+                        g.LineTo(screen);
+                        vertices++;
+                    }
+                }
+                if (inFigure && vertices >= 2) g.EndFigure(false);
+            }
         }
         ctx.DrawGeometry(null, pen, geo);
     }
@@ -592,18 +634,31 @@ public sealed class RenderItemDrawer
         {
             g.SetFillRule(FillRule.EvenOdd);
             bool inFigure = false;
+            int vertices = 0;
+            Point first = default;
             foreach ((double x, double y) in item.Points)
             {
-                if (double.IsNaN(x))
+                if (!TryScreenPoint(p, (x, y), out Point screen))
                 {
-                    if (inFigure) g.EndFigure(true);
+                    if (inFigure && vertices >= 2) g.EndFigure(true);
                     inFigure = false;
+                    vertices = 0;
                     continue;
                 }
-                if (!inFigure) { g.BeginFigure(ScreenPoint(p, x, y), item.Fill); inFigure = true; }
-                else g.LineTo(ScreenPoint(p, x, y));
+                if (!inFigure)
+                {
+                    first = screen;
+                    inFigure = true;
+                    vertices = 1;
+                }
+                else
+                {
+                    if (vertices == 1) g.BeginFigure(first, item.Fill);
+                    g.LineTo(screen);
+                    vertices++;
+                }
             }
-            if (inFigure) g.EndFigure(true);
+            if (inFigure && vertices >= 2) g.EndFigure(true);
         }
         ctx.DrawGeometry(item.Fill ? pen.Brush : null, pen, geo);
     }
@@ -619,9 +674,9 @@ public sealed class RenderItemDrawer
             int vertices = 0;
             foreach ((double x, double y) in item.Points)
             {
-                if (double.IsNaN(x)) break; // 第一条路径结束
-                if (!inFigure) { g.BeginFigure(ScreenPoint(p, x, y), false); inFigure = true; }
-                else g.LineTo(ScreenPoint(p, x, y));
+                if (!TryScreenPoint(p, (x, y), out Point screen)) break; // 第一条有限路径结束
+                if (!inFigure) { g.BeginFigure(screen, false); inFigure = true; }
+                else g.LineTo(screen);
                 vertices++;
             }
             if (vertices < 2)
@@ -743,6 +798,23 @@ public sealed class RenderItemDrawer
 
     private static bool IsSameItem(RenderItem item, RenderItem selected) =>
         (selected.Handle.Length > 0 && item.Handle == selected.Handle) || ReferenceEquals(item, selected);
+
+    private static bool HasInvalidScreenPoint(CanvasProjection p, IReadOnlyList<(double X, double Y)> pts)
+    {
+        foreach ((double x, double y) in pts)
+            if (!TryScreenPoint(p, (x, y), out _)) return true;
+        return false;
+    }
+
+    private static bool TryScreenPoint(CanvasProjection p, (double X, double Y) world, out Point screen)
+    {
+        screen = default;
+        if (!double.IsFinite(world.X) || !double.IsFinite(world.Y)) return false;
+        (double sx, double sy) = p.WorldToScreen(world.X, world.Y);
+        if (!double.IsFinite(sx) || !double.IsFinite(sy)) return false;
+        screen = new Point(sx, sy);
+        return true;
+    }
 
     private static Point ScreenPoint(CanvasProjection p, (double X, double Y) world) =>
         ScreenPoint(p, world.X, world.Y);

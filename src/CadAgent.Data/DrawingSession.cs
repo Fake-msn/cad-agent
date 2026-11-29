@@ -21,12 +21,14 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
 
     /// <summary>
     /// 占位块判定的**唯一谓词**（T8 复审：全仓禁止再写块名字符串比较）：
-    /// <paramref name="block"/> 非空且块名 == <see cref="NullBlockPlaceholderName"/>。
-    /// 占位块引用在语义上等价于 <c>Block==null</c> 的悬空引用（挂占位只是写出保真动作）——
-    /// 幅面判定/摘要/证据文本/哈希投影凡遇此谓词为真，一律按「未解析」处理，不得读成内容。
+    /// 块名 == <see cref="NullBlockPlaceholderName"/>、实体为空且未绑定布局。
+    /// 真实块不得因同名被劫持；非空/布局绑定同名块按普通内容参与摘要、证据与哈希。
     /// </summary>
     public static bool IsPlaceholderBlock(BlockRecord? block) =>
-        block is not null && block.Name == NullBlockPlaceholderName;
+        block is not null
+        && string.Equals(block.Name, NullBlockPlaceholderName, StringComparison.OrdinalIgnoreCase)
+        && block.Entities.Count == 0
+        && block.Layout is null;
 
     /// <summary>
     /// Insert 块名的证据/展示口径（seeder Evidence、视觉 GT Source 共用）：
@@ -42,6 +44,7 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
     private long _revision;
     private HashCacheEntry? _hashCache;
     private int _hashComputeCount;
+    private readonly object _hashCacheSync = new();
 
     /// <summary>哈希缓存条目：不可变，带计算时捕获的修订号（命中须与当前修订相等）。</summary>
     private sealed record HashCacheEntry(long Revision, string Hash);
@@ -52,9 +55,20 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
     /// <summary>测试 seam：真实哈希计算次数（缓存命中不增）。</summary>
     internal int HashComputeCount => Volatile.Read(ref _hashComputeCount);
 
+    /// <summary>测试 seam：在缓存未命中且捕获修订号后暂停投影，确定性交错失效操作。</summary>
+    internal Action? HashProjectionGateForTests { get; set; }
+
+    /// <summary>测试 seam：当前缓存条目的修订号；无条目时为 null。</summary>
+    internal long? HashCacheRevisionForTests
+    {
+        get { lock (_hashCacheSync) return Volatile.Read(ref _hashCache)?.Revision; }
+    }
+
     /// <summary>测试 seam：写入指定修订号的缓存条目（验证陈旧条目不会被命中）。</summary>
-    internal void SeedHashCacheForTests(long revision, string hash) =>
-        Volatile.Write(ref _hashCache, new HashCacheEntry(revision, hash));
+    internal void SeedHashCacheForTests(long revision, string hash)
+    {
+        lock (_hashCacheSync) Volatile.Write(ref _hashCache, new HashCacheEntry(revision, hash));
+    }
 
     /// <summary>
     /// 声明内容已变：递增修订并清缓存。StepEngine 每个成功步自动调用；绕过引擎直接改
@@ -62,8 +76,11 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
     /// </summary>
     public void InvalidateHash()
     {
-        Interlocked.Increment(ref _revision);
-        Volatile.Write(ref _hashCache, null);
+        lock (_hashCacheSync)
+        {
+            Interlocked.Increment(ref _revision);
+            Volatile.Write(ref _hashCache, null);
+        }
     }
 
     private IReadOnlyList<SheetRecord>? _sheets;
@@ -256,6 +273,12 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
         var dangling = EnumerateAllInserts(Doc).Where(i => i.Block is null).ToList();
         if (dangling.Count > 0)
         {
+            BlockRecord? collision = Doc.BlockRecords.FirstOrDefault(b =>
+                string.Equals(b.Name, NullBlockPlaceholderName, StringComparison.OrdinalIgnoreCase)
+                && !IsPlaceholderBlock(b));
+            if (collision is not null)
+                throw new InvalidOperationException(
+                    $"保留块名 {NullBlockPlaceholderName} 已被非空或布局绑定块占用，拒绝覆盖或劫持；请先重命名该真实块");
             var placeholder = Doc.BlockRecords.FirstOrDefault(IsPlaceholderBlock);
             if (placeholder is null)
             {
@@ -297,13 +320,18 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
     /// Insert.Rotation / Arc.StartAngle 的度↔弧度换算（量级 ~2π）。升级 ACadSharp 或向投影加入
     /// OCS 变换/派生几何字段时必须重验本口径（NullBlockInsertPlaceholderTests/DxfWriterFidelityProbeTests 有探针）。
     /// 项3 §5：结果按修订号缓存——命中须条目修订 == 当前修订，重复计算 O(1)；
-    /// 绕过引擎的变更须先 InvalidateHash（见接口契约）。缓存非同步原语：正确性来自
-    /// 修订标签（计算先捕获 rev，失效后当前 rev 已变 → 陈旧条目不命中），良性竞态永不返回旧值。
+    /// 绕过引擎的变更须先 InvalidateHash（见接口契约）。缓存命中/失效/发布在同一短临界区内，
+    /// 投影本身在锁外执行；旧修订投影完成后不得重新填入缓存，失效后的调用必重算。
     /// </summary>
     public string ComputeHash()
     {
-        long rev = Revision;
-        if (Volatile.Read(ref _hashCache) is { } cached && cached.Revision == rev) return cached.Hash;
+        long rev;
+        lock (_hashCacheSync)
+        {
+            rev = Revision;
+            if (Volatile.Read(ref _hashCache) is { } cached && cached.Revision == rev) return cached.Hash;
+        }
+        HashProjectionGateForTests?.Invoke();
         var sb = new StringBuilder();
         foreach (var layer in Doc.Layers.OrderBy(l => l.Name, StringComparer.Ordinal))
         {
@@ -341,8 +369,11 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
         }
         string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));
         Interlocked.Increment(ref _hashComputeCount);
-        // 条目按投影前捕获的 rev 打标：若写入与失效竞态，当前 rev 已前进 → 该条目永不被命中。
-        Volatile.Write(ref _hashCache, new HashCacheEntry(rev, hash));
+        // 发布与失效互斥：旧修订投影不得覆盖失效后的空缓存或新修订条目。
+        lock (_hashCacheSync)
+        {
+            if (Revision == rev) Volatile.Write(ref _hashCache, new HashCacheEntry(rev, hash));
+        }
         return hash;
     }
 
@@ -487,9 +518,10 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
         // Handle=""、ObjectName=CppClassName（通知只给 DXF 名）、ApplicationName=""。
         // 逐对象展开（类×Count → Count 条 brief）：Unparsed.Count == census.TotalCount，
         // 与实体计数同口径（T1 测试钉住：TCH_WALL×2 → 2 条；闸口按对象数比较）。
-        var unparsed = Unparsed.Classes
-            .SelectMany(c => Enumerable.Repeat(new UnknownBrief("", c.CppClassName, c.CppClassName, ""), c.Count))
-            .ToList();
+        var unparsed = new List<UnknownBrief>(Unparsed.TotalCount);
+        foreach (var c in Unparsed.Classes)
+            for (int i = 0; i < c.Count; i++)
+                unparsed.Add(new UnknownBrief("", c.CppClassName, c.CppClassName, ""));
         // 空 census → null（Fix Round 1：无 TCH 图纸 summary/intake stdout 逐字不变，
         // 不得多出 "Unparsed": []；配合 DrawingSummary.Unparsed 的 WhenWritingNull 省略字段）。
         return new DrawingSummary(SourcePath, Doc.Header.Version.ToString(), layers, entities, unknowns,

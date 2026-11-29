@@ -433,6 +433,75 @@ public class NullBlockInsertPlaceholderTests
     }
 
     [Fact]
+    public void IsPlaceholderBlock_RequiresReservedNameEmptyEntitiesAndNoLayout()
+    {
+        var empty = new BlockRecord(DrawingSession.NullBlockPlaceholderName);
+        Assert.True(DrawingSession.IsPlaceholderBlock(empty));
+
+        var nonEmpty = new BlockRecord(DrawingSession.NullBlockPlaceholderName);
+        nonEmpty.Entities.Add(new Line { StartPoint = XYZ.Zero, EndPoint = new XYZ(1, 0, 0) });
+        Assert.False(DrawingSession.IsPlaceholderBlock(nonEmpty));
+
+        var layout = new Layout("COLLISION", DrawingSession.NullBlockPlaceholderName);
+        Assert.NotNull(layout.AssociatedBlock);
+        Assert.False(DrawingSession.IsPlaceholderBlock(layout.AssociatedBlock));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Session_ReservedBlockNameCollision_FailsClosedWithoutHijacking(bool layoutBound)
+    {
+        var doc = new CadDocument();
+        var dangling = MakeNullBlockInsert("DIM", new XYZ(1, 2, 0), 0);
+        doc.Entities.Add(dangling);
+        if (layoutBound)
+        {
+            doc.Layouts.Add(new Layout("COLLISION", DrawingSession.NullBlockPlaceholderName));
+        }
+        else
+        {
+            var realBlock = new BlockRecord(DrawingSession.NullBlockPlaceholderName);
+            realBlock.Entities.Add(new Line { StartPoint = XYZ.Zero, EndPoint = new XYZ(10, 0, 0) });
+            doc.BlockRecords.Add(realBlock);
+        }
+        string path = DxfFixture.WriteTempDxf(doc);
+        try
+        {
+            var session = new DrawingSession(path, doc);
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() => session.SaveWorking());
+            Assert.Contains(DrawingSession.NullBlockPlaceholderName, ex.Message, StringComparison.Ordinal);
+            Assert.Null(dangling.Block); // 失败前不得把真实块劫持为占位引用
+            Assert.Single(doc.BlockRecords.Where(b => b.Name == DrawingSession.NullBlockPlaceholderName));
+        }
+        finally { TryDelete(path); }
+    }
+
+    [Fact]
+    public void Session_ExistingEmptyReservedBlock_IsReusedAndSaveRemainsIdempotent()
+    {
+        var doc = new CadDocument();
+        var dangling = MakeNullBlockInsert("DIM", new XYZ(1, 2, 0), 0);
+        doc.Entities.Add(dangling);
+        var placeholder = new BlockRecord(DrawingSession.NullBlockPlaceholderName);
+        doc.BlockRecords.Add(placeholder);
+        string path = DxfFixture.WriteTempDxf(doc);
+        try
+        {
+            var session = new DrawingSession(path, doc);
+            string before = session.ComputeHash();
+            session.SaveWorking();
+            session.SaveWorking();
+
+            Assert.Same(placeholder, dangling.Block);
+            Assert.Single(doc.BlockRecords.Where(b => b.Name == DrawingSession.NullBlockPlaceholderName));
+            Assert.Equal(1, session.DanglingInsertCount);
+            Assert.Equal(before, session.ComputeHash());
+        }
+        finally { TryDelete(path); }
+    }
+
+    [Fact]
     public void Summarize_DoesNotLeakPlaceholderBlockName()
     {
         string path = DanglingDxfPath();
