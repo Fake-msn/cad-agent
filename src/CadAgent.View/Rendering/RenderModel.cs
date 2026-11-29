@@ -4,6 +4,7 @@ using ACadSharp.Entities;
 using ACadSharp.Tables;
 using CadAgent.Core.Cad;
 using CadAgent.Data;
+using CadAgent.View.Editing;
 using CSMath;
 
 namespace CadAgent.View.Rendering;
@@ -208,6 +209,28 @@ public static class RenderModelBuilder
             list.AddRange(BuildViewportFrame(vp));
         }
         return list;
+    }
+
+    /// <summary>按 SheetRecord 的 viewportHandle 在纸空间布局关联块中查找视口实体。</summary>
+    public static Viewport? FindViewportByHandle(CadDocument doc, string? handle)
+    {
+        if (handle is null || doc.Layouts is null) return null;
+        foreach (var layout in doc.Layouts)
+            foreach (var vp in layout.AssociatedBlock?.Entities.OfType<Viewport>()
+                         ?? Enumerable.Empty<Viewport>())
+                if (vp.Handle.ToString() == handle) return vp;
+        return null;
+    }
+
+    /// <summary>
+    /// 生产布局幅面的唯一图元组合入口：视口句柄与退化/纸边界视口判定单点化，
+    /// 供 MainWindow 画布与 RenderSnapshotProvider 共用，避免快照与可编辑画布漂移。
+    /// </summary>
+    public static IReadOnlyList<RenderItem> ComposeSheetLayout(
+        CadDocument doc, string layoutName, Viewport? candidateViewport)
+    {
+        var viewportContext = candidateViewport is null ? null : EditRouting.ContextFrom(candidateViewport);
+        return ComposeLayout(doc, layoutName, viewportContext is null ? null : candidateViewport);
     }
 
     /// <summary>

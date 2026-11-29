@@ -355,6 +355,7 @@ public class DxfRoundTripCorpusTests
     [InlineData("0\nINSERT\n330\n48\n", false)]
     [InlineData("0\nLINE\n5\n48\n", false)]
     [InlineData("0\nINSERT\n5\n00048\n", true)]
+    [InlineData("\n0\n\nINSERT\n\n5\n00048\n", true)]
     public void RecordInDxf_RequiresSameTypeCode0AndCode5Pair(string dxf, bool expected)
     {
         Assert.Equal(expected, DxfRoundTripCorpusTests.RecordInDxf(dxf.Split('\n'), "72", "INSERT"));
@@ -420,7 +421,7 @@ public class DxfRoundTripCorpusTests
                 if (layout.IsPaperSpace && layout.AssociatedBlock is not null)
                     foreach (var e in layout.AssociatedBlock.Entities.OfType<ACadSharp.Entities.Insert>()) yield return e;
         foreach (var block in session.Doc.BlockRecords)
-            if (block.Layout is null)
+            if (block.Layout is null && !DrawingSession.IsPlaceholderBlock(block))
                 foreach (var e in block.Entities.OfType<ACadSharp.Entities.Insert>()) yield return e;
     }
 
@@ -767,19 +768,19 @@ public class DxfRoundTripCorpusTests
     /// 必须按 `0 &lt;Type&gt; ... 5 &lt;hex&gt;` 记录内配对；
     /// ③配对必须强制 (code,value) 行奇偶锚定——否则某实体的值行恰为 "5"（如颜色=5）、
     /// 其后代码行恰为该 hex 时会被误判「在写出件=yes」，把 writer 丢失错怪成 reader 丢失。
-    /// 从首个非空行锚定，代码行只认偶数位；330 硬指针引用是代码 330 不是 5，天然排除。
+    /// 从首个非空行锚定，代码行只认偶数位；内嵌空行先剔除，避免奇偶整体漂移；330 硬指针引用是代码 330 不是 5，天然排除。
     /// </summary>
     internal static bool RecordInDxf(string[] lines, string handleDecimal, string type)
     {
         if (lines.Length < 2 || !ulong.TryParse(handleDecimal, out ulong dec)) return false;
+        string[] pairs = lines.Select(line => line.Trim()).Where(line => line.Length > 0).ToArray();
+        if (pairs.Length < 2) return false;
         string hex = dec.ToString("X");
-        int anchor = 0;
-        while (anchor < lines.Length && lines[anchor].Trim().Length == 0) anchor++;
         string currentType = "";
-        for (int i = anchor; i + 1 < lines.Length; i += 2)
+        for (int i = 0; i + 1 < pairs.Length; i += 2)
         {
-            string code = lines[i].Trim();
-            string value = lines[i + 1].Trim();
+            string code = pairs[i];
+            string value = pairs[i + 1];
             if (code == "0") currentType = value;
             else if (code == "5" && currentType.Equals(type, StringComparison.OrdinalIgnoreCase))
             {

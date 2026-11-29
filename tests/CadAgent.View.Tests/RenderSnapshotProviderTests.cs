@@ -136,8 +136,8 @@ public class RenderSnapshotProviderTests
     [AvaloniaFact]
     public void RenderPng_LayoutSheetTile_NonEmptyPng()
     {
-        // 布局幅面分支冒烟：BuildViewport 纸面映射 + CropToFrame → PNG（视口句柄经
-        // TitleAttributes["viewportHandle"] 解析）。近线入视口、远线 (5000,5000) 不入。
+        // 布局幅面分支冒烟：ComposeSheetLayout（纸面→视口内模型→视口框）+ CropToFrame → PNG。
+        // 视口句柄经 TitleAttributes["viewportHandle"] 解析。近线入视口、远线 (5000,5000) 不入。
         string path = LayoutDxf();
         try
         {

@@ -2783,20 +2783,10 @@ public sealed class MainWindow : Window
             viewport = null;
             return RenderModelBuilder.CropToFrame(_fullModelItems, sheet.FrameBounds);
         }
-        ACadSharp.Entities.Viewport? candidate = FindViewport(_doc, sheet.TitleAttributes.GetValueOrDefault("viewportHandle"));
+        ACadSharp.Entities.Viewport? candidate = RenderModelBuilder.FindViewportByHandle(
+            _doc, sheet.TitleAttributes.GetValueOrDefault("viewportHandle"));
         viewport = candidate is null ? null : EditRouting.ContextFrom(candidate);
-        // 上下文非空 ⇒ candidate 非空；退化/纸边界视口（上下文 null）不传视口给渲染（诚实降级）。
-        return RenderModelBuilder.ComposeLayout(_doc, sheet.LayoutName, viewport is null ? null : candidate);
-    }
-
-    /// <summary>T5：按句柄在纸空间布局关联块中查找视口实体。</summary>
-    private static ACadSharp.Entities.Viewport? FindViewport(ACadSharp.CadDocument doc, string? handle)
-    {
-        if (handle is null || doc.Layouts is null) return null;
-        foreach (var layout in doc.Layouts)
-            foreach (var vp in layout.AssociatedBlock?.Entities.OfType<ACadSharp.Entities.Viewport>() ?? Enumerable.Empty<ACadSharp.Entities.Viewport>())
-                if (vp.Handle.ToString() == handle) return vp;
-        return null;
+        return RenderModelBuilder.ComposeSheetLayout(_doc, sheet.LayoutName, candidate);
     }
 
     /// <summary>
@@ -2809,7 +2799,7 @@ public sealed class MainWindow : Window
     {
         if (Canvas is null || Layers is null || Edit is null) return;
         // R11：undo/rollback（StepEngine.Rollback→RestoreState）整体替换 Session.Doc——
-        // 同步 _doc 引用，否则布局幅面 ItemsForSheet（FindViewport/BuildViewport）用 detached
+        // 同步 _doc 引用，否则布局幅面 ItemsForSheet（FindViewportByHandle/ComposeSheetLayout）用 detached
         // 旧文档渲染 undo 前状态。模型幅面经 _fullModelItems 重建已跟随，布局幅面依赖 _doc。
         _doc = vm.Session.Doc;
         _fullModelItems = RenderModelBuilder.Build(vm.Session);

@@ -135,7 +135,8 @@ public class LodSemanticInvarianceTests
                     host.Close();
                     Dispatcher.UIThread.RunJobs();
                 }
-                try { Directory.Delete(tempDir, recursive: true); } catch (IOException) { }
+                try { Directory.Delete(tempDir, recursive: true); }
+                catch (IOException ex) { Console.WriteLine($"WARN temp cleanup failed: {tempDir}: {ex.GetType().Name}: {ex.Message}"); }
             }
         }
     }

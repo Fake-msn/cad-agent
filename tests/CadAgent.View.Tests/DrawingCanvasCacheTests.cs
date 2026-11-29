@@ -706,7 +706,7 @@ public class DrawingCanvasCacheTests
     {
         var line = Line(0, 0, 10, 0);
         (Window window, DrawingCanvas canvas, CanvasViewModel vm) = Show(new[] { line }, 200, 200);
-        canvas.IdleRefineMs = 20; // 短间隔：若误标交互，计时器会在 20ms 后真的到点精绘
+        canvas.IdleRefineMs = 5_000; // 配置真实间隔；误装计时器由 HasIdleTimer 同步断言，不等待到点
         try
         {
             Capture(window);

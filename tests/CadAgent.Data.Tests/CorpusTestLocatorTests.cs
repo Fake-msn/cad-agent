@@ -153,7 +153,8 @@ public sealed class CorpusTestLocatorTests
 
         public void Dispose()
         {
-            try { Directory.Delete(Root, recursive: true); } catch (IOException) { }
+            try { Directory.Delete(Root, recursive: true); }
+            catch (IOException ex) { Console.WriteLine($"WARN temp cleanup failed: {Root}: {ex.GetType().Name}: {ex.Message}"); }
         }
     }
 }

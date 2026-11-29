@@ -1,6 +1,5 @@
 using ACadSharp.Entities;
 using ACadSharp.Objects;
-using ACadSharp.Tables;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -13,7 +12,6 @@ using CadAgent.Core;
 using CadAgent.Data;
 using CadAgent.Data.Tests;
 using CadAgent.View.Controls;
-using CadAgent.View.Editing;
 using CadAgent.View.Rendering;
 using CadAgent.View.ViewModels;
 using CSMath;
@@ -220,17 +218,14 @@ public class SnapshotCanvasParityTests
         }
     }
 
-    /// <summary>布局幅面源（与 provider/MainWindow 同口径）：纸面图元 → 视口内模型 → 锁定视口框。</summary>
+    /// <summary>布局幅面源：复用生产单点 helper（纸面图元 → 视口内模型 → 锁定视口框）。</summary>
     private static IReadOnlyList<RenderItem> BuildLayoutSource(DrawingSession session, SheetRecord sheet)
     {
-        string? vpHandle = sheet.TitleAttributes.GetValueOrDefault("viewportHandle");
-        var vp = session.Doc.Layouts.Select(l => l.AssociatedBlock)
-            .Where(b => b != null).SelectMany(b => b!.Entities)
-            .OfType<ACadSharp.Entities.Viewport>()
-            .FirstOrDefault(v => v.Handle.ToString() == vpHandle);
-        if (vp is null) return Array.Empty<RenderItem>();
-        var ctx = EditRouting.ContextFrom(vp);
-        return RenderModelBuilder.ComposeLayout(session.Doc, sheet.LayoutName!, ctx is null ? null : vp);
+        var vp = RenderModelBuilder.FindViewportByHandle(
+            session.Doc, sheet.TitleAttributes.GetValueOrDefault("viewportHandle"));
+        return vp is null
+            ? Array.Empty<RenderItem>()
+            : RenderModelBuilder.ComposeSheetLayout(session.Doc, sheet.LayoutName!, vp);
     }
 
     /// <summary>两 PNG 每 16×16 取 1 点，任通道差 &gt; <see cref="ChannelEpsilon"/> 记差异；返回（差异率, 首差异诊断）。</summary>

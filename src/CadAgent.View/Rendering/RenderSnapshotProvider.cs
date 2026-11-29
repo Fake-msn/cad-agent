@@ -6,7 +6,6 @@ using Avalonia.Media.Imaging;
 using Avalonia.Themes.Fluent;
 using CadAgent.Data;
 using CadAgent.Data.Vision;
-using CadAgent.View.Editing;
 
 namespace CadAgent.View.Rendering;
 
@@ -21,6 +20,8 @@ namespace CadAgent.View.Rendering;
 /// 项3 T4：绘制不再经 DrawingCanvas（无位图缓存/计时器/交互状态），改由
 /// <see cref="SnapshotControl"/> 以 <see cref="CanvasProjection.FitView"/> + Refined 绘制器直出；
 /// 快照纯函数（同输入同像素），须 UI 线程调用（Avalonia 平台约束）。
+/// 模型源在构造期冻结、布局源在每 sheet 首用时冻结；provider 为短期渲染会话对象，
+/// 调用方编辑/重载文档后须新建 provider，不得跨文档代际复用。
 /// </summary>
 public sealed class RenderSnapshotProvider : IRenderSnapshot
 {
@@ -142,16 +143,6 @@ public sealed class RenderSnapshotProvider : IRenderSnapshot
         }
     }
 
-    private static ACadSharp.Entities.Viewport? FindViewport(ACadSharp.CadDocument doc, string? handle)
-    {
-        if (handle is null || doc.Layouts is null) return null;
-        foreach (var layout in doc.Layouts)
-            foreach (var vp in layout.AssociatedBlock?.Entities
-                         .OfType<ACadSharp.Entities.Viewport>() ?? Enumerable.Empty<ACadSharp.Entities.Viewport>())
-                if (vp.Handle.ToString() == handle) return vp;
-        return null;
-    }
-
     public byte[] RenderPng(string sheetId, (double MinX, double MinY, double MaxX, double MaxY) rect, int w, int h)
     {
         var sheet = _session.Sheets.FirstOrDefault(s => s.SheetId == sheetId)
@@ -166,12 +157,10 @@ public sealed class RenderSnapshotProvider : IRenderSnapshot
         {
             if (!_layoutSources.TryGetValue(sheet.SheetId, out IReadOnlyList<RenderItem>? layoutSource))
             {
-                string? vpHandle = sheet.TitleAttributes.GetValueOrDefault("viewportHandle");
-                var vp = FindViewport(_session.Doc, vpHandle)
+                var viewport = RenderModelBuilder.FindViewportByHandle(
+                    _session.Doc, sheet.TitleAttributes.GetValueOrDefault("viewportHandle"))
                     ?? throw new ArgumentException($"布局幅面缺视口: {sheetId}", nameof(sheetId));
-                var viewportContext = EditRouting.ContextFrom(vp);
-                layoutSource = RenderModelBuilder.ComposeLayout(
-                    _session.Doc, sheet.LayoutName!, viewportContext is null ? null : vp);
+                layoutSource = RenderModelBuilder.ComposeSheetLayout(_session.Doc, sheet.LayoutName!, viewport);
                 _layoutSources[sheet.SheetId] = layoutSource;
             }
             source = layoutSource;
