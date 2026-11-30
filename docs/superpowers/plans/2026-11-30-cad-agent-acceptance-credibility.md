@@ -465,7 +465,7 @@ GIT_AUTHOR_NAME=Fake-msn GIT_AUTHOR_EMAIL=Fake-msn@users.noreply.github.com GIT_
   - `CorpusTestLocator.Exists`：根目录存在且 manifest/文件校验通过；损坏抛错，不返回 false。
   - `sealed record TrxCase(string Name, string Outcome, long DurationMs, string? Message)`
   - `sealed record TrxSummary(int Total, int Passed, int Failed, int NotExecuted, IReadOnlyList<TrxCase> Cases)`
-  - `static class TrxSummary { public static TrxSummary Read(string trxPath); }`
+  - `static class TrxSummaryReader { public static TrxSummary Read(string trxPath); }`
   - `static class CorpusRunner { public static AcceptanceReport Run(string manifestPath, string root, string solutionPath, string outputDir, bool allowDirty); }`
 
 - [ ] **Step 1: 写失败测试**
@@ -486,7 +486,7 @@ public sealed class TrxSummaryTests
               </Results>
             </TestRun>
             """);
-        var summary = TrxSummary.Read(trx);
+        var summary = TrxSummaryReader.Read(trx);
         Assert.Equal(3, summary.Total);
         Assert.Equal(1, summary.Passed);
         Assert.Equal(1, summary.Failed);
@@ -558,7 +558,7 @@ public sealed class CorpusAvaloniaFactAttribute : AvaloniaFactAttribute
 
 发现阶段只判断根目录是否存在，不读取 SHA；根存在但损坏时测试照常执行并由 `EnsureValid` 抛错。删除所有 `if (drawings.Count == 0) return;` 假绿分支。
 
-`TrxSummary.Read` 用 `XDocument`，忽略 XML namespace，读取 `UnitTestResult@testName/@outcome/@duration` 与 `ErrorInfo/Message`；outcome 映射 Passed/Failed/NotExecuted，其他值抛 `InvalidDataException`。
+`TrxSummaryReader.Read` 用 `XDocument`，忽略 XML namespace，读取 `UnitTestResult@testName/@outcome/@duration` 与 `ErrorInfo/Message`；outcome 映射 Passed/Failed/NotExecuted，其他值抛 `InvalidDataException`。
 
 `CorpusRunner.Run`：
 
