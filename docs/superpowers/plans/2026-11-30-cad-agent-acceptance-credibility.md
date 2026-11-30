@@ -104,9 +104,9 @@ public sealed class AcceptanceReportWriterTests
         var report = NewReport();
         AcceptanceReportWriter.Write(dir, report);
 
-        string json = File.ReadAllText(Path.Combine(dir, "report.json"));
+        using var json = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(dir, "report.json")));
         string md = File.ReadAllText(Path.Combine(dir, "report.md"));
-        Assert.Contains("\"overallStatus\":\"Pass\"", json);
+        Assert.Equal("Pass", json.RootElement.GetProperty("overallStatus").GetString());
         Assert.Contains("真实语料未执行", md);
         Assert.DoesNotContain(Path.GetTempPath(), json);
     }
@@ -239,7 +239,6 @@ public sealed class CorpusManifestServiceTests
     [InlineData("outside")]
     [InlineData("length")]
     [InlineData("sha")]
-    [InlineData("reparse")]
     public void Verify_InvalidInput_FailsClosed(string mode)
     {
         using var corpus = new SyntheticCorpus();
@@ -252,14 +251,44 @@ public sealed class CorpusManifestServiceTests
         if (mode == "length") json = json.Replace("\"bytes\": 1", "\"bytes\": 2");
         if (mode == "sha") json = json.Replace(new string('A', 64), new string('0', 64));
         if (mode == "missing") File.Delete(manifest);
-        if (mode == "reparse") File.WriteAllText(Path.Combine(corpus.Root, "design", "link.dwg"), "x");
         File.WriteAllText(manifest, json);
         Assert.Throws<InvalidDataException>(() => CorpusManifestService.Verify(manifest, corpus.Root));
+    }
+
+    [Fact]
+    public void Verify_ReparsePoint_FailsClosed()
+    {
+        using var corpus = new SyntheticCorpus();
+        string outside = Path.Combine(Path.GetTempPath(), "acceptance-outside-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(outside);
+        File.WriteAllBytes(Path.Combine(outside, "drawing-00.dwg"), new byte[] { 1 });
+        string junction = Path.Combine(corpus.Root, "design", "junction");
+        var psi = new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{junction}\" \"{outside}\"")
+        {
+            UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true,
+        };
+        using var process = System.Diagnostics.Process.Start(psi)!;
+        string stdout = process.StandardOutput.ReadToEnd();
+        string stderr = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        try
+        {
+            Assert.True(process.ExitCode == 0, $"创建 junction 失败: {stdout} {stderr}");
+            string manifest = Path.Combine(corpus.Root, "manifest.json");
+            CorpusManifestService.Create(corpus.Root, "same-project-12");
+            Assert.Throws<InvalidDataException>(() => CorpusManifestService.Verify(manifest, corpus.Root));
+        }
+        finally
+        {
+            if (Directory.Exists(junction)) Directory.Delete(junction);
+            Directory.Delete(outside, recursive: true);
+        }
     }
 }
 ```
 
-`SyntheticCorpus` 在 `%TEMP%\acceptance-corpus-<guid>` 下创建 4/6/2 个非空 `.dwg` 占位文件，`Dispose` 递归删除；测试不读取真实 DWG。
+`SyntheticCorpus` 在 `%TEMP%\acceptance-corpus-<guid>` 下创建 4/6/2 个单字节 `.dwg` 占位文件，`Dispose` 递归删除；测试不读取真实 DWG。
 
 - [ ] **Step 2: 运行测试确认 RED**
 
