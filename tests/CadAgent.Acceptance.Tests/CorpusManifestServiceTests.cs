@@ -113,6 +113,19 @@ public sealed class CorpusManifestServiceTests
         Assert.Throws<InvalidDataException>(() => CorpusManifestService.Verify(manifest, corpus.Root));
     }
 
+    [Fact]
+    public void Verify_CaseSensitiveActualFileSetWithCaseVariantExtraFile_FailsClosed()
+    {
+        using var corpus = new SyntheticCorpus(caseSensitive: true);
+        string designDirectory = Path.Combine(corpus.Root, "design");
+        string manifest = Path.Combine(corpus.Root, "manifest.json");
+        CorpusManifestService.Create(corpus.Root, "same-project-12");
+        File.WriteAllBytes(Path.Combine(designDirectory, "DRAWING-00.dwg"), new byte[] { 1 });
+        Assert.Equal(5, Directory.EnumerateFiles(designDirectory, "*.dwg").Count());
+
+        Assert.Throws<InvalidDataException>(() => CorpusManifestService.Verify(manifest, corpus.Root));
+    }
+
     [Theory]
     [InlineData("missing")]
     [InlineData("extra")]
@@ -218,12 +231,17 @@ public sealed class CorpusManifestServiceTests
                     files[0]!["sha256"] = new string('G', 64);
                     break;
                 case "duplicate-case":
-                    files[1]!["relativePath"] = files[0]!["relativePath"]!.GetValue<string>().ToUpperInvariant();
+                    files[1]!["relativePath"] = "design/DRAWING-00.dwg";
                     break;
             }
         });
 
-        Assert.Throws<InvalidDataException>(() => CorpusManifestService.Verify(manifest, corpus.Root));
+        InvalidDataException exception = Assert.Throws<InvalidDataException>(
+            () => CorpusManifestService.Verify(manifest, corpus.Root));
+        if (mode == "duplicate-case")
+        {
+            Assert.Contains("相对路径重复", exception.Message);
+        }
     }
 
     [Fact]
@@ -370,6 +388,39 @@ public sealed class CorpusManifestServiceTests
         Assert.Equal(12, verifyJson.RootElement.GetProperty("files").GetInt32());
     }
 
+    [Fact]
+    public void Cli_ManifestVerify_ValidationFailure_ReturnsJsonErrorAndExitOne()
+    {
+        using var corpus = new SyntheticCorpus();
+        string cli = typeof(CorpusManifestService).Assembly.Location;
+        string manifest = Path.Combine(corpus.Root, "missing-manifest.json");
+
+        CliResult result = RunCli(cli,
+            "manifest", "verify", "--manifest", manifest, "--root", corpus.Root);
+
+        AssertJsonError(result, 1);
+    }
+
+    [Fact]
+    public void Cli_ManifestVerify_InvalidArguments_ReturnJsonErrorAndExitThree()
+    {
+        using var corpus = new SyntheticCorpus();
+        string cli = typeof(CorpusManifestService).Assembly.Location;
+
+        CliResult result = RunCli(cli, "manifest", "verify", "--root", corpus.Root);
+
+        AssertJsonError(result, 3);
+    }
+
+    private static void AssertJsonError(CliResult result, int expectedExitCode)
+    {
+        Assert.True(result.ExitCode == expectedExitCode, result.Stdout + result.Stderr);
+        Assert.Equal(string.Empty, result.Stdout);
+        using JsonDocument json = JsonDocument.Parse(result.Stderr);
+        Assert.False(json.RootElement.GetProperty("ok").GetBoolean());
+        Assert.False(string.IsNullOrWhiteSpace(json.RootElement.GetProperty("error").GetString()));
+    }
+
     private static void MutateManifest(string manifest, Action<JsonObject> mutate)
     {
         JsonObject root = JsonNode.Parse(File.ReadAllText(manifest))!.AsObject();
@@ -401,6 +452,27 @@ public sealed class CorpusManifestServiceTests
 
     private sealed record CliResult(int ExitCode, string Stdout, string Stderr);
 
+    private static void EnableCaseSensitiveDirectory(string path)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo("fsutil.exe")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        psi.ArgumentList.Add("file");
+        psi.ArgumentList.Add("setCaseSensitiveInfo");
+        psi.ArgumentList.Add(path);
+        psi.ArgumentList.Add("enable");
+
+        using System.Diagnostics.Process process = System.Diagnostics.Process.Start(psi)!;
+        string stdout = process.StandardOutput.ReadToEnd();
+        string stderr = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        Assert.True(process.ExitCode == 0, $"启用目录大小写敏感失败: {stdout} {stderr}");
+    }
+
     private static void CreateJunction(string junction, string target)
     {
         var psi = new System.Diagnostics.ProcessStartInfo(
@@ -422,10 +494,15 @@ public sealed class CorpusManifestServiceTests
     {
         public string Root { get; }
 
-        public SyntheticCorpus()
+        public SyntheticCorpus(bool caseSensitive = false)
         {
             Root = Path.Combine(Path.GetTempPath(), "acceptance-corpus-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Root);
+            if (caseSensitive)
+            {
+                EnableCaseSensitiveDirectory(Root);
+            }
+
             foreach ((string role, int count) in new[]
                      {
                          ("design", 4),

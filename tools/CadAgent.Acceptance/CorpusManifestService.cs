@@ -108,7 +108,9 @@ public static class CorpusManifestService
             var actualSet = new HashSet<string>(actualPaths, StringComparer.OrdinalIgnoreCase);
             var manifestSet = new HashSet<string>(
                 manifest.Files.Select(file => file.RelativePath), StringComparer.OrdinalIgnoreCase);
-            if (actualSet.Count != ExpectedFileCount || !actualSet.SetEquals(manifestSet))
+            if (actualPaths.Length != ExpectedFileCount
+                || actualSet.Count != ExpectedFileCount
+                || !actualSet.SetEquals(manifestSet))
             {
                 throw new InvalidDataException("实际 DWG 文件集合与 manifest 不一致。");
             }
