@@ -136,8 +136,8 @@ public class RenderSnapshotProviderTests
     [AvaloniaFact]
     public void RenderPng_LayoutSheetTile_NonEmptyPng()
     {
-        // 布局幅面分支冒烟：BuildViewport 纸面映射 + CropToFrame → PNG（视口句柄经
-        // TitleAttributes["viewportHandle"] 解析）。近线入视口、远线 (5000,5000) 不入。
+        // 布局幅面分支冒烟：ComposeSheetLayout（纸面→视口内模型→视口框）+ CropToFrame → PNG。
+        // 视口句柄经 TitleAttributes["viewportHandle"] 解析。近线入视口、远线 (5000,5000) 不入。
         string path = LayoutDxf();
         try
         {
@@ -147,6 +147,10 @@ public class RenderSnapshotProviderTests
             byte[] png = provider.RenderPng(sheet.SheetId, sheet.FrameBounds, 400, 300);
             Assert.True(png.Length > 100);
             Assert.Equal(0x89, png[0]); Assert.Equal(0x50, png[1]); // PNG signature
+            Assert.True(provider.LastSnapshotItemCount > 0, "布局幅面快照不得为空帧");
+            Assert.True(provider.LastSnapshotItemCount >= 5,
+                "布局幅面快照须使用 ComposeLayout（模型 + 4 条视口框），不得只画 BuildViewport 内容");
+            Assert.True(BrightPixels(png) > 50, "布局视口近线必须产生非背景亮像素");
         }
         finally { File.Delete(path); }
     }
@@ -209,5 +213,67 @@ public class RenderSnapshotProviderTests
                     max = Math.Max(max, Marshal.ReadByte(fb.Address, offset + c));
             }
         return max;
+    }
+
+    // ---- I-1（Task3 复审）：判别式——options 必须到达快照 provider 路径 ----
+
+    /// <summary>极端注入：两档 tinyExtentPx=1000（线/圆塌缩 1px 点）+ textSkip=1000（文字全跳）。</summary>
+    private static RenderOptions ExtremeCollapseOptions()
+    {
+        QualityThresholds Collapse(QualityThresholds d) => new()
+        {
+            HatchMinAreaPx2 = d.HatchMinAreaPx2,
+            HatchMaxPoints = d.HatchMaxPoints,
+            TinyExtentPx = 1000,
+            SimplifyStepPx = d.SimplifyStepPx,
+            TextSkipBelowPx = 1000,
+            TextSimplifyBelowPx = 1000,
+        };
+        var d = new QualityOptions();
+        return new RenderOptions
+        {
+            Quality = new QualityOptions { Refined = Collapse(d.Refined), Interactive = Collapse(d.Interactive) },
+        };
+    }
+
+    /// <summary>亮像素数（任通道 ≥128；背景 #1E1E1E 不计）。</summary>
+    private static int BrightPixels(byte[] png)
+    {
+        using var bmp = new Bitmap(new MemoryStream(png));
+        using var wb = new WriteableBitmap(bmp.PixelSize, bmp.Dpi, PixelFormat.Bgra8888, AlphaFormat.Premul);
+        using ILockedFramebuffer fb = wb.Lock();
+        bmp.CopyPixels(fb, AlphaFormat.Premul);
+        int count = 0;
+        for (int y = 0; y < fb.Size.Height; y++)
+            for (int x = 0; x < fb.Size.Width; x++)
+            {
+                int offset = y * fb.RowBytes + x * 4;
+                for (int c = 0; c < 3; c++)
+                    if (Marshal.ReadByte(fb.Address, offset + c) >= 128) { count++; break; }
+            }
+        return count;
+    }
+
+    [AvaloniaFact]
+    public void RenderPng_InjectedExtremeOptions_ChangeSnapshot_PixelDiscriminated()
+    {
+        // 若 options 在 provider→SnapshotControl→RenderItemDrawer 路径被丢弃，两帧逐像素相同
+        // → 本测试失败（判别式，非仅计数）。
+        string path = TwoSheetDxf();
+        try
+        {
+            var session = DrawingSession.Load(path);
+            var sheet = session.Sheets[0];
+            byte[] dflt = new RenderSnapshotProvider(session).RenderPng(sheet.SheetId, sheet.FrameBounds, 400, 300);
+            byte[] extreme = new RenderSnapshotProvider(session, ExtremeCollapseOptions())
+                .RenderPng(sheet.SheetId, sheet.FrameBounds, 400, 300);
+            int brightDflt = BrightPixels(dflt);
+            int brightExtreme = BrightPixels(extreme);
+            Assert.True(brightDflt > 300, $"默认档应画出整线+文字（亮像素 {brightDflt}）");
+            Assert.True(brightExtreme < brightDflt / 4,
+                $"极端档应塌缩为点且跳字（亮像素 {brightExtreme} << {brightDflt}）——options 未到达快照路径");
+            Assert.NotEqual(dflt.Length, extreme.Length);
+        }
+        finally { File.Delete(path); }
     }
 }

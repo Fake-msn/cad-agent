@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using ACadSharp.Entities;
 using ACadSharp.Tables;
@@ -8,6 +9,8 @@ using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CadAgent.Core;
@@ -42,27 +45,50 @@ public class MainWindowHeadlessTests
         doc.Entities.Add(new Line { StartPoint = new XYZ(0, 20, 0), EndPoint = new XYZ(10, 20, 0), Layer = beta });
     });
 
-    private static (MainWindow Window, MainViewModel Vm, string Path) ShowWindow()
+    private static (MainWindow Window, MainViewModel Vm, string Path, string ProjectDir) ShowWindow()
     {
         string path = TwoLayerDxf();
-        var vm = new MainViewModel(path, Path.GetTempPath());
+        // 合并前审查：项目目录按测试隔离（sidecar 落 <project>/.cadagent，不共享 %TEMP%）。
+        string projectDir = Path.Combine(Path.GetTempPath(), "cadagent-mw-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(projectDir);
+        var vm = new MainViewModel(path, projectDir);
         Assert.Null(vm.ErrorMessage);
         var window = new MainWindow(vm);
         window.Show();
         Dispatcher.UIThread.RunJobs();
-        return (window, vm, path);
+        return (window, vm, path, projectDir);
     }
 
-    private static void Cleanup(MainWindow window, string path)
+    private static void Cleanup(MainWindow window, string path, string projectDir)
     {
         window.Close();
         File.Delete(path);
+        if (Directory.Exists(projectDir)) Directory.Delete(projectDir, true);
+    }
+
+    [AvaloniaFact]
+    public void MainWindow_ConsumesPrebuiltItemsAndSheets_NoUiThreadBuild()
+    {
+        // 终审 Important 2：MainWindow 直接消费 MainViewModel 预构建的 Items/Sheets
+        // （同一实例引用）——证明加载期 Build 未在 UI 线程重复执行。
+        string path = TwoLayerDxf();
+        string projectDir = Path.Combine(Path.GetTempPath(), "cadagent-mw-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(projectDir);
+        var vm = new MainViewModel(path, projectDir);
+        Assert.Null(vm.ErrorMessage);
+        var window = new MainWindow(vm);
+        try
+        {
+            Assert.Same(vm.Items, window.FullModelItemsForTests);
+            Assert.Same(vm.Sheets, window.SheetsForTests);
+            Assert.NotEmpty(window.FullModelItemsForTests);
+        }
+        finally { Cleanup(window, path, projectDir); }
     }
 
     [AvaloniaFact]
     public void LayerPanel_BuildsOrderedEntries_WithCheckboxesAndCounts()
-    {
-        (MainWindow window, MainViewModel vm, string path) = ShowWindow();
+    {        (MainWindow window, MainViewModel vm, string path, string projectDir) = ShowWindow();
         try
         {
             Assert.NotNull(window.Layers);
@@ -78,13 +104,13 @@ public class MainWindowHeadlessTests
             Assert.All(checks, c => Assert.True(c.IsChecked));
             Assert.Contains("render items", window.Status!.Text);
         }
-        finally { Cleanup(window, path); }
+        finally { Cleanup(window, path, projectDir); }
     }
 
     [AvaloniaFact]
     public void LayerPanel_CheckboxClick_TogglesLayerOutOfVisibleItems()
     {
-        (MainWindow window, MainViewModel vm, string path) = ShowWindow();
+        (MainWindow window, MainViewModel vm, string path, string projectDir) = ShowWindow();
         try
         {
             CheckBox first = window.GetVisualDescendants().OfType<CheckBox>().ElementAt(1); // ALPHA（T8：索引 0 为空层 "0"）
@@ -102,13 +128,13 @@ public class MainWindowHeadlessTests
             Assert.True(first.IsChecked);
             Assert.Equal(3, window.Canvas.VisibleItems.Count());
         }
-        finally { Cleanup(window, path); }
+        finally { Cleanup(window, path, projectDir); }
     }
 
     [AvaloniaFact]
     public void LayerPanel_DoubleClick_IsolatesSelectedLayer()
     {
-        (MainWindow window, MainViewModel vm, string path) = ShowWindow();
+        (MainWindow window, MainViewModel vm, string path, string projectDir) = ShowWindow();
         try
         {
             // Real double-click on the BETA row (right side, away from the checkbox):
@@ -126,7 +152,7 @@ public class MainWindowHeadlessTests
             Assert.True(window.Layers.Layers.Single(l => l.Name == "BETA").IsVisible);
             Assert.All(window.Canvas!.VisibleItems, i => Assert.Equal("BETA", i.Layer));
         }
-        finally { Cleanup(window, path); }
+        finally { Cleanup(window, path, projectDir); }
     }
 
     [AvaloniaFact]
@@ -134,7 +160,7 @@ public class MainWindowHeadlessTests
     {
         // T10 真机验证发现：双击图层名（旧结构在 CheckBox 内容区）被 Toggle 消费
         // （两次翻转抵消）且 DoubleTapped 不冒泡 → 隔离失效。名字区双击必须隔离。
-        (MainWindow window, MainViewModel vm, string path) = ShowWindow();
+        (MainWindow window, MainViewModel vm, string path, string projectDir) = ShowWindow();
         try
         {
             var row = (Control)window.LayerList!.ContainerFromIndex(2)!; // T8：BETA 行索引 2（0 为空层 "0"）
@@ -148,13 +174,13 @@ public class MainWindowHeadlessTests
             Assert.True(window.Layers.Layers.Single(l => l.Name == "BETA").IsVisible);
             Assert.All(window.Canvas!.VisibleItems, i => Assert.Equal("BETA", i.Layer));
         }
-        finally { Cleanup(window, path); }
+        finally { Cleanup(window, path, projectDir); }
     }
 
     [AvaloniaFact]
     public void LayerPanel_ShowAllButton_RestoresAllLayers()
     {
-        (MainWindow window, MainViewModel vm, string path) = ShowWindow();
+        (MainWindow window, MainViewModel vm, string path, string projectDir) = ShowWindow();
         try
         {
             window.Layers!.Isolate("BETA");
@@ -168,13 +194,13 @@ public class MainWindowHeadlessTests
             Assert.All(window.Layers.Layers, l => Assert.True(l.IsVisible));
             Assert.Equal(3, window.Canvas.VisibleItems.Count());
         }
-        finally { Cleanup(window, path); }
+        finally { Cleanup(window, path, projectDir); }
     }
 
     [AvaloniaFact]
     public void CanvasSelection_UpdatesStatusBar_WithHandleKindLayer()
     {
-        (MainWindow window, MainViewModel vm, string path) = ShowWindow();
+        (MainWindow window, MainViewModel vm, string path, string projectDir) = ShowWindow();
         try
         {
             DrawingCanvas canvas = window.GetVisualDescendants().OfType<DrawingCanvas>().Single();
@@ -198,7 +224,7 @@ public class MainWindowHeadlessTests
             Assert.Null(window.Canvas.SelectedHandle);
             Assert.DoesNotContain("Selected", window.Status.Text);
         }
-        finally { Cleanup(window, path); }
+        finally { Cleanup(window, path, projectDir); }
     }
 
     // ---- 视图闭环 T5：审计 live-rebuild + _diffBusy 硬闸 ----
@@ -751,11 +777,21 @@ public class MainWindowHeadlessTests
             if (!laidOut) await Task.Delay(5);
         }
         Assert.True(laidOut); // 布局确定性前提（失败=环境异常而非绑定缺陷）
-        Point p = check.TranslatePoint(new Point(check.Bounds.Width / 2, check.Bounds.Height / 2), window)!.Value;
-        window.MouseDown(p, MouseButton.Left);
-        window.MouseUp(p, MouseButton.Left);
-        Dispatcher.UIThread.RunJobs();
-        Assert.True(check.IsChecked);
+        // Task3 复审 fix1：高并行负载下 laidOut 判定与点击之间行 bounds 仍可能再漂移一拍
+        // （既知环境 flake，见 t3-fix1-view.log 隔离证据）——每次点击前重算落点、点击后验翻转，
+        // 有界 ≤5 次；仍不翻转=真实绑定/命中缺陷照红（M1「绑定正确条目」语义不变）。
+        bool toggled = false;
+        for (int attempt = 0; attempt < 5 && !toggled; attempt++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            if (check.Bounds.Width <= 0) continue;
+            Point p = check.TranslatePoint(new Point(check.Bounds.Width / 2, check.Bounds.Height / 2), window)!.Value;
+            window.MouseDown(p, MouseButton.Left);
+            window.MouseUp(p, MouseButton.Left);
+            Dispatcher.UIThread.RunJobs();
+            toggled = check.IsChecked == true;
+        }
+        Assert.True(toggled);
         Assert.True(window.Issues!.Issues[1].IsChecked); // 对应第二条目翻转
         Assert.False(window.Issues.Issues[0].IsChecked); // 第一条目不受牵连
         Assert.Single(window.Issues.Issues.Where(i => i.IsChecked));
@@ -994,5 +1030,87 @@ public class MainWindowHeadlessTests
         ClickFillIntent(f.Window);
         Assert.Equal($"{info.RuleId} [Informational]: {info.Suggestion}", f.Window.PlanIntentInput!.Text);
         Assert.DoesNotContain(f.Audit.ReadAll(), r => r.Entry.Kind == "rule-adopted");
+    }
+
+    // ---- I-1（Task3 复审）：缩略图快照路径须消费注入的 RenderOptions ----
+
+    /// <summary>PNG 解码 → 亮像素数（任通道 ≥128；红/绿/白描边计，深色背景不计）。</summary>
+    private static int BrightPixels(byte[] png)
+    {
+        using var bmp = new Bitmap(new MemoryStream(png));
+        using var wb = new WriteableBitmap(bmp.PixelSize, bmp.Dpi, PixelFormat.Bgra8888, AlphaFormat.Premul);
+        using ILockedFramebuffer fb = wb.Lock();
+        bmp.CopyPixels(fb, AlphaFormat.Premul);
+        int count = 0;
+        for (int y = 0; y < fb.Size.Height; y++)
+            for (int x = 0; x < fb.Size.Width; x++)
+            {
+                int offset = y * fb.RowBytes + x * 4;
+                for (int c = 0; c < 3; c++)
+                    if (Marshal.ReadByte(fb.Address, offset + c) >= 128) { count++; break; }
+            }
+        return count;
+    }
+
+    /// <summary>极端塌缩档：两档 tinyExtentPx=1000（线退化为 1px 点）+ textSkip=1000（跳全部文字）。</summary>
+    private static CadAgent.View.Rendering.RenderOptions ThumbnailCollapseOptions()
+    {
+        var d = new CadAgent.View.Rendering.QualityOptions();
+        static CadAgent.View.Rendering.QualityThresholds Collapse(CadAgent.View.Rendering.QualityThresholds s) => new()
+        {
+            HatchMinAreaPx2 = s.HatchMinAreaPx2,
+            HatchMaxPoints = s.HatchMaxPoints,
+            TinyExtentPx = 1000,
+            SimplifyStepPx = s.SimplifyStepPx,
+            TextSkipBelowPx = 1000,
+            TextSimplifyBelowPx = 1000,
+        };
+        return new CadAgent.View.Rendering.RenderOptions
+        {
+            Quality = new CadAgent.View.Rendering.QualityOptions
+            {
+                Refined = Collapse(d.Refined),
+                Interactive = Collapse(d.Interactive),
+            },
+        };
+    }
+
+    [AvaloniaFact]
+    public void MainWindow_TryRenderThumbnail_UsesInjectedRenderOptions_PixelDiscriminated()
+    {
+        // 判别式：同一 vm，两窗口分别以默认/极端注入 options 构造（ctor renderOptions seam），
+        // TryRenderThumbnail 亮像素须骤减——若 MainWindow 把 options 丢在 provider 构造处，两图逐像素同。
+        // 不 Show（快照走离屏 RenderTargetBitmap，无需 TopLevel）但必 Close 释放——
+        // 窗口级计时器/失效泵泄漏会饿死后继布局敏感测试（Task3 复审隔离证据）。
+        string path = TwoLayerDxf();
+        string projectDir = Path.Combine(Path.GetTempPath(), "cadagent-mw-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(projectDir);
+        try
+        {
+            var vm = new MainViewModel(path, projectDir);
+            Assert.Null(vm.ErrorMessage);
+
+            byte[] dfltPng, injPng;
+            var dfltWindow = new MainWindow(vm);
+            try { dfltPng = dfltWindow.TryRenderThumbnail()!; }
+            finally { dfltWindow.Close(); }
+            var injWindow = new MainWindow(vm, renderOptions: ThumbnailCollapseOptions());
+            try { injPng = injWindow.TryRenderThumbnail()!; }
+            finally { injWindow.Close(); }
+            Dispatcher.UIThread.RunJobs(); // 排空关闭遗留的 posted 作业（同 Cleanup 惯例的收尾）
+
+            Assert.NotNull(dfltPng);
+            Assert.NotNull(injPng);
+            int brightDflt = BrightPixels(dfltPng);
+            int brightInj = BrightPixels(injPng);
+            Assert.True(brightDflt > 100, $"默认档缩略图应画出整线（亮像素 {brightDflt}）");
+            Assert.True(brightInj < brightDflt / 4,
+                $"极端档缩略图应塌缩为点（亮像素 {brightInj} << {brightDflt}）——options 未到达缩略图快照路径");
+        }
+        finally
+        {
+            File.Delete(path);
+            Directory.Delete(projectDir, true);
+        }
     }
 }

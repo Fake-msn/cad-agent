@@ -304,6 +304,197 @@ public class CanvasHeadlessTests
         finally { window.Close(); }
     }
 
+    // ---- 项3 T2 修复轮：画布级裁剪 E2E 与质量 seam ----
+
+    private static RenderItem HatchSquare(double x0, double y0, double size, string layer, string handle) =>
+        new(RenderKind.Hatch,
+            new[] { (x0, y0), (x0 + size, y0), (x0 + size, y0 + size), (x0, y0 + size) },
+            layer, 0xFFFFFF, null, 0, 0, handle, Fill: true);
+
+    [AvaloniaFact]
+    public void Canvas_ZoomedViewport_DrawsPartiallyVisibleItem_AndCullsOffscreenOne()
+    {
+        // 缩放锚在 A 中心：视口（世界 x≈[0.78,2.72]）只覆盖 A(0..2) 一部分，
+        // C(12..14) 完全出屏 → QueryIndices 走视口子集（非全量捷径）。
+        // A 的屏内部分必须照常绘制（索引查询不得漏掉相交项）。
+        RenderItem a = HatchSquare(0, 0, 2, "0", "A");
+        RenderItem c = HatchSquare(12, 0, 2, "0", "C");
+        (Window window, DrawingCanvas canvas, CanvasViewModel vm) = Show(new[] { a, c }, 200, 200);
+        try
+        {
+            (double ax, double ay) = vm.WorldToScreen(1, 1); // A 中心（视口锚点保持不动）
+            vm.ZoomAt(8, ax, ay);
+            Dispatcher.UIThread.RunJobs();
+            window.CaptureRenderedFrame();
+            WriteableBitmap? frame = window.CaptureRenderedFrame();
+            Assert.NotNull(frame);
+
+            (double cx, _) = vm.WorldToScreen(12, 1);
+            Assert.True(cx > canvas.Bounds.Width, "C 须完全出屏（右侧视口外）");
+            (double ix, double iy) = vm.WorldToScreen(1.5, 1); // A 内部、仍在屏内
+            Assert.True(ix > 0 && ix < canvas.Bounds.Width, "A 探针点须在屏内");
+            Assert.True(NeighborhoodBrightness(frame!, (int)Math.Round(ix), (int)Math.Round(iy)) > 150,
+                "部分可见项 A 的屏内填充必须绘制（裁剪不得漏项）");
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void Canvas_HiddenLayer_ItemNotDrawn_WhileVisibleItemDrawn()
+    {
+        // HiddenLayers 非空 → 全量捷径关闭，走 QueryViewport 的隐藏层过滤：
+        // 隐藏层 B 屏内位置必须为背景，可见层 A 照常绘制。
+        RenderItem a = HatchSquare(0, 0, 2, "Visible", "A");
+        RenderItem b = HatchSquare(5, 0, 2, "Hidden", "B");
+        (Window window, DrawingCanvas canvas, CanvasViewModel vm) = Show(new[] { a, b }, 200, 200);
+        try
+        {
+            vm.HiddenLayers.Add("Hidden");
+            vm.Invalidate();
+            Dispatcher.UIThread.RunJobs();
+            window.CaptureRenderedFrame();
+            WriteableBitmap? frame = window.CaptureRenderedFrame();
+            Assert.NotNull(frame);
+
+            (double bx, double by) = vm.WorldToScreen(6, 1);
+            (double ax, double ay) = vm.WorldToScreen(1, 1);
+            Assert.True(bx > 0 && bx < canvas.Bounds.Width, "B 屏内位置须在视口内（证明是隐藏过滤不是裁剪）");
+            Assert.True(NeighborhoodBrightness(frame!, (int)Math.Round(bx), (int)Math.Round(by)) < 90,
+                "隐藏层图元不得绘制");
+            Assert.True(NeighborhoodBrightness(frame!, (int)Math.Round(ax), (int)Math.Round(ay)) > 150,
+                "可见层图元须照常绘制");
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void Canvas_SetQualityForTests_Interactive_ReachesDraw()
+    {
+        // 退化包围盒（单文本插入点）→ baseScale=1、插入点屏幕 (100,100)。
+        // 3px 文本：Refined 2–6px 画简化条（基线亮、字形带空）；
+        // Interactive 4px 以下 → Skip（基线与字形带均无像素）。
+        var text = new RenderItem(RenderKind.Text, new[] { (0.0, 0.0) }, "0", 0xFFFFFF, "MMMM", 3, 0, "T1");
+        (Window window, DrawingCanvas canvas, CanvasViewModel vm) = Show(new[] { text }, 200, 200);
+        try
+        {
+            (double bx, double by) = vm.WorldToScreen(3, 0); // 基线正上方一点（屏 103,100）
+            window.CaptureRenderedFrame();
+            WriteableBitmap? refined = window.CaptureRenderedFrame();
+            Assert.NotNull(refined);
+            Assert.True(NeighborhoodBrightness(refined!, (int)Math.Round(bx), (int)Math.Round(by)) > 100,
+                "Refined 3px 文本须画简化条（基线落像素）");
+
+            canvas.SetQualityForTests(RenderQuality.Interactive);
+            canvas.InvalidateVisual();
+            Dispatcher.UIThread.RunJobs();
+            window.CaptureRenderedFrame();
+            WriteableBitmap? interactive = window.CaptureRenderedFrame();
+            Assert.NotNull(interactive);
+            Assert.True(NeighborhoodBrightness(interactive!, (int)Math.Round(bx), (int)Math.Round(by)) < 90,
+                "Interactive 3px 文本须跳过（quality seam 到达 Render）");
+        }
+        finally { window.Close(); }
+    }
+
+    // ---- 合并前审查：裁剪判别性 E2E / 文本剔除边距 / diff 预算降级 ----
+
+    [AvaloniaFact]
+    public void Canvas_ZoomCulling_DrawnItemCountDrops_FullViewDrawsAll()
+    {
+        // 判别性：直接绘制路径（关缓存）下，全图帧绘制全部图元；放大到 A 后
+        // 仅视口内相交项进入绘制器（LastDrawnItemCount < Items.Count）。
+        // 若视口裁剪失效（indices=null 全量），放大帧计数仍为 2 → 本测试失败。
+        RenderItem a = HatchSquare(0, 0, 2, "0", "A");
+        RenderItem c = HatchSquare(12, 0, 2, "0", "C");
+        (Window window, DrawingCanvas canvas, CanvasViewModel vm) = Show(new[] { a, c }, 200, 200);
+        canvas.DisableCacheForTests = true;
+        canvas.InvalidateVisual();
+        Dispatcher.UIThread.RunJobs();
+        try
+        {
+            window.CaptureRenderedFrame();
+            window.CaptureRenderedFrame();
+            Assert.Equal(vm.Items.Count, canvas.LastDrawnItemCount); // 全图：全部可见项
+
+            (double ax, double ay) = vm.WorldToScreen(1, 1);
+            vm.ZoomAt(8, ax, ay); // C 完全出屏，A 部分可见
+            Dispatcher.UIThread.RunJobs();
+            window.CaptureRenderedFrame();
+            WriteableBitmap? frame = window.CaptureRenderedFrame();
+            Assert.NotNull(frame);
+            Assert.True(canvas.LastDrawnItemCount < vm.Items.Count,
+                $"放大后仅视口内图元应绘制（实际 {canvas.LastDrawnItemCount}/{vm.Items.Count}）");
+            Assert.Equal(1, canvas.LastDrawnItemCount);
+            Assert.True(NeighborhoodBrightness(frame!,
+                (int)Math.Round(vm.WorldToScreen(1.5, 1).X),
+                (int)Math.Round(vm.WorldToScreen(1.5, 1).Y)) > 150);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void Canvas_TextCullingBottomMargin_ItemJustBelowViewportStillDrawn()
+    {
+        // 文本逻辑字盒完全在视口下缘之外（基线屏 y≈220 > 200），但字形上升区可能
+        // 触达视口（QueryWorld 的 ascent 边距 = 1.2×最大字高）。裁剪边距若缺失 →
+        // 该文本被剔除（LastDrawnItemCount 少 1）——本测试判别结果。
+        var text = new RenderItem(RenderKind.Text, new[] { (5.0, 0.0) }, "0", 0xFFFFFF, "MMMM", 1.0, 0, "T1");
+        RenderItem line = Line(0, 10, 10, 10, "L1"); // 撑起内容包围盒，令 Fit 缩放=18px/世界单位
+        (Window window, DrawingCanvas canvas, CanvasViewModel vm) = Show(new[] { text, line }, 200, 200);
+        canvas.DisableCacheForTests = true;
+        canvas.InvalidateVisual();
+        Dispatcher.UIThread.RunJobs();
+        try
+        {
+            vm.PanBy(0, 30); // 内容整体下移 30px：文本基线屏 y≈220（字盒 [202,220]）
+            Dispatcher.UIThread.RunJobs();
+            window.CaptureRenderedFrame();
+            window.CaptureRenderedFrame();
+
+            (double tx, double ty) = vm.WorldToScreen(5, 0);
+            Assert.True(ty > canvas.Bounds.Height, "前提：文本基线须在视口下缘之外");
+            Assert.True(ty - 1.0 * vm.Scale > canvas.Bounds.Height, "前提：逻辑字盒完全在视口外");
+            Assert.Equal(2, canvas.LastDrawnItemCount); // 线 + 边距内文本
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void Canvas_DiffOverBudgetSelection_RendersBbox_AndSetsDowngradeNote()
+    {
+        // diff 直绘路径的超预算选中项：包围盒 + 2px 黄描边，且 LastSelectionDowngraded
+        // 置位（状态栏注记与缓存路径同语义）。旧实现漏置位 → 注记为 null。
+        const int points = 2500;
+        var diagonal = new (double X, double Y)[points];
+        for (int i = 0; i < points; i++)
+        {
+            double t = 10.0 * i / (points - 1);
+            diagonal[i] = (t, t);
+        }
+        var hatch = new RenderItem(RenderKind.Hatch, diagonal, "0", 0xFFFFFF, null, 0, 0, "DENSE");
+        (Window window, DrawingCanvas canvas, CanvasViewModel vm) = Show(new[] { hatch }, 200, 200);
+        try
+        {
+            vm.Select(0);
+            vm.SetDiffOverlay(new DiffOverlay(Array.Empty<RenderItem>(),
+                Array.Empty<string>(), Array.Empty<string>()));
+            Dispatcher.UIThread.RunJobs();
+            window.CaptureRenderedFrame();
+            WriteableBitmap? frame = window.CaptureRenderedFrame();
+            Assert.NotNull(frame);
+
+            Assert.Contains("包围盒", canvas.LastRenderNote);
+            (double ex, double ey) = vm.WorldToScreen(5, 10); // bbox 上边中点
+            (double ix, double iy) = vm.WorldToScreen(2, 8);  // bbox 内部（远离对角线）
+            int px = (int)Math.Round(ex), py = (int)Math.Round(ey);
+            Assert.True(NeighborhoodBrightness(frame!, px, py) > 150, "降级选中须画 bbox 描边");
+            Assert.True(MinChannelInNeighborhood(frame!, px, py) < 90, "描边须为选中黄（非白）");
+            Assert.True(NeighborhoodBrightness(frame!, (int)Math.Round(ix), (int)Math.Round(iy)) < 90,
+                "内部不得填充选中色（只画包围盒）");
+        }
+        finally { window.Close(); }
+    }
+
     /// <summary>Max RGB channel in a 5x5 neighborhood (anti-aliased 1px stroke may
     /// not fully cover the exact mathematical point), bounds-checked.</summary>
     private static int NeighborhoodBrightness(WriteableBitmap frame, int x, int y)
@@ -324,6 +515,24 @@ public class CanvasHeadlessTests
         return max;
     }
 
+    /// <summary>Min channel value over a 5x5 neighborhood (yellow ≈0 blue; white/background ≈high).</summary>
+    private static int MinChannelInNeighborhood(WriteableBitmap frame, int x, int y)
+    {
+        using ILockedFramebuffer fb = frame.Lock();
+        int min = 255;
+        for (int dy = -2; dy <= 2; dy++)
+            for (int dx = -2; dx <= 2; dx++)
+            {
+                int px = x + dx, py = y + dy;
+                if (px < 0 || py < 0 || px >= fb.Size.Width || py >= fb.Size.Height) continue;
+                int offset = py * fb.RowBytes + px * 4;
+                int pixelMin = Math.Min(Marshal.ReadByte(fb.Address, offset),
+                    Math.Min(Marshal.ReadByte(fb.Address, offset + 1), Marshal.ReadByte(fb.Address, offset + 2)));
+                min = Math.Min(min, pixelMin);
+            }
+        return min;
+    }
+
     /// <summary>Max of one RGBA channel (0=R,1=G,2=B; headless frames are Rgba8888)
     /// over 5x5 AA neighborhoods sampled on an 8px grid inside the given screen
     /// box, bounds-checked.</summary>
@@ -341,5 +550,69 @@ public class CanvasHeadlessTests
                         max = Math.Max(max, Marshal.ReadByte(fb.Address, py * fb.RowBytes + px * 4 + channel));
                     }
         return max;
+    }
+
+    [AvaloniaFact]
+    public void Canvas_DiffRemoved_AllNonFiniteItem_DrawsNoStrikethroughAtOrigin()
+    {
+        // Task6 复审 Minor：全非有限 removed 图元的删除线。旧实现用 Bounds 的单位幅面回落
+        // (0,0,1,1) 在世界单位对角线 (0,0)→(1,1) 上画虚假红划（把不存在的几何标成 removed）。
+        // 布局：白色锚定 L 形（底边+右边，0..2 方形幅面）使单位对角线居中且不被白线遮挡
+        // （首轮实证：白色 KEEP 对角线覆盖同路径会把红完全盖住 → vacuous）；阳性对照 RM
+        // 走顶边删除线 (0,2)→(2,2)，与单位对角线不相交。断言：
+        // ①顶边红可检出（像素判据有效性）；②单位对角线中段（k=3..8）无红（缺陷面）。
+        var anchorA = Line(0, 0, 2, 0, "A");   // 白：底边（撑幅面）
+        var anchorB = Line(2, 0, 2, 2, "B");   // 白：右边（撑幅面）
+        var rm = Line(0, 2, 2, 2, "RM");       // 有限 removed：顶边红删除线（阳性对照）
+        var nf = new RenderItem(RenderKind.Line,
+            new[] { (double.NaN, double.NaN), (double.PositiveInfinity, 3.0) },
+            "0", 0xFFFFFF, null, 0, 0, "NF");  // 全非有限 removed：修复前会在单位对角线画红
+        (Window window, DrawingCanvas canvas, CanvasViewModel vm) = Show(new[] { anchorA, anchorB }, 200, 200);
+        try
+        {
+            vm.SetDiffOverlay(new DiffOverlay(
+                new[] { anchorA, anchorB, nf, rm }, Array.Empty<string>(), new[] { "RM", "NF" }));
+            Dispatcher.UIThread.RunJobs();
+            window.CaptureRenderedFrame(); // 预热帧（同 Cache_Diff 系列：首帧可能仍为 overlay 前置内容）
+            Dispatcher.UIThread.RunJobs();
+            WriteableBitmap? frame = window.CaptureRenderedFrame();
+            Assert.NotNull(frame);
+
+            // 阳性对照：RM 顶边删除线 (0,2)→(2,2) 中点 (1,2) 附近须有红
+            (double rx, double ry) = vm.WorldToScreen(1, 2);
+            Assert.True(RedDominantInNeighborhood(frame!, (int)Math.Round(rx), (int)Math.Round(ry)),
+                $"对照失败：有限 removed 图元的红删除线未检出 at=({rx:F1},{ry:F1})（像素判据失效）");
+
+            // 缺陷面：单位对角线 (0,0)→(1,1) 中段（k=3..8/10，避开角点与白锚交点）不得有红
+            (double ax, double ay) = vm.WorldToScreen(0, 0);
+            (double bx, double by) = vm.WorldToScreen(1, 1);
+            for (int k = 3; k <= 8; k++)
+            {
+                int sx = (int)Math.Round(ax + (bx - ax) * k / 10.0);
+                int sy = (int)Math.Round(ay + (by - ay) * k / 10.0);
+                Assert.False(RedDominantInNeighborhood(frame!, sx, sy),
+                    $"原点虚假删除线：({sx},{sy}) k={k} 检出红主导像素（Bounds 单位幅面回落被当成真实包围盒）");
+            }
+        }
+        finally { window.Close(); }
+    }
+
+    /// <summary>5×5 邻域内是否存在红主导像素（DiffRemovedPen #E53935：R≥140 且 G,B≤100。
+    /// headless 帧为 Rgba8888：R 在 +0，见 MaxChannelInBox 注释）。</summary>
+    private static bool RedDominantInNeighborhood(WriteableBitmap frame, int x, int y)
+    {
+        using ILockedFramebuffer fb = frame.Lock();
+        for (int dy = -2; dy <= 2; dy++)
+            for (int dx = -2; dx <= 2; dx++)
+            {
+                int px = x + dx, py = y + dy;
+                if (px < 0 || py < 0 || px >= fb.Size.Width || py >= fb.Size.Height) continue;
+                int o = py * fb.RowBytes + px * 4;
+                int r = Marshal.ReadByte(fb.Address, o);
+                int g = Marshal.ReadByte(fb.Address, o + 1);
+                int b = Marshal.ReadByte(fb.Address, o + 2);
+                if (r >= 140 && g <= 100 && b <= 110) return true;
+            }
+        return false;
     }
 }

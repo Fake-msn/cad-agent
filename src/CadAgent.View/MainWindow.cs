@@ -107,9 +107,6 @@ public sealed class MainWindow : Window
     /// 字高输入框可覆盖，非法/≤0 输入回落此值）。</summary>
     private const double DefaultTextHeight = 3.5;
 
-    /// <summary>T9 工具点击命中容差（设备像素，与 DrawingCanvas.PickTolerancePixels 同口径）。</summary>
-    private const double PickTolerancePixels = 5;
-
     /// <summary>项2 Plan-3 T6：子图元模式关闭时布局幅面块子图元的行内拒绝文案
     /// （模式开启后编辑块定义，全实例生效——Plan-3 已落地，旧「后续切片」文案退役）。</summary>
     private const string BlockChildToggleOffMessage = "块子图元需开启「子图元」模式（全实例生效）";
@@ -244,8 +241,28 @@ public sealed class MainWindow : Window
     /// 拼接到状态栏尾部；下一次成功定位/选中态接管时清除，避免陈旧提示误导）。</summary>
     private string _deepReadLocateNote = "";
 
+    /// <summary>Task 3：渲染配置载入警告状态栏注（非空即拼到 _baseStatus 尾部；无告警为空串）。</summary>
+    private string _renderConfigNote = "";
+
+    /// <summary>
+    /// 项3b Task 8：悬空块引用占位保留披露（B 类防静默丢实体的诚实注记）。
+    /// N&gt;0 → 「悬空块引用 N 个已占位保留」拼入 _baseStatus 尾部；N=0 → 空串（状态栏逐字不变）。
+    /// 残余风险披露口径：占位块无几何，渲染结果与修复前一致（保的是数据不是显示）。
+    /// </summary>
+    private string DanglingNote =>
+        _session is { DanglingInsertCount: > 0 } s
+            ? $" | 悬空块引用 {s.DanglingInsertCount} 个已占位保留"
+            : "";
+
+    // I-1（Task3 复审）：缩略图/快照路径与主画布同一批生效配置（ctor 注入优先，
+    // 否则 vm.RenderOptions=env CADAGENT_RENDER_CONFIG 载入结果）。null → provider 自带默认。
+    private CadAgent.View.Rendering.RenderOptions? _thumbnailRenderOptions;
+
+    // Task 3：renderOptions 显式注入（headless 测试用）优先；null → vm.RenderOptions
+    // （env CADAGENT_RENDER_CONFIG 载入结果）。类型全限定——本文件同时 using
+    // Avalonia.Media（同名 RenderOptions）与 CadAgent.View.Rendering。
     public MainWindow(MainViewModel vm, IIdentityProvider? identity = null, SemaphoreSlim? sessionGate = null,
-        PlanPreviewViewModel? planPreview = null)
+        PlanPreviewViewModel? planPreview = null, CadAgent.View.Rendering.RenderOptions? renderOptions = null)
     {
         DataContext = vm;
         _skillDirs = vm.SkillDirs;
@@ -267,18 +284,26 @@ public sealed class MainWindow : Window
 
         // T5：全模型渲染 + 幅面登记簿；默认首幅面（R4 sanctioned：模型幅面按框内锚点裁剪，
         // 布局幅面经 BuildViewport 纸面映射）。单幅面/无布局图纸 bounds=ModelBounds → 全保留（legacy 无感）。
+        // 项3 终审：Items/Sheets 由 MainViewModel 在加载期（LoadAsync 后台线程）构建，
+        // 此处直接消费，不在 UI 线程重复 Build。
         _title = vm.Title;
         _doc = vm.Session.Doc;
         _session = vm.Session;
-        _fullModelItems = RenderModelBuilder.Build(vm.Session);
-        _sheets = vm.Session.Sheets;
+        // Task 3：渲染配置告警入状态栏（不弹窗）；空告警 → 零变化。
+        _renderConfigNote = vm.RenderConfigWarnings.Count > 0
+            ? $" | 渲染配置: {vm.RenderConfigWarnings.Count} 项告警"
+            : "";
+        _fullModelItems = vm.Items;
+        _sheets = vm.Sheets;
         SheetRecord firstSheet = _sheets[0];
         _currentSheetId = firstSheet.SheetId;
         _currentSheetName = firstSheet.Name;
         _layoutSheetActive = firstSheet.LayoutName is not null;
         _currentLayoutName = firstSheet.LayoutName ?? "";
         IReadOnlyList<RenderItem> items = ItemsForSheet(firstSheet, out _layoutViewport);
-        Canvas = new CanvasViewModel(items);
+        var canvasOptions = renderOptions ?? vm.RenderOptions;
+        _thumbnailRenderOptions = canvasOptions; // I-1：快照路径（缩略图）与画布同源配置
+        Canvas = new CanvasViewModel(items, canvasOptions);
         // T8：传 session → 图层面板 = renderItems ∪ 图层表（空图层计数 0+表色样）。
         var layers = new LayersViewModel(items, Canvas, vm.Session);
         Layers = layers;
@@ -289,7 +314,7 @@ public sealed class MainWindow : Window
         sessionGate ??= new SemaphoreSlim(1, 1);
         _sessionGate = sessionGate;
 
-        _baseStatus = $"{vm.Title} — {items.Count} render items";
+        _baseStatus = $"{vm.Title} — {items.Count} render items" + _renderConfigNote + DanglingNote;
         var status = new TextBlock { Margin = new Thickness(8, 4), Text = $"{_baseStatus} | Zoom {Canvas.Zoom:0.##}x | 幅面 {_currentSheetName}" };
         Status = status;
 
@@ -1094,11 +1119,15 @@ public sealed class MainWindow : Window
             DockPanel.SetDock(note, Dock.Bottom);
             dock.Children.Add(note);
         }
-        _canvasControl = new DrawingCanvas(Canvas);
+        _canvasControl = new DrawingCanvas(Canvas, canvasOptions);
         dock.Children.Add(_canvasControl); // LastChildFill：画布必须是最后一个子控件，占满其余区域
         Content = dock;
 
         Canvas.RenderInvalidated += OnCanvasInvalidated;
+        // 项3 T5：画布注记在 Render 末尾才产出（RenderInvalidated 早于渲染）——改由注记事件驱动
+        // 状态栏文本刷新；只改 Status 文本，绝不再触发画布重绘。窗口关闭时解绑（防事件滞留）。
+        _canvasControl.RenderNoteChanged += OnCanvasRenderNoteChanged;
+        Closed += OnWindowClosed;
         UpdateIssuesPanel();
         UpdateSemanticPanel();
         UpdateAdjudicationPanel();
@@ -1344,6 +1373,13 @@ public sealed class MainWindow : Window
 
     /// <summary>计划错误/引导文本（视图闭环 T10：ErrorMessage/填充引导，可见时非空）。</summary>
     internal TextBlock? PlanError { get; }
+
+    /// <summary>全模型渲染图元（终审 seam：应即 <see cref="MainViewModel.Items"/> 同一实例——
+    /// 证明 MainWindow 不再于 UI 线程调用 RenderModelBuilder.Build）。</summary>
+    internal IReadOnlyList<RenderItem> FullModelItemsForTests => _fullModelItems;
+
+    /// <summary>幅面登记簿（终审 seam：应即 <see cref="MainViewModel.Sheets"/> 同一实例）。</summary>
+    internal IReadOnlyList<SheetRecord> SheetsForTests => _sheets;
 
     /// <summary>
     /// 行模板：复选框（仅勾选框本体，可见性）+ 色样 + 名称（计数）。Click → Toggle。
@@ -1663,13 +1699,15 @@ public sealed class MainWindow : Window
         entry.RuleId, entry.Clause, entry.Standard, entry.Excerpt, entry.Force, entry.Severity,
         entry.Targets, entry.Message, entry.Suggestion, entry.DetectionBasis);
 
-    /// <summary>当前幅面缩略图（离屏 Skia；失败→null，报告如实标注未生成）。</summary>
-    private byte[]? TryRenderThumbnail()
+    /// <summary>当前幅面缩略图（离屏 Skia；失败→null，报告如实标注未生成）。
+    /// internal：Task3 复审 I-1 判别测试直调（options 是否真正到达快照路径）。
+    /// 快照 provider 传主画布同一批 options（env 注入对缩略图同样生效）。</summary>
+    internal byte[]? TryRenderThumbnail()
     {
         try
         {
             SheetRecord sheet = _sheets.FirstOrDefault(s => s.SheetId == _currentSheetId) ?? _sheets[0];
-            var provider = new RenderSnapshotProvider(_session);
+            var provider = new RenderSnapshotProvider(_session, _thumbnailRenderOptions);
             return provider.RenderPng(sheet.SheetId, sheet.FrameBounds, 640, 480);
         }
         catch
@@ -1684,6 +1722,19 @@ public sealed class MainWindow : Window
         ReportStatus.Text = message ?? "";
         ReportStatus.IsVisible = message is not null;
         ReportStatus.Foreground = error ? Brushes.IndianRed : Brushes.MediumSeaGreen;
+    }
+
+    /// <summary>
+    /// 画布注记变化（Render 末尾）→ 仅刷新状态栏文本（OnCanvasInvalidated 不含重绘）。
+    /// 事件在渲染过程中抛出，直接改 Text 会「render pass 内失效可视化」——编组到下一轮 UI 队列。
+    /// </summary>
+    private void OnCanvasRenderNoteChanged() => Dispatcher.UIThread.Post(OnCanvasInvalidated);
+
+    private void OnWindowClosed(object? sender, EventArgs e)
+    {
+        if (_canvasControl is not null)
+            _canvasControl.RenderNoteChanged -= OnCanvasRenderNoteChanged;
+        Closed -= OnWindowClosed;
     }
 
     /// <summary>画布状态变化（选择/图层可见性/视图）→ 状态栏 + 复选框同步。</summary>
@@ -1719,6 +1770,8 @@ public sealed class MainWindow : Window
             if (_fillIntentNote.Length > 0) status += $" | {_fillIntentNote}";
             // 天读证据：行点击定位失败提示（下一次成功定位/选中接管时清除）。
             if (_deepReadLocateNote.Length > 0) status += $" | {_deepReadLocateNote}";
+            // 项3 T5：画布状态注记（「概览」/「高亮为包围盒（图元过密）」）——LOD 降级诚实披露。
+            if (_canvasControl?.LastRenderNote is { Length: > 0 } renderNote) status += $" | {renderNote}";
             Status.Text = status;
         }
         if (LayerList is not null)
@@ -2496,7 +2549,7 @@ public sealed class MainWindow : Window
                 return true;
 
             case EditTool.Move:
-                int? hit = Canvas.HitTest(wx, wy, PickTolerancePixels / Canvas.Scale);
+                int? hit = Canvas.HitTest(wx, wy, Canvas.Options.Interaction.PickTolerancePx / Canvas.Scale);
                 if (hit is int i)
                 {
                     RenderItem hitItem = Canvas.Items[i];
@@ -2560,7 +2613,7 @@ public sealed class MainWindow : Window
             case EditTool.Delete:
             case EditTool.ChangeLayer:
                 // 选择允许任何图元（含视口框/纸面）；执行前置守卫在工具栏确认/层下拉。
-                Canvas.Select(Canvas.HitTest(wx, wy, PickTolerancePixels / Canvas.Scale));
+                Canvas.Select(Canvas.HitTest(wx, wy, Canvas.Options.Interaction.PickTolerancePx / Canvas.Scale));
                 return true;
 
             case EditTool.SetText:
@@ -2579,7 +2632,7 @@ public sealed class MainWindow : Window
     /// </summary>
     private bool ApplySetTextClick(double wx, double wy)
     {
-        int? hitIndex = Canvas!.HitTest(wx, wy, PickTolerancePixels / Canvas.Scale);
+        int? hitIndex = Canvas!.HitTest(wx, wy, Canvas.Options.Interaction.PickTolerancePx / Canvas.Scale);
         RenderItem? target = hitIndex is int idx ? Canvas.Items[idx] : Canvas.SelectedItem;
         if (target is null)
         {
@@ -2712,7 +2765,7 @@ public sealed class MainWindow : Window
         // 切换幅面清除跨空间残留预览锚点/Move 基准（纸面/模型坐标不得混用）。
         Canvas.SetPendingPoint(null);
         _moveBase = null;
-        _baseStatus = $"{_title} — {items.Count} render items";
+        _baseStatus = $"{_title} — {items.Count} render items" + _renderConfigNote + DanglingNote;
         if (refit && _canvasControl is { Bounds.Width: > 0, Bounds.Height: > 0 })
             Canvas.Fit(RenderModelBuilder.Bounds(items), _canvasControl.Bounds.Width, _canvasControl.Bounds.Height);
         Canvas.Invalidate();
@@ -2730,20 +2783,10 @@ public sealed class MainWindow : Window
             viewport = null;
             return RenderModelBuilder.CropToFrame(_fullModelItems, sheet.FrameBounds);
         }
-        ACadSharp.Entities.Viewport? candidate = FindViewport(_doc, sheet.TitleAttributes.GetValueOrDefault("viewportHandle"));
+        ACadSharp.Entities.Viewport? candidate = RenderModelBuilder.FindViewportByHandle(
+            _doc, sheet.TitleAttributes.GetValueOrDefault("viewportHandle"));
         viewport = candidate is null ? null : EditRouting.ContextFrom(candidate);
-        // 上下文非空 ⇒ candidate 非空；退化/纸边界视口（上下文 null）不传视口给渲染（诚实降级）。
-        return RenderModelBuilder.ComposeLayout(_doc, sheet.LayoutName, viewport is null ? null : candidate);
-    }
-
-    /// <summary>T5：按句柄在纸空间布局关联块中查找视口实体。</summary>
-    private static ACadSharp.Entities.Viewport? FindViewport(ACadSharp.CadDocument doc, string? handle)
-    {
-        if (handle is null || doc.Layouts is null) return null;
-        foreach (var layout in doc.Layouts)
-            foreach (var vp in layout.AssociatedBlock?.Entities.OfType<ACadSharp.Entities.Viewport>() ?? Enumerable.Empty<ACadSharp.Entities.Viewport>())
-                if (vp.Handle.ToString() == handle) return vp;
-        return null;
+        return RenderModelBuilder.ComposeSheetLayout(_doc, sheet.LayoutName, candidate);
     }
 
     /// <summary>
@@ -2756,7 +2799,7 @@ public sealed class MainWindow : Window
     {
         if (Canvas is null || Layers is null || Edit is null) return;
         // R11：undo/rollback（StepEngine.Rollback→RestoreState）整体替换 Session.Doc——
-        // 同步 _doc 引用，否则布局幅面 ItemsForSheet（FindViewport/BuildViewport）用 detached
+        // 同步 _doc 引用，否则布局幅面 ItemsForSheet（FindViewportByHandle/ComposeSheetLayout）用 detached
         // 旧文档渲染 undo 前状态。模型幅面经 _fullModelItems 重建已跟随，布局幅面依赖 _doc。
         _doc = vm.Session.Doc;
         _fullModelItems = RenderModelBuilder.Build(vm.Session);

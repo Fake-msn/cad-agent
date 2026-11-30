@@ -40,9 +40,12 @@ internal static class VisionScanMode
     /// <summary>
     /// 入口：exit 0=扫描完成（Yellow 只读审查亦 0）；exit 1=用法/闸口/出境/异常拒绝。
     /// clientOverride/profileOverride 仅测试注入（fake 不触网）；生产路径 LlmConfigStore + DPAPI 解析。
+    /// renderOptions（Task3 复审 I-1）：瓦片快照 provider 的生效配置——生产入口传 env
+    /// CADAGENT_RENDER_CONFIG 载入结果；null → RenderOptions.Default（默认零变化）。
     /// </summary>
     public static int Run(string[] args, TextWriter stdout, TextWriter stderr,
-        ILlmClient? clientOverride = null, ProviderProfile? profileOverride = null)
+        ILlmClient? clientOverride = null, ProviderProfile? profileOverride = null,
+        RenderOptions? renderOptions = null)
     {
         // 1. 用法解析（先于任何副作用）
         string? drawing = GetOption(args, "--drawing");
@@ -83,7 +86,7 @@ internal static class VisionScanMode
                 new CadAgent.Core.Audit.AnchorService(agentDir));
             op = new WindowsIdentityProvider(RoleConfig.Load(Path.Combine(agentDir, "roles.yaml"))).Current;
             return RunCore(drawing, project, agentDir, session, confirmEgress, profileName, maxTiles,
-                clientOverride, profileOverride, audit, op, progress, stdout, stderr);
+                clientOverride, profileOverride, audit, op, progress, stdout, stderr, renderOptions);
         }
         catch (Exception ex)
         {
@@ -121,15 +124,17 @@ internal static class VisionScanMode
 
     private static int RunCore(string drawing, string project, string agentDir, string session,
         bool confirmEgress, string? profileName, int? maxTiles, ILlmClient? clientOverride, ProviderProfile? profileOverride,
-        SqliteAuditStore audit, OperatorIdentity op, ScanProgress progress, TextWriter stdout, TextWriter stderr)
+        SqliteAuditStore audit, OperatorIdentity op, ScanProgress progress, TextWriter stdout, TextWriter stderr,
+        RenderOptions? renderOptions)
     {
-        // 2. 读图 + census sidecar（与 Cli LoadWithCensus 同模式：persisted 直载 + 非空回写）
+        // 2. 读图 + census sidecar（镜像 Cli LoadWithCensus：LoadTrusted 信任空 census →
+        //    不重读源 DWG；未信任且源在 → 总是回写（含空 census 的 VerifiedEmpty 指纹））
         var doc = LoadOrReject(() =>
         {
-            var persisted = UnparsedCensusStore.Load(project, drawing);
-            var s = DrawingSession.Load(drawing, persisted);
-            if (s.Unparsed.TotalCount > 0)
-                UnparsedCensusStore.Save(project, drawing, s.Unparsed);
+            var persisted = UnparsedCensusStore.LoadTrusted(project, drawing, out bool verifiedEmpty);
+            var s = DrawingSession.Load(drawing, persisted, verifiedEmpty);
+            if (!verifiedEmpty && File.Exists(drawing))
+                _ = UnparsedCensusStore.Save(project, drawing, s.Unparsed); // 尽力写（只读项目不抛）
             return s;
         }, drawing, session, audit, op, stderr);
         if (doc is null) return 1;
@@ -228,7 +233,9 @@ internal static class VisionScanMode
             tiles = tiles.Take(cap).ToList();
             stderr.WriteLine($"瓦片预算 --max-tiles {cap}：共 {totalTiles} 瓦，仅读前 {tiles.Count} 瓦（其余未读，非全量审查）");
         }
-        var provider = new RenderSnapshotProvider(doc);
+        // I-1（Task3 复审）：env 注入配置须同样到达瓦片快照——provider 显式接 Run 的 renderOptions
+        // （null → 内置默认，默认零变化）。
+        var provider = new RenderSnapshotProvider(doc, renderOptions ?? RenderOptions.Default);
         ILlmClient client = clientOverride ?? new OpenAiClient(profile, key!);
         // R11⑥：VisionReader 删 model 死参（model 仅 llm-call 审计消费，下方 ReadTilesAsync 透传）
         var reader = new VisionReader(client);

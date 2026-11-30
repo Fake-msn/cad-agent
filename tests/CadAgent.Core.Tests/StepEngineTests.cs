@@ -196,4 +196,118 @@ public class StepEngineTests : IDisposable
         Assert.Equal("rollback-failed", _audit.ReadAll()[^1].Entry.Kind);
         Assert.True(_audit.VerifyChain(out _));
     }
+
+    // ---------- 项3 §5：IHashRevision 可选能力（非实现者行为逐字不变） ----------
+
+    private sealed class MutatingOkHandler : IStepHandler
+    {
+        public string Kind => "mutate";
+        public StepResult Apply(IDrawingSession s, JsonElement p)
+        {
+            ((HashCachingSession)s).Content = "v1";
+            return new(true, "", "h1");
+        }
+    }
+
+    private sealed class HashCachingSession : IDrawingSession, IHashRevision
+    {
+        private string? _cache;
+        public HashCachingSession(string path)
+        {
+            SourcePath = path;
+            File.WriteAllText(path, "v0");
+        }
+        public string Content { get; set; } = "v0";
+        public int ComputeCount { get; private set; }
+        public long Revision { get; private set; }
+        public string SourcePath { get; }
+        public void InvalidateHash() { Revision++; _cache = null; }
+        public string ComputeHash()
+        {
+            if (_cache is null) { ComputeCount++; _cache = Content; }
+            return _cache;
+        }
+        public void SaveWorking() { }
+        public void Reload() { }
+        public byte[] CaptureState() => Array.Empty<byte>();
+        public void RestoreState(byte[] state) { }
+    }
+
+    [Fact]
+    public void Run_IHashRevisionSession_InvalidatesBeforeAfterHash()
+    {
+        var session = new HashCachingSession(Path.Combine(_dir, "hash-session.dxf"));
+        var engine = new StepEngine(_audit, _snapshots,
+            new FixedIdentity(new OperatorIdentity("TEST\\drawer", Role.Draw)), new RoleChecker(),
+            new IStepHandler[] { new MutatingOkHandler() });
+
+        var result = engine.Run(Plan("mutate"), session, "s1");
+
+        Assert.True(result.Ok);
+        Assert.Equal(1, session.Revision); // 仅成功步失效一次
+        var step = Assert.Single(_audit.ReadAll(), r => r.Entry.Kind == "step");
+        Assert.Equal("v0", step.Entry.BeforeHash);
+        Assert.Equal("v1", step.Entry.AfterHash); // 失效先于 afterHash，缓存不吞变更
+    }
+
+    /// <summary>先变更模型再抛：ImportSymbolHandler 建 BlockRecord 后 Req("x") 抛 KeyNotFound 的真实形态。</summary>
+    private sealed class MutatingThrowingHandler : IStepHandler
+    {
+        public string Kind => "mutate-throw";
+        public StepResult Apply(IDrawingSession s, JsonElement p)
+        {
+            ((HashCachingSession)s).Content = "v1";
+            throw new InvalidOperationException("变更后爆炸");
+        }
+    }
+
+    [Fact]
+    public void Run_HandlerMutatesThenThrows_StepFailedAfterHashReflectsMutation()
+    {
+        // 判别性：catch 路径若沿用缓存的 beforeHash 冒充 afterHash，
+        // 此测试得到的 AfterHash 会是 v0（失败）——修复后必须为 v1。
+        var session = new HashCachingSession(Path.Combine(_dir, "mutate-throw.dxf"));
+        var engine = new StepEngine(_audit, _snapshots,
+            new FixedIdentity(new OperatorIdentity("TEST\\drawer", Role.Draw)), new RoleChecker(),
+            new IStepHandler[] { new MutatingThrowingHandler() });
+
+        var result = engine.Run(Plan("mutate-throw"), session, "s1");
+
+        Assert.False(result.Ok);
+        Assert.Contains("变更后爆炸", result.Error);
+        var failed = Assert.Single(_audit.ReadAll(), r => r.Entry.Kind == "step-failed");
+        Assert.Equal("v0", failed.Entry.BeforeHash);
+        Assert.Equal("v1", failed.Entry.AfterHash); // 失效先于 afterHash，缓存不吞已发生的变更
+        Assert.NotEqual(failed.Entry.BeforeHash, failed.Entry.AfterHash);
+        Assert.Equal(1, session.Revision);
+        Assert.Equal(0, _session.SaveCount); // 失败事务不落盘（未受影响）
+    }
+
+    [Fact]
+    public void Run_ThrowingHandlerWithoutMutation_AfterHashEqualsBefore()
+    {
+        // 无变更的抛出：失效缓存但重新计算仍等于 before（不得凭空改变审计哈希）。
+        var session = new HashCachingSession(Path.Combine(_dir, "throw-only.dxf"));
+        var engine = new StepEngine(_audit, _snapshots,
+            new FixedIdentity(new OperatorIdentity("TEST\\drawer", Role.Draw)), new RoleChecker(),
+            new IStepHandler[] { new ThrowingHandler() });
+
+        var result = engine.Run(Plan("throw-op"), session, "s1");
+
+        Assert.False(result.Ok);
+        var failed = Assert.Single(_audit.ReadAll(), r => r.Entry.Kind == "step-failed");
+        Assert.Equal(failed.Entry.BeforeHash, failed.Entry.AfterHash);
+        Assert.Equal("v0", failed.Entry.AfterHash);
+        Assert.Equal(1, session.Revision);
+    }
+
+    [Fact]
+    public void Run_NonIHashRevisionFake_Unaffected()
+    {
+        // FakeSession 未实现 IHashRevision → 引擎 cast 为 null；无缓存/无失效点，行为不变。
+        var result = _engine.Run(Plan("add-line"), _session, "s1");
+        Assert.True(result.Ok);
+        Assert.IsNotAssignableFrom<IHashRevision>(_session);
+        Assert.Equal(3, _audit.ReadAll().Count); // tx-start + step + tx-commit
+    }
 }

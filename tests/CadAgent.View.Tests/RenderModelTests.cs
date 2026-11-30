@@ -1011,6 +1011,109 @@ public class RenderModelTests
         Assert.Equal((0.0, 0.0, 10.0, 10.0), RenderModelBuilder.Bounds(items));
     }
 
+    // ---- Task 6（Task5 移交①）：Bounds 必须忽略一切非有限坐标（NaN ±Inf），±Inf 不得进幅面 ----
+
+    [Fact]
+    public void Bounds_PlusMinusInfinityCoordinates_Ignored()
+    {
+        // Task5 对抗发现（移交 Task6 生产修复）：旧实现只挡 NaN，±Infinity 直通 Expand
+        // → 幅面被 (±Inf,±Inf) 支配 → Fit/WorldViewport 退化（scale≈0，交互全废）。
+        // 修复口径：任一分量非有限的点整体不参与幅面累加（与 Hatch 分隔符跳过同法）。
+        var items = new[]
+        {
+            new RenderItem(RenderKind.Line, new (double, double)[] { (0, 0), (10, 10) }, "0", 0xFFFFFF, null, 0, 0, "L1"),
+            new RenderItem(RenderKind.Polyline, new (double, double)[]
+            {
+                (double.PositiveInfinity, 0), (0, double.NegativeInfinity), (5, double.NaN), (double.NaN, 5),
+            }, "0", 0xFFFFFF, null, 0, 0, "P1"),
+            // Circle 元数据位（Points[1].X=半径）为 Inf：圆心±半径全非有限 → 该圆不贡献幅面。
+            new RenderItem(RenderKind.Circle, new (double, double)[] { (50, 50), (double.PositiveInfinity, 0) }, "0", 0xFFFFFF, null, 0, 0, "C1"),
+        };
+        Assert.Equal((0.0, 0.0, 10.0, 10.0), RenderModelBuilder.Bounds(items));
+    }
+
+    [Fact]
+    public void Bounds_AllNonFinite_UnitFallbackConvention()
+    {
+        // 无任何有限坐标时的退化约定（与空列表同）：返回单位幅面 (0,0,1,1)——
+        // 这是 Bounds 全文档既有的「空内容」约定（Bounds_Empty_UnitFallback 钉住），
+        // 非有限-only 输入并入该约定，消费方（Fit/快照）按空图处理，不再拿到 ±Inf 矩形。
+        var items = new[]
+        {
+            new RenderItem(RenderKind.Line, new (double, double)[] { (double.PositiveInfinity, 1e9), (double.NaN, double.NegativeInfinity) }, "0", 0xFFFFFF, null, 0, 0, "L1"),
+            new RenderItem(RenderKind.Arc, new (double, double)[] { (double.NaN, double.NaN), (double.PositiveInfinity, 0), (90, 0) }, "0", 0xFFFFFF, null, 0, 0, "A1"),
+        };
+        Assert.Equal((0.0, 0.0, 1.0, 1.0), RenderModelBuilder.Bounds(items));
+    }
+
+    // ---- Task 6（Task5 移交②）：MaxInsertDepth=2 语义实义钉全（非 vacuous） ----
+
+    [Fact]
+    public void Build_TwoLevelNestingWithLeafGeometry_ExpandsToExactGeometryCount()
+    {
+        // 2 层嵌套（顶层 Insert → MID → LEAF，叶含真实几何）+ 多实例：
+        // 深度 0/1 的 Insert 全部展开、叶几何逐实例物化；skipped 必须恰等于深度 2 处被截断的
+        // Insert 数（TOP3 内插：depth2 → skip）。钉 MaxInsertDepth=2 的展开语义与计数口径。
+        WithSession(doc =>
+        {
+            var leaf = new BlockRecord("LEAF");
+            leaf.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 1, 0) });
+            leaf.Entities.Add(new Circle { Center = new XYZ(2, 2, 0), Radius = 0.5 });
+            doc.BlockRecords.Add(leaf); // 叶：每实例 2 图元
+
+            var mid = new BlockRecord("MID");
+            mid.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(3, 0, 0) }); // depth1 直接几何
+            mid.Entities.Add(new Insert(leaf) { InsertPoint = XYZ.Zero, XScale = 1, YScale = 1, ZScale = 1 }); // depth1 → 展开
+            doc.BlockRecords.Add(mid);
+
+            var top3 = new BlockRecord("TOP3");
+            top3.Entities.Add(new Insert(mid) { InsertPoint = XYZ.Zero, XScale = 1, YScale = 1, ZScale = 1 }); // depth2 → 截断
+            doc.BlockRecords.Add(top3);
+
+            for (int i = 0; i < 5; i++)
+                doc.Entities.Add(new Insert(mid) { InsertPoint = new XYZ(i * 10, 0, 0), XScale = 1, YScale = 1, ZScale = 1 });
+            doc.Entities.Add(new Insert(top3) { InsertPoint = new XYZ(100, 0, 0), XScale = 1, YScale = 1, ZScale = 1 });
+        }, s =>
+        {
+            var items = RenderModelBuilder.Build(s, out int skipped);
+            // 5 个顶层 MID(depth0)：各 1 条自身线 + LEAF@depth1 展开 2 几何 = 3 → 15；
+            // TOP3@depth0 → MID@depth1：其线成图元(+1)，其 LEAF@depth2 命中守卫被截断。
+            // 合计 items=16、skipped=1（恰为被截断的那个 Insert）。
+            Assert.Equal(16, items.Count);
+            Assert.Equal(1, skipped);
+        });
+    }
+
+    [Fact]
+    public void Build_FiveLevelChain_DepthGuardZeroItemsAllSkipped()
+    {
+        // 与 --adversarial deep-blocks 同构（5 层纯嵌套 × 顶层 10,000 实例，无叶几何可展时）：
+        // 顶层 Insert(depth0)→LEVEL4@1→LEVEL3@2→截断。链上每实例恰 1 个 depth2 Insert 被跳过。
+        // items==0 && skipped==10,000 把守卫阈值钉死——将来调 MaxInsertDepth 必红（有意变更须改断言）。
+        var doc = new CadDocument();
+        var leaf = new BlockRecord("LEAF");
+        leaf.Entities.Add(new Line(new XYZ(0, 0, 0), new XYZ(1, 1, 0)));
+        doc.BlockRecords.Add(leaf);
+        BlockRecord current = leaf;
+        for (int i = 1; i < 5; i++)
+        {
+            var parent = new BlockRecord("LEVEL" + i);
+            parent.Entities.Add(new Insert(current) { InsertPoint = XYZ.Zero, XScale = 1, YScale = 1, ZScale = 1 });
+            doc.BlockRecords.Add(parent);
+            current = parent;
+        }
+        for (int i = 0; i < 10_000; i++)
+            doc.Entities.Add(new Insert(current) { InsertPoint = new XYZ(i % 100, i / 100, 0), XScale = 1, YScale = 1, ZScale = 1 });
+        string path = DxfFixture.WriteTempDxf(doc);
+        try
+        {
+            var items = RenderModelBuilder.Build(DrawingSession.Load(path), out int skipped);
+            Assert.Empty(items); // 5 层链在 depth2 截断，链上无 depth≤1 直接几何 → 0 图元（设计内防递归）
+            Assert.Equal(10_000, skipped);
+        }
+        finally { File.Delete(path); }
+    }
+
     // ---- Task 3（线型虚实 dash）：LineType 段 → DashPattern ----
     // 夹具经真实 DXF 往返（WithSession 先例）。探针核定 3.8.35：往返保留
     // LineType 名/段长/Shape/Text 标志、Entity.LineTypeScale、Layer.LineType；

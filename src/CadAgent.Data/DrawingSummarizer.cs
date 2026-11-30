@@ -42,6 +42,7 @@ public static class DrawingSummarizer
         }
 
         var blocks = session.Doc.BlockRecords
+            .Where(b => !DrawingSession.IsPlaceholderBlock(b))
             .Select(b => b.Name)
             .Where(n => !string.IsNullOrEmpty(n) && !n.StartsWith("*", StringComparison.Ordinal))
             .OrderBy(n => n, StringComparer.Ordinal)
