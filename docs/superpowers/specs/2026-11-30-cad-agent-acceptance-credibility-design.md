@@ -1,7 +1,7 @@
 # CAD Agent 验收可信度切片设计
 
 日期：2026-11-30
-状态：设计已认可，待用户审阅 spec
+状态：设计已确认，实现计划已生成
 分支：待从 `main` 新建
 关联：`2026-11-27-item3-generalization-design.md`（CI 盲区与性能/保真残余）、`2026-11-20-cad-agent-terminal-design.md`（真实 Green 事务缺口）
 
@@ -206,6 +206,9 @@ smoke 不要求真实语料、AutoCAD、天正桥或 LLM。
     "allowProductionWrites": false
   },
   "skillDirs": ["<skill package directory>"],
+  "layerRules": [
+    { "layer": "DIM_SYMB", "class": "Annotation" }
+  ],
   "transaction": {
     "kind": "add-text",
     "params": { "x": 0, "y": 0, "text": "验收闭环", "height": 350, "layer": "<mapped layer>" }
@@ -227,7 +230,7 @@ smoke 不要求真实语料、AutoCAD、天正桥或 LLM。
 2. `intake` 必须返回 Green、census=0。
 3. `semantic scan` 使用 scenario 指定的 skill 包。
 4. 自动裁定所有层/块候选：
-   - 层：仅接受唯一确定性候选；同分、无候选、代理类失败。
+   - 层：scenario 的 `layerRules` 是唯一显式候选来源；按层名精确匹配，必须恰好命中一条规则。无规则、重复规则或规则类非法即失败，不引入隐藏名称启发式。
    - 块：精确指纹可自动确认；近似仅在唯一候选且距离不超过 `BlockFingerprint.NearThreshold` 时确认；同分/无候选失败。
    - 每个自动决定写入报告：目标、候选、class/symbol、confidence/distance、规则来源。
 5. 验收专用 `AcceptanceAdjudicator` 直接更新隔离 overlay：层映射使用非人工 provenance（`LayerInference`），块映射使用 `GeometryInference`，evidence 固定带 `acceptance-auto` 与 runId；同时写入 `acceptance-map` / `acceptance-map-block` 审计事件。不得调用会 stamp `HumanConfirmed` 的生产 `semantic map/map-block`。
@@ -247,7 +250,8 @@ smoke 不要求真实语料、AutoCAD、天正桥或 LLM。
 ## 9. xUnit 真实语料门控
 
 - Data.Tests 已有 `Xunit.SkippableFact`；View.Tests 增加同版本引用。
-- 所有真实语料 `[Fact]` 改为 `[SkippableFact]`，并加 `[Trait("Category", "RealCorpus")]`；Green 事务用例加 `[Trait("Category", "RealGreen")]`。
+- 普通 `[Fact]` 真实语料用例改为 `[SkippableFact]`；`[AvaloniaFact]` 用例使用 `CorpusAvaloniaFactAttribute`，在发现阶段仅当 `CorpusTestLocator.Resolve()==null` 时设置 `Skip`，语料存在但损坏仍进入执行并 FAIL。
+- 所有真实语料方法加 `[Trait("Category", "RealCorpus")]`；Green 事务用例加 `[Trait("Category", "RealGreen")]`。
 - 语料根存在但 manifest/文件校验失败时不得 Skip，必须抛错并 FAIL。
 - “根目录缺失”与“根目录存在但数据损坏”是两种状态：前者 Skipped，后者 Failed。
 - 常规 `dotnet test` 允许真实语料 Skipped；验收 CLI 的 `corpus` profile 对同样缺失返回 2。
