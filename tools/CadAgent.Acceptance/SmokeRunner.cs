@@ -9,6 +9,7 @@ using ACadSharp;
 using ACadSharp.Entities;
 using ACadSharp.IO;
 using ACadSharp.Tables;
+using CadAgent.Data.Rules;
 using CSMath;
 using Microsoft.Data.Sqlite;
 
@@ -151,7 +152,7 @@ public static class SmokeRunner
             AcceptanceReportWriter.Write(fullOutputDir, report);
             return report;
         }
-        catch (IOException) when (!IsOutputDirectoryAvailable(fullOutputDir, out _))
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return report with
             {
@@ -299,12 +300,21 @@ public static class SmokeRunner
             environment.DotnetSdk,
             null,
             null,
-            new Dictionary<string, string>(),
+            CaptureSkillPackageHashes(),
             null,
             null,
             false,
             false,
             cases);
+    }
+
+    private static IReadOnlyDictionary<string, string> CaptureSkillPackageHashes()
+    {
+        string builtinRulesJson = JsonSerializer.Serialize(BuiltinRules.Load());
+        return new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["builtin"] = Sha256Text(builtinRulesJson)
+        };
     }
 
     private static EnvironmentInfo CaptureEnvironment()

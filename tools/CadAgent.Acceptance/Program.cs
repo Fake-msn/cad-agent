@@ -30,7 +30,7 @@ catch (ArgumentException ex)
 }
 catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
 {
-    PrintError(ex.Message);
+    PrintError("无法读取或写入文件。");
     return AcceptanceExitCodes.Failure;
 }
 
@@ -157,7 +157,7 @@ static int ReportCommand(string[] args)
     }
     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
     {
-        return Invalid("无法读取或写入报告：" + ex.Message);
+        return Invalid("无法读取或写入报告。");
     }
 }
 
@@ -304,36 +304,68 @@ static void ValidateReport(JsonElement root)
         throw new ArgumentException("报告根节点必须为对象。");
     }
 
-    RequireString(root, "schemaVersion");
+    if (RequireString(root, "schemaVersion") != "1")
+    {
+        throw new ArgumentException("报告 schemaVersion 非法。");
+    }
+
     RequireString(root, "runId");
-    RequireString(root, "profile");
+    string profile = RequireString(root, "profile");
+    if (profile is not ("smoke" or "corpus" or "green"))
+    {
+        throw new ArgumentException("报告 profile 非法。");
+    }
+
     string status = RequireString(root, "overallStatus");
-    if (status is not ("Pass" or "Fail" or "NotRun" or "Partial"))
+    int expectedExitCode = status switch
     {
-        throw new ArgumentException("报告 overallStatus 非法。");
-    }
-
+        "Pass" => AcceptanceExitCodes.Success,
+        "Fail" => AcceptanceExitCodes.Failure,
+        "NotRun" or "Partial" => AcceptanceExitCodes.NotRun,
+        _ => throw new ArgumentException("报告 overallStatus 非法。")
+    };
     if (!root.TryGetProperty("exitCode", out JsonElement exitCode)
-        || exitCode.ValueKind != JsonValueKind.Number
         || !exitCode.TryGetInt32(out int code)
-        || code is < 0 or > 3)
+        || code != expectedExitCode)
     {
-        throw new ArgumentException("报告 exitCode 非法。");
+        throw new ArgumentException("报告 exitCode 与 overallStatus 不一致。");
     }
 
+    DateTimeOffset startedAt = RequireDateTimeOffset(root, "startedAtUtc");
+    DateTimeOffset finishedAt = RequireDateTimeOffset(root, "finishedAtUtc");
+    if (finishedAt < startedAt)
+    {
+        throw new ArgumentException("报告 finishedAtUtc 早于 startedAtUtc。");
+    }
+
+    RequireNonNegativeInt64(root, "durationMs");
     RequireString(root, "gitCommit");
     RequireBool(root, "dirtyTree");
     RequireString(root, "os");
     RequireString(root, "architecture");
     RequireString(root, "dotnetRuntime");
     RequireString(root, "dotnetSdk");
-    RequireBool(root, "realCorpusExecuted");
-    RequireBool(root, "liveGreenExecuted");
+    RequireNullableSha256(root, "manifestSha256");
+    RequireNullableSha256(root, "scenarioSha256");
+    ValidateSkillPackageHashes(root);
+    RequireNullableString(root, "testCommand");
+    RequireNullableSha256(root, "trxSha256");
+    bool realCorpusExecuted = RequireBool(root, "realCorpusExecuted");
+    bool liveGreenExecuted = RequireBool(root, "liveGreenExecuted");
+    if (profile == "smoke" && (realCorpusExecuted || liveGreenExecuted))
+    {
+        throw new ArgumentException("smoke 报告不得标记真实语料或真实 Green 已执行。");
+    }
+
     if (!root.TryGetProperty("cases", out JsonElement cases) || cases.ValueKind != JsonValueKind.Array)
     {
         throw new ArgumentException("报告 cases 必须为数组。");
     }
 
+    int passed = 0;
+    int failed = 0;
+    int skipped = 0;
+    int missingPrerequisite = 0;
     foreach (JsonElement item in cases.EnumerateArray())
     {
         if (item.ValueKind != JsonValueKind.Object)
@@ -342,17 +374,40 @@ static void ValidateReport(JsonElement root)
         }
 
         RequireString(item, "id");
-        RequireString(item, "profile");
-        RequireString(item, "status");
-        RequireString(item, "reason", allowEmpty: true);
-        if (!item.TryGetProperty("durationMs", out JsonElement durationMs)
-            || durationMs.ValueKind != JsonValueKind.Number
-            || !durationMs.TryGetInt64(out long milliseconds)
-            || milliseconds < 0)
+        string caseProfile = RequireString(item, "profile");
+        if (caseProfile is not ("smoke" or "corpus" or "green"))
         {
-            throw new ArgumentException("报告用例缺少有效 durationMs。");
+            throw new ArgumentException("报告用例 profile 非法。");
         }
+
+        string caseStatus = RequireString(item, "status");
+        switch (caseStatus)
+        {
+            case "Passed": passed++; break;
+            case "Failed": failed++; break;
+            case "Skipped": skipped++; break;
+            case "MissingPrerequisite": missingPrerequisite++; break;
+            default:
+                throw new ArgumentException("报告用例 status 非法。");
+        }
+
+        RequireString(item, "reason", allowEmpty: true);
+        RequireNonNegativeInt64(item, "durationMs");
+        RequireNullableSha256(item, "inputSha256");
+        RequireNullableString(item, "stdoutRef");
+        RequireNullableString(item, "stderrRef");
+        ValidateEvidence(item);
     }
+
+    if (!root.TryGetProperty("summary", out JsonElement summary) || summary.ValueKind != JsonValueKind.Object)
+    {
+        throw new ArgumentException("报告 summary 必须为对象。");
+    }
+
+    RequireSummaryCount(summary, "passed", passed);
+    RequireSummaryCount(summary, "failed", failed);
+    RequireSummaryCount(summary, "skipped", skipped);
+    RequireSummaryCount(summary, "missingPrerequisite", missingPrerequisite);
 }
 
 static string RequireString(JsonElement element, string name, bool allowEmpty = false)
@@ -367,13 +422,115 @@ static string RequireString(JsonElement element, string name, bool allowEmpty = 
     return value.GetString()!;
 }
 
-static void RequireBool(JsonElement element, string name)
+static void RequireNullableString(JsonElement element, string name)
 {
-    if (!element.TryGetProperty(name, out JsonElement value) || value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+    if (!element.TryGetProperty(name, out JsonElement value)
+        || (value.ValueKind != JsonValueKind.String && value.ValueKind != JsonValueKind.Null))
+    {
+        throw new ArgumentException($"报告缺少有效字段：{name}");
+    }
+}
+
+static bool RequireBool(JsonElement element, string name)
+{
+    if (!element.TryGetProperty(name, out JsonElement value)
+        || value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
     {
         throw new ArgumentException($"报告缺少有效布尔字段：{name}");
     }
+
+    return value.GetBoolean();
 }
+
+static DateTimeOffset RequireDateTimeOffset(JsonElement element, string name)
+{
+    if (!element.TryGetProperty(name, out JsonElement value) || !value.TryGetDateTimeOffset(out DateTimeOffset timestamp))
+    {
+        throw new ArgumentException($"报告缺少有效时间字段：{name}");
+    }
+
+    return timestamp;
+}
+
+static long RequireNonNegativeInt64(JsonElement element, string name)
+{
+    if (!element.TryGetProperty(name, out JsonElement value)
+        || value.ValueKind != JsonValueKind.Number
+        || !value.TryGetInt64(out long number)
+        || number < 0)
+    {
+        throw new ArgumentException($"报告缺少有效非负整数字段：{name}");
+    }
+
+    return number;
+}
+
+static void RequireNullableSha256(JsonElement element, string name)
+{
+    if (!element.TryGetProperty(name, out JsonElement value))
+    {
+        throw new ArgumentException($"报告缺少字段：{name}");
+    }
+
+    if (value.ValueKind == JsonValueKind.Null)
+    {
+        return;
+    }
+
+    if (value.ValueKind != JsonValueKind.String || !IsSha256(value.GetString()))
+    {
+        throw new ArgumentException($"报告字段不是有效 SHA-256：{name}");
+    }
+}
+
+static void ValidateSkillPackageHashes(JsonElement root)
+{
+    if (!root.TryGetProperty("skillPackageHashes", out JsonElement hashes)
+        || hashes.ValueKind != JsonValueKind.Object
+        || !hashes.EnumerateObject().Any())
+    {
+        throw new ArgumentException("报告 skillPackageHashes 必须为非空对象。");
+    }
+
+    foreach (JsonProperty hash in hashes.EnumerateObject())
+    {
+        if (string.IsNullOrWhiteSpace(hash.Name)
+            || hash.Value.ValueKind != JsonValueKind.String
+            || !IsSha256(hash.Value.GetString()))
+        {
+            throw new ArgumentException("报告 skillPackageHashes 包含无效 SHA-256。");
+        }
+    }
+}
+
+static void ValidateEvidence(JsonElement item)
+{
+    if (!item.TryGetProperty("evidence", out JsonElement evidence) || evidence.ValueKind != JsonValueKind.Object)
+    {
+        throw new ArgumentException("报告用例 evidence 必须为对象。");
+    }
+
+    foreach (JsonProperty value in evidence.EnumerateObject())
+    {
+        if (value.Value.ValueKind != JsonValueKind.String)
+        {
+            throw new ArgumentException("报告用例 evidence 值必须为字符串。");
+        }
+    }
+}
+
+static void RequireSummaryCount(JsonElement summary, string name, int expected)
+{
+    if (!summary.TryGetProperty(name, out JsonElement value)
+        || !value.TryGetInt32(out int actual)
+        || actual != expected)
+    {
+        throw new ArgumentException($"报告 summary.{name} 与 cases 不一致。");
+    }
+}
+
+static bool IsSha256(string? value)
+    => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
 
 static string RenderReportMarkdown(JsonElement root)
 {
