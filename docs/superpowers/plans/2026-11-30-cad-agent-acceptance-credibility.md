@@ -558,7 +558,7 @@ public sealed class CorpusAvaloniaFactAttribute : AvaloniaFactAttribute
 
 发现阶段只判断根目录是否存在，不读取 SHA；根存在但损坏时测试照常执行并由 `EnsureValid` 抛错。删除所有 `if (drawings.Count == 0) return;` 假绿分支。
 
-`TrxSummaryReader.Read` 用 `XDocument`，忽略 XML namespace，读取 `UnitTestResult@testName/@outcome/@duration` 与 `ErrorInfo/Message`；outcome 映射 Passed/Failed/NotExecuted，其他值抛 `InvalidDataException`。`TrxCase` 末尾可选 `Source` 保存 TRX 文件 basename，用于区分测试项目。
+`TrxSummaryReader.Read` 用 `XDocument`，忽略 XML namespace，读取 `UnitTestResult@testName/@outcome/@duration` 与 `ErrorInfo/Message`；outcome 映射 Passed/Failed/NotExecuted，其他值抛 `InvalidDataException`。`TrxCase` 末尾可选 `Source`：优先从 `TestDefinitions/UnitTest@TestMethod@codeBase` 取被测程序集名（如 `CadAgent.Data.Tests.dll`），取不到时回退 TRX 文件 basename；默认 TRX 名含计算机名/用户名，仅作兜底且用途经脱敏后再入报告。
 
 `CorpusRunner.Run`：
 
@@ -571,7 +571,7 @@ dotnet test <solution> --filter "Category=RealCorpus" --logger trx --results-dir
 ```
 
 4. stdout/stderr 写 `<out>/logs/dotnet-test.stdout.log` / `.stderr.log`。
-5. 枚举 `<out>/trx/*.trx`，逐个用 `TrxSummaryReader.Read` 并合并 `Cases`；`TrxCase.Source=文件名`。零个 TRX 或 `Passed+Failed==0` → NotRun/2；合并后 `Failed>0` → Fail/1；全部 Passed → Pass/0。
+5. 枚举 `<out>/trx/*.trx`，逐个用 `TrxSummaryReader.Read` 并合并 `Cases`。零个 TRX（dotnet 退出码为 0）→ MissingPrerequisite + NotRun/2，退出码非 0 仍 Fail；`Passed+Failed==0` → NotRun/2；合并后 `Failed>0` → Fail/1；全部 Passed → Pass/0。默认 TRX 名仅精确到秒，用 stdout 中 `... <Assembly>.dll (netX.Y)` 的实际项目数兜底：项目数大于 TRX 文件数时 Fail。
 6. `realCorpusExecuted = 合并后 Passed+Failed>0`；`TestCommand` 入报告；`TrxSha256` 为按文件名 Ordinal 排序的 `name:sha256\n` 聚合 SHA-256。
 7. 每个合并后的 TRX result 转 `AcceptanceCase`，Evidence 含 `project=<Source>`，保留失败 message；`Cases.Count` 必须等于合并后 Total。
 
