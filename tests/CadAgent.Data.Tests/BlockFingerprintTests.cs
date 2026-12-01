@@ -844,4 +844,119 @@ public class BlockFingerprintTests
         Assert.NotNull(fp);
         Assert.Equal(5000, fp!.Geom.Lines.Count);
     }
+
+    // -----------------------------------------------------------------------------------------
+    // 修复轮 3：记忆化披露 / Hatch 复合边界回退 / Insert 深度 fail-closed
+    // -----------------------------------------------------------------------------------------
+
+    /// <summary>审查①（Important）：记忆化叶块内含 NaN 线段时，重放必须把叶块内剔除数并入
+    /// 调用方 Collector——DroppedNonFinite 与直接展开逐实例一致，哈希不变。</summary>
+    [Fact]
+    public void Extract_InsertMemoizedLeafWithNaN_PreservesDropped()
+    {
+        var leaf = new BlockRecord("nanLeaf");
+        leaf.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) });
+        leaf.Entities.Add(new Line { StartPoint = new XYZ(double.NaN, 0, 0), EndPoint = new XYZ(10, 10, 0) });
+        // 两个外层 Insert 实例：直接展开逐实例各剔除 1（共 2），记忆化重放必须同样并入。
+        var ents = new List<Entity>
+        {
+            new Insert(leaf) { InsertPoint = new XYZ(3, 4, 0) },
+            new Insert(leaf) { InsertPoint = new XYZ(50, 60, 0), Rotation = 0.25 },
+        };
+
+        var direct = BlockFingerprint.Extract(ents, out int directDropped)!;
+        var memo = new Dictionary<BlockRecord, BlockFingerprint.RawGeometry?>();
+        var cached = BlockFingerprint.Extract(ents, out int cachedDropped, memo)!;
+        Assert.Equal(2, directDropped);
+        Assert.Equal(directDropped, cachedDropped);
+        Assert.Equal(direct.DroppedNonFinite, cached.DroppedNonFinite);
+        Assert.Equal(direct.Hash, cached.Hash);
+        Assert.True(memo.ContainsKey(leaf));
+    }
+
+    /// <summary>审查②（Important）：Hatch BoundaryPath 无 Edges 但有 Entities（复合边界）时，
+    /// 回退转换这些实体参与哈希——4 条 Line 边界 ≡ 4 条 Line 实体。</summary>
+    [Fact]
+    public void Extract_HatchCompositeBoundaryEntities_FallsBack()
+    {
+        // 无 Edges 但有 Entities 的复合边界：ACadSharp 的 BoundaryPath(IEnumerable<Entity>)
+        // 会把实体同步转成 Edges 并拒绝 Text，故此处按 DXF 读入形态直接填 Entities。
+        var path = new Hatch.BoundaryPath();
+        path.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) });
+        path.Entities.Add(new Line { StartPoint = new XYZ(10, 0, 0), EndPoint = new XYZ(10, 10, 0) });
+        path.Entities.Add(new Line { StartPoint = new XYZ(10, 10, 0), EndPoint = new XYZ(0, 10, 0) });
+        path.Entities.Add(new Line { StartPoint = new XYZ(0, 10, 0), EndPoint = new XYZ(0, 0, 0) });
+        path.Entities.Add(new TextEntity { InsertPoint = new XYZ(2, 2, 0), Height = 1, Value = "注记" });
+        var hatch = new Hatch();
+        hatch.Paths.Add(path);
+        Assert.Empty(hatch.Paths[0].Edges); // 确为 Entities 回退分支
+        var fp = BlockFingerprint.Extract(new List<Entity> { hatch })!;
+        Assert.Equal(0, fp.DroppedNonFinite);
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash, fp.Hash);
+    }
+
+    /// <summary>审查②（Important）：复合边界含无法换算的几何类实体（Polyline2D）时，
+    /// 整条 Hatch 原子剔除计 1（合法 Line 不得静默入哈希），哈希与无 Hatch 基线一致。</summary>
+    [Fact]
+    public void Extract_HatchUnknownCompositeGeometry_InvalidatesWholeHatch()
+    {
+        var path = new Hatch.BoundaryPath();
+        path.Entities.Add(new Line { StartPoint = new XYZ(100, 100, 0), EndPoint = new XYZ(200, 100, 0) });
+        path.Entities.Add(new Polyline2D()); // 无法换算的几何类（非支持清单）
+        var hatch = new Hatch();
+        hatch.Paths.Add(path);
+        var ents = SquareLines();
+        ents.Add(hatch);
+        var fp = BlockFingerprint.Extract(ents)!;
+        Assert.Equal(1, fp.DroppedNonFinite);
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash, fp.Hash);
+    }
+
+    /// <summary>审查③（Important）：Insert 递归深度超过 MaxInsertDepth=8 → 整个 Extract
+    /// fail-closed 返回 null（不得静默截断产生“假精确”同哈希）；8 层边界仍可提取。</summary>
+    [Fact]
+    public void Extract_InsertDepthLimit_FailsClosed()
+    {
+        static List<Entity> Chain(int insCount)
+        {
+            // 每层都带独立几何：静默截断会产生“部分几何指纹”（非 null），
+            // 从而保证 Assert.Null 只可能来自深度 fail-closed。
+            var level = new BlockRecord("depth0");
+            level.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) });
+            for (int d = 1; d <= insCount; d++)
+            {
+                var next = new BlockRecord($"depth{d}");
+                next.Entities.Add(new Line
+                {
+                    StartPoint = new XYZ(d * 10, 0, 0),
+                    EndPoint = new XYZ(d * 10, 10, 0),
+                });
+                next.Entities.Add(new Insert(level) { InsertPoint = new XYZ(0, 0, 0) });
+                level = next;
+            }
+            return level.Entities.ToList();
+        }
+
+        Assert.Null(BlockFingerprint.Extract(Chain(9))); // 9 层：第 9 个 Insert 落在 depth=8 → null
+        var eight = BlockFingerprint.Extract(Chain(8)); // 8 层：边界内，正常指纹
+        Assert.NotNull(eight);
+        Assert.Equal(9, eight!.Geom.Lines.Count);
+    }
+
+    /// <summary>审查③：A↔B 互环必须由祖先集合终止（不得依赖深度上限兜底）。</summary>
+    [Fact]
+    public void Extract_MutualInsertCycle_Terminates()
+    {
+        var a = new BlockRecord("cycA");
+        var b = new BlockRecord("cycB");
+        a.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) });
+        a.Entities.Add(new Insert(b) { InsertPoint = new XYZ(0, 0, 0) });
+        b.Entities.Add(new Line { StartPoint = new XYZ(0, 5, 0), EndPoint = new XYZ(10, 5, 0) });
+        b.Entities.Add(new Insert(a) { InsertPoint = new XYZ(0, 0, 0) });
+
+        var fp = BlockFingerprint.Extract(new List<Entity> { new Insert(a) });
+        Assert.NotNull(fp);
+        Assert.Equal(2, fp!.Geom.Lines.Count); // A 线 + B 线；回到 A 时祖先集合截断
+        Assert.Equal(fp.Hash, BlockFingerprint.Extract(new List<Entity> { new Insert(a) })!.Hash);
+    }
 }

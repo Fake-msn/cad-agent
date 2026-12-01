@@ -63,11 +63,13 @@ public static class BlockFingerprint
     /// + DroppedNonFinite（R9③，spec §13.4：Extract 剔除的非有限坐标实体计数，加性末位字段）。</summary>
     public sealed record Fingerprint(string Hash, NormGeom Geom, int DroppedNonFinite);
 
-    /// <summary>未归一化原始几何（原块坐标；供符号导出/结构分析消费，与 Extract 同一换算口径）。</summary>
+    /// <summary>未归一化原始几何（原块坐标；供符号导出/结构分析消费，与 Extract 同一换算口径）。
+    /// Dropped 为收集时整条剔除的非有限坐标实体数（记忆化重放须并入调用方计数，审查①）。</summary>
     public sealed record RawGeometry(
         IReadOnlyList<(double X1, double Y1, double X2, double Y2)> Lines,
         IReadOnlyList<(double CX, double CY, double R)> Circles,
-        IReadOnlyList<(double CX, double CY, double R, double A0, double A1)> Arcs);
+        IReadOnlyList<(double CX, double CY, double R, double A0, double A1)> Arcs,
+        int Dropped);
 
     /// <summary>
     /// 提取块几何指纹。LINE/CIRCLE/ARC 原样入哈希；多段线/Hatch/Spline/Ellipse/Solid/Insert
@@ -146,7 +148,7 @@ public static class BlockFingerprint
         }
         droppedNonFinite = c.Dropped;
         if (c.Failed) return null;
-        return new RawGeometry(c.Lines, c.Circles, c.Arcs);
+        return new RawGeometry(c.Lines, c.Circles, c.Arcs, c.Dropped);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -423,9 +425,14 @@ public static class BlockFingerprint
             }
             else if (path.Entities.Count > 0)
             {
-                // 复合边界（IsPolyline）：逐实体走同一换算（Polyline2D 等非支持类型自然忽略）
+                // 复合边界（IsPolyline / DXF 读入的源边界实体）：显式白名单换算。
+                // 注记类（Text/MText/AttDef/AttEntity）不入哈希直接忽略；允许清单与 AddEntity 几何分支一致。
+                // 其余几何类（Polyline2D/3DFace/Dimension/Insert 等）无法按本口径换算 → 整条 Hatch
+                // 原子剔除（沿用 Invalid 语义计 1），不得让部分几何静默入哈希（审查②）。
                 foreach (var ent in path.Entities)
                 {
+                    if (IsHatchBoundaryIgnorable(ent)) continue;
+                    if (!IsHatchBoundaryConvertible(ent)) { buf.Invalid = true; break; }
                     AddEntity(ent, m, buf, visiting, depth + 1, memo);
                     if (buf.Failed) break;
                 }
@@ -435,6 +442,14 @@ public static class BlockFingerprint
         if (buf.Invalid) { c.Dropped++; return; }    // 非有限边界：整条 Hatch 剔除计 1
         c.MergeFrom(buf);
     }
+
+    /// <summary>Hatch 复合边界：注记类实体（不产几何）——忽略且不视为不可换算。</summary>
+    private static bool IsHatchBoundaryIgnorable(Entity e)
+        => e is TextEntity or MText or AttributeEntity or AttributeDefinition;
+
+    /// <summary>Hatch 复合边界：可换算实体（与 AddEntity 的几何分支一一对应）。</summary>
+    private static bool IsHatchBoundaryConvertible(Entity e)
+        => e is Line or Circle or Arc or LwPolyline or Spline or Ellipse or Solid;
 
     /// <summary>Hatch 单边界边 → 本地段；任一坐标非有限 → false（整 Hatch 剔除）。</summary>
     private static bool AppendEdgeLocal(Hatch.BoundaryPath.Edge edge,
@@ -638,7 +653,9 @@ public static class BlockFingerprint
     private static void AddInsert(Insert ins, Affine parent, Collector c,
         HashSet<BlockRecord> visiting, int depth, IDictionary<BlockRecord, RawGeometry?>? memo)
     {
-        if (depth >= MaxInsertDepth) return; // 深度上限：跳过更深的子树（不误计非有限）
+        // 深度上限 fail-closed（审查③）：超深嵌套若只停止展开，会产出“部分几何指纹”而看似精确，
+        // 与直接展开的块同哈希（假精确）。整个 Extract 返回 null，droppedNonFinite 披露口径不变。
+        if (depth >= MaxInsertDepth) { c.Failed = true; return; }
         var br = ins.Block;
         if (br is null) return;
         // ZScale/基点（BlockRecord.BasePoint）不入 2D 投影口径：指纹按 bbox 平移归零，
@@ -708,10 +725,13 @@ public static class BlockFingerprint
                 if (buf.Failed) break;
             }
             if (buf.Failed) { c.Failed = true; return true; }
-            raw = new RawGeometry(buf.Lines, buf.Circles, buf.Arcs);
+            raw = new RawGeometry(buf.Lines, buf.Circles, buf.Arcs, buf.Dropped);
             memo[br] = raw;
         }
         if (raw is null) return false;
+        // 记忆化披露（审查①）：叶块收集时整条剔除的非有限实体必须随重放并入调用方——
+        // 直接展开每实例各计 1，重放同样逐实例累加（RawGeometry 此前不带该计数会少计）。
+        c.Dropped += raw.Dropped;
         if (m.IsSimilarity)
         {
             double s = m.UniformScale, rot = m.RotationAngle;
