@@ -670,24 +670,64 @@ public class BlockFingerprintTests
         Assert.Equal(2, BlockFingerprint.Extract(new List<Entity> { With(spline) })!.Geom.Lines.Count);
     }
 
-    /// <summary>审查⑤/⑥：Hatch 闭合 Polyline 的闭合边不使用末顶点 bulge（应为直段）——
-    /// 4 顶点方形 + 末顶点 bulge=0.5 仍 ≡ 4 条 Line。</summary>
+    /// <summary>DXF LWPOLYLINE 42/70：闭合多段线末顶点 bulge 管“末→首”段——
+    /// 闭合段必须按弧采样（与等效 Arc 解析参数逐点对照，容差 1e-6 量级）。</summary>
     [Fact]
-    public void Extract_HatchClosedPolyline_ClosingEdgeBulgeIgnored()
+    public void Extract_LwPolylineClosed_LastVertexBulge_ClosingSegmentIsArc()
     {
-        var lw = new LwPolyline(new[]
-        {
-            new LwPolyline.Vertex { Location = new XY(0, 0) },
-            new LwPolyline.Vertex { Location = new XY(10, 0) },
-            new LwPolyline.Vertex { Location = new XY(10, 10) },
-            new LwPolyline.Vertex { Location = new XY(0, 10), Bulge = 0.5 },
-        }) { IsClosed = true };
-        var poly = new Hatch.BoundaryPath.Polyline(lw); // IsClosed 随源 LwPolyline
+        var raw = BlockFingerprint.CollectGeometry(new List<Entity> { ClosedSquareWithClosingArc() }, out _)!;
+        AssertClosingEdgeIsArc(raw.Lines, straightCount: 3);
+        // 闭合段为弧 → 与 4 条直段的方形哈希不同（钉住“末顶点 bulge 未被置 0”）
+        Assert.NotEqual(BlockFingerprint.Extract(SquareLines())!.Hash,
+            BlockFingerprint.Extract(new List<Entity> { ClosedSquareWithClosingArc() })!.Hash);
+    }
+
+    /// <summary>DXF HATCH 边界 Polyline 与 LWPOLYLINE 同口径（42/70 组码）：
+    /// 闭合边使用末顶点 bulge 按弧采样，采样点落在等效圆弧上（容差 1e-6 量级）。</summary>
+    [Fact]
+    public void Extract_HatchClosedPolyline_ClosingEdgeUsesLastVertexBulge()
+    {
+        var poly = new Hatch.BoundaryPath.Polyline(ClosedSquareWithClosingArc()); // IsClosed/bulge 随源 LwPolyline
         var hatch = new Hatch();
         hatch.Paths.Add(new Hatch.BoundaryPath(new Hatch.BoundaryPath.Edge[] { poly }));
-        var fp = BlockFingerprint.Extract(new List<Entity> { hatch })!;
-        Assert.Equal(4, fp.Geom.Lines.Count);
-        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash, fp.Hash);
+        var raw = BlockFingerprint.CollectGeometry(new List<Entity> { hatch }, out _)!;
+        AssertClosingEdgeIsArc(raw.Lines, straightCount: 3);
+    }
+
+    /// <summary>闭合方形 + 末顶点 bulge=0.5：(0,0)→(10,0)→(10,10)→(0,10)→(0,0)。</summary>
+    private static LwPolyline ClosedSquareWithClosingArc() => new(new[]
+    {
+        new LwPolyline.Vertex { Location = new XY(0, 0) },
+        new LwPolyline.Vertex { Location = new XY(10, 0) },
+        new LwPolyline.Vertex { Location = new XY(10, 10) },
+        new LwPolyline.Vertex { Location = new XY(0, 10), Bulge = 0.5 },
+    }) { IsClosed = true };
+
+    /// <summary>断言闭合段 8 段采样与等效圆弧（θ=4·atan(b)，R=弦/(2sin(θ/2))，圆心 (r·cos(θ/2),5)）
+    /// 的解析采样逐点一致；同时所有采样点到圆心距离与 R 的偏差 &lt; 1e-6。</summary>
+    private static void AssertClosingEdgeIsArc(
+        IReadOnlyList<(double X1, double Y1, double X2, double Y2)> lines, int straightCount)
+    {
+        Assert.Equal(straightCount + BlockFingerprint.BulgeSegments, lines.Count);
+        const double bulge = 0.5, chord = 10;
+        double theta = 4 * Math.Atan(bulge);
+        double r = chord / (2 * Math.Sin(theta / 2));
+        // 弦 (0,10)→(0,0) 的外法线 (1,0)，圆心 = 中点 + 法线·r·cos(θ/2)
+        double cy = 5, cx = r * Math.Cos(theta / 2);
+        double a0 = Math.Atan2(10 - cy, 0 - cx);
+        var closing = lines.Skip(straightCount).ToList();
+        var actual = closing.Select(s => (s.X1, s.Y1)).ToList();
+        actual.Add((closing[^1].X2, closing[^1].Y2));
+        Assert.Equal(BlockFingerprint.BulgeSegments + 1, actual.Count);
+        for (int i = 0; i <= BlockFingerprint.BulgeSegments; i++)
+        {
+            double a = a0 + theta * i / BlockFingerprint.BulgeSegments;
+            Assert.Equal(cx + r * Math.Cos(a), actual[i].X1, 6);
+            Assert.Equal(cy + r * Math.Sin(a), actual[i].Y1, 6);
+            double dev = Math.Abs(Math.Sqrt((actual[i].X1 - cx) * (actual[i].X1 - cx)
+                + (actual[i].Y1 - cy) * (actual[i].Y1 - cy)) - r);
+            Assert.True(dev < 1e-6, $"采样点偏离等效圆弧 {dev:G3}");
+        }
     }
 
     /// <summary>审查⑥：bulge 圆弧采样与解析圆弧数值对照——圆心/半径/端点/中点均在容差内。</summary>

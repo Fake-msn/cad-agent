@@ -391,6 +391,8 @@ public static class BlockFingerprint
             int j = (i + 1) % n;
             var p1 = verts[i].Location;
             var p2 = verts[j].Location;
+            // DXF LWPOLYLINE 语义（勿再改）：42 组码 bulge 属于“该顶点→下一顶点”这段弧的凸度；
+            // 70 组码 bit0=1 表示闭合，闭合时末顶点的 bulge 管“末→首”段，必须按弧采样。
             double b = verts[i].Bulge;
             if (b == 0) AddTransformedSegment(p1.X, p1.Y, p2.X, p2.Y, m, c);
             else SampleLocalBulge(p1.X, p1.Y, p2.X, p2.Y, b, BulgeSegments, m, c);
@@ -474,9 +476,10 @@ public static class BlockFingerprint
         }
         if (isClosed && vertices.Count > 1)
         {
-            // 审查⑤：Hatch 边界 Polyline 的闭合边不使用末顶点 bulge（按直段 0 处理）——
-            // 末顶点 bulge 归属“末→首”整段圆弧的语义仅在 LwPolyline 实体口径成立。
-            AppendOnePolylineSegment(tmp, vertices[^1].X, vertices[^1].Y, vertices[0].X, vertices[0].Y, 0);
+            // HATCH 边界 Polyline 与 LWPOLYLINE 同口径（42 组码 bulge + 70 组码闭合位，
+            // 勿再改）：末顶点 bulge 属于“末→首”闭合段，按弧采样，不能当直段。
+            double bClose = bs.Count >= vertices.Count ? bs[vertices.Count - 1] : 0;
+            AppendOnePolylineSegment(tmp, vertices[^1].X, vertices[^1].Y, vertices[0].X, vertices[0].Y, bClose);
         }
         return true;
     }
