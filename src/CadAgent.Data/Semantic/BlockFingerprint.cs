@@ -23,6 +23,13 @@ public static class BlockFingerprint
     /// <summary>总几何图元（线/圆/弧）段数上限；超限 fail-closed（CollectGeometry/Extract 返回 null）。</summary>
     public const int MaxSegments = 200_000;
 
+    /// <summary>
+    /// 单次提取访问节点（实体/Insert 阵列副本）总预算；超限 fail-closed 返回 null。
+    /// 段数上限只约束 L/C/A 输出，纯 Insert 链/零几何阵列可指数展开而不产段，
+    /// 故以节点预算兜住（审查③，spec §13.4 fail-closed 语义不变）。
+    /// </summary>
+    public const int MaxNodes = 1_000_000;
+
     /// <summary>Insert 递归展开深度上限（含顶层 Insert 的第 1 层起算）。</summary>
     public const int MaxInsertDepth = 8;
 
@@ -75,8 +82,18 @@ public static class BlockFingerprint
 
     /// <summary>段数上限注入重载（测试/诊断用；生产走 MaxSegments）。</summary>
     internal static Fingerprint? Extract(IEnumerable<Entity> entities, out int droppedNonFinite, int maxSegments)
+        => Extract(entities, out droppedNonFinite, maxSegments, MaxNodes, memo: null);
+
+    /// <summary>扫描级记忆化重载（BlockSymbolMatcher 复用；公共签名不变）。</summary>
+    internal static Fingerprint? Extract(IEnumerable<Entity> entities, out int droppedNonFinite,
+        IDictionary<BlockRecord, RawGeometry?>? memo)
+        => Extract(entities, out droppedNonFinite, MaxSegments, MaxNodes, memo);
+
+    /// <summary>段数+节点预算+记忆化注入重载（测试/诊断用；审查③）。</summary>
+    internal static Fingerprint? Extract(IEnumerable<Entity> entities, out int droppedNonFinite,
+        int maxSegments, int maxNodes, IDictionary<BlockRecord, RawGeometry?>? memo = null)
     {
-        var raw = CollectGeometry(entities, out droppedNonFinite, maxSegments);
+        var raw = CollectGeometry(entities, out droppedNonFinite, maxSegments, maxNodes, memo);
         if (raw is null) return null;
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
         void Pt(double x, double y)
@@ -108,18 +125,23 @@ public static class BlockFingerprint
     }
 
     /// <summary>
-    /// 收集未归一化几何（Extract 与符号导出共用同一换算口径）。段数超限/变换溢出 → null。
-    /// droppedNonFinite 逐实体计数（多段线任一顶点/ bulge 非有限即整条剔除计 1）。
+    /// 收集未归一化几何（Extract 与符号导出共用同一换算口径）。段数/节点预算超限或变换溢出 → null。
+    /// droppedNonFinite 逐实体计数（多段线任一顶点/bulge 非有限即整条剔除计 1；
+    /// Hatch 任一 boundary path 非有限 → 整条 Hatch 剔除计 1，不保留已收集路径）。
     /// </summary>
     public static RawGeometry? CollectGeometry(IEnumerable<Entity> entities, out int droppedNonFinite)
         => CollectGeometry(entities, out droppedNonFinite, MaxSegments);
 
     internal static RawGeometry? CollectGeometry(IEnumerable<Entity> entities, out int droppedNonFinite, int maxSegments)
+        => CollectGeometry(entities, out droppedNonFinite, maxSegments, MaxNodes, memo: null);
+
+    internal static RawGeometry? CollectGeometry(IEnumerable<Entity> entities, out int droppedNonFinite,
+        int maxSegments, int maxNodes, IDictionary<BlockRecord, RawGeometry?>? memo = null)
     {
-        var c = new Collector(maxSegments);
+        var c = new Collector(maxSegments, new Budget(maxNodes));
         foreach (var e in entities)
         {
-            AddEntity(e, Affine.Identity, c, new HashSet<BlockRecord>(), 0);
+            AddEntity(e, Affine.Identity, c, new HashSet<BlockRecord>(), 0, memo);
             if (c.Failed) break;
         }
         droppedNonFinite = c.Dropped;
@@ -147,7 +169,7 @@ public static class BlockFingerprint
             A * child.E + C * child.F + E,
             B * child.E + D * child.F + F);
 
-        /// <summary>相似变换（无镜像、XY 等比例）：圆/弧可保留为 C/A。</summary>
+        /// <summary>相似变换（无镜像、XY 等比例且两列正交）：圆/弧可保留为 C/A。</summary>
         public bool IsSimilarity
         {
             get
@@ -155,8 +177,13 @@ public static class BlockFingerprint
                 double sx = Math.Sqrt(A * A + B * B);
                 double sy = Math.Sqrt(C * C + D * D);
                 double det = A * D - B * C;
-                double tol = 1e-12 * Math.Max(1, Math.Max(sx, sy));
-                return det > 0 && Math.Abs(sx - sy) <= tol;
+                // 正交性（审查① Critical）：仅比两列范数 + det>0 会把“非均匀缩放∘旋转45°”等
+                // 两列等长但非正交的矩阵误判相似，导致圆/弧以错误半径/角度静默入哈希。
+                // 相对容差 1e-6（尺度归一后比较点积），远小于任何真实不相似变换的 |cos|。
+                double dot = A * C + B * D;
+                double tol = 1e-6 * Math.Max(1e-12, sx * sy);
+                double lenTol = 1e-12 * Math.Max(1, Math.Max(sx, sy));
+                return det > 0 && Math.Abs(sx - sy) <= lenTol && Math.Abs(dot) <= tol;
             }
         }
 
@@ -167,16 +194,45 @@ public static class BlockFingerprint
         public double RotationAngle => Math.Atan2(B, A);
     }
 
+    /// <summary>访问节点预算（同一提取内所有 Collector/缓冲共享）。</summary>
+    private sealed class Budget
+    {
+        private readonly int _max;
+        public int Visits;
+        public Budget(int max) => _max = max;
+        public bool Exceeded => Visits > _max;
+    }
+
     private sealed class Collector
     {
         private readonly int _max;
+        private readonly Budget _budget;
         public readonly List<(double X1, double Y1, double X2, double Y2)> Lines = new();
         public readonly List<(double CX, double CY, double R)> Circles = new();
         public readonly List<(double CX, double CY, double R, double A0, double A1)> Arcs = new();
         public int Dropped;
         public bool Failed;
+        /// <summary>Hatch 原子缓冲专用：边界路径非有限（整条实体剔除，不计 fail-closed）。</summary>
+        public bool Invalid;
 
-        public Collector(int max) => _max = max;
+        public Collector(int max, Budget budget)
+        {
+            _max = max;
+            _budget = budget;
+        }
+
+        public int Max => _max;
+
+        /// <summary>共享预算的旁路缓冲（Hatch 原子收集）。</summary>
+        public Collector CreateBuffer() => new(_max, _budget);
+
+        /// <summary>记录一次节点访问（实体/Insert 阵列副本）；超预算 → Failed。</summary>
+        public bool Visit()
+        {
+            if (_budget.Exceeded) { Failed = true; return false; }
+            _budget.Visits++;
+            return true;
+        }
 
         public int Total => Lines.Count + Circles.Count + Arcs.Count;
 
@@ -184,6 +240,16 @@ public static class BlockFingerprint
         {
             if (Total > _max) Failed = true;
             return !Failed;
+        }
+
+        /// <summary>把旁路缓冲合并进来（Hatch 全部 path 成功后调用）。</summary>
+        public void MergeFrom(Collector buf)
+        {
+            Lines.AddRange(buf.Lines);
+            Circles.AddRange(buf.Circles);
+            Arcs.AddRange(buf.Arcs);
+            Dropped += buf.Dropped;
+            CheckLimit();
         }
 
         public bool AddLine(double x1, double y1, double x2, double y2)
@@ -211,13 +277,15 @@ public static class BlockFingerprint
     // 全部分量有限（NaN/∞ 任一 → 整条实体剔除）
     private static bool Finite(params double[] vs) => vs.All(double.IsFinite);
 
-    private static void AddEntity(Entity e, Affine m, Collector c, HashSet<BlockRecord> visiting, int depth)
+    private static void AddEntity(Entity e, Affine m, Collector c, HashSet<BlockRecord> visiting, int depth,
+        IDictionary<BlockRecord, RawGeometry?>? memo)
     {
         if (c.Failed) return;
+        if (!c.Visit()) return; // 节点预算（审查③）：插入链/阵列展开的访问总量兜底
         switch (e)
         {
             case Insert ins:
-                AddInsert(ins, m, c, visiting, depth);
+                AddInsert(ins, m, c, visiting, depth, memo);
                 break;
             case Line l:
                 if (!Finite(l.StartPoint.X, l.StartPoint.Y, l.EndPoint.X, l.EndPoint.Y)) { c.Dropped++; return; }
@@ -263,7 +331,7 @@ public static class BlockFingerprint
                 AddLwPolyline(lw, m, c);
                 break;
             case Hatch h:
-                AddHatch(h, m, c, visiting, depth);
+                AddHatch(h, m, c, visiting, depth, memo);
                 break;
             case Spline sp:
                 AddSpline(sp, m, c);
@@ -329,21 +397,26 @@ public static class BlockFingerprint
         }
     }
 
-    private static void AddHatch(Hatch h, Affine m, Collector c, HashSet<BlockRecord> visiting, int depth)
+    private static void AddHatch(Hatch h, Affine m, Collector c, HashSet<BlockRecord> visiting, int depth,
+        IDictionary<BlockRecord, RawGeometry?>? memo)
     {
+        // 原子语义（审查②）：整条 Hatch 先在共享预算的旁路缓冲中收集，
+        // 全部 path 成功才合并；任一 path 非有限 → 整条实体剔除（此前已收集路径不得进入哈希）。
+        var buf = c.CreateBuffer();
         foreach (var path in h.Paths)
         {
-            if (c.Failed) return;
+            if (buf.Failed || buf.Invalid) break;
             if (path.Edges.Count > 0)
             {
                 var tmp = new List<(double X1, double Y1, double X2, double Y2)>();
                 foreach (var edge in path.Edges)
                 {
-                    if (!AppendEdgeLocal(edge, tmp)) { c.Dropped++; return; }
+                    if (!AppendEdgeLocal(edge, tmp)) { buf.Invalid = true; break; }
                 }
+                if (buf.Invalid) break;
                 foreach (var s in tmp)
                 {
-                    if (!AddTransformedSegment(s.X1, s.Y1, s.X2, s.Y2, m, c)) return;
+                    if (!AddTransformedSegment(s.X1, s.Y1, s.X2, s.Y2, m, buf)) break;
                 }
             }
             else if (path.Entities.Count > 0)
@@ -351,11 +424,14 @@ public static class BlockFingerprint
                 // 复合边界（IsPolyline）：逐实体走同一换算（Polyline2D 等非支持类型自然忽略）
                 foreach (var ent in path.Entities)
                 {
-                    AddEntity(ent, m, c, visiting, depth + 1);
-                    if (c.Failed) return;
+                    AddEntity(ent, m, buf, visiting, depth + 1, memo);
+                    if (buf.Failed) break;
                 }
             }
         }
+        if (buf.Failed) { c.Failed = true; return; } // 预算/变换溢出：fail-closed
+        if (buf.Invalid) { c.Dropped++; return; }    // 非有限边界：整条 Hatch 剔除计 1
+        c.MergeFrom(buf);
     }
 
     /// <summary>Hatch 单边界边 → 本地段；任一坐标非有限 → false（整 Hatch 剔除）。</summary>
@@ -398,8 +474,9 @@ public static class BlockFingerprint
         }
         if (isClosed && vertices.Count > 1)
         {
-            double b = bs.Count >= vertices.Count ? bs[vertices.Count - 1] : (bs.Count == vertices.Count - 1 ? bs[^1] : 0);
-            AppendOnePolylineSegment(tmp, vertices[^1].X, vertices[^1].Y, vertices[0].X, vertices[0].Y, b);
+            // 审查⑤：Hatch 边界 Polyline 的闭合边不使用末顶点 bulge（按直段 0 处理）——
+            // 末顶点 bulge 归属“末→首”整段圆弧的语义仅在 LwPolyline 实体口径成立。
+            AppendOnePolylineSegment(tmp, vertices[^1].X, vertices[^1].Y, vertices[0].X, vertices[0].Y, 0);
         }
         return true;
     }
@@ -522,6 +599,19 @@ public static class BlockFingerprint
         return true;
     }
 
+    /// <summary>圆本地 32 段采样后套仿射（与 Circle 非相似分支同口径，供叶块重放复用）。</summary>
+    private static bool SampleLocalCircle(double cx, double cy, double r, Affine m, Collector c)
+    {
+        for (int i = 0; i < CircleSegments; i++)
+        {
+            double t0 = 2 * Math.PI * i / CircleSegments, t1 = 2 * Math.PI * (i + 1) / CircleSegments;
+            if (!AddTransformedSegment(
+                cx + r * Math.Cos(t0), cy + r * Math.Sin(t0),
+                cx + r * Math.Cos(t1), cy + r * Math.Sin(t1), m, c)) return false;
+        }
+        return true;
+    }
+
     private static bool SampleLocalEllipse(double cx, double cy, double mx, double my, double ratio,
         double a0, double a1, int segments, Affine m, Collector c)
     {
@@ -543,12 +633,15 @@ public static class BlockFingerprint
     }
 
     private static void AddInsert(Insert ins, Affine parent, Collector c,
-        HashSet<BlockRecord> visiting, int depth)
+        HashSet<BlockRecord> visiting, int depth, IDictionary<BlockRecord, RawGeometry?>? memo)
     {
         if (depth >= MaxInsertDepth) return; // 深度上限：跳过更深的子树（不误计非有限）
         var br = ins.Block;
         if (br is null) return;
-        if (!Finite(ins.InsertPoint.X, ins.InsertPoint.Y, ins.Rotation, ins.XScale, ins.YScale))
+        // ZScale/基点（BlockRecord.BasePoint）不入 2D 投影口径：指纹按 bbox 平移归零，
+        // 基点平移天然不变；ZScale 不影响 XY。Insert 的 OCS 拉伸方向（Normal）亦忽略。
+        if (!Finite(ins.InsertPoint.X, ins.InsertPoint.Y, ins.Rotation, ins.XScale, ins.YScale,
+                ins.ColumnSpacing, ins.RowSpacing))
         {
             c.Dropped++;
             return;
@@ -557,21 +650,98 @@ public static class BlockFingerprint
         try
         {
             double cos = Math.Cos(ins.Rotation), sin = Math.Sin(ins.Rotation);
-            var local = new Affine(
-                ins.XScale * cos, ins.XScale * sin,
-                -ins.YScale * sin, ins.YScale * cos,
-                ins.InsertPoint.X, ins.InsertPoint.Y);
-            var child = parent.Compose(local);
-            foreach (var e in br.Entities)
+            // 阵列（MINSERT，审查④）：行/列间距为插入自身旋转坐标系中的平移，不乘缩放；
+            // 与 ACadSharp 的 ColumnCount/RowCount/ColumnSpacing/RowSpacing（反射核对 3.8.35）一致。
+            int cols = Math.Max(1, (int)ins.ColumnCount);
+            int rows = Math.Max(1, (int)ins.RowCount);
+            for (int row = 0; row < rows; row++)
             {
-                AddEntity(e, child, c, visiting, depth + 1);
-                if (c.Failed) break;
+                for (int col = 0; col < cols; col++)
+                {
+                    if (c.Failed) return;
+                    if (!c.Visit()) return; // 每个阵列副本计一次节点（零几何块亦受预算约束）
+                    double ox = col * ins.ColumnSpacing;
+                    double oy = row * ins.RowSpacing;
+                    double ax = ox * cos - oy * sin;
+                    double ay = ox * sin + oy * cos;
+                    var local = new Affine(
+                        ins.XScale * cos, ins.XScale * sin,
+                        -ins.YScale * sin, ins.YScale * cos,
+                        ins.InsertPoint.X + ax, ins.InsertPoint.Y + ay);
+                    var child = parent.Compose(local);
+                    // 记忆化（审查③）：叶块（无嵌套 Insert）的恒等展开可安全复用——
+                    // 恒等变换对原始坐标是精确 no-op，重放与直接展开逐位一致，不改哈希。
+                    if (memo is not null && TryReplayLeaf(br, child, c, memo)) continue;
+                    foreach (var e in br.Entities)
+                    {
+                        AddEntity(e, child, c, visiting, depth + 1, memo);
+                        if (c.Failed) break;
+                    }
+                }
             }
         }
         finally
         {
             visiting.Remove(br);
         }
+    }
+
+    /// <summary>
+    /// 叶块重放（审查③ 记忆化）：缓存该块在恒等变换下的原始几何，再按当前仿射重放。
+    /// 仅对块内无 Insert 的“叶块”生效——恒等展开与直接展开逐位一致（圆/弧按同一口径：
+    /// 相似保留 C/A，非相似按 32/16 段采样），故不改变任何既有哈希。
+    /// 返回 true 表示已处理（含失败）；false 表示回退直接展开。
+    /// </summary>
+    private static bool TryReplayLeaf(BlockRecord br, Affine m, Collector c,
+        IDictionary<BlockRecord, RawGeometry?> memo)
+    {
+        if (!memo.TryGetValue(br, out var raw))
+        {
+            if (br.Entities.Any(e => e is Insert)) return false; // 非叶块：不做重放
+            var buf = c.CreateBuffer();
+            foreach (var e in br.Entities)
+            {
+                AddEntity(e, Affine.Identity, buf, new HashSet<BlockRecord>(), 0, memo: null);
+                if (buf.Failed) break;
+            }
+            if (buf.Failed) { c.Failed = true; return true; }
+            raw = new RawGeometry(buf.Lines, buf.Circles, buf.Arcs);
+            memo[br] = raw;
+        }
+        if (raw is null) return false;
+        if (m.IsSimilarity)
+        {
+            double s = m.UniformScale, rot = m.RotationAngle;
+            foreach (var l in raw.Lines)
+            {
+                var p1 = m.Apply(l.X1, l.Y1); var p2 = m.Apply(l.X2, l.Y2);
+                if (!c.AddLine(p1.X, p1.Y, p2.X, p2.Y)) return true;
+            }
+            foreach (var ci in raw.Circles)
+            {
+                var ctr = m.Apply(ci.CX, ci.CY);
+                if (!c.AddCircle(ctr.X, ctr.Y, ci.R * s)) return true;
+            }
+            foreach (var ar in raw.Arcs)
+            {
+                var ctr = m.Apply(ar.CX, ar.CY);
+                if (!c.AddArc(ctr.X, ctr.Y, ar.R * s, ar.A0 + rot, ar.A1 + rot)) return true;
+            }
+        }
+        else
+        {
+            // 非相似：与直接展开同口径——圆 32 段/弧 16 段在块本地采样后套当前仿射。
+            foreach (var l in raw.Lines)
+            {
+                var p1 = m.Apply(l.X1, l.Y1); var p2 = m.Apply(l.X2, l.Y2);
+                if (!c.AddLine(p1.X, p1.Y, p2.X, p2.Y)) return true;
+            }
+            foreach (var ci in raw.Circles)
+                if (!SampleLocalCircle(ci.CX, ci.CY, ci.R, m, c)) return true;
+            foreach (var ar in raw.Arcs)
+                if (!SampleLocalArc(ar.CX, ar.CY, ar.R, ar.A0, ar.A1, ArcSegments, m, c)) return true;
+        }
+        return !c.Failed;
     }
 
     /// <summary>结构签名相容：三类计数逐等 && |Aspect 差| ≤ 0.2。</summary>

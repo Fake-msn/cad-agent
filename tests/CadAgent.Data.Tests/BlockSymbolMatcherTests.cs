@@ -287,6 +287,44 @@ public class BlockSymbolMatcherTests : IDisposable
         Assert.Equal(0, r.SymbolsLoaded);
     }
 
+    /// <summary>审查③：MatchAndSeed 的扫描级记忆化——嵌套叶块在本次扫描内被缓存复用，
+    /// 且匹配结果与不传缓存时一致。</summary>
+    [Fact]
+    public void MatchAndSeed_ScanMemo_ReusesLeafBlocks_ResultUnchanged()
+    {
+        CadDocument NewDoc()
+        {
+            var leaf = new BlockRecord("memo子块");
+            SymbolGeometry(leaf);
+            var parent = new BlockRecord("memo父块");
+            parent.Entities.Add(new Insert(leaf) { InsertPoint = new XYZ(20, 0, 0) });
+            var d = new CadDocument();
+            d.BlockRecords.Add(leaf);
+            d.BlockRecords.Add(parent);
+            for (int i = 0; i < 4; i++)
+                d.Entities.Add(new Insert(parent) { InsertPoint = new XYZ(i * 100, 0, 0) });
+            return d;
+        }
+        var packages = new[] { SkillLoader.LoadDirectory(_pkg) };
+
+        var doc1 = NewDoc();
+        var r1 = BlockSymbolMatcher.MatchAndSeed(doc1,
+            BlockWalker.Walk(doc1, Array.Empty<SheetRecord>()).ToList(),
+            new SemanticOverlay(), packages);
+
+        var doc2 = NewDoc();
+        var memo = new Dictionary<BlockRecord, BlockFingerprint.RawGeometry?>();
+        var r2 = BlockSymbolMatcher.MatchAndSeed(doc2,
+            BlockWalker.Walk(doc2, Array.Empty<SheetRecord>()).ToList(),
+            new SemanticOverlay(), packages, memo: memo);
+
+        Assert.True(memo.Count > 0);
+        Assert.Equal(r1.AutoSeeds.Count, r2.AutoSeeds.Count);
+        Assert.Equal(r1.Suggestions.Count, r2.Suggestions.Count);
+        Assert.Equal(r1.Ambiguous.Count, r2.Ambiguous.Count);
+        Assert.Equal(r1.BlocksScanned, r2.BlocksScanned);
+    }
+
     // ---- BF-T3 顺带补 T2 遗留测试缺口（审查建议，sanctioned）----
 
     [Fact]

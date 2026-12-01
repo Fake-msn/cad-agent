@@ -122,7 +122,8 @@ internal static class BlockSymbolMatcher
     /// </summary>
     internal static BlockMatchResult MatchAndSeed(
         CadDocument doc, IReadOnlyList<WalkedEntity> walked, SemanticOverlay overlay,
-        IReadOnlyList<SkillPackage> packages, int minInstances = 3)
+        IReadOnlyList<SkillPackage> packages, int minInstances = 3,
+        IDictionary<BlockRecord, BlockFingerprint.RawGeometry?>? memo = null)
     {
         // 符号索引（读失败/超白名单→跳过计数，不整体失败）；白名单校验先于 Extract。
         // R2 catch 面实证（ACadSharp 3.8.35，坏 DXF 夹具）：DxfReader 抛型异构且不可靠枚举——
@@ -170,13 +171,18 @@ internal static class BlockSymbolMatcher
         var ambiguous = new List<BlockAmbiguous>();
         int scanned = 0, excluded = 0;
 
+        // 本次扫描的叶块恒等几何记忆化（审查③）：嵌套 Insert 展开时复用，避免同一叶块
+        // 在多个父块/多个插入实例下重复展开。仅缓存无嵌套 Insert 的叶块（哈希逐位不变）；
+        // 预算仍由 BlockFingerprint 的段数/节点上限 fail-closed 兜底。
+        memo ??= new Dictionary<BlockRecord, BlockFingerprint.RawGeometry?>();
+
         foreach (var block in doc.BlockRecords)
         {
             if (IsExcluded(block)) { excluded++; continue; }
             scanned++;
             var instances = insertsByBlock.FirstOrDefault(g => g.Key.Equals(block.Name, StringComparison.OrdinalIgnoreCase))?.ToList()
                 ?? new List<WalkedEntity>();
-            var fp = BlockFingerprint.Extract(block.Entities, out int blkDropped);
+            var fp = BlockFingerprint.Extract(block.Entities, out int blkDropped, memo);
             nonFiniteDropped += blkDropped; // R9③：null（代理）路径剔除数亦披露
             if (fp is null)
             {
