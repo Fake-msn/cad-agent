@@ -23,7 +23,8 @@ public static class TrxSummaryReader
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(trxPath);
         XDocument document = XDocument.Load(trxPath);
-        string source = Path.GetFileName(trxPath);
+        string defaultSource = Path.GetFileName(trxPath);
+        IReadOnlyDictionary<string, string> assemblies = ReadAssemblyNames(document);
         var cases = new List<TrxCase>();
         int passed = 0;
         int failed = 0;
@@ -46,6 +47,10 @@ public static class TrxSummaryReader
                 ?.Descendants()
                 .FirstOrDefault(element => element.Name.LocalName == "Message")
                 ?.Value;
+            string source = result.Attribute("testId")?.Value is { } testId
+                && assemblies.TryGetValue(testId, out string? assembly)
+                    ? assembly
+                    : defaultSource;
             var test = new TrxCase(name, outcome, (long)parsedDuration.TotalMilliseconds, message, source);
             cases.Add(test);
 
@@ -66,6 +71,32 @@ public static class TrxSummaryReader
         }
 
         return new TrxSummary(cases.Count, passed, failed, notExecuted, cases);
+    }
+
+    // 默认 TRX 文件名含计算机名/用户名且同秒可能撞名；优先用被测程序集名标识项目。
+    private static IReadOnlyDictionary<string, string> ReadAssemblyNames(XDocument document)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (XElement unitTest in document.Descendants()
+                     .Where(element => element.Name.LocalName == "UnitTest"))
+        {
+            string? id = unitTest.Attribute("id")?.Value;
+            string? codeBase = unitTest.Descendants()
+                .FirstOrDefault(element => element.Name.LocalName == "TestMethod")
+                ?.Attribute("codeBase")?.Value;
+            if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(codeBase))
+            {
+                continue;
+            }
+
+            string? assembly = Path.GetFileName(codeBase.Replace('\\', Path.DirectorySeparatorChar));
+            if (!string.IsNullOrWhiteSpace(assembly))
+            {
+                map[id] = assembly;
+            }
+        }
+
+        return map;
     }
 
     private static string RequiredAttribute(XElement element, string name)

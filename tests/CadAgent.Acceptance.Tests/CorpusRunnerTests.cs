@@ -392,7 +392,7 @@ public sealed class CorpusRunnerTests : IDisposable
     }
 
     [Fact]
-    public void Run_MissingTrx_ReturnsFail()
+    public void Run_MissingTrx_ReturnsNotRunAndMarksRealCorpusNotExecuted()
     {
         string corpusRoot = CreateCorpus();
         string outputDir = Path.Combine(_root, "report-missing-trx");
@@ -401,10 +401,79 @@ public sealed class CorpusRunnerTests : IDisposable
             Path.Combine(corpusRoot, "manifest.json"), corpusRoot, CreateSolution(), outputDir, allowDirty: true,
             (_, _, _) => new CorpusRunner.ProcessResult(0, "no trx", string.Empty));
 
+        Assert.Equal(AcceptanceStatus.NotRun, report.OverallStatus);
+        Assert.Equal(2, report.ExitCode);
+        Assert.False(report.RealCorpusExecuted);
+        Assert.Contains(
+            report.Cases,
+            item => item.Status == CaseStatus.MissingPrerequisite && item.Id == "trx");
+        Assert.DoesNotContain(report.Cases, item => item.Status == CaseStatus.Failed);
+    }
+
+    [Fact]
+    public void Run_MissingTrxWithDotnetFailure_ReturnsFail()
+    {
+        string corpusRoot = CreateCorpus();
+        string outputDir = Path.Combine(_root, "report-missing-trx-failed");
+
+        AcceptanceReport report = CorpusRunner.Run(
+            Path.Combine(corpusRoot, "manifest.json"), corpusRoot, CreateSolution(), outputDir, allowDirty: true,
+            (_, _, _) => new CorpusRunner.ProcessResult(1, "no trx", "boom"));
+
         Assert.Equal(AcceptanceStatus.Fail, report.OverallStatus);
         Assert.Equal(1, report.ExitCode);
-        Assert.False(report.RealCorpusExecuted);
-        Assert.Contains(report.Cases, item => item.Status == CaseStatus.Failed && item.Id == "trx");
+        Assert.Contains(report.Cases, item => item.Status == CaseStatus.Failed && item.Id == "dotnet-test");
+    }
+
+    [Fact]
+    public void Run_StdoutReportsMoreProjectsThanTrxFiles_ReturnsFail()
+    {
+        string corpusRoot = CreateCorpus();
+        string outputDir = Path.Combine(_root, "report-trx-overwritten");
+
+        AcceptanceReport report = CorpusRunner.Run(
+            Path.Combine(corpusRoot, "manifest.json"), corpusRoot, CreateSolution(), outputDir, allowDirty: true,
+            (_, _, _) =>
+            {
+                // 两个项目都跑了，但同秒完成导致后一个 TRX 覆盖前一个：只剩一个文件。
+                WriteTrx(outputDir, "CadAgent.Data.Tests.trx", """
+                    <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                      <Results>
+                        <UnitTestResult testName="data.one" outcome="Passed" duration="00:00:00.1" />
+                      </Results>
+                    </TestRun>
+                    """);
+                string stdout = """
+                    已通过! - 失败: 0，通过: 4，已跳过: 0，总计: 4 - CadAgent.Data.Tests.dll (net8.0)
+                    已通过! - 失败: 0，通过: 3，已跳过: 0，总计: 3 - CadAgent.View.Tests.dll (net8.0)
+                    """;
+                return new CorpusRunner.ProcessResult(0, stdout, string.Empty);
+            });
+
+        Assert.Equal(AcceptanceStatus.Fail, report.OverallStatus);
+        Assert.Contains(
+            report.Cases,
+            item => item.Status == CaseStatus.Failed
+                && item.Id == "trx"
+                && item.Reason.Contains("2 个测试项目", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AggregateTrxSha256_IsIndependentOfInputOrder()
+    {
+        string outputDir = Path.Combine(_root, "report-hash-order");
+        Directory.CreateDirectory(Path.Combine(outputDir, "trx"));
+        string first = Path.Combine(outputDir, "trx", "CadAgent.Data.Tests.trx");
+        string second = Path.Combine(outputDir, "trx", "CadAgent.View.Tests.trx");
+        File.WriteAllText(first, "<TestRun />", new UTF8Encoding(false));
+        File.WriteAllText(second, "<TestRun />", new UTF8Encoding(false));
+
+        string? forward = CorpusRunner.AggregateTrxSha256(new[] { first, second });
+        string? reversedInput = CorpusRunner.AggregateTrxSha256(new[] { second, first });
+
+        Assert.NotNull(forward);
+        Assert.Equal(forward, reversedInput);
+        Assert.Equal(AggregateSha256(first, second), forward);
     }
 
     [Fact]

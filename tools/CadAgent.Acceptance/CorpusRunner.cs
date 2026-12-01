@@ -185,16 +185,29 @@ public static class CorpusRunner
         }
 
         // 合并 solution 运行产生的全部 TRX：每个测试项目一个文件，缺一个就会漏算用例。
-        string[] trxFiles = EnumerateTrxFiles(trxDirectory);
+        string[] trxFiles = EnumerateTrxFiles(trxDirectory, out string? trxDirectoryError);
+        if (trxDirectoryError is not null)
+        {
+            cases.Add(FailedCase("trx", $"无法读取 TRX 目录：{trxDirectoryError}", trxDirectory));
+            trxFiles = Array.Empty<string>();
+        }
+
         string? trxSha256 = AggregateTrxSha256(trxFiles);
         var mergedCases = new List<TrxCase>();
         int mergedTotal = 0;
         int mergedPassed = 0;
         int mergedFailed = 0;
 
-        if (trxFiles.Length == 0)
+        if (trxFiles.Length == 0 && trxDirectoryError is null)
         {
-            cases.Add(FailedCase("trx", $"dotnet test 未生成 TRX：{trxDirectory}", trxDirectory));
+            cases.Add(new AcceptanceCase(
+                "trx", Profile, CaseStatus.MissingPrerequisite,
+                $"dotnet test 未生成 TRX：{trxDirectory}", 0, null, null, null,
+                new Dictionary<string, string>(StringComparer.Ordinal)));
+        }
+        else if (trxFiles.Length > 0 && trxSha256 is null)
+        {
+            cases.Add(FailedCase("trx", "无法计算 TRX 指纹。", trxDirectory));
         }
 
         foreach (string trxFile in trxFiles)
@@ -234,6 +247,17 @@ public static class CorpusRunner
             cases.Add(FailedCase(
                 "trx-merge",
                 $"TRX 合并自检失败：用例明细 {mergedCases.Count} 与合并 Total {mergedTotal} 不一致。",
+                trxDirectory));
+        }
+
+        // 默认 TRX 文件名只精确到秒，同秒完成的上一个项目会被覆盖；
+        // stdout 会为每个实际执行的项目打印一行 "... <Assembly>.dll (netX.0)"，用它兜底发现缺 TRX。
+        int reportedProjects = CountReportedTestAssemblies(result.Stdout);
+        if (reportedProjects > trxFiles.Length)
+        {
+            cases.Add(FailedCase(
+                "trx",
+                $"检测到 {reportedProjects} 个测试项目输出，但只生成了 {trxFiles.Length} 个 TRX。",
                 trxDirectory));
         }
 
@@ -306,8 +330,9 @@ public static class CorpusRunner
             });
     }
 
-    private static string[] EnumerateTrxFiles(string trxDirectory)
+    private static string[] EnumerateTrxFiles(string trxDirectory, out string? error)
     {
+        error = null;
         if (!Directory.Exists(trxDirectory))
         {
             return Array.Empty<string>();
@@ -317,20 +342,20 @@ public static class CorpusRunner
         {
             return Directory
                 .EnumerateFiles(trxDirectory, "*.trx", SearchOption.TopDirectoryOnly)
-                .OrderBy(path => Path.GetFileName(path), StringComparer.Ordinal)
                 .ToArray();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            error = ex.Message;
             return Array.Empty<string>();
         }
     }
 
     /// <summary>
     /// 按文件名 Ordinal 排序后拼接 <c>name:sha256\n</c>，再对其取 SHA-256，
-    /// 使多个 TRX 的聚合指纹与文件枚举顺序无关、且能反映每一个文件。
+    /// 使多个 TRX 的聚合指纹与文件枚举/传入顺序无关、且能反映每一个文件。
     /// </summary>
-    private static string? AggregateTrxSha256(IReadOnlyList<string> trxFiles)
+    internal static string? AggregateTrxSha256(IReadOnlyList<string> trxFiles)
     {
         if (trxFiles.Count == 0)
         {
@@ -338,7 +363,8 @@ public static class CorpusRunner
         }
 
         var manifest = new StringBuilder();
-        foreach (string path in trxFiles)
+        foreach (string path in trxFiles.OrderBy(
+                     path => Path.GetFileName(path), StringComparer.Ordinal))
         {
             string? hash = TrySha256File(path);
             if (hash is null)
@@ -350,6 +376,27 @@ public static class CorpusRunner
         }
 
         return Sha256Text(manifest.ToString());
+    }
+
+    /// <summary>
+    /// VSTest 为每个实际执行的测试项目在 stdout 打印 <c>... &lt;Assembly&gt;.dll (netX.Y)</c>；
+    /// 输出语言随区域变化，但程序集与 <c>(net</c> 片段稳定，用它兜底发现被同名覆盖的 TRX。
+    /// </summary>
+    internal static int CountReportedTestAssemblies(string? stdout)
+    {
+        if (string.IsNullOrWhiteSpace(stdout))
+        {
+            return 0;
+        }
+
+        var assemblies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(
+                     stdout, @"([^\s/\\]+\.dll)\s+\(net[0-9.]+\)"))
+        {
+            assemblies.Add(match.Groups[1].Value);
+        }
+
+        return assemblies.Count;
     }
 
     private static AcceptanceCase FailedCase(string id, string message, params string[] paths)

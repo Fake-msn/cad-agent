@@ -65,6 +65,37 @@ public sealed class TrxSummaryTests
     }
 
     [Fact]
+    public void Read_UsesAssemblyNameFromTestDefinitionsAndFallsBackToFileName()
+    {
+        string trx = NewTrxPath();
+        try
+        {
+            File.WriteAllText(trx, """
+                <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                  <TestDefinitions>
+                    <UnitTest name="Data.Tests" id="u1">
+                      <TestMethod codeBase="C:\build\bin\CadAgent.Data.Tests.dll" />
+                    </UnitTest>
+                  </TestDefinitions>
+                  <Results>
+                    <UnitTestResult testName="data.one" testId="u1" outcome="Passed" duration="00:00:00.1" />
+                    <UnitTestResult testName="unknown.one" outcome="Passed" duration="00:00:00.1" />
+                  </Results>
+                </TestRun>
+                """);
+
+            TrxSummary summary = TrxSummaryReader.Read(trx);
+
+            Assert.Equal("CadAgent.Data.Tests.dll", summary.Cases[0].Source);
+            Assert.Equal(Path.GetFileName(trx), summary.Cases[1].Source);
+        }
+        finally
+        {
+            File.Delete(trx);
+        }
+    }
+
+    [Fact]
     public void Read_UnknownOutcome_ThrowsInvalidDataException()
     {
         string trx = NewTrxPath();
