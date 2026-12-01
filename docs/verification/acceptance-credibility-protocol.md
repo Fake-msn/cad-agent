@@ -33,7 +33,7 @@
 
 ## 2. 输入示例与 SHA 校验
 
-### 2.1 corpus manifest v2（最小示例）
+### 2.1 corpus manifest v2（完整 12 项示例）
 
 ```json
 {
@@ -42,16 +42,23 @@
   "expectedFileCount": 12,
   "roleCounts": { "design": 4, "structure": 6, "plumbing": 2 },
   "files": [
-    {
-      "relativePath": "design/example.dwg",
-      "bytes": 123456,
-      "sha256": "<64 位 hex>",
-      "role": "design",
-      "required": true
-    }
+    { "relativePath": "design/plan-01.dwg", "bytes": 123456, "sha256": "<64 位 hex>", "role": "design", "required": true },
+    { "relativePath": "design/plan-02.dwg", "bytes": 123456, "sha256": "<64 位 hex>", "role": "design", "required": true },
+    { "relativePath": "design/plan-03.dwg", "bytes": 123456, "sha256": "<64 位 hex>", "role": "design", "required": true },
+    { "relativePath": "design/plan-04.dwg", "bytes": 123456, "sha256": "<64 位 hex>", "role": "design", "required": true },
+    { "relativePath": "structure/detail-01.dwg", "bytes": 123456, "sha256": "<64 位 hex>", "role": "structure", "required": true },
+    { "relativePath": "structure/detail-02.dwg", "bytes": 123456, "sha256": "<64 位 hex>", "role": "structure", "required": true },
+    { "relativePath": "structure/detail-03.dwg", "bytes": 123456, "sha256": "<64 位 hex>", "role": "structure", "required": true },
+    { "relativePath": "structure/detail-04.dwg", "bytes": 123456, "sha256": "<64 位 hex>", "role": "structure", "required": true },
+    { "relativePath": "structure/detail-05.dwg", "bytes": 123456, "sha256": "<64 位 hex>", "role": "structure", "required": true },
+    { "relativePath": "structure/detail-06.dwg", "bytes": 123456, "sha256": "<64 位 hex>", "role": "structure", "required": true },
+    { "relativePath": "plumbing/pipe-01.dwg", "bytes": 123456, "sha256": "<64 位 hex>", "role": "plumbing", "required": true },
+    { "relativePath": "plumbing/pipe-02.dwg", "bytes": 123456, "sha256": "<64 位 hex>", "role": "plumbing", "required": true }
   ]
 }
 ```
+
+`files` 必须恰 12 项（4 design / 6 structure / 2 plumbing）；下面的命令由 `manifest create` 直接生成，不要手写裁剪版。
 
 校验规则（`manifest verify` 全量执行）：
 
@@ -64,8 +71,10 @@
 
 ```bash
 dotnet run --project tools/CadAgent.Acceptance -- manifest create \
-  --root <语料根> --out <新 manifest.json> --corpus-id <id>
+  --root <语料根> --out <不存在的 manifest.json> --corpus-id <id>
 ```
+
+`--out` 目标必须**不存在且唯一**：CLI 用 `File.Move(..., overwrite:false)` 原子写入，目标已存在时直接 `exit 1`（`无法读取或写入文件`），不会覆盖历史清单。二次运行前先显式检查目标（`test -f <out> && echo exists`），或用带唯一后缀的新名字（如 `corpus-manifest-2.json`）。
 
 ### 2.2 green scenario v1（最小示例）
 
@@ -140,15 +149,18 @@ mkdir -p outputs/acceptance
 ```
 
 ```bash
-# 1) smoke：合成闭环 + manifest 负例，不需要真实语料
+# 1) smoke：合成 DXF 闭环（intake/scan/map/tx/rollback/audit/源字节/清理共 8 个用例），不需要真实语料
 dotnet run --project tools/CadAgent.Acceptance -- run --profile smoke --out outputs/acceptance/smoke
 
-# 2) corpus：先建 v2 manifest，再 verify，再执行
-dotnet run --project tools/CadAgent.Acceptance -- manifest create \
+# 2) corpus：先整体构建，再把 CLI 产物复制到仓库外执行（子进程 dotnet test 会重建 sln）
+dotnet build CadAgent.sln -c Release
+mkdir -p <仓库外临时目录>/acceptance-cli
+cp -r tools/CadAgent.Acceptance/bin/Release/net8.0/. <仓库外临时目录>/acceptance-cli/
+dotnet <仓库外临时目录>/acceptance-cli/CadAgent.Acceptance.dll manifest create \
   --root outputs/perf-baseline/corpus --out outputs/acceptance/corpus-manifest.json --corpus-id same-project-12
-dotnet run --project tools/CadAgent.Acceptance -- manifest verify \
+dotnet <仓库外临时目录>/acceptance-cli/CadAgent.Acceptance.dll manifest verify \
   --manifest outputs/acceptance/corpus-manifest.json --root outputs/perf-baseline/corpus
-dotnet run --project tools/CadAgent.Acceptance -- run --profile corpus \
+dotnet <仓库外临时目录>/acceptance-cli/CadAgent.Acceptance.dll run --profile corpus \
   --manifest outputs/acceptance/corpus-manifest.json --root outputs/perf-baseline/corpus \
   --out outputs/acceptance/corpus
 # 需要指定解决方案时追加： --solution CadAgent.sln
@@ -177,7 +189,12 @@ dotnet run --project tools/CadAgent.Acceptance -- report \
 
 操作注意：
 
-- corpus 会在子进程里 `dotnet test <sln>`；若同时重建 `CadAgent.Acceptance` 自身，运行中的 dll 会被替换（进程消失、无 report、exit 1）。先整体构建到最新，运行期间不要构建该工具；必要时把 CLI 输出目录复制到仓库外再执行。
+- corpus 会在子进程里 `dotnet test <sln>`，该命令会重建整个 solution（含 `tools/CadAgent.Acceptance` 自身），
+  运行中的 dll 会被替换（进程消失、无 report、exit 1；Task 4 实证）。因此 corpus **必须**先 `dotnet build`，
+  再把 CLI 输出目录复制到仓库外（如 `$RUNNER_TEMP/acceptance-cli`）后用 `dotnet <…>/CadAgent.Acceptance.dll` 执行；
+  不要在 `dotnet run --project` 里直接跑 corpus。
+- `manifest create` 的 `--out` 必须不存在且唯一；二次运行会因目标已存在而 `exit 1`（见 §2.1）。
+- corpus 报告的 `cases` 是 xUnit 用例清单（本切片 7 条），**不提供逐图结果**；12/12 逐图结论来自 `manifest verify` 的指纹校验。
 - 语料目录自带的旧 manifest 可能是 v1（缺 `schemaVersion/corpusId/roleCounts`），`verify` 会 `Fail/1`；用 `manifest create` 在验收输出目录生成 v2，**不要**改写语料目录内文件。
 - 多项目 solution 的 TRX 会按项目分别生成，CLI 按文件名合并；若执行项目数多于非空 TRX 数，判 `Fail/1`（防止同名覆盖丢用例）。
 
@@ -229,7 +246,9 @@ dotnet run --project tools/CadAgent.Acceptance -- report \
 
 ## 6. GitHub Actions 额度恢复后的接入（本切片不执行远端 CI）
 
-本切片只在本地运行，未修改任何 workflow，也不触发远端 CI。额度恢复后按下面命令接入同一契约（建议放在手动触发或夜间计划任务里，使用自托管 runner 承载私有语料）：
+本切片只在本地运行，未修改任何 workflow，也不触发远端 CI。额度恢复后按下面契约接入：
+**托管 runner（`windows-latest`）只跑 `smoke`**；`corpus` / `green` 必须在具备真实语料与凭证的机器上运行
+（自托管 runner 或人工本地机），不得下放到托管 runner。
 
 ```yaml
 name: acceptance
@@ -240,45 +259,53 @@ on:
         description: smoke|corpus|green
         required: true
         default: smoke
+      scenario_path: { description: green 用 scenario 绝对路径（仅自托管）, required: false }
+      specimen_root: { description: green 用标本根（仅自托管）, required: false }
 jobs:
-  acceptance:
+  smoke:
+    # 托管 runner：无真实语料，只验证合成闭环契约
+    if: inputs.profile == 'smoke'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: dotnet build CadAgent.sln -c Release
+      - run: >
+          dotnet run --no-build --project tools/CadAgent.Acceptance -c Release --
+          run --profile smoke --out outputs/acceptance/smoke-${{ github.run_id }}
+  local-corpus-green:
+    # corpus/green：只能在本机 / 自托管 runner（持有 outputs/perf-baseline/corpus 或真实标本）
+    if: inputs.profile != 'smoke'
     runs-on: [self-hosted, windows]
     steps:
       - uses: actions/checkout@v4
-      - run: dotnet restore CadAgent.sln
-      - run: dotnet build CadAgent.sln -c Release --no-restore
-      # smoke：不需要真实语料，可托管 runner 执行
-      - if: inputs.profile == 'smoke'
-        run: >
-          dotnet run --project tools/CadAgent.Acceptance -c Release --
-          run --profile smoke --out outputs/acceptance/smoke
-      # corpus：语料在自托管 runner 的 gitignore 目录（outputs/perf-baseline/corpus）
+      - run: dotnet build CadAgent.sln -c Release
+      # corpus 子进程 dotnet test 会重建 sln 并替换运行中的 dll，必须先复制 CLI 产物到仓库外
       - if: inputs.profile == 'corpus'
+        shell: pwsh
         run: |
-          dotnet run --project tools/CadAgent.Acceptance -c Release -- manifest create \
-            --root outputs/perf-baseline/corpus --out outputs/acceptance/corpus-manifest.json \
-            --corpus-id same-project-12
-          dotnet run --project tools/CadAgent.Acceptance -c Release -- manifest verify \
-            --manifest outputs/acceptance/corpus-manifest.json --root outputs/perf-baseline/corpus
-          dotnet run --project tools/CadAgent.Acceptance -c Release -- run --profile corpus \
-            --manifest outputs/acceptance/corpus-manifest.json --root outputs/perf-baseline/corpus \
-            --out outputs/acceptance/corpus
-      # green：scenario 与标本由仓库外变量给出（${{ secrets.* }} 或 runner 本地文件），不写进仓库
+          $cli = Join-Path $env:RUNNER_TEMP "acceptance-cli"
+          Copy-Item tools/CadAgent.Acceptance/bin/Release/net8.0/* $cli -Recurse -Force
+          $manifest = Join-Path $env:RUNNER_TEMP "corpus-manifest-${{ github.run_id }}.json"
+          dotnet $cli/CadAgent.Acceptance.dll manifest create `
+            --root outputs/perf-baseline/corpus --out $manifest --corpus-id same-project-12
+          dotnet $cli/CadAgent.Acceptance.dll manifest verify --manifest $manifest --root outputs/perf-baseline/corpus
+          dotnet $cli/CadAgent.Acceptance.dll run --profile corpus `
+            --manifest $manifest --root outputs/perf-baseline/corpus `
+            --out outputs/acceptance/corpus-${{ github.run_id }}
+      # green：scenario 与标本根由 runner 本机路径显式给出，不写进仓库；green 不跑 dotnet test，可直接用 dotnet run
       - if: inputs.profile == 'green'
-        run: >
-          dotnet run --project tools/CadAgent.Acceptance -c Release --
-          run --profile green --scenario "${{ secrets.ACCEPTANCE_SCENARIO }}"
-          --specimen-root "${{ secrets.ACCEPTANCE_SPECIMEN_ROOT }}"
-          --work-root "${{ runner.temp }}" --out outputs/acceptance/green
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: acceptance-report
-          path: outputs/acceptance/**/report.json
+        shell: pwsh
+        run: |
+          dotnet run --no-build --project tools/CadAgent.Acceptance -c Release -- run --profile green `
+            --scenario "${{ inputs.scenario_path }}" --specimen-root "${{ inputs.specimen_root }}" `
+            --work-root $env:RUNNER_TEMP --out outputs/acceptance/green-${{ github.run_id }}
 ```
 
 接入纪律：
 
-- 只上传 `report.json`（脱敏后）；DWG、overlay、`audit.db`、TRX、日志一律不上传。
-- 托管 runner 只跑 `smoke`；`corpus`/`green` 必须在持有真实语料的机器上运行，且工作树干净（`dirtyTree=false`）。
+- **不上传任何验收产物**：不写 `actions/upload-artifact`，`report.json/md`、TRX、日志、DWG、overlay、`audit.db` 一律留在 runner 工作目录，由人工在机器上复核（或用 `report` 复渲染）。
+- 托管 runner 只跑 `smoke`；`corpus`/`green` 固定到持有真实语料的机器，且工作树干净（`dirtyTree=false`）。
+- `corpus` 不能用 `dotnet run --project`：其子进程 `dotnet test` 会重建 sln 并替换运行中的 dll；必须先构建、再把 CLI 输出目录复制到仓库外执行。
+- `manifest create` 的 `--out` 每轮必须唯一（上面用 `github.run_id`）；目标已存在会 `exit 1`。
+- `--out` 目录同样每轮唯一（`corpus-<run_id>` / `green-<run_id>`），不要复用历史证据目录。
 - 远端 CI 的结果与本地报告用 §4 的字段做等价性比较；`trxSha256`/耗时只作观察。

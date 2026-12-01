@@ -146,7 +146,7 @@ cadagent-acceptance report --input <report.json> --format json|markdown [--out <
 }
 ```
 
-校验规则：
+校验规则（上例仅示**结构节选**：只列 1 个文件以说明字段；实际 manifest `files` 必须恰 12 项 = 4 design / 6 structure / 2 plumbing，由 `manifest create` 生成，不要手写裁剪版）：
 
 - `schemaVersion` 必须为 2；`files` 必须恰有 12 项。
 - `relativePath` 只能使用 `/`，不得绝对路径、空段、`.`、`..` 或符号链接越界；manifest 与实际文件均不得为 reparse point。
@@ -332,11 +332,11 @@ smoke 不要求真实语料、AutoCAD、天正桥或 LLM。
 
 ---
 
-## §12 执行记录（Task 7 收尾验收，2026-12-01）
+## 执行记录（验收可信度切片，2026-12-01）
 
-本节为**执行记录**（按任务书要求以“§12 执行记录”命名并追加于文末）：只追加证据与结果，不改动上文任何设计决策；正文 §12「测试策略」为设计章节，编号与内容均未变。
+本节为**执行记录**：只追加证据与结果，不改动上文任何设计决策（含正文 §12「测试策略」）。
 
-### 12.1 提交与技能
+### 提交与技能
 
 - 起点 HEAD：`38743ed`（工作树干净）。
 - 本切片收尾提交：`6648bdc` `feat(acceptance): 本地技能与跨机复跑协议`
@@ -347,7 +347,7 @@ smoke 不要求真实语料、AutoCAD、天正桥或 LLM。
 - RED（技能缺失基线，真实命令输出见 `outputs/acceptance/t7-red.log`）：仓库 `skills/cad-agent-acceptance`
   与本机安装目录均不存在；`--help` 仅证明 CLI 可用，不证明技能存在。
 
-### 12.2 全 sln 双门禁
+### 全 sln 双门禁
 
 命令形态（两轮相同；`--no-build` 指向前一轮已构建产物，代码未变）：
 
@@ -380,7 +380,7 @@ TArchBridge 76 / Zwcad 16 / Acad 166 / PerfBaseline 90 / Acceptance 183。
 （唯一失败=`EnsureAppTArch_OwnershipMismatchAlways_ThrowsAfterBoundedRetries`，`probes=1345` 越界；
 该例隔离复跑 1/1 通过，见 `outputs/acceptance/t7-ensureapp-isolated.log`）。最终采用分项目顺序执行以消除并行负载 flake。
 
-### 12.3 smoke
+### smoke
 
 ```bash
 dotnet run --project tools/CadAgent.Acceptance -- run --profile smoke --out outputs/acceptance/smoke
@@ -389,7 +389,12 @@ dotnet run --project tools/CadAgent.Acceptance -- run --profile smoke --out outp
 `Pass`（exit 0）；用例 8/8 通过；`realCorpusExecuted=false`、`liveGreenExecuted=false`；
 `dirtyTree=false`、`gitCommit=6648bdc`。报告：`outputs/acceptance/smoke/report.json`。
 
-### 12.4 corpus（真实 12 图）
+实现与 §8.1 设计措辞的差异（如实记录）：`SmokeRunner` 实际只有 8 个合成用例（intake / scan / map / tx /
+tx-rollback / audit-verify / 源字节 / 临时目录清理），**没有** manifest 负例用例；manifest 的缺失、数量、
+重复路径、越界路径、长度、SHA 负例由 `tests/CadAgent.Acceptance.Tests`（`CorpusManifestServiceTests` 等）
+与 `manifest verify` 覆盖，不在 smoke 报告里体现。
+
+### corpus（真实 12 图）
 
 ```bash
 dotnet run --project tools/CadAgent.Acceptance -- manifest create \
@@ -405,13 +410,17 @@ dotnet <隔离副本>/CadAgent.Acceptance.dll run --profile corpus \
   manifest SHA-256 `9f2381a5c768f8aa2312734f028da903c8578b18c2e4a5a097feaae1459016c2`，
   与报告 `manifestSha256` 完全一致。语料目录内文件未改动（自带 manifest 仍是 v1，未覆盖）。
 - corpus `Pass`（exit 0）；`realCorpusExecuted=true`、`liveGreenExecuted=false`；合并 11 个 TRX 共 7 条
-  真实语料用例全部 `Passed`（Data 4 + View 3）；`testCommand=dotnet test CadAgent.sln --filter "Category=RealCorpus" --logger trx --results-directory trx`；
+  真实语料用例全部 `Passed`（Data 4 + View 3）；`testCommand=dotnet test CadAgent.sln --filter "Category=RealCorpus" --logger trx --results-directory outputs\acceptance\corpus\trx`
+  （与报告字段逐字一致；TRX 实际落在 `<out>/trx`）；
   `trxSha256` 前缀 `58F01313A7CA6BA7`（含默认文件名/时间戳，仅本次证据指纹）。
+- 报告的 `cases` 是 xUnit 用例清单（7 条），**不提供逐图结果**；§12.3 的“12/12 required 图通过”在本工具里的实际口径是
+  `manifest verify` 的 12/12 指纹校验 + 全部 `RealCorpus` 用例 `Passed`，不是逐图执行明细。
+- `manifest create` 的 `--out` 目标必须不存在：CLI 用 `File.Move(overwrite:false)` 原子写入，目标已存在即 `exit 1`；本轮目标 `outputs/acceptance/corpus-manifest.json` 为首次创建，二次运行须换唯一名字。
 - 偏差（安全规避）：corpus 子进程会重建整个 sln，直接用 `dotnet run` 会让运行中的验收 DLL 被替换
   （Task 4 实测陷阱）；本轮把 CLI 输出目录复制到仓库外再运行，报告与命令形态不变。
 - 报告：`outputs/acceptance/corpus/report.json`。
 
-### 12.5 report 复渲染（脱离本机可复核）
+### report 复渲染（脱离本机可复核）
 
 ```bash
 dotnet run --project tools/CadAgent.Acceptance -- report --input outputs/acceptance/smoke/report.json --format markdown
@@ -421,7 +430,7 @@ dotnet run --project tools/CadAgent.Acceptance -- report --input outputs/accepta
 两条命令均 exit 0；输出 `report.rerender.md` 首屏含总体状态、两个布尔标志、用例计数与首个失败原因；
 对 `E:\`、`E:/`、`C:\`、用户名、`Users` 的命中数均为 0（`grep -c` = 0）。
 
-### 12.6 真实 Green（未通过，如实记录）
+### 真实 Green（未通过，如实记录）
 
 场景构造：`%TEMP%` 下自建 scenario（唯一 `layerRules`、`expectedGate=Green`、`expectedCensusTotal=0`、
 add-text 参数、`scope=isolated-copy`、`allowProductionWrites=false`），不进入 git；work-root 用 `%TEMP%`。
@@ -429,8 +438,13 @@ add-text 参数、`scope=isolated-copy`、`allowProductionWrites=false`），不
 
 | 尝试 | 标本 | 规则来源 | 结果 |
 | --- | --- | --- | --- |
-| A | `outputs/tarch-elec/16#1116_t3.dwg`（SHA `402f9d16…`，同专业 T3 转换件） | 34 层历史用户批准映射（`outputs/tarch-elec/closure-overlay-check.txt`） | `Fail`/1，`green-adjudication` 失败；`liveGreenExecuted=false` |
-| B | `outputs/api-probe/tarch-profile-probe/16#1116.profile-copy.dwg`（SHA `63503c2f…`，天正原生件） | 7 层历史映射（`outputs/tarch-t3/old-mappings-decoded.txt`） | `Fail`/1，`green-intake` 失败（intake exit 2 = Yellow，census 398） |
+| A | `outputs/tarch-elec/16#1116_t3.dwg`（SHA `402f9d16…`，同专业 T3 转换件） | 34 层历史用户批准映射（`outputs/tarch-elec/closure-overlay-check.txt`） | `Fail`/1，`green-adjudication` 失败（8 Passed / 1 Failed）；`liveGreenExecuted=false` |
+| B | `outputs/api-probe/tarch-profile-probe/16#1116.profile-copy.dwg`（SHA `63503c2f…`，天正原生件） | 7 层历史映射（`outputs/tarch-t3/old-mappings-decoded.txt`） | `Fail`/1，`green-intake` 失败（intake exit 2 = Yellow，census 398；5 Passed / 1 Failed）；`liveGreenExecuted=false` |
+
+B 的报告另存于 `outputs/acceptance/green-native-candidate/report.json`（`report.md` 同目录，
+`scenarioSha256=E897D0ED…`）：`green-git-worktree` / `green-scenario` / `green-specimen-sha` /
+`green-isolation` / `green-cleanup` = `Passed`，仅 `green-intake` = `Failed`（`intake exit 2`）。
+该目录与 A 的 `outputs/acceptance/green/report.json` 是两次独立运行，证据不混用。
 
 A 的实测扫描口径（对该副本先跑 `semantic scan --skill electrical`，与历史闭环证据一致）：
 annotations 1774 / 不明确层 71 / 块自动种子 88 / 块近似建议 9 / 块歧义 40。
@@ -447,10 +461,16 @@ annotations 1774 / 不明确层 71 / 块自动种子 88 / 块近似建议 9 / �
 B 说明任务书点名的标本候选是**转换前**的天正原生件（census 398），断言 `expectedGate=Green` 必然在 intake 被拦，
 不能作为 Green 标本；Green 能在本机成立的仓库副本是 A 用的 T3 转换件。
 
-安全不变量：两次运行前后源标本 SHA 未变（`402f9d16…` / `63503c2f…`）；
-`green-cleanup` 均 `Passed`，work-root 无 `acceptance-green-*` 残留目录；`dirtyTree=false`。
+安全不变量（只写有证据的部分）：
 
-### 12.7 未覆盖 / 失败项（明示）
+- 源标本 SHA 只在复制**前**校验（`green-specimen-sha` = `Passed`，A `402f9d16…` / B `63503c2f…` 与 scenario 一致）；
+  A 的链路在 `green-adjudication` 即停，`green-source-bytes`（运行后再次比对源 SHA）**未执行**，
+  因此不能声称“运行前后 SHA 比对通过”。可确认的只有：链路未执行任何写源标本的步骤
+  （`File.Copy` 为只读读取），源标本未被修改。
+- A 的隔离副本在 `green-isolation` 创建并 `File.Copy`；tx / 验链 / rollback / 副本字节复原均未执行（链路早停）。
+- `green-cleanup` 两次均 `Passed`；work-root 无 `acceptance-green-*` 残留目录；`dirtyTree=false`。
+
+### 未覆盖 / 失败项（明示）
 
 1. **真实 Green 未通过**：根因是缺用户对 39 层 + 40 块歧义（含 25 个不可读代理块）+ 7 个多候选块的显式裁定；
    需用户给出裁定后重跑 `green`（scenario 在临时目录，不入库）。

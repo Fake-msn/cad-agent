@@ -10,7 +10,7 @@ description: Run the repository's development-time acceptance CLI CadAgent.Accep
 
 ## 0. 前置（每次必做）
 
-1. 在仓库根执行；CLI 入口为 `dotnet run --project tools/CadAgent.Acceptance -- <子命令>`。
+1. 在仓库根执行；CLI 入口为 `dotnet run --project tools/CadAgent.Acceptance -- <子命令>`（例外：`corpus` 必须从仓库外的产物副本执行，见 §4）。
 2. `--out` 目录必须**不存在或为空**：CLI 拒绝覆盖历史证据。已存在时换唯一子目录（如 `...-2`），不要删除旧证据。
 3. `corpus` / `green` 默认要求 git 工作树干净；脏树只能由用户显式同意后加 `--allow-dirty`，且其报告**不得**作为跨机验收基线。
 4. 真实语料、真实标本、scenario、skill 包路径**只能来自用户明确给出**；缺参数就停下来问，不猜。
@@ -44,20 +44,26 @@ dotnet run --project tools/CadAgent.Acceptance -- manifest verify \
 dotnet run --project tools/CadAgent.Acceptance -- run --profile smoke --out <新目录>
 ```
 
-- 合成 DXF + manifest 负例闭环，不要求真实语料。
+- 只跑合成 DXF 闭环（8 个用例：intake → scan → map → tx → rollback → audit verify → 源字节不变 → 临时目录清理），不要求真实语料。
+- smoke **不含** manifest 用例；manifest 的集合/长度/SHA 校验属 `verify` 流程（负例由 `tests/CadAgent.Acceptance.Tests` 覆盖）。
 - 必须原样展示 CLI 的三行摘要，其中第二行必须是“真实语料未执行（realCorpusExecuted=false）”。
   看不到这一行就不能说 smoke 通过。
 
 ### corpus（展示 TRX 汇总与报告路径）
 
 ```bash
-dotnet run --project tools/CadAgent.Acceptance -- run --profile corpus \
+# 先构建，再从仓库外副本执行（子进程 dotnet test 会重建 sln 并替换运行中的 dll）
+dotnet build CadAgent.sln -c Release
+cp -r tools/CadAgent.Acceptance/bin/Release/net8.0/. <仓库外临时目录>/acceptance-cli/
+dotnet <仓库外临时目录>/acceptance-cli/CadAgent.Acceptance.dll run --profile corpus \
   --manifest <manifest.json> --root <语料根> --out <新目录> [--solution <sln>] [--allow-dirty]
 ```
 
 - 内部执行 `dotnet test <sln> --filter "Category=RealCorpus" --logger trx`，合并全部 TRX 后写报告。
 - 汇报：`overallStatus`、`realCorpusExecuted`、用例数（passed/failed/skipped）、`trxSha256`、`<out>/report.json` 路径。
-- Pass 的必要条件是 `realCorpusExecuted=true` 且 12/12 required 图都有执行结果；`NotRun/2` 表示语料前置缺失，不是通过。
+- Pass 的必要条件：`manifest` 12/12 指纹校验通过 **且** `RealCorpus` 用例全部 `Passed`（此时 `realCorpusExecuted=true`、exit 0）。
+- 报告的 `cases` 是 xUnit 用例清单（本切片 7 条），**不提供逐图结果**；逐图结论来自 `manifest verify`，不要声称“12/12 图都有执行结果”。
+- `NotRun/2` 表示语料前置缺失，不是通过。
 
 ### green（要求显式 scenario / specimen-root / work-root）
 
@@ -103,8 +109,8 @@ realCorpusExecuted=<true|false>  liveGreenExecuted=<true|false>
 
 ## 4. 已知操作坑（真实踩过）
 
-- **CLI 自身 dll 被重写**：corpus 会在子进程里 `dotnet test <sln>`，若同时重建验收工具自身，运行中的 dll 会被替换（进程消失、无 report、exit 1）。规避：先整体构建到最新再运行；运行期间不要构建 `CadAgent.Acceptance`；必要时把 CLI 输出目录复制到仓库外再执行。
-- **manifest 版本**：仓库内语料目录自带的旧 manifest 可能是 v1，`verify` 会直接失败；用 `manifest create` 在验收输出目录生成 v2，不要改写语料目录里的文件。
+- **CLI 自身 dll 被重写**：corpus 会在子进程里 `dotnet test <sln>`，该命令会重建整个 solution 并替换运行中的验收 dll（进程消失、无 report、exit 1）。规避：先 `dotnet build CadAgent.sln -c Release`，再把 `tools/CadAgent.Acceptance/bin/Release/net8.0` 复制到仓库外，用 `dotnet <副本>/CadAgent.Acceptance.dll run --profile corpus …` 执行；不要用 `dotnet run --project` 跑 corpus。
+- **manifest 版本与覆盖**：仓库内语料目录自带的旧 manifest 可能是 v1，`verify` 会直接失败；用 `manifest create` 在验收输出目录生成 v2，不要改写语料目录里的文件。`manifest create` 的 `--out` 目标必须不存在（CLI 不覆盖，已存在即 exit 1），二次运行换唯一名字。
 - **TRX 同名覆盖**：多项目 solution 下 `dotnet test` 各自写 TRX；CLI 已按文件合并，但 `trxSha256` 含默认文件名（含机器名/时间戳），只能当本次证据指纹，不能当可复现摘要。
 - **GBK 终端**：中文摘要直接 print 可能乱码；把 stdout 重定向到文件再读取。
 
