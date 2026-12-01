@@ -39,7 +39,8 @@ public sealed record BlockMatchResult(
 /// 自动种子 marker evidence 前缀="几何指纹精确匹配:"——re-scan 仅清此 marker（保墙/轴启发式）。
 /// 精确多符号命中取首（包序+yaml 序确定性，镜像 insert-symbol 首包命中）；
 /// 距离消费固定序 Distance(块fp, 符号fp)（T1 非对称口径）。
-/// 歧义 reason 存短值{"代理图形不可读","无指纹几何","无匹配"}——T3 指引后缀由 CLI 披露侧拼接，不入 record。
+/// 歧义 reason 存短值{"代理图形不可读","无指纹几何","指纹预算超限","无匹配"}——T3 指引后缀由 CLI 披露侧拼接，不入 record
+/// （"指纹预算超限"=深度/预算 fail-closed，与"无指纹几何"区分，复审轮 4）。
 /// </summary>
 internal static class BlockSymbolMatcher
 {
@@ -51,9 +52,24 @@ internal static class BlockSymbolMatcher
     /// <summary>fp=null 且块内无 ProxyEntity：只是没有可入指纹的几何（误标纠正，FP-EXT）。</summary>
     internal const string NoFingerprintReason = "无指纹几何";
 
+    /// <summary>
+    /// fp=null 且提取因深度/预算 fail-closed（复审轮 4 Minor）：与"无指纹几何"区分披露——
+    /// 前者是安全上限拒绝计算，后者是确实没有可哈希几何，运维处置完全不同。
+    /// </summary>
+    internal const string BudgetReason = "指纹预算超限";
+
     /// <summary>fp=null 的原因判定（直测入口；嵌套代理不展开——直接实体口径）。</summary>
     internal static string NullFingerprintReason(IEnumerable<Entity> entities)
-        => entities.Any(e => e is ProxyEntity) ? ProxyReason : NoFingerprintReason;
+        => NullFingerprintReason(BlockFingerprintFailure.None, entities);
+
+    /// <summary>
+    /// fp=null 的原因判定（含提取失败原因）：DepthExceeded/BudgetExceeded → "指纹预算超限"；
+    /// 其余（NoGeometry/NonFiniteOnly/TransformOverflow）沿用代理/无指纹二分。
+    /// </summary>
+    internal static string NullFingerprintReason(BlockFingerprintFailure failure, IEnumerable<Entity> entities)
+        => failure is BlockFingerprintFailure.DepthExceeded or BlockFingerprintFailure.BudgetExceeded
+            ? BudgetReason
+            : entities.Any(e => e is ProxyEntity) ? ProxyReason : NoFingerprintReason;
 
     /// <summary>排除启发：系统/图框前缀（OrdinalIgnoreCase）、空定义、ATTDEF 且 bbox 最长边≥500（图框特征）。</summary>
     internal static bool IsExcluded(BlockRecord block)
@@ -182,13 +198,16 @@ internal static class BlockSymbolMatcher
             scanned++;
             var instances = insertsByBlock.FirstOrDefault(g => g.Key.Equals(block.Name, StringComparison.OrdinalIgnoreCase))?.ToList()
                 ?? new List<WalkedEntity>();
-            var fp = BlockFingerprint.Extract(block.Entities, out int blkDropped, memo);
+            var fp = BlockFingerprint.TryExtract(block.Entities, out int blkDropped,
+                out var failure, memo);
             nonFiniteDropped += blkDropped; // R9③：null（代理）路径剔除数亦披露
             if (fp is null)
             {
-                // fp=null：含 ProxyEntity → 几何不可读；否则仅"无指纹几何"（误标纠正）。
+                // fp=null：深度/预算 fail-closed → "指纹预算超限"；含 ProxyEntity → 几何不可读；
+                // 否则仅"无指纹几何"（误标纠正）。
                 if (instances.Count >= minInstances)
-                    ambiguous.Add(new BlockAmbiguous(block.Name, instances.Count, NullFingerprintReason(block.Entities),
+                    ambiguous.Add(new BlockAmbiguous(block.Name, instances.Count,
+                        NullFingerprintReason(failure, block.Entities),
                         instances.Take(5).Select(w => w.HandlePath).ToList(),
                         HistogramOf(block.Entities), BboxOf(block.Entities)));
                 continue;

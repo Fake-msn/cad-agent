@@ -154,6 +154,47 @@ public class BlockSymbolMatcherTests : IDisposable
         Assert.Equal("无指纹几何", BlockSymbolMatcher.NullFingerprintReason(Array.Empty<Entity>()));
     }
 
+    /// <summary>
+    /// 复审轮 4③（Minor）：9 层 Insert 链块指纹因深度 fail-closed → 歧义 reason
+    /// "指纹预算超限"（旧实现误归"无指纹几何"）；符号 skipped/歧义计数口径不变。
+    /// </summary>
+    [Fact]
+    public void DepthChainBlock_AmbiguousBudgetReason()
+    {
+        var doc = new CadDocument();
+        var level = new BlockRecord("reasonDepth0");
+        level.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) });
+        for (int d = 1; d <= 9; d++)
+        {
+            var next = new BlockRecord($"reasonDepth{d}");
+            next.Entities.Add(new Line { StartPoint = new XYZ(d * 10, 0, 0), EndPoint = new XYZ(d * 10, 10, 0) });
+            next.Entities.Add(new Insert(level) { InsertPoint = new XYZ(0, 0, 0) });
+            level = next;
+        }
+        doc.BlockRecords.Add(level);
+        for (int i = 0; i < 4; i++)
+            doc.Entities.Add(new Insert(level) { InsertPoint = new XYZ(i * 100, 0, 0) });
+
+        var r = Run(doc);
+        // ACadSharp 会递归登记被引用块：只断言顶层链块的 reason（其余链环块各自有几何→"无匹配"）
+        var a = r.Ambiguous.Single(x => x.BlockName == "reasonDepth9");
+        Assert.Equal("指纹预算超限", a.Reason);
+        Assert.Equal(4, a.Instances);
+        Assert.Equal(1, r.SymbolsLoaded); // 符号索引照常加载（skipped 口径不变）
+        Assert.Equal(0, r.SymbolsSkipped);
+        Assert.DoesNotContain(r.Ambiguous, x => x.Reason == "无指纹几何"); // 深度失败不得再误归无几何
+    }
+
+    /// <summary>复审轮 4③（Minor）：普通仅 Text 块（无几何）reason 仍为"无指纹几何"（判别对）。</summary>
+    [Fact]
+    public void TextOnlyBlock_AmbiguousNoFingerprintReason()
+    {
+        var doc = DocWithBlock("仅文本块", br => br.Entities.Add(
+            new TextEntity { InsertPoint = new XYZ(1, 1, 0), Height = 2, Value = "注记" }));
+        var r = Run(doc);
+        Assert.Equal("无指纹几何", Assert.Single(r.Ambiguous).Reason);
+    }
+
     [Fact]
     public void LowInstances_Unmatched_NotAmbiguous()
     {

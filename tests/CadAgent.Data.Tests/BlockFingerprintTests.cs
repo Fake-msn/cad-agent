@@ -895,14 +895,15 @@ public class BlockFingerprintTests
         Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash, fp.Hash);
     }
 
-    /// <summary>审查②（Important）：复合边界含无法换算的几何类实体（Polyline2D）时，
-    /// 整条 Hatch 原子剔除计 1（合法 Line 不得静默入哈希），哈希与无 Hatch 基线一致。</summary>
+    /// <summary>审查②（Important）：复合边界含无法换算的几何类实体（Face3D）时，
+    /// 整条 Hatch 原子剔除计 1（合法 Line 不得静默入哈希），哈希与无 Hatch 基线一致。
+    /// 注：Polyline2D/3D 自复审轮 4 起已支持，不再属于“无法换算”类。</summary>
     [Fact]
     public void Extract_HatchUnknownCompositeGeometry_InvalidatesWholeHatch()
     {
         var path = new Hatch.BoundaryPath();
         path.Entities.Add(new Line { StartPoint = new XYZ(100, 100, 0), EndPoint = new XYZ(200, 100, 0) });
-        path.Entities.Add(new Polyline2D()); // 无法换算的几何类（非支持清单）
+        path.Entities.Add(new Face3D()); // 无法换算的几何类（非支持清单）
         var hatch = new Hatch();
         hatch.Paths.Add(path);
         var ents = SquareLines();
@@ -910,6 +911,125 @@ public class BlockFingerprintTests
         var fp = BlockFingerprint.Extract(ents)!;
         Assert.Equal(1, fp.DroppedNonFinite);
         Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash, fp.Hash);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // 修复轮 4：Hatch 复合边界实体原子性 / Polyline2D·3D 回退 / 失败原因区分
+    // -----------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// 复审轮 4①（Important）：复合边界的**实体自身坐标**非有限时，白名单分支只 Dropped++，
+    /// 旧实现仍 MergeFrom 已收集段 → 部分几何入哈希。修复后每 path 独立临时 Collector：
+    /// 任一实体整条剔除 → 整条 Hatch 作废且只计 1，哈希与无 Hatch 基线一致。
+    /// </summary>
+    [Fact]
+    public void Extract_HatchCompositeEntityWithNaN_InvalidatesWholeHatch()
+    {
+        var path = new Hatch.BoundaryPath();
+        path.Entities.Add(new Line { StartPoint = new XYZ(100, 100, 0), EndPoint = new XYZ(200, 100, 0) }); // 合法
+        path.Entities.Add(new Line { StartPoint = new XYZ(double.NaN, 0, 0), EndPoint = new XYZ(10, 10, 0) }); // NaN
+        var hatch = new Hatch();
+        hatch.Paths.Add(path);
+
+        // 与基线同提：合法 Line 段不得进入哈希，只计 1 次剔除
+        var ents = SquareLines();
+        ents.Add(hatch);
+        var fp = BlockFingerprint.Extract(ents)!;
+        Assert.Equal(1, fp.DroppedNonFinite);
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash, fp.Hash);
+
+        // Hatch 单独存在：全部几何作废 → fp null，剔除仍计 1（不因部分合法段产生指纹）
+        Assert.Null(BlockFingerprint.Extract(new List<Entity> { hatch }, out int dropped));
+        Assert.Equal(1, dropped);
+    }
+
+    /// <summary>
+    /// 复审轮 4②（Important）：DXF 源边界可含 Polyline2D/Polyline3D（XML 支持集
+    /// Arc/Circle/Ellipse/Line/Polyline2D/Polyline3D/Spline），旧回退白名单缺它们。
+    /// 修复后按 Vertices（Vertex.Location）折算，闭合补段 → 方形闭合多段线 ≡ 4 条 Line。
+    /// </summary>
+    [Fact]
+    public void Extract_HatchCompositePolyline2DEntities_FallsBack()
+    {
+        static Hatch With(Entity boundary)
+        {
+            var path = new Hatch.BoundaryPath();
+            path.Entities.Add(boundary);
+            path.Entities.Add(new TextEntity { InsertPoint = new XYZ(2, 2, 0), Height = 1, Value = "注记" });
+            var hatch = new Hatch();
+            hatch.Paths.Add(path);
+            return hatch;
+        }
+
+        var p2 = new Polyline2D { IsClosed = true };
+        p2.Vertices.Add(new Vertex2D { Location = new XYZ(0, 0, 0) });
+        p2.Vertices.Add(new Vertex2D { Location = new XYZ(10, 0, 0) });
+        p2.Vertices.Add(new Vertex2D { Location = new XYZ(10, 10, 0) });
+        p2.Vertices.Add(new Vertex2D { Location = new XYZ(0, 10, 0) });
+        var fp2 = BlockFingerprint.Extract(new List<Entity> { With(p2) })!;
+        Assert.Equal(0, fp2.DroppedNonFinite);
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash, fp2.Hash);
+
+        var p3 = new Polyline3D { IsClosed = true };
+        p3.Vertices.Add(new Vertex3D { Location = new XYZ(0, 0, 0) });
+        p3.Vertices.Add(new Vertex3D { Location = new XYZ(10, 0, 0) });
+        p3.Vertices.Add(new Vertex3D { Location = new XYZ(10, 10, 0) });
+        p3.Vertices.Add(new Vertex3D { Location = new XYZ(0, 10, 0) });
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash,
+            BlockFingerprint.Extract(new List<Entity> { With(p3) })!.Hash);
+
+        // 非有限顶点：整条 Hatch 作废计 1（不得部分入哈希）
+        p2.Vertices[2].Location = new XYZ(double.NaN, 10, 0);
+        Assert.Null(BlockFingerprint.Extract(new List<Entity> { With(p2) }, out int dropped));
+        Assert.Equal(1, dropped);
+    }
+
+    /// <summary>
+    /// 复审轮 4③（Minor）：失败原因可区分——深链=DepthExceeded、节点预算=BudgetExceeded、
+    /// 仅文本=NoGeometry、全 NaN=NonFiniteOnly；成功路径 None。
+    /// </summary>
+    [Fact]
+    public void TryExtract_FailureReasons_Distinguished()
+    {
+        // 仅文本 → NoGeometry
+        Assert.Null(BlockFingerprint.TryExtract(
+            new List<Entity> { new TextEntity { Height = 1 } }, out _, out var noGeom));
+        Assert.Equal(BlockFingerprintFailure.NoGeometry, noGeom);
+
+        // 仅 NaN 线 → NonFiniteOnly（剔除计数 1 不丢）
+        Assert.Null(BlockFingerprint.TryExtract(new List<Entity>
+        {
+            new Line { StartPoint = new XYZ(double.NaN, 0, 0), EndPoint = new XYZ(1, 1, 0) },
+        }, out int nanDropped, out var nonFinite));
+        Assert.Equal(1, nanDropped);
+        Assert.Equal(BlockFingerprintFailure.NonFiniteOnly, nonFinite);
+
+        // 9 层 Insert 链 → DepthExceeded
+        var level = new BlockRecord("failDepth0");
+        level.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) });
+        for (int d = 1; d <= 9; d++)
+        {
+            var next = new BlockRecord($"failDepth{d}");
+            next.Entities.Add(new Line { StartPoint = new XYZ(d * 10, 0, 0), EndPoint = new XYZ(d * 10, 10, 0) });
+            next.Entities.Add(new Insert(level) { InsertPoint = new XYZ(0, 0, 0) });
+            level = next;
+        }
+        Assert.Null(BlockFingerprint.TryExtract(level.Entities.ToList(), out _, out var depth));
+        Assert.Equal(BlockFingerprintFailure.DepthExceeded, depth);
+
+        // 节点预算 → BudgetExceeded
+        var budget = new List<Entity>
+        {
+            new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) },
+            new Line { StartPoint = new XYZ(0, 1, 0), EndPoint = new XYZ(1, 1, 0) },
+            new Line { StartPoint = new XYZ(0, 2, 0), EndPoint = new XYZ(1, 2, 0) },
+        };
+        Assert.Null(BlockFingerprint.TryExtract(budget, out _, out var seg, maxSegments: 2, maxNodes: 100));
+        Assert.Equal(BlockFingerprintFailure.BudgetExceeded, seg);
+
+        // 成功路径 → None
+        Assert.NotNull(BlockFingerprint.TryExtract(Symbol(), out _, out var ok));
+        Assert.Equal(BlockFingerprintFailure.None, ok);
     }
 
     /// <summary>审查③（Important）：Insert 递归深度超过 MaxInsertDepth=8 → 整个 Extract
