@@ -112,6 +112,7 @@ public static partial class GreenRunner
 
         state.BlockDecisions = result.Decisions.Count(
             decision => string.Equals(decision.Kind, "block", StringComparison.Ordinal));
+        state.Decisions = result.Decisions;
         state.Overlay!.Save(Path.Combine(agentDir, OverlayFileName));
         return Evidence(
             ("decisions", Number(result.Decisions.Count)),
@@ -216,18 +217,26 @@ public static partial class GreenRunner
         string agentDir = AgentDir(state);
         using var audit = new SqliteAuditStore(Path.Combine(agentDir, "audit.db"));
         IReadOnlyList<AuditRecord> all = audit.ReadAll();
-        AuditRecord? txStart = all.FirstOrDefault(
-            record => record.Entry.Kind == "tx-start" && record.Entry.Session == state.RunId);
-        AuditRecord? txCommit = all.FirstOrDefault(
-            record => record.Entry.Kind == "tx-commit" && record.Entry.Session == state.RunId);
+        // tx-start/tx-commit 必须绑定本次 txId（SnapshotRef 目录名），且同属本次 runId：
+        // 仅按 session 取"第一条"会误认上一次事务的记录（同 session 可多次 run）。
+        string txId = state.TxId
+            ?? throw new GreenStepException("审计校验前缺少本次 txId（事务步骤未完成）。");
+        AuditRecord? txStart = all.FirstOrDefault(record =>
+            record.Entry.Kind == "tx-start"
+            && record.Entry.Session == state.RunId
+            && BelongsToTx(record.Entry, txId));
+        AuditRecord? txCommit = all.FirstOrDefault(record =>
+            record.Entry.Kind == "tx-commit"
+            && record.Entry.Session == state.RunId
+            && BelongsToTx(record.Entry, txId));
         if (txStart is null)
         {
-            throw new GreenStepException("审计缺少本 runId 的 tx-start。");
+            throw new GreenStepException($"审计缺少本次 txId（{txId}）的 tx-start。");
         }
 
         if (txCommit is null)
         {
-            throw new GreenStepException("审计缺少本 runId 的 tx-commit。");
+            throw new GreenStepException($"审计缺少本次 txId（{txId}）的 tx-commit。");
         }
 
         if (string.Equals(txStart.Entry.BeforeHash, txCommit.Entry.AfterHash, StringComparison.OrdinalIgnoreCase))
@@ -265,6 +274,7 @@ public static partial class GreenRunner
         state.TxStartBeforeHash = txStart.Entry.BeforeHash;
         int acceptanceMaps = all.Count(record => record.Entry.Kind == AcceptanceAdjudicator.LayerAuditKind);
         return Evidence(
+            ("txId", txId),
             ("records", Number(all.Count)),
             ("txStartBefore", txStart.Entry.BeforeHash),
             ("txCommitAfter", txCommit.Entry.AfterHash),

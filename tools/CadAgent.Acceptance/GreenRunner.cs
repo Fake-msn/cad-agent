@@ -27,16 +27,25 @@ public static partial class GreenRunner
 
     public static AcceptanceReport Run(string scenarioPath, string specimenRoot, string workRoot,
         string outputDir, bool allowDirty, string? specimenOverride = null)
+        => Run(scenarioPath, specimenRoot, workRoot, outputDir, allowDirty, specimenOverride,
+            workingDirectory: null, gitProbe: null);
+
+    /// <summary>
+    /// 可测试重载（公共签名不变）：<paramref name="workingDirectory"/> 指定 git 闸探测目录
+    /// （默认从当前目录向上找仓库根，与 corpus 同口径），<paramref name="gitProbe"/> 注入状态探测
+    /// （默认执行真实 <c>git rev-parse/status --porcelain</c>），便于在临时仓库上钉住脏树闸。
+    /// </summary>
+    internal static AcceptanceReport Run(string scenarioPath, string specimenRoot, string workRoot,
+        string outputDir, bool allowDirty, string? specimenOverride, string? workingDirectory,
+        GitProbe? gitProbe)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDir);
-        // green 在隔离副本上运行，不要求干净工作树；参数与 corpus 共用形状保持一致。
-        _ = allowDirty;
 
         string fullOutputDir = Path.GetFullPath(outputDir);
         DateTimeOffset startedAt = DateTimeOffset.UtcNow;
         long startedTimestamp = Stopwatch.GetTimestamp();
         string runId = Guid.NewGuid().ToString("N");
-        EnvironmentInfo environment = CaptureEnvironment();
+        EnvironmentInfo environment = CaptureEnvironment(workingDirectory, gitProbe);
         var cases = new List<AcceptanceCase>();
         var state = new GreenState { RunId = runId };
         state.SanitizePaths.Add(fullOutputDir);
@@ -62,17 +71,36 @@ public static partial class GreenRunner
         long cleanupDurationMs = 0;
         try
         {
-            RunCase(cases, "green-scenario", null, state, () =>
+            // git 闸（fix round 1，仿 CorpusRunner）：green 仍在隔离副本上执行，
+            // 但"工作树是否干净"必须可审计——脏树默认拒绝，显式 --allow-dirty 才继续。
+            // 闸闭合于 scenario 读取/标本复制/任何 CLI 调用之前。
+            RunCase(cases, "green-git-worktree", null, state, () =>
             {
-                GreenScenario scenario = GreenScenarioService.Load(scenarioPath);
-                state.Scenario = scenario;
-                state.ScenarioSha256 = Sha256File(Path.GetFullPath(scenarioPath));
+                if (!allowDirty && environment.DirtyTree)
+                {
+                    throw new GreenStepException(
+                        "git 工作树不干净；如需继续请显式允许脏树（--allow-dirty）。");
+                }
+
                 return Evidence(
-                    ("gate", scenario.Specimen.ExpectedGate),
-                    ("expectedCensusTotal", Number(scenario.Specimen.ExpectedCensusTotal)),
-                    ("layerRules", Number(scenario.LayerRules.Count)),
-                    ("skillDirs", Number(scenario.SkillDirs.Count)));
+                    ("dirtyTree", environment.DirtyTree ? "true" : "false"),
+                    ("allowDirty", allowDirty ? "true" : "false"));
             });
+
+            if (LastPassed(cases))
+            {
+                RunCase(cases, "green-scenario", null, state, () =>
+                {
+                    GreenScenario scenario = GreenScenarioService.Load(scenarioPath);
+                    state.Scenario = scenario;
+                    state.ScenarioSha256 = Sha256File(Path.GetFullPath(scenarioPath));
+                    return Evidence(
+                        ("gate", scenario.Specimen.ExpectedGate),
+                        ("expectedCensusTotal", Number(scenario.Specimen.ExpectedCensusTotal)),
+                        ("layerRules", Number(scenario.LayerRules.Count)),
+                        ("skillDirs", Number(scenario.SkillDirs.Count)));
+                });
+            }
 
             if (LastPassed(cases))
             {
@@ -133,6 +161,12 @@ public static partial class GreenRunner
             if (LastPassed(cases))
             {
                 RunCase(cases, "green-adjudication", state.SourceSha256, state, () => RunAdjudication(state));
+            }
+
+            // 裁定决定入报告（spec §8.3.4 第 4 步）：每条决定一个 Passed case（纯证据，不改状态）。
+            if (LastPassed(cases))
+            {
+                AppendDecisionCases(cases, state);
             }
 
             if (LastPassed(cases))
@@ -295,6 +329,7 @@ public static partial class GreenRunner
         public ScanResult? Scan { get; set; }
         public SkillSet? RuleSet { get; set; }
         public IReadOnlyList<SkillPackage> Packages { get; set; } = Array.Empty<SkillPackage>();
+        public IReadOnlyList<AdjudicationDecision> Decisions { get; set; } = Array.Empty<AdjudicationDecision>();
         public int BlockDecisions { get; set; }
         public string? TxId { get; set; }
         public string? TxStartBeforeHash { get; set; }

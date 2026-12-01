@@ -50,6 +50,62 @@ public static partial class GreenRunner
     private static bool LastPassed(List<AcceptanceCase> cases)
         => cases.Count > 0 && cases[^1].Status == CaseStatus.Passed;
 
+    /// <summary>
+    /// 裁定决定入报告（spec §8.3.4 第 4 步"每个自动决定写入报告"）：每条
+    /// <see cref="AdjudicationDecision"/> 生成一个 Passed case，
+    /// Id=<c>green-decision:{kind}:{target}</c>，Reason 含 value 与 rule，
+    /// Evidence 含 confidence/distance（null 省略），全部经脱敏。
+    /// 仅作证据展示——整体成败仍由 green-adjudication 的 Errors 决定，不影响 liveGreenExecuted。
+    /// </summary>
+    private static void AppendDecisionCases(List<AcceptanceCase> cases, GreenState state)
+    {
+        foreach (AdjudicationDecision decision in state.Decisions)
+        {
+            var evidence = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["value"] = Sanitize(decision.Value, state.SanitizePaths),
+                ["rule"] = Sanitize(decision.Rule, state.SanitizePaths)
+            };
+            if (decision.Confidence is double confidence)
+            {
+                evidence["confidence"] = confidence.ToString("R", CultureInfo.InvariantCulture);
+            }
+
+            if (decision.Distance is double distance)
+            {
+                evidence["distance"] = distance.ToString("R", CultureInfo.InvariantCulture);
+            }
+
+            cases.Add(new AcceptanceCase(
+                Sanitize($"green-decision:{decision.Kind}:{decision.Target}", state.SanitizePaths),
+                Profile,
+                CaseStatus.Passed,
+                Sanitize($"value={decision.Value}; rule={decision.Rule}", state.SanitizePaths),
+                0,
+                state.SourceSha256,
+                null,
+                null,
+                evidence));
+        }
+    }
+
+    /// <summary>
+    /// tx 记录归属判定：txId 是 StepEngine 的事务号，只体现在快照引用的目录名
+    /// （SnapshotRef = <c>&lt;agentDir&gt;/snapshots/&lt;txId&gt;/&lt;file&gt;</c>）。Target/PlanRef
+    /// 都是 planId，无法区分同 session 的多次事务，故不能用作归属判据。
+    /// </summary>
+    internal static bool BelongsToTx(AuditEntry entry, string txId)
+    {
+        if (string.IsNullOrWhiteSpace(txId) || string.IsNullOrWhiteSpace(entry.SnapshotRef))
+        {
+            return false;
+        }
+
+        string? directory = Path.GetDirectoryName(entry.SnapshotRef);
+        return directory is not null
+               && string.Equals(Path.GetFileName(directory), txId, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static Dictionary<string, string> Evidence(params (string Key, string Value)[] items)
     {
         var evidence = new Dictionary<string, string>(items.Length, StringComparer.Ordinal);
@@ -369,19 +425,33 @@ public static partial class GreenRunner
         return $"临时目录清理失败（已重试 3 次）：{lastError?.Message ?? "未知错误"}";
     }
 
-    private static EnvironmentInfo CaptureEnvironment()
+    private static EnvironmentInfo CaptureEnvironment(string? workingDirectory, GitProbe? gitProbe)
     {
-        string repositoryRoot = FindRepositoryRoot();
-        ProcessResult head = RunProcess("git", new[] { "-C", repositoryRoot, "rev-parse", "HEAD" }, repositoryRoot);
-        ProcessResult status = RunProcess("git", new[] { "-C", repositoryRoot, "status", "--porcelain" }, repositoryRoot);
-        ProcessResult sdk = RunProcess("dotnet", new[] { "--version" }, repositoryRoot);
+        string directory = string.IsNullOrWhiteSpace(workingDirectory)
+            ? FindRepositoryRoot()
+            : Path.GetFullPath(workingDirectory);
+        GitSnapshot git = (gitProbe ?? ProbeGit)(directory);
+        ProcessResult sdk = RunProcess("dotnet", new[] { "--version" }, directory);
         return new EnvironmentInfo(
-            head.ExitCode == 0 && !string.IsNullOrWhiteSpace(head.Stdout) ? head.Stdout.Trim() : "unknown",
-            status.ExitCode != 0 || !string.IsNullOrWhiteSpace(status.Stdout),
+            git.Commit,
+            git.Dirty,
             RuntimeInformation.OSDescription,
             RuntimeInformation.OSArchitecture.ToString(),
             RuntimeInformation.FrameworkDescription,
             sdk.ExitCode == 0 && !string.IsNullOrWhiteSpace(sdk.Stdout) ? sdk.Stdout.Trim() : "unknown");
+    }
+
+    /// <summary>
+    /// git 状态探测（默认实现）：HEAD + `status --porcelain`。与 CorpusRunner 同口径——
+    /// 探测命令失败（非仓库/无 git）按脏树 fail-closed，宁拒绝不误放行。
+    /// </summary>
+    private static GitSnapshot ProbeGit(string workingDirectory)
+    {
+        ProcessResult head = RunProcess("git", new[] { "-C", workingDirectory, "rev-parse", "HEAD" }, workingDirectory);
+        ProcessResult status = RunProcess("git", new[] { "-C", workingDirectory, "status", "--porcelain" }, workingDirectory);
+        return new GitSnapshot(
+            head.ExitCode == 0 && !string.IsNullOrWhiteSpace(head.Stdout) ? head.Stdout.Trim() : "unknown",
+            status.ExitCode != 0 || !string.IsNullOrWhiteSpace(status.Stdout));
     }
 
     private static string FindRepositoryRoot()
@@ -456,6 +526,12 @@ public static partial class GreenRunner
         string Architecture,
         string DotnetRuntime,
         string DotnetSdk);
+
+    /// <summary>git 工作树快照（供脏树闸判定与报告字段）。</summary>
+    internal sealed record GitSnapshot(string Commit, bool Dirty);
+
+    /// <summary>git 状态探测委托（internal 重载可注入；默认执行真实 git 命令）。</summary>
+    internal delegate GitSnapshot GitProbe(string workingDirectory);
 
     private sealed record ProcessResult(int ExitCode, string Stdout, string Stderr);
 }
