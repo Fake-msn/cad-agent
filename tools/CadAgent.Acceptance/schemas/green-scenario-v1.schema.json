@@ -1,0 +1,207 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CadAgent Acceptance Green Scenario v1",
+  "description": "Green 场景定义（spec §8.3）：标本身份 + 隔离副本自动裁定策略 + 显式层规则 + 最小闭环事务 + 断言阈值。任何降级/越权配置在校验期拒绝。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "specimen",
+    "autoAdjudication",
+    "skillDirs",
+    "layerRules",
+    "transaction",
+    "assertions"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "specimen": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "relativePath",
+        "sha256",
+        "expectedGate",
+        "expectedCensusTotal"
+      ],
+      "properties": {
+        "relativePath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9A-Fa-f]{64}$"
+        },
+        "expectedGate": {
+          "const": "Green"
+        },
+        "expectedCensusTotal": {
+          "const": 0
+        }
+      }
+    },
+    "autoAdjudication": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "scope",
+        "layerPolicy",
+        "blockPolicy",
+        "allowProductionWrites"
+      ],
+      "properties": {
+        "enabled": {
+          "const": true
+        },
+        "scope": {
+          "const": "isolated-copy"
+        },
+        "layerPolicy": {
+          "const": "unique-deterministic"
+        },
+        "blockPolicy": {
+          "const": "unique-deterministic"
+        },
+        "allowProductionWrites": {
+          "const": false
+        }
+      }
+    },
+    "skillDirs": {
+      "type": "array",
+      "description": "相对 scenario 文件解析；每个目录必须存在且含可加载的 skill.yaml。",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "\\S"
+      }
+    },
+    "layerRules": {
+      "type": "array",
+      "description": "层名唯一（大小写不敏感）；class 必须是已定义且非 Unknown 的 SemanticClass 枚举名。",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "layer",
+          "class"
+        ],
+        "properties": {
+          "layer": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "class": {
+            "type": "string",
+            "enum": [
+              "Wall",
+              "Door",
+              "Window",
+              "Column",
+              "Axis",
+              "Annotation",
+              "Room",
+              "Auxiliary",
+              "Lighting",
+              "Equipment",
+              "Device"
+            ]
+          }
+        }
+      }
+    },
+    "transaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "params"
+      ],
+      "properties": {
+        "kind": {
+          "const": "add-text"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "x",
+            "y",
+            "text",
+            "height",
+            "layer"
+          ],
+          "properties": {
+            "x": {
+              "type": [
+                "number",
+                "string"
+              ]
+            },
+            "y": {
+              "type": [
+                "number",
+                "string"
+              ]
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            },
+            "height": {
+              "type": [
+                "number",
+                "string"
+              ]
+            },
+            "layer": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          }
+        }
+      }
+    },
+    "assertions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requireMappedLayersAtLeast",
+        "requireMappedBlocksAtLeast",
+        "requireNoAmbiguousItems",
+        "requireAuditChain",
+        "requireRollbackHash",
+        "requireSourceBytesUnchanged"
+      ],
+      "properties": {
+        "requireMappedLayersAtLeast": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "requireMappedBlocksAtLeast": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "requireNoAmbiguousItems": {
+          "type": "boolean"
+        },
+        "requireAuditChain": {
+          "type": "boolean"
+        },
+        "requireRollbackHash": {
+          "type": "boolean"
+        },
+        "requireSourceBytesUnchanged": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}
