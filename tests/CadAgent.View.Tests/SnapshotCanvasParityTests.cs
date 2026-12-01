@@ -31,7 +31,7 @@ namespace CadAgent.View.Tests;
 /// <c>provider.LastSnapshotDowngraded == canvas.LastHatchDowngraded &gt; 0</c>（spec §6.3「降级集合」面），
 /// 且至少一个幅面被真实对拍（防空幅面 continue 全体 vacuous），并要求语料里至少发生过一次真实降级
 /// （两侧同为 false 时等值断言仍绿 → 用存在性断言把「降级 facet 从未执行」逼成红，Task7 加固）。
-/// 语料缺失静默返回；无计时断言。
+/// 语料缺失时发现阶段 Skipped，根存在但损坏必须失败；无计时断言。
 /// </summary>
 public class SnapshotCanvasParityTests
 {
@@ -41,12 +41,12 @@ public class SnapshotCanvasParityTests
     private const double MaxDiffRate = 0.02;
     private const int ChannelEpsilon = 32; // 抗锯齿/浮点抖动容差（背景两路同 #1E1E1E，非差异源）
 
-    [AvaloniaFact]
+    [Trait("Category", "RealCorpus")]
+    [CorpusAvaloniaFact]
     public void Snapshot_AndCanvas_Agree_CorpusGated()
     {
         CorpusTestLocator.EnsureValid();
         var drawings = CorpusTestLocator.Drawings();
-        if (drawings.Count == 0) return; // CI 无语料：等价 Skip（不 Assert.Fail）
 
         int comparedSheets = 0, modelTiles = 0, layoutSheets = 0, downgradedSheets = 0;
         foreach (string path in drawings)

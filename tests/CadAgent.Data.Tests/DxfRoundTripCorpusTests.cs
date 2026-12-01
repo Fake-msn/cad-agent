@@ -22,12 +22,13 @@ namespace CadAgent.Data.Tests;
 [Collection("ACadSharp IO")]
 public class DxfRoundTripCorpusTests
 {
-    [Fact]
+    [Trait("Category", "RealCorpus")]
+    [SkippableFact]
     public void SaveWorking_Reload_PreservesEntityCountSemanticSignatureAndProjectedHash()
     {
+        Skip.If(CorpusTestLocator.Resolve() is null, "真实泛化语料未配置或不存在");
         CorpusTestLocator.EnsureValid();
         var drawings = CorpusTestLocator.Drawings();
-        if (drawings.Count == 0) return; // CI 无语料：等价 Skip（不 Assert.Fail）
 
         var failures = new List<string>();
         var appendix = new StringBuilder();

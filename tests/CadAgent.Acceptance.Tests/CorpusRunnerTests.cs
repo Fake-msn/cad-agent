@@ -1,0 +1,391 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using CadAgent.Acceptance;
+
+namespace CadAgent.Acceptance.Tests;
+
+public sealed class CorpusRunnerTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "acceptance-corpus-runner-" + Guid.NewGuid().ToString("N"));
+
+    public CorpusRunnerTests()
+    {
+        Directory.CreateDirectory(_root);
+    }
+
+    [Fact]
+    public void Run_PassedTrx_WritesLogsAndReportEvidence()
+    {
+        string corpusRoot = CreateCorpus();
+        string manifest = Path.Combine(corpusRoot, "manifest.json");
+        string solution = CreateSolution();
+        string outputDir = Path.Combine(_root, "report-pass");
+        string? capturedFileName = null;
+        IReadOnlyList<string>? capturedArguments = null;
+        string? capturedWorkingDirectory = null;
+
+        AcceptanceReport report = CorpusRunner.Run(
+            manifest, corpusRoot, solution, outputDir, allowDirty: true,
+            (fileName, arguments, workingDirectory) =>
+            {
+                capturedFileName = fileName;
+                capturedArguments = arguments;
+                capturedWorkingDirectory = workingDirectory;
+                WriteTrx(outputDir, """
+                    <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                      <Results>
+                        <UnitTestResult testName="corpus.passed" outcome="Passed" duration="00:00:00.1" />
+                        <UnitTestResult testName="corpus.skipped" outcome="NotExecuted" duration="00:00:00" />
+                      </Results>
+                    </TestRun>
+                    """);
+                return new CorpusRunner.ProcessResult(0, "dotnet stdout", "dotnet stderr");
+            });
+
+        Assert.Equal(AcceptanceStatus.Pass, report.OverallStatus);
+        Assert.Equal(0, report.ExitCode);
+        Assert.True(report.RealCorpusExecuted);
+        Assert.False(report.LiveGreenExecuted);
+        Assert.Equal("dotnet", capturedFileName);
+        Assert.NotNull(capturedArguments);
+        Assert.Equal(_root, capturedWorkingDirectory);
+        Assert.Equal("test", capturedArguments[0]);
+        Assert.Equal(solution, capturedArguments[1]);
+        Assert.Equal("--filter", capturedArguments[2]);
+        Assert.Equal("Category=RealCorpus", capturedArguments[3]);
+        Assert.Equal("--logger", capturedArguments[4]);
+        Assert.Equal("trx;LogFileName=acceptance.trx", capturedArguments[5]);
+        Assert.Equal("--results-directory", capturedArguments[6]);
+        Assert.Equal(Path.Combine(outputDir, "trx"), capturedArguments[7]);
+        Assert.Equal("dotnet stdout", File.ReadAllText(Path.Combine(outputDir, "logs", "dotnet-test.stdout.log")));
+        Assert.Equal("dotnet stderr", File.ReadAllText(Path.Combine(outputDir, "logs", "dotnet-test.stderr.log")));
+        Assert.Equal(Sha256File(manifest), report.ManifestSha256);
+        Assert.Equal(Sha256File(Path.Combine(outputDir, "trx", "acceptance.trx")), report.TrxSha256);
+        Assert.Contains("Category=RealCorpus", report.TestCommand);
+        Assert.Equal(2, report.Cases.Count);
+        Assert.Contains(report.Cases, item => item.Id == "corpus.passed" && item.Status == CaseStatus.Passed);
+        Assert.Contains(report.Cases, item => item.Id == "corpus.skipped" && item.Status == CaseStatus.Skipped);
+        Assert.True(File.Exists(Path.Combine(outputDir, "report.json")));
+        Assert.True(File.Exists(Path.Combine(outputDir, "report.md")));
+    }
+
+    [Fact]
+    public void Run_FailedTrx_ReturnsFailAndPreservesFailureMessage()
+    {
+        string corpusRoot = CreateCorpus();
+        string outputDir = Path.Combine(_root, "report-fail");
+
+        AcceptanceReport report = CorpusRunner.Run(
+            Path.Combine(corpusRoot, "manifest.json"), corpusRoot, CreateSolution(), outputDir, allowDirty: true,
+            (_, _, _) =>
+            {
+                WriteTrx(outputDir, """
+                    <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                      <Results>
+                        <UnitTestResult testName="corpus.failed" outcome="Failed" duration="00:00:00.2"><Output><ErrorInfo><Message>boom &amp; bad</Message></ErrorInfo></Output></UnitTestResult>
+                      </Results>
+                    </TestRun>
+                    """);
+                return new CorpusRunner.ProcessResult(1, string.Empty, "failed");
+            });
+
+        Assert.Equal(AcceptanceStatus.Fail, report.OverallStatus);
+        Assert.Equal(1, report.ExitCode);
+        Assert.True(report.RealCorpusExecuted);
+        AcceptanceCase failed = Assert.Single(report.Cases);
+        Assert.Equal("corpus.failed", failed.Id);
+        Assert.Equal(CaseStatus.Failed, failed.Status);
+        Assert.Contains("boom & bad", failed.Reason);
+    }
+
+    [Fact]
+    public void Run_Report_DoesNotLeakAbsolutePaths()
+    {
+        string corpusRoot = CreateCorpus();
+        string solution = CreateSolution();
+        string outputDir = Path.Combine(_root, "report-path-safety");
+        string message = $"boom {corpusRoot} {solution} {outputDir}";
+
+        AcceptanceReport report = CorpusRunner.Run(
+            Path.Combine(corpusRoot, "manifest.json"), corpusRoot, solution, outputDir, allowDirty: true,
+            (_, _, _) =>
+            {
+                WriteTrx(outputDir, $"""
+                    <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                      <Results>
+                        <UnitTestResult testName="corpus.failed" outcome="Failed" duration="00:00:00.2"><Output><ErrorInfo><Message>{System.Security.SecurityElement.Escape(message)}</Message></ErrorInfo></Output></UnitTestResult>
+                      </Results>
+                    </TestRun>
+                    """);
+                return new CorpusRunner.ProcessResult(1, string.Empty, "failed");
+            });
+
+        AcceptanceCase failed = Assert.Single(report.Cases);
+        Assert.DoesNotContain(corpusRoot, failed.Reason);
+        Assert.DoesNotContain(solution, failed.Reason);
+        Assert.DoesNotContain(outputDir, failed.Reason);
+        Assert.NotNull(report.TestCommand);
+        Assert.DoesNotContain(solution, report.TestCommand);
+        Assert.DoesNotContain(outputDir, report.TestCommand);
+        string reportJson = File.ReadAllText(Path.Combine(outputDir, "report.json"));
+        Assert.DoesNotContain(corpusRoot, reportJson);
+        Assert.DoesNotContain(solution, reportJson);
+        Assert.DoesNotContain(outputDir, reportJson);
+    }
+
+    [Fact]
+    public void Run_AllSkippedTrx_ReturnsNotRunAndMarksRealCorpusNotExecuted()
+    {
+        string corpusRoot = CreateCorpus();
+        string outputDir = Path.Combine(_root, "report-skipped");
+
+        AcceptanceReport report = CorpusRunner.Run(
+            Path.Combine(corpusRoot, "manifest.json"), corpusRoot, CreateSolution(), outputDir, allowDirty: true,
+            (_, _, _) =>
+            {
+                WriteTrx(outputDir, """
+                    <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                      <Results>
+                        <UnitTestResult testName="corpus.skipped" outcome="NotExecuted" duration="00:00:00" />
+                      </Results>
+                    </TestRun>
+                    """);
+                return new CorpusRunner.ProcessResult(0, "no tests executed", string.Empty);
+            });
+
+        Assert.Equal(AcceptanceStatus.NotRun, report.OverallStatus);
+        Assert.Equal(2, report.ExitCode);
+        Assert.False(report.RealCorpusExecuted);
+        AcceptanceCase skipped = Assert.Single(report.Cases);
+        Assert.Equal(CaseStatus.Skipped, skipped.Status);
+    }
+
+    [Fact]
+    public void Run_MissingManifest_ReturnsNotRunWithoutInvokingDotnet()
+    {
+        string corpusRoot = Path.Combine(_root, "missing-corpus");
+        Directory.CreateDirectory(corpusRoot);
+        string outputDir = Path.Combine(_root, "report-missing-manifest");
+        bool invoked = false;
+
+        AcceptanceReport report = CorpusRunner.Run(
+            Path.Combine(corpusRoot, "manifest.json"), corpusRoot, CreateSolution(), outputDir, allowDirty: true,
+            (_, _, _) =>
+            {
+                invoked = true;
+                return new CorpusRunner.ProcessResult(0, string.Empty, string.Empty);
+            });
+
+        Assert.Equal(AcceptanceStatus.NotRun, report.OverallStatus);
+        Assert.Equal(2, report.ExitCode);
+        Assert.False(report.RealCorpusExecuted);
+        Assert.False(invoked);
+        Assert.Null(report.TestCommand);
+        Assert.Null(report.TrxSha256);
+        Assert.Contains(report.Cases, item => item.Status == CaseStatus.MissingPrerequisite);
+    }
+
+    [Fact]
+    public void Run_CorruptManifest_ReturnsFailWithoutInvokingDotnet()
+    {
+        string corpusRoot = CreateCorpus();
+        string manifest = Path.Combine(corpusRoot, "manifest.json");
+        File.WriteAllText(manifest, "{");
+        string outputDir = Path.Combine(_root, "report-corrupt-manifest");
+        bool invoked = false;
+
+        AcceptanceReport report = CorpusRunner.Run(
+            manifest, corpusRoot, CreateSolution(), outputDir, allowDirty: true,
+            (_, _, _) =>
+            {
+                invoked = true;
+                return new CorpusRunner.ProcessResult(0, string.Empty, string.Empty);
+            });
+
+        Assert.Equal(AcceptanceStatus.Fail, report.OverallStatus);
+        Assert.Equal(1, report.ExitCode);
+        Assert.False(invoked);
+        Assert.Contains(report.Cases, item => item.Status == CaseStatus.Failed && item.Id == "manifest-verify");
+    }
+
+    [Fact]
+    public void Run_MissingSolution_ReturnsFailWithoutInvokingDotnet()
+    {
+        string corpusRoot = CreateCorpus();
+        string outputDir = Path.Combine(_root, "report-missing-solution");
+        bool invoked = false;
+
+        AcceptanceReport report = CorpusRunner.Run(
+            Path.Combine(corpusRoot, "manifest.json"), corpusRoot,
+            Path.Combine(_root, "missing.sln"), outputDir, allowDirty: true,
+            (_, _, _) =>
+            {
+                invoked = true;
+                return new CorpusRunner.ProcessResult(0, string.Empty, string.Empty);
+            });
+
+        Assert.Equal(AcceptanceStatus.Fail, report.OverallStatus);
+        Assert.Equal(1, report.ExitCode);
+        Assert.False(invoked);
+        Assert.Contains(report.Cases, item => item.Status == CaseStatus.Failed && item.Id == "solution");
+    }
+
+    [Fact]
+    public void Run_MissingTrx_ReturnsFail()
+    {
+        string corpusRoot = CreateCorpus();
+        string outputDir = Path.Combine(_root, "report-missing-trx");
+
+        AcceptanceReport report = CorpusRunner.Run(
+            Path.Combine(corpusRoot, "manifest.json"), corpusRoot, CreateSolution(), outputDir, allowDirty: true,
+            (_, _, _) => new CorpusRunner.ProcessResult(0, "no trx", string.Empty));
+
+        Assert.Equal(AcceptanceStatus.Fail, report.OverallStatus);
+        Assert.Equal(1, report.ExitCode);
+        Assert.False(report.RealCorpusExecuted);
+        Assert.Contains(report.Cases, item => item.Status == CaseStatus.Failed && item.Id == "trx");
+    }
+
+    [Fact]
+    public void Run_NonEmptyOutputDirectory_ReturnsInvalidWithoutInvokingDotnet()
+    {
+        string corpusRoot = CreateCorpus();
+        string outputDir = Path.Combine(_root, "report-nonempty");
+        Directory.CreateDirectory(outputDir);
+        File.WriteAllText(Path.Combine(outputDir, "keep.txt"), "keep");
+        bool invoked = false;
+
+        AcceptanceReport report = CorpusRunner.Run(
+            Path.Combine(corpusRoot, "manifest.json"), corpusRoot, CreateSolution(), outputDir, allowDirty: true,
+            (_, _, _) =>
+            {
+                invoked = true;
+                return new CorpusRunner.ProcessResult(0, string.Empty, string.Empty);
+            });
+
+        Assert.Equal(AcceptanceStatus.Fail, report.OverallStatus);
+        Assert.Equal(3, report.ExitCode);
+        Assert.False(invoked);
+        Assert.Equal("keep", File.ReadAllText(Path.Combine(outputDir, "keep.txt")));
+        Assert.False(File.Exists(Path.Combine(outputDir, "report.json")));
+    }
+
+    [Fact]
+    public void Cli_RunCorpusProfile_MissingManifest_ReturnsNotRunAndWritesReport()
+    {
+        string corpusRoot = Path.Combine(_root, "missing-cli-corpus");
+        Directory.CreateDirectory(corpusRoot);
+        string outputDir = Path.Combine(_root, "cli-report-missing-manifest");
+
+        CliResult result = RunCli(
+            "run", "--profile", "corpus",
+            "--manifest", Path.Combine(corpusRoot, "manifest.json"),
+            "--root", corpusRoot,
+            "--solution", Path.Combine(_root, "CadAgent.sln"),
+            "--out", outputDir,
+            "--allow-dirty");
+
+        Assert.True(result.ExitCode == 2, result.Stdout + result.Stderr);
+        Assert.Contains("NotRun", result.Stdout);
+        using JsonDocument json = JsonDocument.Parse(File.ReadAllText(Path.Combine(outputDir, "report.json")));
+        Assert.Equal("NotRun", json.RootElement.GetProperty("overallStatus").GetString());
+        Assert.False(json.RootElement.GetProperty("realCorpusExecuted").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, json.RootElement.GetProperty("testCommand").ValueKind);
+    }
+
+    [Fact]
+    public void Cli_RunCorpusProfile_WithoutManifestOption_ReturnsInvalid()
+    {
+        string corpusRoot = Path.Combine(_root, "missing-cli-option-corpus");
+        Directory.CreateDirectory(corpusRoot);
+
+        CliResult result = RunCli(
+            "run", "--profile", "corpus",
+            "--root", corpusRoot,
+            "--out", Path.Combine(_root, "cli-report-missing-option"),
+            "--allow-dirty");
+
+        Assert.Equal(3, result.ExitCode);
+        Assert.Equal(string.Empty, result.Stdout);
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root))
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+    }
+
+    private CliResult RunCli(params string[] arguments)
+    {
+        var startInfo = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+        startInfo.ArgumentList.Add(typeof(CorpusRunner).Assembly.Location);
+        foreach (string argument in arguments)
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
+
+        using Process process = Process.Start(startInfo)
+            ?? throw new InvalidOperationException("无法启动验收 CLI。");
+        Task<string> stdout = process.StandardOutput.ReadToEndAsync();
+        Task<string> stderr = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(30_000))
+        {
+            process.Kill(entireProcessTree: true);
+            process.WaitForExit();
+            throw new TimeoutException("验收 CLI 执行超时。");
+        }
+
+        return new CliResult(process.ExitCode, stdout.GetAwaiter().GetResult(), stderr.GetAwaiter().GetResult());
+    }
+
+    private sealed record CliResult(int ExitCode, string Stdout, string Stderr);
+
+    private string CreateCorpus()
+    {
+        string corpusRoot = Path.Combine(_root, "corpus-" + Guid.NewGuid().ToString("N"));
+        foreach ((string role, int count) in new[] { ("design", 4), ("structure", 6), ("plumbing", 2) })
+        {
+            string roleDirectory = Path.Combine(corpusRoot, role);
+            Directory.CreateDirectory(roleDirectory);
+            for (int i = 0; i < count; i++)
+            {
+                File.WriteAllBytes(Path.Combine(roleDirectory, $"drawing-{i:00}.dwg"), new byte[] { 1 });
+            }
+        }
+
+        CorpusManifestService.Create(corpusRoot, "synthetic-corpus-runner");
+        return corpusRoot;
+    }
+
+    private string CreateSolution()
+    {
+        string solution = Path.Combine(_root, "CadAgent.sln");
+        File.WriteAllText(solution, "synthetic solution");
+        return solution;
+    }
+
+    private static void WriteTrx(string outputDir, string trx)
+    {
+        string trxDirectory = Path.Combine(outputDir, "trx");
+        Directory.CreateDirectory(trxDirectory);
+        File.WriteAllText(Path.Combine(trxDirectory, "acceptance.trx"), trx, new UTF8Encoding(false));
+    }
+
+    private static string Sha256File(string path)
+    {
+        using FileStream stream = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(stream));
+    }
+}

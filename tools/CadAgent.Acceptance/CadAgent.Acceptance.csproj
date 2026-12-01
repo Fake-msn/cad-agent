@@ -6,6 +6,9 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="CadAgent.Acceptance.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\CadAgent.Core\CadAgent.Core.csproj" />
     <ProjectReference Include="..\..\src\CadAgent.Data\CadAgent.Data.csproj" />
     <ProjectReference Include="..\..\src\CadAgent.Cli\CadAgent.Cli.csproj" />

@@ -7,7 +7,7 @@ namespace CadAgent.View.Tests;
 /// 项3泛化 Task 6 §6.1：索引↔线性命中等价（语料 + 对抗合成）。
 /// 独立线性参考（逐项精确 <see cref="RenderItemIndex.Hits"/>，绕过索引宽相位）与
 /// <see cref="RenderItemIndex.FirstHit"/> 全等——网格/溢出表/可见层过滤任何一条路径
-/// 出错都必须显红。语料缺失时静默返回（CorpusTestLocator skip 语义，CI 不新增失败/skip）。
+/// 出错都必须显红。语料缺失时显式 Skipped；根存在但损坏必须失败。
 /// 只断正确性，绝不断耗时（spec §6 尾注）。
 /// </summary>
 public class IndexEquivalencePropertyTests
@@ -17,12 +17,13 @@ public class IndexEquivalencePropertyTests
     // 取点为「均匀随机 + 图元锚定」混合——纯均匀在 1e9 级大幅面/稀疏图上可合法零命中，
     // 会把「等价不可信」守卫误伤为 flake；锚定面见 ProbeOf） ----
 
-    [Fact]
+    [Trait("Category", "RealCorpus")]
+    [SkippableFact]
     public void FirstHit_Corpus_MatchesLinearReference()
     {
+        Skip.If(CorpusTestLocator.Resolve() is null, "真实泛化语料未配置或不存在");
         CorpusTestLocator.EnsureValid();
         var drawings = CorpusTestLocator.Drawings();
-        if (drawings.Count == 0) return; // CI 无语料：等价 Skip（不 Assert.Fail）
 
         foreach (string path in drawings)
         {

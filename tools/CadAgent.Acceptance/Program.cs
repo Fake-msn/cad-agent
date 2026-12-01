@@ -78,20 +78,44 @@ static int VerifyManifest(string[] args)
 
 static int RunProfile(string[] args)
 {
-    if (!TryParseRunOptions(args, out string profile, out string outputDir, out bool allowDirty))
+    if (!TryParseRunOptions(args, out string profile, out string outputDir, out bool allowDirty, out Dictionary<string, string> options))
     {
-        return Invalid("run 需要 --profile smoke --out <dir> [--allow-dirty]。");
+        return Invalid("run 需要 --profile smoke|corpus --out <dir>；corpus 另需 --manifest <json> --root <dir> [--solution <sln>] [--allow-dirty]。");
     }
 
-    if (!string.Equals(profile, "smoke", StringComparison.Ordinal))
+    AcceptanceReport report;
+    if (profile == "smoke")
     {
-        return Invalid("当前仅支持 --profile smoke。");
+        if (options.Count != 0)
+        {
+            return Invalid("smoke profile 不接受 corpus 参数。");
+        }
+
+        report = SmokeRunner.Run(outputDir, allowDirty);
+    }
+    else if (profile == "corpus")
+    {
+        if (!options.TryGetValue("manifest", out string? manifestPath)
+            || !options.TryGetValue("root", out string? root))
+        {
+            return Invalid("corpus profile 需要 --manifest <json> --root <dir>。");
+        }
+
+        report = CorpusRunner.Run(
+            manifestPath,
+            root,
+            options.GetValueOrDefault("solution", string.Empty),
+            outputDir,
+            allowDirty);
+    }
+    else
+    {
+        return Invalid("未知 profile；当前支持 smoke|corpus。");
     }
 
-    AcceptanceReport report = SmokeRunner.Run(outputDir, allowDirty);
     Console.Out.WriteLine($"验收状态：{report.OverallStatus}（exit {report.ExitCode}）");
-    Console.Out.WriteLine($"真实语料未执行（realCorpusExecuted={FormatBool(report.RealCorpusExecuted)}）");
-    Console.Out.WriteLine($"真实 Green 未执行（liveGreenExecuted={FormatBool(report.LiveGreenExecuted)}）");
+    Console.Out.WriteLine($"真实语料{(report.RealCorpusExecuted ? "已执行" : "未执行")}（realCorpusExecuted={FormatBool(report.RealCorpusExecuted)}）");
+    Console.Out.WriteLine($"真实 Green {(report.LiveGreenExecuted ? "已执行" : "未执行")}（liveGreenExecuted={FormatBool(report.LiveGreenExecuted)}）");
     if (report.ExitCode != AcceptanceExitCodes.Invalid)
     {
         Console.Out.WriteLine($"报告：{Path.Combine(Path.GetFullPath(outputDir), "report.json")}");
@@ -165,11 +189,13 @@ static bool TryParseRunOptions(
     string[] args,
     out string profile,
     out string outputDir,
-    out bool allowDirty)
+    out bool allowDirty,
+    out Dictionary<string, string> options)
 {
     profile = string.Empty;
     outputDir = string.Empty;
     allowDirty = false;
+    options = new Dictionary<string, string>(StringComparer.Ordinal);
     var seen = new HashSet<string>(StringComparer.Ordinal);
 
     for (int i = 0; i < args.Length; i++)
@@ -192,7 +218,11 @@ static bool TryParseRunOptions(
 
         string option = args[i++];
         string value = args[i];
-        if (option != "--profile" && option != "--out")
+        if (option != "--profile"
+            && option != "--out"
+            && option != "--manifest"
+            && option != "--root"
+            && option != "--solution")
         {
             return false;
         }
@@ -209,9 +239,13 @@ static bool TryParseRunOptions(
         {
             profile = value;
         }
-        else
+        else if (name == "out")
         {
             outputDir = value;
+        }
+        else
+        {
+            options.Add(name, value);
         }
     }
 
@@ -596,6 +630,7 @@ static void PrintHelp()
     Console.Out.WriteLine("  CadAgent.Acceptance manifest create --root <dir> --out <json> --corpus-id <id>");
     Console.Out.WriteLine("  CadAgent.Acceptance manifest verify --manifest <json> --root <dir>");
     Console.Out.WriteLine("  CadAgent.Acceptance run --profile smoke --out <dir> [--allow-dirty]");
+    Console.Out.WriteLine("  CadAgent.Acceptance run --profile corpus --manifest <json> --root <dir> --out <dir> [--solution <sln>] [--allow-dirty]");
     Console.Out.WriteLine("  CadAgent.Acceptance report --input <report.json> --format json|markdown [--out <file>]");
 }
 
