@@ -22,16 +22,20 @@ public sealed record AdjudicationResult(IReadOnlyList<AdjudicationDecision> Deci
 /// <item>层：scenario.LayerRules 是唯一显式候选来源，按层名唯一命中（无规则/重复规则/Unknown 类别
 /// 一律 Errors 且不写）；写入非人工 provenance <see cref="Provenance.LayerInference"/> 1.0，
 /// evidence 固定 <c>acceptance-auto:{runId}:layer:{layer}</c>。</item>
-/// <item>块：精确指纹 AutoSeeds 只记录决定（标注已由扫描器以 GeometryInference 0.9 落盘）；
+/// <item>块：精确指纹 AutoSeeds 必须与扫描器落盘的 <see cref="Provenance.GeometryInference"/> 种子
+/// 一一对应（任一 handle 缺标注 → <c>block:{block}:annotation-missing</c>），通过后只记录决定于审计；
 /// 近似 Suggestions 仅当"唯一候选且 Distance&lt;=BlockFingerprint.NearThreshold"才应用，
 /// 写 <see cref="Provenance.GeometryInference"/>，evidence <c>acceptance-auto:{runId}:block:{block}:{symbol}</c>；
 /// 多候选/无候选/超阈/歧义一律 Errors，不静默跳过。</item>
 /// <item>审计：<c>acceptance-map</c> / <c>acceptance-map-block</c>，Source="acceptance"，
 /// Session=runId，overlay-only 故 before==after（hash=session.ComputeHash()）。</item>
 /// <item>绝不调用会 stamp HumanConfirmed 的生产 semantic map/map-block；HumanConfirmed 句柄跳过，
-/// 其余句柄先清"陈旧非原生标注"（保留 NativeObject 原生种子）再落标注。</item>
+/// 其余句柄只清陈旧 <see cref="Provenance.LayerInference"/>（NativeObject 原生种子与
+/// GeometryInference 块种子保留）再落标注。</item>
 /// </list>
-/// 策略闸（autoAdjudication）在写任何东西之前校验，越权配置直接返回 Errors。
+/// 两阶段：全部校验（策略闸、枚举/阈值/符号类别/AutoSeed 标注存在性、overlay 错配、层规则唯一性、
+/// 层实体存在性）先在内存完成；Errors 非空 → 零写入（不 ConfirmMapping、不改 Annotations、
+/// 不写 AuditEntry）且 Decisions 返回空清单；校验全通过后才统一提交写入并产出 Decisions。
 /// </summary>
 public static class AcceptanceAdjudicator
 {
@@ -41,6 +45,16 @@ public static class AcceptanceAdjudicator
     internal const string EvidencePrefix = "acceptance-auto";
     private const string Policy = "unique-deterministic";
     private const string IsolatedScope = "isolated-copy";
+
+    /// <summary>阶段一产物：层裁定计划（阶段二统一提交）。</summary>
+    private sealed record LayerPlan(string LayerName, SemanticClass Class, IReadOnlyList<WalkedEntity> Entities);
+
+    /// <summary>阶段一产物：精确指纹种子计划（已校验符号类别与标注存在性；不重写标注）。</summary>
+    private sealed record SeedPlan(string BlockName, string SymbolName, SemanticClass Class, int Instances);
+
+    /// <summary>阶段一产物：近似建议计划（阶段二才落标注）。</summary>
+    private sealed record SuggestionPlan(string BlockName, string SymbolName, SemanticClass Class,
+        double Confidence, double Distance, IReadOnlyList<WalkedEntity> Instances);
 
     public static AdjudicationResult Apply(DrawingSession session, SemanticOverlay overlay, ScanResult scan,
         GreenScenario scenario, string runId, IAuditStore audit, IIdentityProvider identity)
@@ -53,7 +67,6 @@ public static class AcceptanceAdjudicator
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentException.ThrowIfNullOrWhiteSpace(runId);
 
-        var decisions = new List<AdjudicationDecision>();
         var errors = new List<string>();
 
         // 策略闸：任何越权配置（关闭自动裁定/非隔离副本/允许生产写入/非唯一确定性）→ 零写入。
@@ -68,7 +81,7 @@ public static class AcceptanceAdjudicator
             errors.Add($"scenario:block-policy:{auto.BlockPolicy}");
         // 扫描歧义是针对 scan.Overlay 计算的；落到另一份 overlay 上会静默错配，直接失败。
         if (!ReferenceEquals(scan.Overlay, overlay)) errors.Add("scenario:overlay-mismatch");
-        if (errors.Count > 0) return new AdjudicationResult(decisions, errors);
+        if (errors.Count > 0) return Failed(errors);
 
         OperatorIdentity op = identity.Current;
 
@@ -82,19 +95,37 @@ public static class AcceptanceAdjudicator
             .Select(a => a.TargetHandle)
             .ToHashSet(StringComparer.Ordinal);
 
-        // overlay-only 不变量：叠加层写入不改变图纸投影，before==after 必须相等。
-        string hash = session.ComputeHash();
+        // 阶段一：全部校验只在内存完成（计划 = 层 + 种子 + 建议），任何错误都不产生写入。
+        var layerPlans = new List<LayerPlan>();
+        var seedPlans = new List<SeedPlan>();
+        var suggestionPlans = new List<SuggestionPlan>();
+        PlanLayers(scan, scenario, byLayer, layerPlans, errors);
+        PlanBlocks(overlay, scan, scenario, walked, seedPlans, suggestionPlans, errors);
 
-        ApplyLayers(overlay, scan, scenario, runId, audit, op, hash, byLayer, humanHandles, decisions, errors);
-        ApplyBlocks(overlay, scan, scenario, runId, audit, op, hash, walked, humanHandles, decisions, errors);
+        // 零写入出口：先写后错已被消除——阶段一有过任何失败即不 ConfirmMapping/不改 Annotations/
+        // 不写 AuditEntry，Decisions 返回空清单（GreenRunner 只据 Errors 判失败）。
+        if (errors.Count > 0) return Failed(errors);
+
+        // 阶段二：校验全通过，统一提交。overlay-only 不变量：叠加层写入不改变图纸投影，
+        // before==after 必须相等（哈希只算一次，提交期间无图纸写入）。
+        string hash = session.ComputeHash();
+        var decisions = new List<AdjudicationDecision>();
+        CommitLayers(overlay, layerPlans, runId, audit, op, hash, humanHandles, decisions);
+        CommitSeeds(seedPlans, runId, audit, op, hash, decisions);
+        CommitSuggestions(overlay, suggestionPlans, runId, audit, op, hash, humanHandles, decisions);
 
         return new AdjudicationResult(decisions, errors);
     }
 
-    private static void ApplyLayers(SemanticOverlay overlay, ScanResult scan,
-        GreenScenario scenario, string runId, IAuditStore audit, OperatorIdentity op, string hash,
-        IReadOnlyDictionary<string, List<WalkedEntity>> byLayer, HashSet<string> humanHandles,
-        List<AdjudicationDecision> decisions, List<string> errors)
+    private static AdjudicationResult Failed(List<string> errors) =>
+        new(Array.Empty<AdjudicationDecision>(), errors);
+
+    // ---------------------------------------------------------------------------------------------
+    // 阶段一：校验 + 计划（零写入）
+    // ---------------------------------------------------------------------------------------------
+
+    private static void PlanLayers(ScanResult scan, GreenScenario scenario,
+        IReadOnlyDictionary<string, List<WalkedEntity>> byLayer, List<LayerPlan> plans, List<string> errors)
     {
         foreach (AmbiguousLayer ambiguous in scan.Ambiguous)
         {
@@ -120,36 +151,13 @@ public static class AcceptanceAdjudicator
                 continue;
             }
 
-            overlay.ConfirmMapping(new LayerMapping(ambiguous.LayerName, rule.Class,
-                $"{EvidencePrefix}:{runId}", DateTimeOffset.UtcNow));
-            foreach (WalkedEntity entity in entities)
-            {
-                if (humanHandles.Contains(entity.HandlePath)) continue; // 人工决定永不覆盖
-                overlay.Annotations.RemoveAll(a =>
-                    a.TargetHandle == entity.HandlePath && a.Provenance != Provenance.NativeObject);
-                overlay.UpsertAnnotation(new SemanticAnnotation(entity.HandlePath, rule.Class,
-                    Provenance.LayerInference, 1.0,
-                    $"{EvidencePrefix}:{runId}:layer:{ambiguous.LayerName}", entity.SheetId));
-            }
-
-            audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(),
-                runId, AuditSource, LayerAuditKind, ambiguous.LayerName,
-                JsonSerializer.Serialize(new
-                {
-                    layer = ambiguous.LayerName,
-                    @class = rule.Class.ToString(),
-                    runId,
-                    policy = Policy,
-                }),
-                hash, hash, "", ""));
-            decisions.Add(new AdjudicationDecision(ambiguous.LayerName, "layer", rule.Class.ToString(), 1.0, null,
-                Policy));
+            plans.Add(new LayerPlan(ambiguous.LayerName, rule.Class, entities));
         }
     }
 
-    private static void ApplyBlocks(SemanticOverlay overlay, ScanResult scan, GreenScenario scenario, string runId,
-        IAuditStore audit, OperatorIdentity op, string hash, IReadOnlyList<WalkedEntity> walked,
-        HashSet<string> humanHandles, List<AdjudicationDecision> decisions, List<string> errors)
+    private static void PlanBlocks(SemanticOverlay overlay, ScanResult scan, GreenScenario scenario,
+        IReadOnlyList<WalkedEntity> walked, List<SeedPlan> seeds, List<SuggestionPlan> suggestions,
+        List<string> errors)
     {
         BlockMatchResult? match = scan.BlockMatch;
         if (match is null) return;
@@ -172,10 +180,15 @@ public static class AcceptanceAdjudicator
                 errors.Add($"block:{seed.BlockName}:{reason}");
                 continue;
             }
-            audit.Append(BlockAuditEntry(op, runId, hash, seed.BlockName, seed.SymbolName, cls,
-                seed.Handles.Count, distance: 0, exact: true));
-            decisions.Add(new AdjudicationDecision(seed.BlockName, "block", seed.SymbolName, 0.9, null,
-                "exact-fingerprint"));
+            // fail-closed：验收决定必须与扫描器落盘的几何种子一一对应。任一 handle 缺
+            // GeometryInference 标注，即证明该种子来源不可信（overlay 被裁剪/串了别的扫描），
+            // 整体失败，不写审计/决定（spec §8.3 第 5 步：块映射 provenance 必须是几何推断）。
+            if (seed.Handles.Any(h => !HasGeometrySeed(overlay, h)))
+            {
+                errors.Add($"block:{seed.BlockName}:annotation-missing");
+                continue;
+            }
+            seeds.Add(new SeedPlan(seed.BlockName, seed.SymbolName, cls, seed.Handles.Count));
         }
 
         // 近似建议：唯一候选且距离不超 NearThreshold 才确认（同分/多候选/无候选/超阈 → 失败）。
@@ -210,23 +223,89 @@ public static class AcceptanceAdjudicator
                 continue;
             }
 
-            foreach (WalkedEntity instance in instances)
+            suggestions.Add(new SuggestionPlan(suggestion.BlockName, candidate.SymbolName, cls,
+                candidate.Confidence, candidate.Distance, instances));
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // 阶段二：统一提交（只在阶段一无错误时调用）
+    // ---------------------------------------------------------------------------------------------
+
+    private static void CommitLayers(SemanticOverlay overlay, IReadOnlyList<LayerPlan> plans, string runId,
+        IAuditStore audit, OperatorIdentity op, string hash, HashSet<string> humanHandles,
+        List<AdjudicationDecision> decisions)
+    {
+        foreach (LayerPlan plan in plans)
+        {
+            overlay.ConfirmMapping(new LayerMapping(plan.LayerName, plan.Class,
+                $"{EvidencePrefix}:{runId}", DateTimeOffset.UtcNow));
+            foreach (WalkedEntity entity in plan.Entities)
+            {
+                if (humanHandles.Contains(entity.HandlePath)) continue; // 人工决定永不覆盖
+                // 只清陈旧"层推断"标注：NativeObject 原生种子与 GeometryInference 块指纹种子保留
+                // （同一句柄可同时承载块语义与层语义，闸口取高置信）。
+                overlay.Annotations.RemoveAll(a =>
+                    a.TargetHandle == entity.HandlePath && a.Provenance == Provenance.LayerInference);
+                overlay.UpsertAnnotation(new SemanticAnnotation(entity.HandlePath, plan.Class,
+                    Provenance.LayerInference, 1.0,
+                    $"{EvidencePrefix}:{runId}:layer:{plan.LayerName}", entity.SheetId));
+            }
+
+            audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(),
+                runId, AuditSource, LayerAuditKind, plan.LayerName,
+                JsonSerializer.Serialize(new
+                {
+                    layer = plan.LayerName,
+                    @class = plan.Class.ToString(),
+                    runId,
+                    policy = Policy,
+                }),
+                hash, hash, "", ""));
+            decisions.Add(new AdjudicationDecision(plan.LayerName, "layer", plan.Class.ToString(), 1.0, null,
+                Policy));
+        }
+    }
+
+    private static void CommitSeeds(IReadOnlyList<SeedPlan> seeds, string runId, IAuditStore audit,
+        OperatorIdentity op, string hash, List<AdjudicationDecision> decisions)
+    {
+        foreach (SeedPlan seed in seeds)
+        {
+            audit.Append(BlockAuditEntry(op, runId, hash, seed.BlockName, seed.SymbolName, seed.Class,
+                seed.Instances, distance: 0, exact: true));
+            decisions.Add(new AdjudicationDecision(seed.BlockName, "block", seed.SymbolName, 0.9, null,
+                "exact-fingerprint"));
+        }
+    }
+
+    private static void CommitSuggestions(SemanticOverlay overlay, IReadOnlyList<SuggestionPlan> plans,
+        string runId, IAuditStore audit, OperatorIdentity op, string hash, HashSet<string> humanHandles,
+        List<AdjudicationDecision> decisions)
+    {
+        foreach (SuggestionPlan plan in plans)
+        {
+            foreach (WalkedEntity instance in plan.Instances)
             {
                 if (humanHandles.Contains(instance.HandlePath)) continue; // 人工决定永不覆盖
                 overlay.Annotations.RemoveAll(a =>
                     a.TargetHandle == instance.HandlePath && a.Provenance != Provenance.NativeObject);
-                overlay.UpsertAnnotation(new SemanticAnnotation(instance.HandlePath, cls,
-                    Provenance.GeometryInference, candidate.Confidence,
-                    $"{EvidencePrefix}:{runId}:block:{suggestion.BlockName}:{candidate.SymbolName}",
+                overlay.UpsertAnnotation(new SemanticAnnotation(instance.HandlePath, plan.Class,
+                    Provenance.GeometryInference, plan.Confidence,
+                    $"{EvidencePrefix}:{runId}:block:{plan.BlockName}:{plan.SymbolName}",
                     instance.SheetId));
             }
 
-            audit.Append(BlockAuditEntry(op, runId, hash, suggestion.BlockName, candidate.SymbolName, cls,
-                instances.Count, candidate.Distance, exact: false));
-            decisions.Add(new AdjudicationDecision(suggestion.BlockName, "block", candidate.SymbolName,
-                candidate.Confidence, candidate.Distance, Policy));
+            audit.Append(BlockAuditEntry(op, runId, hash, plan.BlockName, plan.SymbolName, plan.Class,
+                plan.Instances.Count, plan.Distance, exact: false));
+            decisions.Add(new AdjudicationDecision(plan.BlockName, "block", plan.SymbolName,
+                plan.Confidence, plan.Distance, Policy));
         }
     }
+
+    /// <summary>该句柄是否已有扫描器落盘的几何推断种子（AutoSeed 存在性校验用）。</summary>
+    private static bool HasGeometrySeed(SemanticOverlay overlay, string handle) =>
+        overlay.Annotations.Any(a => a.TargetHandle == handle && a.Provenance == Provenance.GeometryInference);
 
     private static AuditEntry BlockAuditEntry(OperatorIdentity op, string runId, string hash, string blockName,
         string symbolName, SemanticClass cls, int instances, double distance, bool exact) =>

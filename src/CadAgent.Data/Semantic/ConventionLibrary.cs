@@ -73,14 +73,31 @@ public static class ConventionLibrary
 /// <summary>
 /// First deterministic "reading" signal: annotate entities from their layer.
 /// Precedence: existing HumanConfirmed annotation (skip) > human layer mapping
-/// (HumanConfirmed 1.0) > skill alias hit (LayerInference 0.8) > convention
-/// library hit (LayerInference 0.8).
+/// (HumanConfirmed 1.0) > acceptance-auto layer mapping (LayerInference 1.0, see
+/// <see cref="LayerInference.IsAcceptanceAutoMapping"/>) > skill alias hit
+/// (LayerInference 0.8) > convention library hit (LayerInference 0.8).
 /// Unknown layers get no annotation; the Scanner owns the ambiguous-layer list.
 /// T2：实体源改 BlockWalker（含 bound xref 嵌套实体，句柄=HandlePath）；
 /// 约定匹配用归一层名（"x$0$WALL"→WALL），映射/证据保留原名。
 /// </summary>
 public static class LayerInference
 {
+    /// <summary>
+    /// 验收自动映射的 ConfirmedBy 前缀（AcceptanceAdjudicator 写入
+    /// <c>acceptance-auto:{runId}</c>）。见 <see cref="IsAcceptanceAutoMapping"/>。
+    /// </summary>
+    internal const string AcceptanceAutoConfirmedByPrefix = "acceptance-auto:";
+
+    /// <summary>
+    /// 验收自动映射判定（spec §8.3 第 5 步）：ConfirmedBy 以 "acceptance-auto:" 开头的映射
+    /// 由验收工具在隔离副本上自动落盘，属"自动非人工"决定。约束：这类映射在重扫时
+    /// 必须保持 <see cref="Provenance.LayerInference"/>（1.0），**不得**被 stamp 成
+    /// <see cref="Provenance.HumanConfirmed"/>——否则 provenance 失真，且后续人工纠偏清单
+    /// 会把自动决定误当人工确认。其他 ConfirmedBy（生产 semantic map 写入）行为完全不变。
+    /// </summary>
+    internal static bool IsAcceptanceAutoMapping(LayerMapping mapping) =>
+        mapping.ConfirmedBy?.StartsWith(AcceptanceAutoConfirmedByPrefix, StringComparison.Ordinal) == true;
+
     public static void Annotate(DrawingSession session, SemanticOverlay overlay) =>
         Annotate(session, overlay, skillAliases: null);
 
@@ -107,6 +124,22 @@ public static class LayerInference
             var mapping = FindMapping(overlay, layer, canon);
             if (mapping is not null)
             {
+                // 验收自动映射（ConfirmedBy 前缀 "acceptance-auto:"）：provenance 必须保持非人工。
+                // evidence 复用 mapping.ConfirmedBy + 层名（与 AcceptanceAdjudicator 落盘口径一致），
+                // 使报告可从重扫结果直接追到 runId。T3：NativeObject 与 GeometryInference 均保留
+                // （块指纹种子不得因层映射重扫被误删；闸口 Any(conf≥min) 取高置信，共存无害）。
+                // 其余映射仍走下方人工分支（HumanConfirmed 1.0），语义不得被此处改动。
+                if (IsAcceptanceAutoMapping(mapping))
+                {
+                    overlay.Annotations.RemoveAll(x => x.TargetHandle == handle
+                        && x.Provenance != Provenance.NativeObject
+                        && x.Provenance != Provenance.GeometryInference);
+                    overlay.UpsertAnnotation(new SemanticAnnotation(
+                        handle, mapping.Class, Provenance.LayerInference, 1.0,
+                        $"{mapping.ConfirmedBy}:layer:{layer}", w.SheetId));
+                    continue;
+                }
+
                 // Mirror Task 1 ApplyMappingToAnnotations: a human mapping override
                 // clears any stale inference annotation for this handle first.
                 // T3：NativeObject（块属性原生数据）除外——不得被图层推断覆盖删除，
