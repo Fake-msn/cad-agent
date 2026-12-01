@@ -481,3 +481,69 @@ B 说明任务书点名的标本候选是**转换前**的天正原生件（censu
    最终双门禁采用分项目顺序执行。
 5. **`trxSha256` 不可跨机复现**（含机器名/时间戳），只能作本次证据指纹；跨机比较以 §4 字段为准。
 6. 语料目录自带 manifest 仍为 v1（本切片按约束不改 `outputs/`），跨机复跑须先 `manifest create` 生成 v2。
+
+### 执行记录：块指纹扩展与真实导出件验收（2026-12-02，加性）
+
+本节只记录后续生产改动与实测结果，不改上文任何设计决策。
+
+#### 1. 指纹扩展口径（`src/CadAgent.Data/Semantic/BlockFingerprint.cs`）
+
+- **L/C/A 口径不变**：LINE/CIRCLE/ARC 仍按原分支与 bbox 口径（线端点、圆/弧外接矩形两角）；
+  仅无多段线/填充/样条/椭圆/实体填充/嵌套块的旧块哈希逐位不变（测试钉住两个基准哈希）。
+  近似匹配阈值仍为 **0.15**，`Compatible`/`Distance` 公式未改。
+- **新增图元统一并入 Lines 段列表**（保持规范排序与 1e-3 量化）：
+  - `LwPolyline`：顶点成段，`IsClosed` 补闭合段；`bulge≠0` 的段按标准圆弧公式采样 **8 段/段**。
+  - `Hatch`：遍历 `Paths/Edges`——`Line` 直接成段；`Polyline` 顶点段（含 bulge 采样，闭合补段）；
+    `Arc` 按 XY 圆心/半径/起止角/转向采样 **16 段**；`Ellipse` 按参数采样 **16 段**；
+    `Spline` 用控制点折线（`IsPeriodic` 补闭合）。无 `Edges` 时回退 `path.Entities` 走同一实体换算。
+  - `Spline` 实体：控制点折线，`IsClosed` 补闭合段。
+  - `Ellipse` 实体：整椭圆按 `0..2π`、部分按 `StartParameter..EndParameter` 采样 **32 段**。
+  - `Solid`：四角成 4 段。
+  - `Insert`：递归展开 `Insert.Block.Entities`，仿射复合（平移/旋转/XY 缩放）；深度上限
+    **8**，祖先访问集合防环（自引用终止）。嵌套 `Circle/Arc` 仅在相似变换（|XScale|==|YScale|
+    且无镜像/`det>0`）时保留为 C/A 并随旋转调整角度，否则按 32/16 段采样为线。
+- **非有限守卫**：新增图元任一坐标/参数非有限 → 整条实体剔除并计入 `DroppedNonFinite`。
+- **段数上限**：线/圆/弧总图元数超过 **200000** → fail-closed，`CollectGeometry/Extract` 返回 `null`
+  （与既有 null 语义一致；已用内部阈值重载测试）。
+- **为符号导出提供的同一口径入口**：`BlockFingerprint.CollectGeometry`（原始坐标 Lines/Circles/Arcs），
+  确保“块定义指纹”与“导出符号指纹”由同一换算产生。
+
+#### 2. 误标纠正（`BlockSymbolMatcher`）
+
+- `fp=null` 时按块内**直接**实体判定：存在 `ACadSharp.Entities.ProxyEntity` → `代理图形不可读`；
+  否则 → `无指纹几何`（CLI 仅对前者拼接“建议天正 T3 转换后重扫”，保持不变）。
+- 符号加载删除“只允许 Line/Circle/Arc/TextEntity”白名单：`Extract` 非 null 即可加载；
+  无几何符号仍按 fp null 计入 `SymbolsSkipped`。相关 `SymbolsSkipped` 语义测试已同步。
+
+#### 3. 测试与三套件
+
+- RED→GREEN 覆盖：多段线方形 ≡ 4 线、bulge 采样确定性、Hatch 边界段、Spline 控制点、
+  Ellipse 采样闭环、Insert 相似/非相似与嵌套等效、自引用终止、段数上限、ProxyEntity/无指纹
+  reason 判定、含 LwPolyline 符号可加载、非有限剔除计数。
+- 三套件全绿：`CadAgent.Data.Tests` **839/0**、`CadAgent.Acceptance.Tests` **184/0**、
+  `CadAgent.Cli.Tests` **371/0**（1 例既有 skip，非本改动引入）。
+
+#### 4. 真实导出件结果（`16#1116_t3_export.dwg`，SHA `529e4111…`，intake Green/census 0）
+
+- 该导出件中 25 个原“代理图形不可读”块实际为 T3 导出的可读图元
+  （LwPolyline/Hatch/Spline/Ellipse/Insert/Solid，`ProxyEntity=False`），扩展后全部获得指纹。
+- 用同一换算生成 **49** 个完整几何符号（含 25 个原代理块 + 既有 block-symbols 全量 + 其余多候选/无匹配块），
+  逐块读回校验 `Extract(导出实体).Hash == Extract(块定义).Hash`：**49/49 相等**。
+  包位于 `outputs/acceptance/skills/block-symbols-full`（skill.yaml + symbols.yaml + DXF）。
+- 重新扫描该导出件（electrical + block-symbols-full）：块歧义 **0**、块建议 2（均唯一候选/0 实例）、
+  自动种子 48；原 25 个块歧义全部消除。
+- Green scenario：`outputs/acceptance/green-scenario-export/green-scenario.json`
+  （specimen 指向导出件，`skillDirs` 相对 scenario 解析）；报告
+  `outputs/acceptance/green-export/report.json`。
+- 结果：**Pass / exit 0**，用例 **137/0/0**，`liveGreenExecuted=true`，`realCorpusExecuted=false`；
+  tx、审计验链、rollback、源字节与副本字节不变量全部通过。报告与日志已检查：不含绝对路径、机名、用户名。
+
+#### 5. 已知边界（如实披露）
+
+1. 符号库由同图纸块定义自身导出，精确匹配等价于“块与其完整几何符号同源”；对跨图纸/跨专业符号
+   仍依赖既有 electrical 库与三级匹配，不因本扩展自动泛化。
+2. 多符号哈希完全相同且类相同时，仍按包序+yaml 序“取首”（既有语义）；本导出件中
+   `$equip$00002717` 与 `$equip$00002556` 几何同哈希，决定值取后者（类同为 Auxiliary），不改变语义。
+3. DXF 写出会把弧角归一为 `[0,360)`；符号导出对 ARC 角度做了写回原始弧度/负角的显式后处理，
+   仅影响生成符号文件，不改变指纹的 L/C/A 角度口径。
+4. 本次未扩大语料：仅验证该导出件；其他标本/跨机复跑仍需按协议重新执行。
