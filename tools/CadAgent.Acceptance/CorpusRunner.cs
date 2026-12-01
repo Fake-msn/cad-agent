@@ -196,6 +196,7 @@ public static class CorpusRunner
 
         string? trxSha256 = AggregateTrxSha256(trxFiles);
         var mergedCases = new List<TrxCase>();
+        int mergedTotal = 0;
         int mergedPassed = 0;
         int mergedFailed = 0;
         int nonEmptyTrxCount = 0;
@@ -225,6 +226,7 @@ public static class CorpusRunner
                 continue;
             }
 
+            mergedTotal += summary.Total;
             mergedPassed += summary.Passed;
             mergedFailed += summary.Failed;
             if (summary.Total > 0)
@@ -245,6 +247,17 @@ public static class CorpusRunner
                 fullSolutionPath,
                 fullOutputDir,
                 fullManifestPath));
+        }
+
+        // 自检（复审 finding 1）：报告里的语料用例明细数必须等于各 TRX 的 Total 之和。
+        // reader 契约保证单个 TRX 的 Total == Cases.Count，这里再把"合并结果"钉一次，
+        // 一旦将来 reader 或合并循环被改坏，宁可 Fail 也不要输出计数自相矛盾的报告。
+        if (mergedCases.Count != mergedTotal)
+        {
+            cases.Add(FailedCase(
+                "trx-merge",
+                $"TRX 合并自检失败：用例明细 {mergedCases.Count} 与合并 Total {mergedTotal} 不一致。",
+                trxDirectory));
         }
 
         // 默认 TRX 文件名只精确到秒，同秒完成的上一个项目会被覆盖；
