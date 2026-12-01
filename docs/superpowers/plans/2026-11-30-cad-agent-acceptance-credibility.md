@@ -4,7 +4,7 @@
 
 **Goal:** 建立可跨机复跑的验收契约，消除真实语料缺席假绿，并在隔离副本上完成真实 Green 的全量自动裁定、事务、验链与 rollback。
 
-**Architecture:** 新增开发期 `CadAgent.Acceptance` CLI 和测试项目，生产项目不反向引用；corpus profile 通过 `Category=RealCorpus` 调用现有 xUnit 并解析 TRX，green profile 通过验收专用裁定器直接写隔离 overlay，使用非人工 provenance 与 `acceptance-*` 审计事件。Qoder 技能只做 CLI 薄包装。
+**Architecture:** 新增开发期 `CadAgent.Acceptance` CLI 和测试项目，生产项目不反向引用；corpus profile 通过 `Category=RealCorpus` 调用现有 xUnit，运行后合并所有测试项目生成的 TRX（每项目唯一文件名），green profile 通过验收专用裁定器直接写隔离 overlay，使用非人工 provenance 与 `acceptance-*` 审计事件。Qoder 技能只做 CLI 薄包装。
 
 **Tech Stack:** .NET 8、C#、xUnit 2.5.3、Xunit.SkippableFact 1.4.13、System.Text.Json、ACadSharp 3.8.35、现有 CadAgent.Cli/Data/Core。
 
@@ -558,22 +558,22 @@ public sealed class CorpusAvaloniaFactAttribute : AvaloniaFactAttribute
 
 发现阶段只判断根目录是否存在，不读取 SHA；根存在但损坏时测试照常执行并由 `EnsureValid` 抛错。删除所有 `if (drawings.Count == 0) return;` 假绿分支。
 
-`TrxSummaryReader.Read` 用 `XDocument`，忽略 XML namespace，读取 `UnitTestResult@testName/@outcome/@duration` 与 `ErrorInfo/Message`；outcome 映射 Passed/Failed/NotExecuted，其他值抛 `InvalidDataException`。
+`TrxSummaryReader.Read` 用 `XDocument`，忽略 XML namespace，读取 `UnitTestResult@testName/@outcome/@duration` 与 `ErrorInfo/Message`；outcome 映射 Passed/Failed/NotExecuted，其他值抛 `InvalidDataException`。`TrxCase` 末尾可选 `Source` 保存 TRX 文件 basename，用于区分测试项目。
 
 `CorpusRunner.Run`：
 
 1. `CorpusManifestService.Verify`；失败返回 NotRun/2 或 Fail/1（manifest 存在但损坏=Fail）。
 2. 校验 solution 存在；默认仓库根 `CadAgent.sln`。
-3. 执行：
+3. 执行（**不得固定 LogFileName**，否则各测试项目同名 TRX 会互相覆盖）：
 
 ```bash
-dotnet test <solution> --filter "Category=RealCorpus" --logger "trx;LogFileName=acceptance.trx" --results-directory <out>/trx
+dotnet test <solution> --filter "Category=RealCorpus" --logger trx --results-directory <out>/trx
 ```
 
 4. stdout/stderr 写 `<out>/logs/dotnet-test.stdout.log` / `.stderr.log`。
-5. 解析 TRX；`Passed+Failed==0` → NotRun/2；`Failed>0` → Fail/1；否则 Pass/0。
-6. `realCorpusExecuted = Passed+Failed>0`；`TestCommand` 与 TRX SHA 入报告。
-7. 每个 TRX result 转 `AcceptanceCase`，保留失败 message。
+5. 枚举 `<out>/trx/*.trx`，逐个用 `TrxSummaryReader.Read` 并合并 `Cases`；`TrxCase.Source=文件名`。零个 TRX 或 `Passed+Failed==0` → NotRun/2；合并后 `Failed>0` → Fail/1；全部 Passed → Pass/0。
+6. `realCorpusExecuted = 合并后 Passed+Failed>0`；`TestCommand` 入报告；`TrxSha256` 为按文件名 Ordinal 排序的 `name:sha256\n` 聚合 SHA-256。
+7. 每个合并后的 TRX result 转 `AcceptanceCase`，Evidence 含 `project=<Source>`，保留失败 message；`Cases.Count` 必须等于合并后 Total。
 
 - [ ] **Step 4: 运行测试确认 GREEN**
 
