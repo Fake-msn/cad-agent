@@ -3,7 +3,12 @@ using System.Xml.Linq;
 
 namespace CadAgent.Acceptance;
 
-public sealed record TrxCase(string Name, string Outcome, long DurationMs, string? Message);
+public sealed record TrxCase(
+    string Name,
+    string Outcome,
+    long DurationMs,
+    string? Message,
+    string? Source = null);
 
 public sealed record TrxSummary(
     int Total,
@@ -18,6 +23,7 @@ public static class TrxSummaryReader
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(trxPath);
         XDocument document = XDocument.Load(trxPath);
+        string source = Path.GetFileName(trxPath);
         var cases = new List<TrxCase>();
         int passed = 0;
         int failed = 0;
@@ -40,7 +46,7 @@ public static class TrxSummaryReader
                 ?.Descendants()
                 .FirstOrDefault(element => element.Name.LocalName == "Message")
                 ?.Value;
-            var test = new TrxCase(name, outcome, (long)parsedDuration.TotalMilliseconds, message);
+            var test = new TrxCase(name, outcome, (long)parsedDuration.TotalMilliseconds, message, source);
             cases.Add(test);
 
             switch (outcome)

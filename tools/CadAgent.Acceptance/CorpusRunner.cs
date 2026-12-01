@@ -14,7 +14,6 @@ public static class CorpusRunner
 {
     private const string Profile = "corpus";
     private const string SchemaVersion = "1";
-    private const string TrxFileName = "acceptance.trx";
 
     public static AcceptanceReport Run(
         string manifestPath,
@@ -130,7 +129,6 @@ public static class CorpusRunner
         string trxDirectory = Path.Combine(fullOutputDir, "trx");
         string stdoutPath = Path.Combine(logsDirectory, "dotnet-test.stdout.log");
         string stderrPath = Path.Combine(logsDirectory, "dotnet-test.stderr.log");
-        string trxPath = Path.Combine(trxDirectory, TrxFileName);
         try
         {
             Directory.CreateDirectory(logsDirectory);
@@ -142,6 +140,8 @@ public static class CorpusRunner
             return Complete(AcceptanceStatus.Fail, AcceptanceExitCodes.Invalid, writeReport: false);
         }
 
+        // 不指定 LogFileName：solution 级运行会按测试项目分别执行 VSTest，
+        // 固定文件名会让后执行项目覆盖先前项目的结果，导致用例清单缺失。
         string[] arguments =
         {
             "test",
@@ -149,14 +149,14 @@ public static class CorpusRunner
             "--filter",
             "Category=RealCorpus",
             "--logger",
-            $"trx;LogFileName={TrxFileName}",
+            "trx",
             "--results-directory",
             trxDirectory
         };
         string reportSolutionPath = ToReportPath(fullSolutionPath, workingDirectory);
         string reportTrxDirectory = ToReportPath(trxDirectory, workingDirectory);
         string testCommand = $"dotnet test {QuoteArgument(reportSolutionPath)} --filter \"Category=RealCorpus\" "
-            + $"--logger \"trx;LogFileName={TrxFileName}\" --results-directory {QuoteArgument(reportTrxDirectory)}";
+            + $"--logger trx --results-directory {QuoteArgument(reportTrxDirectory)}";
 
         ProcessResult result;
         try
@@ -180,44 +180,64 @@ public static class CorpusRunner
                 AcceptanceStatus.Fail,
                 AcceptanceExitCodes.Invalid,
                 testCommand,
-                TrySha256File(trxPath),
+                null,
                 writeReport: false);
         }
 
-        string? trxSha256 = TrySha256File(trxPath);
-        TrxSummary? summary = null;
-        if (!File.Exists(trxPath))
+        // 合并 solution 运行产生的全部 TRX：每个测试项目一个文件，缺一个就会漏算用例。
+        string[] trxFiles = EnumerateTrxFiles(trxDirectory);
+        string? trxSha256 = AggregateTrxSha256(trxFiles);
+        var mergedCases = new List<TrxCase>();
+        int mergedTotal = 0;
+        int mergedPassed = 0;
+        int mergedFailed = 0;
+
+        if (trxFiles.Length == 0)
         {
-            cases.Add(FailedCase("trx", $"dotnet test 未生成 TRX：{trxPath}", trxPath));
+            cases.Add(FailedCase("trx", $"dotnet test 未生成 TRX：{trxDirectory}", trxDirectory));
         }
-        else
+
+        foreach (string trxFile in trxFiles)
         {
+            TrxSummary summary;
             try
             {
-                summary = TrxSummaryReader.Read(trxPath);
+                summary = TrxSummaryReader.Read(trxFile);
             }
             catch (Exception ex) when (ex is InvalidDataException or XmlException or IOException or UnauthorizedAccessException)
             {
-                cases.Add(FailedCase("trx", ex.Message, trxPath));
+                cases.Add(FailedCase("trx", $"{Path.GetFileName(trxFile)}：{ex.Message}", trxFile));
+                continue;
             }
+
+            mergedTotal += summary.Total;
+            mergedPassed += summary.Passed;
+            mergedFailed += summary.Failed;
+            mergedCases.AddRange(summary.Cases);
         }
 
-        if (summary is not null)
+        foreach (TrxCase item in mergedCases)
         {
-            foreach (TrxCase item in summary.Cases)
-            {
-                cases.Add(ToAcceptanceCase(
-                    item,
-                    manifestSha256,
-                    fullRoot,
-                    workingDirectory,
-                    fullSolutionPath,
-                    fullOutputDir,
-                    fullManifestPath));
-            }
+            cases.Add(ToAcceptanceCase(
+                item,
+                manifestSha256,
+                fullRoot,
+                workingDirectory,
+                fullSolutionPath,
+                fullOutputDir,
+                fullManifestPath));
         }
 
-        if (result.ExitCode != 0 && (summary is null || summary.Failed == 0))
+        // 自检：合并后的用例明细数必须等于各 TRX 的 Total 之和，否则报告计数不可信。
+        if (mergedCases.Count != mergedTotal)
+        {
+            cases.Add(FailedCase(
+                "trx-merge",
+                $"TRX 合并自检失败：用例明细 {mergedCases.Count} 与合并 Total {mergedTotal} 不一致。",
+                trxDirectory));
+        }
+
+        if (result.ExitCode != 0 && mergedFailed == 0)
         {
             cases.Add(FailedCase(
                 "dotnet-test",
@@ -228,10 +248,10 @@ public static class CorpusRunner
                 fullManifestPath));
         }
 
-        bool realCorpusExecuted = summary is not null && summary.Passed + summary.Failed > 0;
+        bool realCorpusExecuted = mergedPassed + mergedFailed > 0;
         AcceptanceStatus status = !realCorpusExecuted
             ? AcceptanceStatus.NotRun
-            : summary!.Failed > 0
+            : mergedFailed > 0
                 ? AcceptanceStatus.Fail
                 : AcceptanceStatus.Pass;
         if (result.ExitCode != 0 || cases.Any(item => item.Status == CaseStatus.Failed))
@@ -280,8 +300,56 @@ public static class CorpusRunner
             "logs/dotnet-test.stderr.log",
             new Dictionary<string, string>(StringComparer.Ordinal)
             {
-                ["outcome"] = item.Outcome
+                ["outcome"] = item.Outcome,
+                // 默认 TRX 文件名含计算机名/用户名，必须与其它证据一样脱敏。
+                ["project"] = Sanitize(item.Source ?? "unknown", paths)
             });
+    }
+
+    private static string[] EnumerateTrxFiles(string trxDirectory)
+    {
+        if (!Directory.Exists(trxDirectory))
+        {
+            return Array.Empty<string>();
+        }
+
+        try
+        {
+            return Directory
+                .EnumerateFiles(trxDirectory, "*.trx", SearchOption.TopDirectoryOnly)
+                .OrderBy(path => Path.GetFileName(path), StringComparer.Ordinal)
+                .ToArray();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    /// <summary>
+    /// 按文件名 Ordinal 排序后拼接 <c>name:sha256\n</c>，再对其取 SHA-256，
+    /// 使多个 TRX 的聚合指纹与文件枚举顺序无关、且能反映每一个文件。
+    /// </summary>
+    private static string? AggregateTrxSha256(IReadOnlyList<string> trxFiles)
+    {
+        if (trxFiles.Count == 0)
+        {
+            return null;
+        }
+
+        var manifest = new StringBuilder();
+        foreach (string path in trxFiles)
+        {
+            string? hash = TrySha256File(path);
+            if (hash is null)
+            {
+                return null;
+            }
+
+            manifest.Append(Path.GetFileName(path)).Append(':').Append(hash).Append('\n');
+        }
+
+        return Sha256Text(manifest.ToString());
     }
 
     private static AcceptanceCase FailedCase(string id, string message, params string[] paths)

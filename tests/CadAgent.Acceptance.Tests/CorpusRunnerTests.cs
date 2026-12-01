@@ -33,7 +33,7 @@ public sealed class CorpusRunnerTests : IDisposable
                 capturedFileName = fileName;
                 capturedArguments = arguments;
                 capturedWorkingDirectory = workingDirectory;
-                WriteTrx(outputDir, """
+                WriteTrx(outputDir, "CadAgent.Data.Tests.trx", """
                     <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
                       <Results>
                         <UnitTestResult testName="corpus.passed" outcome="Passed" duration="00:00:00.1" />
@@ -56,19 +56,178 @@ public sealed class CorpusRunnerTests : IDisposable
         Assert.Equal("--filter", capturedArguments[2]);
         Assert.Equal("Category=RealCorpus", capturedArguments[3]);
         Assert.Equal("--logger", capturedArguments[4]);
-        Assert.Equal("trx;LogFileName=acceptance.trx", capturedArguments[5]);
+        Assert.Equal("trx", capturedArguments[5]);
         Assert.Equal("--results-directory", capturedArguments[6]);
         Assert.Equal(Path.Combine(outputDir, "trx"), capturedArguments[7]);
         Assert.Equal("dotnet stdout", File.ReadAllText(Path.Combine(outputDir, "logs", "dotnet-test.stdout.log")));
         Assert.Equal("dotnet stderr", File.ReadAllText(Path.Combine(outputDir, "logs", "dotnet-test.stderr.log")));
         Assert.Equal(Sha256File(manifest), report.ManifestSha256);
-        Assert.Equal(Sha256File(Path.Combine(outputDir, "trx", "acceptance.trx")), report.TrxSha256);
+        Assert.Equal(
+            AggregateSha256(Path.Combine(outputDir, "trx", "CadAgent.Data.Tests.trx")),
+            report.TrxSha256);
         Assert.Contains("Category=RealCorpus", report.TestCommand);
+        Assert.Contains("--logger trx", report.TestCommand);
         Assert.Equal(2, report.Cases.Count);
+        Assert.All(report.Cases, item => Assert.Equal("CadAgent.Data.Tests.trx", item.Evidence["project"]));
         Assert.Contains(report.Cases, item => item.Id == "corpus.passed" && item.Status == CaseStatus.Passed);
         Assert.Contains(report.Cases, item => item.Id == "corpus.skipped" && item.Status == CaseStatus.Skipped);
         Assert.True(File.Exists(Path.Combine(outputDir, "report.json")));
         Assert.True(File.Exists(Path.Combine(outputDir, "report.md")));
+    }
+
+    [Fact]
+    public void Run_TwoTrxFiles_MergesAllProjectsAndCountsFailure()
+    {
+        string corpusRoot = CreateCorpus();
+        string outputDir = Path.Combine(_root, "report-two-trx-fail");
+
+        AcceptanceReport report = CorpusRunner.Run(
+            Path.Combine(corpusRoot, "manifest.json"), corpusRoot, CreateSolution(), outputDir, allowDirty: true,
+            (_, _, _) =>
+            {
+                // 模拟 solution 运行：每个测试项目各写一个 TRX（文件名不再互相覆盖）。
+                WriteTrx(outputDir, "CadAgent.View.Tests.trx", """
+                    <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                      <Results>
+                        <UnitTestResult testName="view.one" outcome="Passed" duration="00:00:00.1" />
+                        <UnitTestResult testName="view.two" outcome="Passed" duration="00:00:00.1" />
+                        <UnitTestResult testName="view.three" outcome="Failed" duration="00:00:00.1"><Output><ErrorInfo><Message>view boom</Message></ErrorInfo></Output></UnitTestResult>
+                      </Results>
+                    </TestRun>
+                    """);
+                WriteTrx(outputDir, "CadAgent.Data.Tests.trx", """
+                    <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                      <Results>
+                        <UnitTestResult testName="data.one" outcome="Passed" duration="00:00:00.1" />
+                        <UnitTestResult testName="data.two" outcome="Passed" duration="00:00:00.1" />
+                        <UnitTestResult testName="data.three" outcome="Passed" duration="00:00:00.1" />
+                        <UnitTestResult testName="data.four" outcome="Passed" duration="00:00:00.1" />
+                      </Results>
+                    </TestRun>
+                    """);
+                return new CorpusRunner.ProcessResult(1, "one project failed", "failed");
+            });
+
+        Assert.Equal(AcceptanceStatus.Fail, report.OverallStatus);
+        Assert.Equal(1, report.ExitCode);
+        Assert.True(report.RealCorpusExecuted);
+        // 并集：Data 4 + View 3 = 7，不得只剩后写文件里的 3 条。
+        Assert.Equal(7, report.Cases.Count);
+        Assert.Equal(7, report.Cases.Select(item => item.Id).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(6, report.Cases.Count(item => item.Status == CaseStatus.Passed));
+        AcceptanceCase failed = Assert.Single(report.Cases, item => item.Status == CaseStatus.Failed);
+        Assert.Equal("view.three", failed.Id);
+        Assert.Contains("view boom", failed.Reason);
+        Assert.Equal("CadAgent.View.Tests.trx", failed.Evidence["project"]);
+        Assert.Equal(4, report.Cases.Count(item => item.Evidence["project"] == "CadAgent.Data.Tests.trx"));
+        Assert.Equal(3, report.Cases.Count(item => item.Evidence["project"] == "CadAgent.View.Tests.trx"));
+        // 聚合指纹按文件名 Ordinal 排序，与写盘顺序无关。
+        Assert.Equal(
+            AggregateSha256(
+                Path.Combine(outputDir, "trx", "CadAgent.Data.Tests.trx"),
+                Path.Combine(outputDir, "trx", "CadAgent.View.Tests.trx")),
+            report.TrxSha256);
+    }
+
+    [Fact]
+    public void Run_TwoTrxFilesAllPassed_ReturnsPassWithMergedCaseCount()
+    {
+        string corpusRoot = CreateCorpus();
+        string outputDir = Path.Combine(_root, "report-two-trx-pass");
+
+        AcceptanceReport report = CorpusRunner.Run(
+            Path.Combine(corpusRoot, "manifest.json"), corpusRoot, CreateSolution(), outputDir, allowDirty: true,
+            (_, _, _) =>
+            {
+                WriteTrx(outputDir, "CadAgent.View.Tests.trx", """
+                    <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                      <Results>
+                        <UnitTestResult testName="view.one" outcome="Passed" duration="00:00:00.1" />
+                        <UnitTestResult testName="view.two" outcome="Passed" duration="00:00:00.1" />
+                        <UnitTestResult testName="view.three" outcome="Passed" duration="00:00:00.1" />
+                      </Results>
+                    </TestRun>
+                    """);
+                WriteTrx(outputDir, "CadAgent.Data.Tests.trx", """
+                    <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                      <Results>
+                        <UnitTestResult testName="data.one" outcome="Passed" duration="00:00:00.1" />
+                        <UnitTestResult testName="data.two" outcome="Passed" duration="00:00:00.1" />
+                        <UnitTestResult testName="data.three" outcome="Passed" duration="00:00:00.1" />
+                        <UnitTestResult testName="data.four" outcome="Passed" duration="00:00:00.1" />
+                      </Results>
+                    </TestRun>
+                    """);
+                return new CorpusRunner.ProcessResult(0, "all passed", string.Empty);
+            });
+
+        Assert.Equal(AcceptanceStatus.Pass, report.OverallStatus);
+        Assert.Equal(0, report.ExitCode);
+        Assert.True(report.RealCorpusExecuted);
+        Assert.Equal(7, report.Cases.Count);
+        Assert.All(report.Cases, item => Assert.Equal(CaseStatus.Passed, item.Status));
+    }
+
+    [Fact]
+    public void Run_ProjectEvidence_DoesNotLeakMachineOrUserName()
+    {
+        string corpusRoot = CreateCorpus();
+        string outputDir = Path.Combine(_root, "report-project-privacy");
+        string trxName = $"{Environment.MachineName}_{Environment.UserName}_probe.trx";
+
+        AcceptanceReport report = CorpusRunner.Run(
+            Path.Combine(corpusRoot, "manifest.json"), corpusRoot, CreateSolution(), outputDir, allowDirty: true,
+            (_, _, _) =>
+            {
+                WriteTrx(outputDir, trxName, """
+                    <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                      <Results>
+                        <UnitTestResult testName="corpus.passed" outcome="Passed" duration="00:00:00.1" />
+                      </Results>
+                    </TestRun>
+                    """);
+                return new CorpusRunner.ProcessResult(0, "ok", string.Empty);
+            });
+
+        AcceptanceCase item = Assert.Single(report.Cases);
+        Assert.DoesNotContain(Environment.MachineName, item.Evidence["project"], StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(Environment.UserName, item.Evidence["project"], StringComparison.OrdinalIgnoreCase);
+        string reportJson = File.ReadAllText(Path.Combine(outputDir, "report.json"));
+        Assert.DoesNotContain(Environment.MachineName, reportJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(Environment.UserName, reportJson, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Run_CorruptTrxAmongValid_ReturnsFailWithoutDroppingValidCases()
+    {
+        string corpusRoot = CreateCorpus();
+        string outputDir = Path.Combine(_root, "report-corrupt-trx");
+
+        AcceptanceReport report = CorpusRunner.Run(
+            Path.Combine(corpusRoot, "manifest.json"), corpusRoot, CreateSolution(), outputDir, allowDirty: true,
+            (_, _, _) =>
+            {
+                WriteTrx(outputDir, "CadAgent.Data.Tests.trx", """
+                    <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                      <Results>
+                        <UnitTestResult testName="data.one" outcome="Passed" duration="00:00:00.1" />
+                        <UnitTestResult testName="data.two" outcome="Passed" duration="00:00:00.1" />
+                      </Results>
+                    </TestRun>
+                    """);
+                WriteTrx(outputDir, "CadAgent.View.Tests.trx", "{");
+                return new CorpusRunner.ProcessResult(0, "dotnet reported success", string.Empty);
+            });
+
+        // 单个 TRX 损坏必须 fail-closed：既不能当成功，也不能丢掉其它项目的有效用例。
+        Assert.Equal(AcceptanceStatus.Fail, report.OverallStatus);
+        Assert.Equal(1, report.ExitCode);
+        Assert.True(report.RealCorpusExecuted);
+        Assert.Contains(report.Cases, item => item.Id == "trx" && item.Status == CaseStatus.Failed);
+        Assert.Equal(2, report.Cases.Count(item => item.Status == CaseStatus.Passed));
+        Assert.All(
+            report.Cases.Where(item => item.Status == CaseStatus.Passed),
+            item => Assert.Equal("CadAgent.Data.Tests.trx", item.Evidence["project"]));
     }
 
     [Fact]
@@ -81,7 +240,7 @@ public sealed class CorpusRunnerTests : IDisposable
             Path.Combine(corpusRoot, "manifest.json"), corpusRoot, CreateSolution(), outputDir, allowDirty: true,
             (_, _, _) =>
             {
-                WriteTrx(outputDir, """
+                WriteTrx(outputDir, "CadAgent.Data.Tests.trx", """
                     <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
                       <Results>
                         <UnitTestResult testName="corpus.failed" outcome="Failed" duration="00:00:00.2"><Output><ErrorInfo><Message>boom &amp; bad</Message></ErrorInfo></Output></UnitTestResult>
@@ -112,7 +271,7 @@ public sealed class CorpusRunnerTests : IDisposable
             Path.Combine(corpusRoot, "manifest.json"), corpusRoot, solution, outputDir, allowDirty: true,
             (_, _, _) =>
             {
-                WriteTrx(outputDir, $"""
+                WriteTrx(outputDir, "CadAgent.Data.Tests.trx", $"""
                     <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
                       <Results>
                         <UnitTestResult testName="corpus.failed" outcome="Failed" duration="00:00:00.2"><Output><ErrorInfo><Message>{System.Security.SecurityElement.Escape(message)}</Message></ErrorInfo></Output></UnitTestResult>
@@ -145,7 +304,7 @@ public sealed class CorpusRunnerTests : IDisposable
             Path.Combine(corpusRoot, "manifest.json"), corpusRoot, CreateSolution(), outputDir, allowDirty: true,
             (_, _, _) =>
             {
-                WriteTrx(outputDir, """
+                WriteTrx(outputDir, "CadAgent.Data.Tests.trx", """
                     <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
                       <Results>
                         <UnitTestResult testName="corpus.skipped" outcome="NotExecuted" duration="00:00:00" />
@@ -376,16 +535,24 @@ public sealed class CorpusRunnerTests : IDisposable
         return solution;
     }
 
-    private static void WriteTrx(string outputDir, string trx)
+    private static void WriteTrx(string outputDir, string fileName, string trx)
     {
         string trxDirectory = Path.Combine(outputDir, "trx");
         Directory.CreateDirectory(trxDirectory);
-        File.WriteAllText(Path.Combine(trxDirectory, "acceptance.trx"), trx, new UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(trxDirectory, fileName), trx, new UTF8Encoding(false));
     }
 
     private static string Sha256File(string path)
     {
         using FileStream stream = File.OpenRead(path);
         return Convert.ToHexString(SHA256.HashData(stream));
+    }
+
+    private static string AggregateSha256(params string[] paths)
+    {
+        string manifest = string.Concat(paths
+            .OrderBy(path => Path.GetFileName(path), StringComparer.Ordinal)
+            .Select(path => $"{Path.GetFileName(path)}:{Sha256File(path)}\n"));
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(manifest)));
     }
 }

@@ -29,6 +29,7 @@ public sealed class TrxSummaryTests
             Assert.Equal(100, summary.Cases[0].DurationMs);
             Assert.Equal(200, summary.Cases[1].DurationMs);
             Assert.Equal("boom", summary.Cases[1].Message);
+            Assert.Equal(Path.GetFileName(trx), summary.Cases[0].Source);
         }
         finally
         {
@@ -55,6 +56,7 @@ public sealed class TrxSummaryTests
             TrxCase test = Assert.Single(summary.Cases);
             Assert.Equal("prefixed", test.Name);
             Assert.Equal(1234, test.DurationMs);
+            Assert.Equal(Path.GetFileName(trx), test.Source);
         }
         finally
         {
