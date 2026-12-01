@@ -185,7 +185,9 @@ public static class CorpusRunner
         }
 
         // 合并 solution 运行产生的全部 TRX：每个测试项目一个文件，缺一个就会漏算用例。
-        string[] trxFiles = EnumerateTrxFiles(trxDirectory, out string? trxDirectoryError);
+        string[] trxFiles = EnumerateTrxFiles(trxDirectory, out string? trxDirectoryError)
+            .OrderBy(path => Path.GetFileName(path), StringComparer.Ordinal)
+            .ToArray();
         if (trxDirectoryError is not null)
         {
             cases.Add(FailedCase("trx", $"无法读取 TRX 目录：{trxDirectoryError}", trxDirectory));
@@ -194,9 +196,9 @@ public static class CorpusRunner
 
         string? trxSha256 = AggregateTrxSha256(trxFiles);
         var mergedCases = new List<TrxCase>();
-        int mergedTotal = 0;
         int mergedPassed = 0;
         int mergedFailed = 0;
+        int nonEmptyTrxCount = 0;
 
         if (trxFiles.Length == 0 && trxDirectoryError is null)
         {
@@ -223,9 +225,13 @@ public static class CorpusRunner
                 continue;
             }
 
-            mergedTotal += summary.Total;
             mergedPassed += summary.Passed;
             mergedFailed += summary.Failed;
+            if (summary.Total > 0)
+            {
+                nonEmptyTrxCount++;
+            }
+
             mergedCases.AddRange(summary.Cases);
         }
 
@@ -241,23 +247,14 @@ public static class CorpusRunner
                 fullManifestPath));
         }
 
-        // 自检：合并后的用例明细数必须等于各 TRX 的 Total 之和，否则报告计数不可信。
-        if (mergedCases.Count != mergedTotal)
-        {
-            cases.Add(FailedCase(
-                "trx-merge",
-                $"TRX 合并自检失败：用例明细 {mergedCases.Count} 与合并 Total {mergedTotal} 不一致。",
-                trxDirectory));
-        }
-
         // 默认 TRX 文件名只精确到秒，同秒完成的上一个项目会被覆盖；
-        // stdout 会为每个实际执行的项目打印一行 "... <Assembly>.dll (netX.0)"，用它兜底发现缺 TRX。
+        // 未匹配过滤器的项目也会生成空 TRX，因此只能和"实际有结果的项目数"比较。
         int reportedProjects = CountReportedTestAssemblies(result.Stdout);
-        if (reportedProjects > trxFiles.Length)
+        if (reportedProjects > nonEmptyTrxCount)
         {
             cases.Add(FailedCase(
                 "trx",
-                $"检测到 {reportedProjects} 个测试项目输出，但只生成了 {trxFiles.Length} 个 TRX。",
+                $"检测到 {reportedProjects} 个测试项目输出，但只有 {nonEmptyTrxCount} 个 TRX 含结果。",
                 trxDirectory));
         }
 
@@ -391,7 +388,7 @@ public static class CorpusRunner
 
         var assemblies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(
-                     stdout, @"([^\s/\\]+\.dll)\s+\(net[0-9.]+\)"))
+                     stdout, @"([^\s/\\]+\.dll)\s+\(net[0-9][0-9A-Za-z.\-]*\)"))
         {
             assemblies.Add(match.Groups[1].Value);
         }

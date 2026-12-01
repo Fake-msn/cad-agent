@@ -459,6 +459,73 @@ public sealed class CorpusRunnerTests : IDisposable
     }
 
     [Fact]
+    public void Run_OverwrittenTrxAmongEmptyProjectTrx_ReturnsFail()
+    {
+        string corpusRoot = CreateCorpus();
+        string outputDir = Path.Combine(_root, "report-overwrite-among-empty");
+
+        AcceptanceReport report = CorpusRunner.Run(
+            Path.Combine(corpusRoot, "manifest.json"), corpusRoot, CreateSolution(), outputDir, allowDirty: true,
+            (_, _, _) =>
+            {
+                // 未匹配过滤器的项目也会生成空 TRX；两个实际执行的项目被同秒覆盖只剩一个，
+                // 空 TRX 不应把缺失掩盖成"文件数够"。
+                WriteTrx(outputDir, "CadAgent.Data.Tests.trx", """
+                    <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                      <Results>
+                        <UnitTestResult testName="data.one" outcome="Passed" duration="00:00:00.1" />
+                      </Results>
+                    </TestRun>
+                    """);
+                WriteTrx(outputDir, "CadAgent.Core.Tests.trx", """
+                    <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                      <Results />
+                    </TestRun>
+                    """);
+                string stdout = """
+                    已通过! - 失败: 0，通过: 4，已跳过: 0，总计: 4 - CadAgent.Data.Tests.dll (net8.0)
+                    已通过! - 失败: 0，通过: 3，已跳过: 0，总计: 3 - CadAgent.View.Tests.dll (net8.0)
+                    """;
+                return new CorpusRunner.ProcessResult(0, stdout, string.Empty);
+            });
+
+        Assert.Equal(AcceptanceStatus.Fail, report.OverallStatus);
+        Assert.Contains(
+            report.Cases,
+            item => item.Status == CaseStatus.Failed && item.Id == "trx");
+    }
+
+    [Fact]
+    public void Run_EmptyTrxForUnmatchedProject_DoesNotFail()
+    {
+        string corpusRoot = CreateCorpus();
+        string outputDir = Path.Combine(_root, "report-empty-unmatched-ok");
+
+        AcceptanceReport report = CorpusRunner.Run(
+            Path.Combine(corpusRoot, "manifest.json"), corpusRoot, CreateSolution(), outputDir, allowDirty: true,
+            (_, _, _) =>
+            {
+                WriteTrx(outputDir, "CadAgent.Data.Tests.trx", """
+                    <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                      <Results>
+                        <UnitTestResult testName="data.one" outcome="Passed" duration="00:00:00.1" />
+                      </Results>
+                    </TestRun>
+                    """);
+                WriteTrx(outputDir, "CadAgent.Core.Tests.trx", """
+                    <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+                      <Results />
+                    </TestRun>
+                    """);
+                string stdout = "已通过! - 失败: 0，通过: 1，已跳过: 0，总计: 1 - CadAgent.Data.Tests.dll (net8.0)";
+                return new CorpusRunner.ProcessResult(0, stdout, string.Empty);
+            });
+
+        Assert.Equal(AcceptanceStatus.Pass, report.OverallStatus);
+        Assert.DoesNotContain(report.Cases, item => item.Status == CaseStatus.Failed);
+    }
+
+    [Fact]
     public void AggregateTrxSha256_IsIndependentOfInputOrder()
     {
         string outputDir = Path.Combine(_root, "report-hash-order");
