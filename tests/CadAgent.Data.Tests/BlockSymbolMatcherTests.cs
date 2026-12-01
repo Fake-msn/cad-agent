@@ -113,13 +113,45 @@ public class BlockSymbolMatcherTests : IDisposable
     }
 
     [Fact]
-    public void ProxyLikeBlock_NoWhitelistGeometry_AmbiguousProxyReason()
+    public void ProxyLikeBlock_NoWhitelistGeometry_AmbiguousNoFingerprintReason()
     {
-        // R4：Hatch 代代理夹具——零白名单几何与天正代理同构（Extract→null→"代理图形不可读"）。
+        // R4（FP-EXT 更正）：Hatch 空边界=无指纹几何，且块内无 ProxyEntity →
+        // reason 不再是"代理图形不可读"，而是"无指纹几何"（误标纠正）。
         var doc = DocWithBlock("$equip$0001", br => br.Entities.Add(new Hatch()));
         var r = Run(doc);
         var a = Assert.Single(r.Ambiguous);
+        Assert.Equal("无指纹几何", a.Reason);
+    }
+
+    /// <summary>真 ProxyEntity 块：reason 仍为"代理图形不可读"（内部判定）。</summary>
+    [Fact]
+    public void ProxyEntityBlock_AmbiguousProxyReason()
+    {
+        var doc = DocWithBlock("$equip$0004", br => br.Entities.Add(new ProxyEntity()));
+        var r = Run(doc);
+        var a = Assert.Single(r.Ambiguous);
         Assert.Equal("代理图形不可读", a.Reason);
+    }
+
+    /// <summary>仅退化多段线（单顶点）块：零几何 → "无指纹几何"（非代理）。</summary>
+    [Fact]
+    public void DegenerateLwPolylineOnlyBlock_NoFingerprintReason()
+    {
+        var doc = DocWithBlock("退化多段线", br => br.Entities.Add(
+            new LwPolyline(new[] { new LwPolyline.Vertex { Location = new XY(1, 1) } })));
+        var r = Run(doc);
+        Assert.Equal("无指纹几何", Assert.Single(r.Ambiguous).Reason);
+    }
+
+    /// <summary>内部判定函数直测：ProxyEntity → 代理 reason；否则无指纹 reason。</summary>
+    [Fact]
+    public void NullFingerprintReason_InternalDecision()
+    {
+        Assert.Equal("代理图形不可读", BlockSymbolMatcher.NullFingerprintReason(
+            new Entity[] { new ProxyEntity() }));
+        Assert.Equal("无指纹几何", BlockSymbolMatcher.NullFingerprintReason(
+            new Entity[] { new TextEntity { Value = "注记" } }));
+        Assert.Equal("无指纹几何", BlockSymbolMatcher.NullFingerprintReason(Array.Empty<Entity>()));
     }
 
     [Fact]
@@ -211,6 +243,38 @@ public class BlockSymbolMatcherTests : IDisposable
         Assert.Equal(1, r.SymbolsLoaded);
         Assert.Equal(1, r.SymbolsSkipped);
         Assert.Single(r.AutoSeeds);
+    }
+
+    /// <summary>
+    /// FP-EXT 白名单移除：符号 DXF 含 LwPolyline（旧口径会被整符号跳过）→ 现在可加载，
+    /// 且多段线方形与 4 条 Line 块哈希相等 → 精确自动种子；SymbolsSkipped=0。
+    /// </summary>
+    [Fact]
+    public void LwPolylineSymbol_LoadsAndMatchesLineSquareBlock()
+    {
+        var poly = new CadDocument();
+        poly.Entities.Add(new LwPolyline(new[]
+        {
+            new LwPolyline.Vertex { Location = new XY(0, 0) },
+            new LwPolyline.Vertex { Location = new XY(10, 0) },
+            new LwPolyline.Vertex { Location = new XY(10, 10) },
+            new LwPolyline.Vertex { Location = new XY(0, 10) },
+        }) { IsClosed = true });
+        using (var fs = File.Create(Path.Combine(_pkg, "symbols", "poly.dxf")))
+            DxfWriter.Write(fs, poly);
+        File.WriteAllText(Path.Combine(_pkg, "symbols", "symbols.yaml"),
+            "symbols:\n  - { name: 多段线符号, file: poly.dxf, class: Device, description: 多段线 }\n");
+        var doc = DocWithBlock("方形块", br =>
+        {
+            br.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) });
+            br.Entities.Add(new Line { StartPoint = new XYZ(10, 0, 0), EndPoint = new XYZ(10, 10, 0) });
+            br.Entities.Add(new Line { StartPoint = new XYZ(10, 10, 0), EndPoint = new XYZ(0, 10, 0) });
+            br.Entities.Add(new Line { StartPoint = new XYZ(0, 10, 0), EndPoint = new XYZ(0, 0, 0) });
+        });
+        var r = Run(doc);
+        Assert.Equal(1, r.SymbolsLoaded);
+        Assert.Equal(0, r.SymbolsSkipped);
+        Assert.Equal("多段线符号", Assert.Single(r.AutoSeeds).SymbolName);
     }
 
     [Fact]
@@ -475,24 +539,24 @@ public class BlockSymbolMatcherTests : IDisposable
         Assert.Equal(new BlockBbox(0, 0, 3, 5), a.Bbox);
     }
 
-    /// <summary>② 代理块（仅 Hatch，零 PointsOf 点）：Bbox null + Histogram 仍全量披露。</summary>
+    /// <summary>② 无指纹块（仅 Hatch，零 PointsOf 点）：Bbox null + Histogram 仍全量披露。</summary>
     [Fact]
-    public void Ambiguous_ProxyHatchOnly_BboxNull_HistogramFull()
+    public void Ambiguous_HatchOnly_BboxNull_HistogramFull()
     {
         var doc = DocWithBlock("$equip$0001", br => br.Entities.Add(new Hatch()));
         var r = Run(doc);
         var a = Assert.Single(r.Ambiguous);
-        Assert.Equal("代理图形不可读", a.Reason);
+        Assert.Equal("无指纹几何", a.Reason);
         Assert.Null(a.Bbox); // 零几何 → null
         Assert.Equal(new[] { new BlockHistEntry("Hatch", 1) }, a.Histogram);
     }
 
     /// <summary>
-    /// ② 代理块 Hatch+AttDef：Histogram 含全部非白名单类型（AttributeDefinition/Hatch）；
+    /// ② 无指纹块 Hatch+AttDef：Histogram 含全部非白名单类型（AttributeDefinition/Hatch）；
     /// Bbox 按 PointsOf 口径——AttDef : TextEntity（探针实证）插入点参与 → 退化点 bbox。
     /// </summary>
     [Fact]
-    public void Ambiguous_ProxyHatchAttDef_HistogramFull_BboxFromInsertPoint()
+    public void Ambiguous_HatchAttDef_HistogramFull_BboxFromInsertPoint()
     {
         var doc = DocWithBlock("$equip$0002", br =>
         {
@@ -501,7 +565,7 @@ public class BlockSymbolMatcherTests : IDisposable
         });
         var r = Run(doc);
         var a = Assert.Single(r.Ambiguous);
-        Assert.Equal("代理图形不可读", a.Reason);
+        Assert.Equal("无指纹几何", a.Reason);
         Assert.Equal(new[] { new BlockHistEntry("AttributeDefinition", 1), new BlockHistEntry("Hatch", 1) },
             a.Histogram);
         Assert.Equal(new BlockBbox(2, 3, 2, 3), a.Bbox); // 仅 AttDef 插入点 (2,3)
@@ -534,9 +598,9 @@ public class BlockSymbolMatcherTests : IDisposable
         Assert.Equal(2, r.NonFiniteDropped); // 符号 1 + 块 1
     }
 
-    /// <summary>③ NaN-only 代理块（fp null 路径）：剔除数仍累计披露（out 重载通道，不丢计数）。</summary>
+    /// <summary>③ NaN-only 无指纹块（fp null 路径）：剔除数仍累计披露（out 重载通道，不丢计数）。</summary>
     [Fact]
-    public void NonFiniteDropped_NaNOnlyProxyBlock_StillCounted()
+    public void NonFiniteDropped_NaNOnlyNoFingerprintBlock_StillCounted()
     {
         var doc = DocWithBlock("$equip$0003", br =>
         {
@@ -544,7 +608,7 @@ public class BlockSymbolMatcherTests : IDisposable
             br.Entities.Add(new Hatch());
         });
         var r = Run(doc);
-        Assert.Equal("代理图形不可读", Assert.Single(r.Ambiguous).Reason);
+        Assert.Equal("无指纹几何", Assert.Single(r.Ambiguous).Reason);
         Assert.Equal(1, r.NonFiniteDropped);
     }
 

@@ -39,11 +39,21 @@ public sealed record BlockMatchResult(
 /// 自动种子 marker evidence 前缀="几何指纹精确匹配:"——re-scan 仅清此 marker（保墙/轴启发式）。
 /// 精确多符号命中取首（包序+yaml 序确定性，镜像 insert-symbol 首包命中）；
 /// 距离消费固定序 Distance(块fp, 符号fp)（T1 非对称口径）。
-/// 歧义 reason 存短值{"代理图形不可读","无匹配"}——T3 指引后缀由 CLI 披露侧拼接，不入 record。
+/// 歧义 reason 存短值{"代理图形不可读","无指纹几何","无匹配"}——T3 指引后缀由 CLI 披露侧拼接，不入 record。
 /// </summary>
 internal static class BlockSymbolMatcher
 {
     internal const string EvidencePrefix = "几何指纹精确匹配:";
+
+    /// <summary>fp=null 且块内（直接）含 ProxyEntity：真代理，几何不可读。</summary>
+    internal const string ProxyReason = "代理图形不可读";
+
+    /// <summary>fp=null 且块内无 ProxyEntity：只是没有可入指纹的几何（误标纠正，FP-EXT）。</summary>
+    internal const string NoFingerprintReason = "无指纹几何";
+
+    /// <summary>fp=null 的原因判定（直测入口；嵌套代理不展开——直接实体口径）。</summary>
+    internal static string NullFingerprintReason(IEnumerable<Entity> entities)
+        => entities.Any(e => e is ProxyEntity) ? ProxyReason : NoFingerprintReason;
 
     /// <summary>排除启发：系统/图框前缀（OrdinalIgnoreCase）、空定义、ATTDEF 且 bbox 最长边≥500（图框特征）。</summary>
     internal static bool IsExcluded(BlockRecord block)
@@ -131,7 +141,8 @@ internal static class BlockSymbolMatcher
                     string path = Path.Combine(pkg.SourceDir, "symbols", meta.File);
                     using var fs = File.OpenRead(path);
                     var src = new DxfReader(fs).Read();
-                    if (src.Entities.Any(e => e is not (Line or Circle or Arc or TextEntity))) { skipped++; continue; }
+                    // FP-EXT：删除"仅 Line/Circle/Arc/TextEntity"白名单——Extract 非 null 即可加载；
+                    // 多段线/Hatch 等符号不再被整符号跳过（无几何仍由下方 fp null 计数跳过）。
                     var fp = BlockFingerprint.Extract(src.Entities, out int symDropped);
                     nonFiniteDropped += symDropped; // null（跳过）路径剔除数亦披露
                     if (fp is null) { skipped++; continue; }
@@ -169,9 +180,9 @@ internal static class BlockSymbolMatcher
             nonFiniteDropped += blkDropped; // R9③：null（代理）路径剔除数亦披露
             if (fp is null)
             {
-                // 零白名单几何——天正代理同构（代理实体不可读→块内无原生几何）
+                // fp=null：含 ProxyEntity → 几何不可读；否则仅"无指纹几何"（误标纠正）。
                 if (instances.Count >= minInstances)
-                    ambiguous.Add(new BlockAmbiguous(block.Name, instances.Count, "代理图形不可读",
+                    ambiguous.Add(new BlockAmbiguous(block.Name, instances.Count, NullFingerprintReason(block.Entities),
                         instances.Take(5).Select(w => w.HandlePath).ToList(),
                         HistogramOf(block.Entities), BboxOf(block.Entities)));
                 continue;

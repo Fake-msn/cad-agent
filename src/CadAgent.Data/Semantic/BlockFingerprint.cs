@@ -1,21 +1,45 @@
 using System.Security.Cryptography;
 using System.Text;
 using ACadSharp.Entities;
+using ACadSharp.Tables;
 
 namespace CadAgent.Data.Semantic;
 
 /// <summary>
-/// 块几何指纹（spec §13.2）：块定义直接几何 LINE/CIRCLE/ARC → bbox 平移归零+最长边归一
+/// 块几何指纹（spec §13.2）：块定义可读几何 → bbox 平移归零+最长边归一
 /// → 量化 1e-3 → 规范排序 SHA256。TEXT 不入哈希（注记随实例变化）。
 /// 插入 Scale/Rotation 作用于实例不进块定义——指纹天然插入变换不变。
-/// R1 API 定型：点属性为 CSMath.XYZ；Arc.StartAngle/EndAngle 为弧度
-/// （DoorArcDetector 已对 ACadSharp 3.8.35 核实）；Arc : Circle 继承，
+/// R1 API 定型：Line/Arc 点属性为 CSMath.XYZ；Arc.StartAngle/EndAngle 为弧度
+/// （DoorArcExtractor 已对 ACadSharp 3.8.35 核实）；Arc : Circle 继承，
 /// switch 用 <c>when e is not Arc</c> 守卫防止圆分支吞掉弧。
+/// FP-EXT（加性）：多段线（含 bulge 采样）/Hatch 边界/Spline/Ellipse/Solid 换算为
+/// Lines 段列表；Insert 递归展开（仿射复合，深度/环守卫）。旧 L/C/A 口径逐位不变。
 /// </summary>
 public static class BlockFingerprint
 {
     /// <summary>近似匹配阈值：几何距离 ≤ 0.15 视为近配（三级匹配第二档）。</summary>
     public const double NearThreshold = 0.15;
+
+    /// <summary>总几何图元（线/圆/弧）段数上限；超限 fail-closed（CollectGeometry/Extract 返回 null）。</summary>
+    public const int MaxSegments = 200_000;
+
+    /// <summary>Insert 递归展开深度上限（含顶层 Insert 的第 1 层起算）。</summary>
+    public const int MaxInsertDepth = 8;
+
+    /// <summary>bulge 圆弧每段采样数。</summary>
+    public const int BulgeSegments = 8;
+
+    /// <summary>Hatch 弧/椭圆边界采样数。</summary>
+    public const int HatchArcSegments = 16;
+
+    /// <summary>Ellipse 实体采样数（整椭圆 0..2π）。</summary>
+    public const int EllipseSegments = 32;
+
+    /// <summary>嵌套非相似变换下的圆采样段数（圆整周）。</summary>
+    public const int CircleSegments = 32;
+
+    /// <summary>嵌套非相似变换下的弧采样段数。</summary>
+    public const int ArcSegments = 16;
 
     /// <summary>置信公式：d=0 → 0.9；d=NearThreshold → 0.6（d≥0.05 时 conf≤0.8——R7 同框限定；
     /// 结构性保证是近似永不自动落种子，非全值域公式闸下，d&lt;0.05 时 conf&gt;0.8）。</summary>
@@ -32,74 +56,523 @@ public static class BlockFingerprint
     /// + DroppedNonFinite（R9③，spec §13.4：Extract 剔除的非有限坐标实体计数，加性末位字段）。</summary>
     public sealed record Fingerprint(string Hash, NormGeom Geom, int DroppedNonFinite);
 
+    /// <summary>未归一化原始几何（原块坐标；供符号导出/结构分析消费，与 Extract 同一换算口径）。</summary>
+    public sealed record RawGeometry(
+        IReadOnlyList<(double X1, double Y1, double X2, double Y2)> Lines,
+        IReadOnlyList<(double CX, double CY, double R)> Circles,
+        IReadOnlyList<(double CX, double CY, double R, double A0, double A1)> Arcs);
+
     /// <summary>
-    /// 提取块几何指纹。仅 LINE/CIRCLE/ARC 入哈希；NaN/∞ 坐标实体整条剔除；
-    /// 无白名单几何或最长边 &lt; 1e-9（退化）→ null。旧签名逐字保持（委托 out 重载）。
+    /// 提取块几何指纹。LINE/CIRCLE/ARC 原样入哈希；多段线/Hatch/Spline/Ellipse/Solid/Insert
+    /// 按 FP-EXT 口径换算；NaN/∞ 坐标实体整条剔除；无几何或最长边 &lt; 1e-9（退化）→ null。
+    /// 旧签名逐字保持（委托 out 重载）。
     /// </summary>
     public static Fingerprint? Extract(IEnumerable<Entity> entities) => Extract(entities, out _);
 
-    /// <summary>
-    /// out 重载（R9③ 披露通道）：droppedNonFinite = Finite 守卫命中整条剔除的实体数
-    /// （NaN/∞ 任一分量非有限即计 1）。null 返回路径（零白名单/退化 bbox）剔除数不丢——
-    /// NaN-only 代理块仍须披露剔除计数（spec §13.4 "剔除+披露"）。
-    /// </summary>
+    /// <summary>out 重载（R9③ 披露通道）：droppedNonFinite = 非有限坐标整条剔除的实体数。</summary>
     public static Fingerprint? Extract(IEnumerable<Entity> entities, out int droppedNonFinite)
+        => Extract(entities, out droppedNonFinite, MaxSegments);
+
+    /// <summary>段数上限注入重载（测试/诊断用；生产走 MaxSegments）。</summary>
+    internal static Fingerprint? Extract(IEnumerable<Entity> entities, out int droppedNonFinite, int maxSegments)
     {
-        int dropped = 0;
-        var lines = new List<(double, double, double, double)>();
-        var circles = new List<(double, double, double)>();
-        var arcs = new List<(double, double, double, double, double)>();
+        var raw = CollectGeometry(entities, out droppedNonFinite, maxSegments);
+        if (raw is null) return null;
         double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
-        // bbox 累积（仅有限坐标；圆/弧按外接矩形四角贡献）
         void Pt(double x, double y)
         {
             if (!double.IsFinite(x) || !double.IsFinite(y)) return;
             if (x < minX) minX = x; if (y < minY) minY = y;
             if (x > maxX) maxX = x; if (y > maxY) maxY = y;
         }
-        foreach (var e in entities)
-        {
-            switch (e)
-            {
-                case Line l:
-                    if (!Finite(l.StartPoint.X, l.StartPoint.Y, l.EndPoint.X, l.EndPoint.Y)) { dropped++; continue; }
-                    lines.Add((l.StartPoint.X, l.StartPoint.Y, l.EndPoint.X, l.EndPoint.Y));
-                    Pt(l.StartPoint.X, l.StartPoint.Y); Pt(l.EndPoint.X, l.EndPoint.Y); break;
-                case Circle c when e is not Arc: // Arc : Circle——守卫排除弧，弧走下方分支
-                    if (!Finite(c.Center.X, c.Center.Y, c.Radius)) { dropped++; continue; }
-                    circles.Add((c.Center.X, c.Center.Y, c.Radius));
-                    Pt(c.Center.X - c.Radius, c.Center.Y - c.Radius); Pt(c.Center.X + c.Radius, c.Center.Y + c.Radius); break;
-                case Arc a:
-                    if (!Finite(a.Center.X, a.Center.Y, a.Radius, a.StartAngle, a.EndAngle)) { dropped++; continue; }
-                    arcs.Add((a.Center.X, a.Center.Y, a.Radius, a.StartAngle, a.EndAngle));
-                    Pt(a.Center.X - a.Radius, a.Center.Y - a.Radius); Pt(a.Center.X + a.Radius, a.Center.Y + a.Radius); break;
-            }
-        }
-        if (lines.Count + circles.Count + arcs.Count == 0) { droppedNonFinite = dropped; return null; } // 无白名单几何
+        foreach (var l in raw.Lines) { Pt(l.X1, l.Y1); Pt(l.X2, l.Y2); }
+        foreach (var c in raw.Circles) { Pt(c.CX - c.R, c.CY - c.R); Pt(c.CX + c.R, c.CY + c.R); }
+        foreach (var a in raw.Arcs) { Pt(a.CX - a.R, a.CY - a.R); Pt(a.CX + a.R, a.CY + a.R); }
+        if (raw.Lines.Count + raw.Circles.Count + raw.Arcs.Count == 0) return null;
         double w = maxX - minX, h = maxY - minY, scale = Math.Max(w, h);
-        if (scale < 1e-9) { droppedNonFinite = dropped; return null; } // 退化 bbox（点状/数值噪声）
-        double aspect = Math.Min(w, h) / scale; // 原始 bbox 纵横比（归一化前）
-        // 量化 1e-3：消除浮点噪声，保证平移/均匀缩放后逐位相等
+        if (scale < 1e-9) return null;
+        double aspect = Math.Min(w, h) / scale;
         double Q(double v) => Math.Round(v, 3);
-        var nl = lines.Select(t => (Q((t.Item1 - minX) / scale), Q((t.Item2 - minY) / scale), Q((t.Item3 - minX) / scale), Q((t.Item4 - minY) / scale)))
+        var nl = raw.Lines.Select(t => (Q((t.X1 - minX) / scale), Q((t.Y1 - minY) / scale), Q((t.X2 - minX) / scale), Q((t.Y2 - minY) / scale)))
             .OrderBy(t => t.Item1).ThenBy(t => t.Item2).ThenBy(t => t.Item3).ThenBy(t => t.Item4).ToList();
-        var nc = circles.Select(t => (Q((t.Item1 - minX) / scale), Q((t.Item2 - minY) / scale), Q(t.Item3 / scale)))
+        var nc = raw.Circles.Select(t => (Q((t.CX - minX) / scale), Q((t.CY - minY) / scale), Q(t.R / scale)))
             .OrderBy(t => t.Item1).ThenBy(t => t.Item2).ThenBy(t => t.Item3).ToList();
-        // 弧角为弧度，旋转不变量仅半径/圆心；角度原样量化入串（旋转块定义会改角度→哈希不同，符合预期）
-        var na = arcs.Select(t => (Q((t.Item1 - minX) / scale), Q((t.Item2 - minY) / scale), Q(t.Item3 / scale), Q(t.Item4), Q(t.Item5)))
+        var na = raw.Arcs.Select(t => (Q((t.CX - minX) / scale), Q((t.CY - minY) / scale), Q(t.R / scale), Q(t.A0), Q(t.A1)))
             .OrderBy(t => t.Item1).ThenBy(t => t.Item2).ThenBy(t => t.Item3).ThenBy(t => t.Item4).ThenBy(t => t.Item5).ToList();
-        // 规范串：类前缀 + 不变文化格式（避免区域设置小数点差异）；排序已保证实体顺序无关
         var sb = new StringBuilder();
         foreach (var t in nl) sb.Append(FormattableString.Invariant($"L{t.Item1},{t.Item2},{t.Item3},{t.Item4};"));
         foreach (var t in nc) sb.Append(FormattableString.Invariant($"C{t.Item1},{t.Item2},{t.Item3};"));
         foreach (var t in na) sb.Append(FormattableString.Invariant($"A{t.Item1},{t.Item2},{t.Item3},{t.Item4},{t.Item5};"));
-        string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()))); // 大写 hex
-        droppedNonFinite = dropped;
-        return new Fingerprint(hash, new NormGeom(nl, nc, na, aspect), dropped);
+        string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));
+        return new Fingerprint(hash, new NormGeom(nl, nc, na, aspect), droppedNonFinite);
+    }
+
+    /// <summary>
+    /// 收集未归一化几何（Extract 与符号导出共用同一换算口径）。段数超限/变换溢出 → null。
+    /// droppedNonFinite 逐实体计数（多段线任一顶点/ bulge 非有限即整条剔除计 1）。
+    /// </summary>
+    public static RawGeometry? CollectGeometry(IEnumerable<Entity> entities, out int droppedNonFinite)
+        => CollectGeometry(entities, out droppedNonFinite, MaxSegments);
+
+    internal static RawGeometry? CollectGeometry(IEnumerable<Entity> entities, out int droppedNonFinite, int maxSegments)
+    {
+        var c = new Collector(maxSegments);
+        foreach (var e in entities)
+        {
+            AddEntity(e, Affine.Identity, c, new HashSet<BlockRecord>(), 0);
+            if (c.Failed) break;
+        }
+        droppedNonFinite = c.Dropped;
+        if (c.Failed) return null;
+        return new RawGeometry(c.Lines, c.Circles, c.Arcs);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // 收集器与仿射
+    // ---------------------------------------------------------------------------------------------
+
+    /// <summary>二维仿射：x' = A*x + C*y + E；y' = B*x + D*y + F（与 CSMath.Transform 行向量矩阵同口径）。</summary>
+    private readonly record struct Affine(double A, double B, double C, double D, double E, double F)
+    {
+        public static readonly Affine Identity = new(1, 0, 0, 1, 0, 0);
+
+        public (double X, double Y) Apply(double x, double y) => (A * x + C * y + E, B * x + D * y + F);
+
+        /// <summary>父变换 ∘ 子变换（子先作用）。</summary>
+        public Affine Compose(Affine child) => new(
+            A * child.A + C * child.B,
+            B * child.A + D * child.B,
+            A * child.C + C * child.D,
+            B * child.C + D * child.D,
+            A * child.E + C * child.F + E,
+            B * child.E + D * child.F + F);
+
+        /// <summary>相似变换（无镜像、XY 等比例）：圆/弧可保留为 C/A。</summary>
+        public bool IsSimilarity
+        {
+            get
+            {
+                double sx = Math.Sqrt(A * A + B * B);
+                double sy = Math.Sqrt(C * C + D * D);
+                double det = A * D - B * C;
+                double tol = 1e-12 * Math.Max(1, Math.Max(sx, sy));
+                return det > 0 && Math.Abs(sx - sy) <= tol;
+            }
+        }
+
+        /// <summary>相似变换的均匀缩放因子（det=s²）。</summary>
+        public double UniformScale => Math.Sqrt(Math.Abs(A * D - B * C));
+
+        /// <summary>相似变换的旋转角（弧度）。</summary>
+        public double RotationAngle => Math.Atan2(B, A);
+    }
+
+    private sealed class Collector
+    {
+        private readonly int _max;
+        public readonly List<(double X1, double Y1, double X2, double Y2)> Lines = new();
+        public readonly List<(double CX, double CY, double R)> Circles = new();
+        public readonly List<(double CX, double CY, double R, double A0, double A1)> Arcs = new();
+        public int Dropped;
+        public bool Failed;
+
+        public Collector(int max) => _max = max;
+
+        public int Total => Lines.Count + Circles.Count + Arcs.Count;
+
+        public bool CheckLimit()
+        {
+            if (Total > _max) Failed = true;
+            return !Failed;
+        }
+
+        public bool AddLine(double x1, double y1, double x2, double y2)
+        {
+            if (!Finite(x1, y1, x2, y2)) { Failed = true; return false; }
+            Lines.Add((x1, y1, x2, y2));
+            return CheckLimit();
+        }
+
+        public bool AddCircle(double cx, double cy, double r)
+        {
+            if (!Finite(cx, cy, r)) { Failed = true; return false; }
+            Circles.Add((cx, cy, r));
+            return CheckLimit();
+        }
+
+        public bool AddArc(double cx, double cy, double r, double a0, double a1)
+        {
+            if (!Finite(cx, cy, r, a0, a1)) { Failed = true; return false; }
+            Arcs.Add((cx, cy, r, a0, a1));
+            return CheckLimit();
+        }
     }
 
     // 全部分量有限（NaN/∞ 任一 → 整条实体剔除）
     private static bool Finite(params double[] vs) => vs.All(double.IsFinite);
+
+    private static void AddEntity(Entity e, Affine m, Collector c, HashSet<BlockRecord> visiting, int depth)
+    {
+        if (c.Failed) return;
+        switch (e)
+        {
+            case Insert ins:
+                AddInsert(ins, m, c, visiting, depth);
+                break;
+            case Line l:
+                if (!Finite(l.StartPoint.X, l.StartPoint.Y, l.EndPoint.X, l.EndPoint.Y)) { c.Dropped++; return; }
+                {
+                    var p1 = m.Apply(l.StartPoint.X, l.StartPoint.Y);
+                    var p2 = m.Apply(l.EndPoint.X, l.EndPoint.Y);
+                    c.AddLine(p1.X, p1.Y, p2.X, p2.Y);
+                }
+                break;
+            case Circle cir when e is not Arc:
+                if (!Finite(cir.Center.X, cir.Center.Y, cir.Radius)) { c.Dropped++; return; }
+                if (m.IsSimilarity)
+                {
+                    var ctr = m.Apply(cir.Center.X, cir.Center.Y);
+                    c.AddCircle(ctr.X, ctr.Y, cir.Radius * m.UniformScale);
+                }
+                else
+                {
+                    for (int i = 0; i < CircleSegments && !c.Failed; i++)
+                    {
+                        double t0 = 2 * Math.PI * i / CircleSegments, t1 = 2 * Math.PI * (i + 1) / CircleSegments;
+                        AddTransformedSegment(
+                            cir.Center.X + cir.Radius * Math.Cos(t0), cir.Center.Y + cir.Radius * Math.Sin(t0),
+                            cir.Center.X + cir.Radius * Math.Cos(t1), cir.Center.Y + cir.Radius * Math.Sin(t1), m, c);
+                    }
+                }
+                break;
+            case Arc a:
+                if (!Finite(a.Center.X, a.Center.Y, a.Radius, a.StartAngle, a.EndAngle)) { c.Dropped++; return; }
+                if (m.IsSimilarity)
+                {
+                    var ctr = m.Apply(a.Center.X, a.Center.Y);
+                    double rot = m.RotationAngle;
+                    c.AddArc(ctr.X, ctr.Y, a.Radius * m.UniformScale, a.StartAngle + rot, a.EndAngle + rot);
+                }
+                else
+                {
+                    SampleLocalArc(a.Center.X, a.Center.Y, a.Radius, a.StartAngle, a.EndAngle,
+                        ArcSegments, m, c);
+                }
+                break;
+            case LwPolyline lw:
+                AddLwPolyline(lw, m, c);
+                break;
+            case Hatch h:
+                AddHatch(h, m, c, visiting, depth);
+                break;
+            case Spline sp:
+                AddSpline(sp, m, c);
+                break;
+            case Ellipse el:
+                AddEllipse(el, m, c);
+                break;
+            case Solid so:
+                AddSolid(so, m, c);
+                break;
+        }
+    }
+
+    private static void AddSolid(Solid so, Affine m, Collector c)
+    {
+        var corners = new[] { so.FirstCorner, so.SecondCorner, so.ThirdCorner, so.FourthCorner };
+        if (corners.Any(p => !Finite(p.X, p.Y))) { c.Dropped++; return; }
+        for (int i = 0; i < 4 && !c.Failed; i++)
+        {
+            var p1 = corners[i]; var p2 = corners[(i + 1) % 4];
+            AddTransformedSegment(p1.X, p1.Y, p2.X, p2.Y, m, c);
+        }
+    }
+
+    private static void AddSpline(Spline sp, Affine m, Collector c)
+    {
+        var pts = sp.ControlPoints;
+        if (pts.Count == 0) return;
+        if (pts.Any(p => !Finite(p.X, p.Y))) { c.Dropped++; return; }
+        for (int i = 0; i + 1 < pts.Count && !c.Failed; i++)
+            AddTransformedSegment(pts[i].X, pts[i].Y, pts[i + 1].X, pts[i + 1].Y, m, c);
+        if (sp.IsClosed && pts.Count > 2 && !c.Failed)
+            AddTransformedSegment(pts[^1].X, pts[^1].Y, pts[0].X, pts[0].Y, m, c);
+    }
+
+    private static void AddEllipse(Ellipse el, Affine m, Collector c)
+    {
+        if (!Finite(el.Center.X, el.Center.Y, el.MajorAxisEndPoint.X, el.MajorAxisEndPoint.Y,
+                el.RadiusRatio, el.StartParameter, el.EndParameter)) { c.Dropped++; return; }
+        double a0 = el.IsFullEllipse ? 0 : el.StartParameter;
+        double a1 = el.IsFullEllipse ? 2 * Math.PI : el.EndParameter;
+        if (!el.IsFullEllipse && a1 <= a0) a1 += 2 * Math.PI;
+        SampleLocalEllipse(el.Center.X, el.Center.Y, el.MajorAxisEndPoint.X, el.MajorAxisEndPoint.Y,
+            el.RadiusRatio, a0, a1, EllipseSegments, m, c);
+    }
+
+    private static void AddLwPolyline(LwPolyline lw, Affine m, Collector c)
+    {
+        var verts = lw.Vertices;
+        if (verts.Count == 0) return;
+        if (verts.Any(v => !Finite(v.Location.X, v.Location.Y, v.Bulge))) { c.Dropped++; return; }
+        if (verts.Count < 2) return;
+        int n = verts.Count;
+        int segs = lw.IsClosed ? n : n - 1;
+        for (int i = 0; i < segs && !c.Failed; i++)
+        {
+            int j = (i + 1) % n;
+            var p1 = verts[i].Location;
+            var p2 = verts[j].Location;
+            double b = verts[i].Bulge;
+            if (b == 0) AddTransformedSegment(p1.X, p1.Y, p2.X, p2.Y, m, c);
+            else SampleLocalBulge(p1.X, p1.Y, p2.X, p2.Y, b, BulgeSegments, m, c);
+        }
+    }
+
+    private static void AddHatch(Hatch h, Affine m, Collector c, HashSet<BlockRecord> visiting, int depth)
+    {
+        foreach (var path in h.Paths)
+        {
+            if (c.Failed) return;
+            if (path.Edges.Count > 0)
+            {
+                var tmp = new List<(double X1, double Y1, double X2, double Y2)>();
+                foreach (var edge in path.Edges)
+                {
+                    if (!AppendEdgeLocal(edge, tmp)) { c.Dropped++; return; }
+                }
+                foreach (var s in tmp)
+                {
+                    if (!AddTransformedSegment(s.X1, s.Y1, s.X2, s.Y2, m, c)) return;
+                }
+            }
+            else if (path.Entities.Count > 0)
+            {
+                // 复合边界（IsPolyline）：逐实体走同一换算（Polyline2D 等非支持类型自然忽略）
+                foreach (var ent in path.Entities)
+                {
+                    AddEntity(ent, m, c, visiting, depth + 1);
+                    if (c.Failed) return;
+                }
+            }
+        }
+    }
+
+    /// <summary>Hatch 单边界边 → 本地段；任一坐标非有限 → false（整 Hatch 剔除）。</summary>
+    private static bool AppendEdgeLocal(Hatch.BoundaryPath.Edge edge,
+        List<(double X1, double Y1, double X2, double Y2)> tmp)
+    {
+        switch (edge)
+        {
+            case Hatch.BoundaryPath.Line ln:
+                if (!Finite(ln.Start.X, ln.Start.Y, ln.End.X, ln.End.Y)) return false;
+                tmp.Add((ln.Start.X, ln.Start.Y, ln.End.X, ln.End.Y));
+                return true;
+            case Hatch.BoundaryPath.Arc ar:
+                return AppendArcLocal(tmp, ar.Center.X, ar.Center.Y, ar.Radius,
+                    ar.StartAngle, ar.EndAngle, ar.CounterClockWise, HatchArcSegments);
+            case Hatch.BoundaryPath.Ellipse el:
+                return AppendEllipseLocal(tmp, el.Center.X, el.Center.Y,
+                    el.MajorAxisEndPoint.X, el.MajorAxisEndPoint.Y, el.RadiusRatio,
+                    el.StartAngle, el.EndAngle, el.CounterClockWise, HatchArcSegments);
+            case Hatch.BoundaryPath.Polyline pl:
+                return AppendPolylineLocal(tmp, pl.Vertices, pl.Bulges, pl.IsClosed);
+            case Hatch.BoundaryPath.Spline sp:
+                return AppendSplineLocal(tmp, sp.ControlPoints, sp.IsPeriodic);
+            default:
+                return true; // 未知边界边类型：忽略（不因未知类型误判非有限）
+        }
+    }
+
+    private static bool AppendPolylineLocal(List<(double X1, double Y1, double X2, double Y2)> tmp,
+        IReadOnlyList<CSMath.XYZ> vertices, IEnumerable<double> bulges, bool isClosed)
+    {
+        if (vertices.Count == 0) return true;
+        if (vertices.Any(p => !Finite(p.X, p.Y))) return false;
+        var bs = bulges.ToList();
+        if (bs.Any(b => !double.IsFinite(b))) return false;
+        for (int i = 0; i + 1 < vertices.Count; i++)
+        {
+            double b = i < bs.Count ? bs[i] : 0;
+            AppendOnePolylineSegment(tmp, vertices[i].X, vertices[i].Y, vertices[i + 1].X, vertices[i + 1].Y, b);
+        }
+        if (isClosed && vertices.Count > 1)
+        {
+            double b = bs.Count >= vertices.Count ? bs[vertices.Count - 1] : (bs.Count == vertices.Count - 1 ? bs[^1] : 0);
+            AppendOnePolylineSegment(tmp, vertices[^1].X, vertices[^1].Y, vertices[0].X, vertices[0].Y, b);
+        }
+        return true;
+    }
+
+    private static void AppendOnePolylineSegment(List<(double X1, double Y1, double X2, double Y2)> tmp,
+        double x1, double y1, double x2, double y2, double bulge)
+    {
+        if (bulge == 0) { tmp.Add((x1, y1, x2, y2)); return; }
+        AppendBulgeLocal(tmp, x1, y1, x2, y2, bulge, BulgeSegments);
+    }
+
+    private static bool AppendSplineLocal(List<(double X1, double Y1, double X2, double Y2)> tmp,
+        IReadOnlyList<CSMath.XYZ> pts, bool closed)
+    {
+        if (pts.Count == 0) return true;
+        if (pts.Any(p => !Finite(p.X, p.Y))) return false;
+        for (int i = 0; i + 1 < pts.Count; i++) tmp.Add((pts[i].X, pts[i].Y, pts[i + 1].X, pts[i + 1].Y));
+        if (closed && pts.Count > 2) tmp.Add((pts[^1].X, pts[^1].Y, pts[0].X, pts[0].Y));
+        return true;
+    }
+
+    /// <summary>bulge 圆弧 → 8 段本地折线（标准公式：θ=4·atan(b)，圆心在中垂线 R·cos(θ/2) 处）。</summary>
+    private static void AppendBulgeLocal(List<(double X1, double Y1, double X2, double Y2)> tmp,
+        double x1, double y1, double x2, double y2, double bulge, int segments)
+    {
+        double dx = x2 - x1, dy = y2 - y1;
+        double chord = Math.Sqrt(dx * dx + dy * dy);
+        if (chord < 1e-12) return;
+        double theta = 4 * Math.Atan(bulge);
+        double half = theta / 2;
+        double r = chord / (2 * Math.Sin(half));
+        double h = r * Math.Cos(half);
+        double nx = -dy / chord, ny = dx / chord;
+        double mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+        double cx = mx + nx * h, cy = my + ny * h;
+        double a0 = Math.Atan2(y1 - cy, x1 - cx);
+        for (int i = 0; i < segments; i++)
+        {
+            double t0 = a0 + theta * i / segments;
+            double t1 = a0 + theta * (i + 1) / segments;
+            tmp.Add((cx + Math.Abs(r) * Math.Cos(t0), cy + Math.Abs(r) * Math.Sin(t0),
+                cx + Math.Abs(r) * Math.Cos(t1), cy + Math.Abs(r) * Math.Sin(t1)));
+        }
+    }
+
+    /// <summary>本地点 @ 弧参数（CCW 起止角，跨 2π 按短向补齐整周）。</summary>
+    private static double SweepCcw(double a0, double a1, bool ccw)
+    {
+        double s = a1 - a0;
+        if (ccw)
+        {
+            while (s <= 1e-12) s += 2 * Math.PI;
+        }
+        else
+        {
+            while (s >= -1e-12) s -= 2 * Math.PI;
+        }
+        return s;
+    }
+
+    private static bool AppendArcLocal(List<(double X1, double Y1, double X2, double Y2)> tmp,
+        double cx, double cy, double r, double a0, double a1, bool ccw, int segments)
+    {
+        if (!Finite(cx, cy, r, a0, a1) || r <= 0) return false;
+        double sweep = SweepCcw(a0, a1, ccw);
+        for (int i = 0; i < segments; i++)
+        {
+            double t0 = a0 + sweep * i / segments;
+            double t1 = a0 + sweep * (i + 1) / segments;
+            tmp.Add((cx + r * Math.Cos(t0), cy + r * Math.Sin(t0),
+                cx + r * Math.Cos(t1), cy + r * Math.Sin(t1)));
+        }
+        return true;
+    }
+
+    private static bool AppendEllipseLocal(List<(double X1, double Y1, double X2, double Y2)> tmp,
+        double cx, double cy, double mx, double my, double ratio, double a0, double a1,
+        bool ccw, int segments)
+    {
+        if (!Finite(cx, cy, mx, my, ratio, a0, a1)) return false;
+        double sweep = SweepCcw(a0, a1, ccw);
+        for (int i = 0; i < segments; i++)
+        {
+            double t0 = a0 + sweep * i / segments;
+            double t1 = a0 + sweep * (i + 1) / segments;
+            tmp.Add((EllipseX(cx, mx, my, ratio, t0), EllipseY(cy, mx, my, ratio, t0),
+                EllipseX(cx, mx, my, ratio, t1), EllipseY(cy, mx, my, ratio, t1)));
+        }
+        return true;
+    }
+
+    // 椭圆参数点：major=(mx,my)，minor=perp(major)*ratio
+    private static double EllipseX(double cx, double mx, double my, double ratio, double t)
+        => cx + mx * Math.Cos(t) - my * ratio * Math.Sin(t);
+
+    private static double EllipseY(double cy, double mx, double my, double ratio, double t)
+        => cy + my * Math.Cos(t) + mx * ratio * Math.Sin(t);
+
+    private static bool SampleLocalBulge(double x1, double y1, double x2, double y2,
+        double bulge, int segments, Affine m, Collector c)
+    {
+        var tmp = new List<(double X1, double Y1, double X2, double Y2)>();
+        AppendBulgeLocal(tmp, x1, y1, x2, y2, bulge, segments);
+        foreach (var s in tmp)
+        {
+            if (!AddTransformedSegment(s.X1, s.Y1, s.X2, s.Y2, m, c)) return false;
+        }
+        return true;
+    }
+
+    private static bool SampleLocalArc(double cx, double cy, double r, double a0, double a1,
+        int segments, Affine m, Collector c)
+    {
+        var tmp = new List<(double X1, double Y1, double X2, double Y2)>();
+        if (!AppendArcLocal(tmp, cx, cy, r, a0, a1, ccw: true, segments)) return false;
+        foreach (var s in tmp)
+        {
+            if (!AddTransformedSegment(s.X1, s.Y1, s.X2, s.Y2, m, c)) return false;
+        }
+        return true;
+    }
+
+    private static bool SampleLocalEllipse(double cx, double cy, double mx, double my, double ratio,
+        double a0, double a1, int segments, Affine m, Collector c)
+    {
+        var tmp = new List<(double X1, double Y1, double X2, double Y2)>();
+        if (!AppendEllipseLocal(tmp, cx, cy, mx, my, ratio, a0, a1, ccw: true, segments)) return false;
+        foreach (var s in tmp)
+        {
+            if (!AddTransformedSegment(s.X1, s.Y1, s.X2, s.Y2, m, c)) return false;
+        }
+        return true;
+    }
+
+    private static bool AddTransformedSegment(double x1, double y1, double x2, double y2,
+        Affine m, Collector c)
+    {
+        var p1 = m.Apply(x1, y1);
+        var p2 = m.Apply(x2, y2);
+        return c.AddLine(p1.X, p1.Y, p2.X, p2.Y);
+    }
+
+    private static void AddInsert(Insert ins, Affine parent, Collector c,
+        HashSet<BlockRecord> visiting, int depth)
+    {
+        if (depth >= MaxInsertDepth) return; // 深度上限：跳过更深的子树（不误计非有限）
+        var br = ins.Block;
+        if (br is null) return;
+        if (!Finite(ins.InsertPoint.X, ins.InsertPoint.Y, ins.Rotation, ins.XScale, ins.YScale))
+        {
+            c.Dropped++;
+            return;
+        }
+        if (!visiting.Add(br)) return; // 环（含自引用）：终止
+        try
+        {
+            double cos = Math.Cos(ins.Rotation), sin = Math.Sin(ins.Rotation);
+            var local = new Affine(
+                ins.XScale * cos, ins.XScale * sin,
+                -ins.YScale * sin, ins.YScale * cos,
+                ins.InsertPoint.X, ins.InsertPoint.Y);
+            var child = parent.Compose(local);
+            foreach (var e in br.Entities)
+            {
+                AddEntity(e, child, c, visiting, depth + 1);
+                if (c.Failed) break;
+            }
+        }
+        finally
+        {
+            visiting.Remove(br);
+        }
+    }
 
     /// <summary>结构签名相容：三类计数逐等 && |Aspect 差| ≤ 0.2。</summary>
     public static bool Compatible(Fingerprint a, Fingerprint b) =>

@@ -1,4 +1,5 @@
 using ACadSharp.Entities;
+using ACadSharp.Tables;
 using CadAgent.Data.Semantic;
 using CSMath;
 
@@ -321,5 +322,219 @@ public class BlockFingerprintTests
         }, out int dropped);
         Assert.Null(fp); // 退化 bbox null（非零白名单 null——白名单计数=1）
         Assert.Equal(1, dropped);
+    }
+
+    // ---- FP-EXT：多段线/填充/样条/椭圆/实体填充/嵌套块扩展（spec §13.2 加性口径）----
+
+    /// <summary>旧 L/C/A 口径逐位不变：无多段线块的哈希钉住（扩展前实测值，禁止静默漂移）。</summary>
+    [Fact]
+    public void Extract_LegacyLineCircleArc_HashUnchanged()
+    {
+        Assert.Equal("2939D1FC1AC6B8973D01FA8DD286F4C79601BC565847254ACB9DD63F02F3F378",
+            BlockFingerprint.Extract(Symbol())!.Hash);
+        var mixed = Symbol();
+        mixed.Add(new Arc { Center = new XYZ(2, 2, 0), Radius = 1, StartAngle = 0, EndAngle = Math.PI / 2 });
+        Assert.Equal("27A57418F231D5DEF305741932BA9786995D4871334048802FFEB5FDCA366F46",
+            BlockFingerprint.Extract(mixed)!.Hash);
+    }
+
+    private static List<Entity> SquareLines() => new()
+    {
+        new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) },
+        new Line { StartPoint = new XYZ(10, 0, 0), EndPoint = new XYZ(10, 10, 0) },
+        new Line { StartPoint = new XYZ(10, 10, 0), EndPoint = new XYZ(0, 10, 0) },
+        new Line { StartPoint = new XYZ(0, 10, 0), EndPoint = new XYZ(0, 0, 0) },
+    };
+
+    private static LwPolyline SquarePolyline(bool closed) => new(new[]
+    {
+        new LwPolyline.Vertex { Location = new XY(0, 0) },
+        new LwPolyline.Vertex { Location = new XY(10, 0) },
+        new LwPolyline.Vertex { Location = new XY(10, 10) },
+        new LwPolyline.Vertex { Location = new XY(0, 10) },
+    }) { IsClosed = closed };
+
+    /// <summary>多段线方形 ≡ 4 条 Line 的哈希相等（closed 补闭合段）。</summary>
+    [Fact]
+    public void Extract_LwPolylineSquareClosed_EqualsFourLines()
+    {
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash,
+            BlockFingerprint.Extract(new List<Entity> { SquarePolyline(closed: true) })!.Hash);
+    }
+
+    /// <summary>bulge 圆弧采样确定性：同几何重复提取同哈希；平移+均匀缩放不变。</summary>
+    [Fact]
+    public void Extract_LwPolylineBulge_Deterministic_AndTransformInvariant()
+    {
+        static LwPolyline ArcPolyline(double dx, double dy, double scale) => new(new[]
+        {
+            new LwPolyline.Vertex { Location = new XY(dx, dy), Bulge = Math.Tan(Math.PI / 8) },
+            new LwPolyline.Vertex { Location = new XY(10 * scale + dx, dy) },
+        });
+        var a = BlockFingerprint.Extract(new List<Entity> { ArcPolyline(0, 0, 1) })!;
+        var again = BlockFingerprint.Extract(new List<Entity> { ArcPolyline(0, 0, 1) })!;
+        var moved = BlockFingerprint.Extract(new List<Entity> { ArcPolyline(100, -50, 3) })!;
+        Assert.Equal(a.Hash, again.Hash);
+        Assert.Equal(a.Hash, moved.Hash);
+        Assert.Equal(8, a.Geom.Lines.Count); // bulge 采样 8 段/段
+        Assert.Empty(a.Geom.Circles);
+        Assert.Empty(a.Geom.Arcs);
+    }
+
+    /// <summary>Hatch 边界 Line 参与指纹：方形边界 ≡ 4 条 Line。</summary>
+    [Fact]
+    public void Extract_HatchLineBoundary_EqualsFourLines()
+    {
+        var hatch = new Hatch();
+        hatch.Paths.Add(new Hatch.BoundaryPath(new Hatch.BoundaryPath.Edge[]
+        {
+            new Hatch.BoundaryPath.Line { Start = new XY(0, 0), End = new XY(10, 0) },
+            new Hatch.BoundaryPath.Line { Start = new XY(10, 0), End = new XY(10, 10) },
+            new Hatch.BoundaryPath.Line { Start = new XY(10, 10), End = new XY(0, 10) },
+            new Hatch.BoundaryPath.Line { Start = new XY(0, 10), End = new XY(0, 0) },
+        }));
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash,
+            BlockFingerprint.Extract(new List<Entity> { hatch })!.Hash);
+    }
+
+    /// <summary>Spline 实体控制点折线 ≡ 2 条 Line；IsClosed 补闭合段。</summary>
+    [Fact]
+    public void Extract_SplineControlPoints_Polyline()
+    {
+        var spline = new Spline();
+        spline.ControlPoints.AddRange(new[] { new XYZ(0, 0, 0), new XYZ(5, 10, 0), new XYZ(10, 0, 0) });
+        var expected = new List<Entity>
+        {
+            new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(5, 10, 0) },
+            new Line { StartPoint = new XYZ(5, 10, 0), EndPoint = new XYZ(10, 0, 0) },
+        };
+        Assert.Equal(BlockFingerprint.Extract(expected)!.Hash,
+            BlockFingerprint.Extract(new List<Entity> { spline })!.Hash);
+
+        var closed = new Spline { IsClosed = true };
+        closed.ControlPoints.AddRange(new[] { new XYZ(0, 0, 0), new XYZ(5, 10, 0), new XYZ(10, 0, 0) });
+        Assert.Equal(3, BlockFingerprint.Extract(new List<Entity> { closed })!.Geom.Lines.Count);
+    }
+
+    /// <summary>Ellipse 整椭圆按 0..2π 采样 32 段，首尾相接；平移+均匀缩放不变。</summary>
+    [Fact]
+    public void Extract_EllipseFull_SampledLoop32()
+    {
+        static Ellipse E(double dx, double dy, double s) => new()
+        {
+            Center = new XYZ(dx, dy, 0),
+            MajorAxisEndPoint = new XYZ(5 * s, 0, 0),
+            RadiusRatio = 0.5,
+            StartParameter = 0,
+            EndParameter = 2 * Math.PI,
+        };
+        var a = BlockFingerprint.Extract(new List<Entity> { E(0, 0, 1) })!;
+        Assert.Equal(32, a.Geom.Lines.Count);
+        // 采样闭合（未归一化原始几何）：首段起点与末段终点重合（闭合环）
+        var raw = BlockFingerprint.CollectGeometry(new List<Entity> { E(0, 0, 1) }, out _)!;
+        Assert.Equal(32, raw.Lines.Count);
+        var first = raw.Lines[0];
+        var last = raw.Lines[^1];
+        Assert.True(Math.Abs(first.X1 - last.X2) < 1e-9 && Math.Abs(first.Y1 - last.Y2) < 1e-9); // 闭合（浮点容差）
+        Assert.Equal(a.Hash, BlockFingerprint.Extract(new List<Entity> { E(100, 50, 2) })!.Hash);
+    }
+
+    /// <summary>Solid 四角成 4 段 ≡ 4 条 Line。</summary>
+    [Fact]
+    public void Extract_SolidFourCorners_EqualsFourLines()
+    {
+        var solid = new Solid
+        {
+            FirstCorner = new XYZ(0, 0, 0),
+            SecondCorner = new XYZ(10, 0, 0),
+            ThirdCorner = new XYZ(10, 10, 0),
+            FourthCorner = new XYZ(0, 10, 0),
+        };
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash,
+            BlockFingerprint.Extract(new List<Entity> { solid })!.Hash);
+    }
+
+    /// <summary>Insert 平移/旋转/均匀缩放展开 ≡ 等效几何；圆保持为 C（角度随旋转调整）。</summary>
+    [Fact]
+    public void Extract_InsertSimilarity_EqualsFlattenedGeometry()
+    {
+        var block = new BlockRecord("inner");
+        block.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) });
+        block.Entities.Add(new Circle { Center = new XYZ(5, 3, 0), Radius = 2 });
+        var insert = new Insert(block)
+        {
+            InsertPoint = new XYZ(100, 50, 0),
+            Rotation = Math.PI / 2,
+            XScale = 2,
+            YScale = 2,
+        };
+        var expected = new List<Entity>
+        {
+            new Line { StartPoint = new XYZ(100, 50, 0), EndPoint = new XYZ(100, 70, 0) },
+            new Circle { Center = new XYZ(94, 60, 0), Radius = 4 },
+        };
+        var a = BlockFingerprint.Extract(new List<Entity> { insert })!;
+        var b = BlockFingerprint.Extract(expected)!;
+        Assert.Equal(b.Hash, a.Hash);
+        Assert.Single(a.Geom.Circles); // 均匀缩放保持 C
+    }
+
+    /// <summary>Insert 非均匀缩放：嵌套圆采样为段（不保留为 C）；镜像同样采样。</summary>
+    [Fact]
+    public void Extract_InsertNonUniformOrMirror_CircleSampledForSegments()
+    {
+        static Insert Make(BlockRecord br, double sx, double sy) => new(br)
+        {
+            InsertPoint = new XYZ(0, 0, 0), XScale = sx, YScale = sy,
+        };
+        var block = new BlockRecord("inner");
+        block.Entities.Add(new Circle { Center = new XYZ(0, 0, 0), Radius = 5 });
+        var nonUniform = BlockFingerprint.Extract(new List<Entity> { Make(block, 2, 1) })!;
+        Assert.Empty(nonUniform.Geom.Circles);
+        Assert.Equal(32, nonUniform.Geom.Lines.Count);
+        var mirror = BlockFingerprint.Extract(new List<Entity> { Make(block, 1, -1) })!;
+        Assert.Empty(mirror.Geom.Circles);
+        Assert.Equal(32, mirror.Geom.Lines.Count);
+    }
+
+    /// <summary>自引用块（含自身 Insert）必须终止；环被跳过，几何有限且确定。</summary>
+    [Fact]
+    public void Extract_SelfReferencingBlock_Terminates()
+    {
+        var block = new BlockRecord("self");
+        block.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) });
+        block.Entities.Add(new Insert(block) { InsertPoint = new XYZ(0, 0, 0) });
+        var fp = BlockFingerprint.Extract(block.Entities);
+        Assert.NotNull(fp);
+        // 顶层 Line + 自引用展开一次（更深的环被 visited 截断）→ 2 条线，重复提取确定
+        Assert.Equal(2, fp!.Geom.Lines.Count);
+        Assert.Equal(fp.Hash, BlockFingerprint.Extract(block.Entities)!.Hash);
+    }
+
+    /// <summary>非有限多段线整条剔除并计 1（与有限几何基线哈希一致）。</summary>
+    [Fact]
+    public void Extract_NonFinitePolyline_DroppedCounted()
+    {
+        var nan = SquarePolyline(closed: true);
+        nan.Vertices[2].Location = new XY(double.NaN, 10);
+        var ents = SquareLines();
+        ents.Add(nan);
+        var fp = BlockFingerprint.Extract(ents)!;
+        Assert.Equal(1, fp.DroppedNonFinite);
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash, fp.Hash);
+    }
+
+    /// <summary>段数上限 fail-closed：超限返回 null（内部重载小阈值判别）。</summary>
+    [Fact]
+    public void Extract_SegmentLimitExceeded_Null()
+    {
+        var ents = new List<Entity>
+        {
+            new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) },
+            new Line { StartPoint = new XYZ(0, 1, 0), EndPoint = new XYZ(1, 1, 0) },
+            new Line { StartPoint = new XYZ(0, 2, 0), EndPoint = new XYZ(1, 2, 0) },
+        };
+        Assert.Null(BlockFingerprint.Extract(ents, out _, maxSegments: 2)); // 3 > 2 → null
+        Assert.NotNull(BlockFingerprint.Extract(ents, out _, maxSegments: 3)); // 恰等 ≤ 上限
     }
 }

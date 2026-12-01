@@ -270,27 +270,19 @@ public class SemanticMapBlockTests : IDisposable
     // ---- PR#21 合并前 ISTQB 修复波 2（I1 安全关键拒绝面 + M5 阈值边界，纯测试新增）----
 
     /// <summary>
-    /// I1①（块无几何拒绝面）：块定义仅 TEXT/Hatch（零白名单几何）+ 合法符号 →
+    /// I1①（块无几何拒绝面）：块定义仅 TEXT + 空 Hatch（零可入指纹几何）+ 合法符号 →
     /// Extract null → exit 1 + 审计 semantic-map-block-rejected reason="块无几何" + VerifyChain。
-    /// Hatch 矩形边界路径夹具镜像 MoveEntityTests（DxfWriter 往返已证）；路径边 Line 为
-    /// Hatch 子实体不入块顶层 Entities → Extract 仍零白名单几何。
+    /// FP-EXT 后 Hatch 边界会入指纹，故本夹具用空 Hatch；路径边 Line 为 Hatch 子实体不入块
+    /// 顶层 Entities 的旧口径不再成立（扩展已读取 Paths/Edges）。
     /// </summary>
     [Fact]
     public void MapBlock_BlockNoGeometry_RejectedAudited_Exit1()
     {
-        // 重建图纸：块定义仅 TEXT + Hatch（覆盖构造夹具的线圆几何）
+        // 重建图纸：块定义仅 TEXT + 空 Hatch（覆盖构造夹具的线圆几何）
         var doc = new CadDocument();
         var br = new BlockRecord("符号块");
         br.Entities.Add(new TextEntity { InsertPoint = new XYZ(0, 0, 0), Height = 2.5, Value = "注记" });
-        var h = new Hatch { IsSolid = true };
-        h.Paths.Add(new Hatch.BoundaryPath(new Hatch.BoundaryPath.Edge[]
-        {
-            new Hatch.BoundaryPath.Line(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) }),
-            new Hatch.BoundaryPath.Line(new Line { StartPoint = new XYZ(10, 0, 0), EndPoint = new XYZ(10, 10, 0) }),
-            new Hatch.BoundaryPath.Line(new Line { StartPoint = new XYZ(10, 10, 0), EndPoint = new XYZ(0, 10, 0) }),
-            new Hatch.BoundaryPath.Line(new Line { StartPoint = new XYZ(0, 10, 0), EndPoint = new XYZ(0, 0, 0) }),
-        }));
-        br.Entities.Add(h);
+        br.Entities.Add(new Hatch { IsSolid = true });
         doc.BlockRecords.Add(br);
         for (int i = 0; i < 3; i++) doc.Entities.Add(new Insert(br) { InsertPoint = new XYZ(i * 100, 0, 0) });
         using (var fs = File.Create(_drawing)) DxfWriter.Write(fs, doc);
