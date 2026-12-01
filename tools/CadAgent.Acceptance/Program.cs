@@ -80,7 +80,7 @@ static int RunProfile(string[] args)
 {
     if (!TryParseRunOptions(args, out string profile, out string outputDir, out bool allowDirty, out Dictionary<string, string> options))
     {
-        return Invalid("run 需要 --profile smoke|corpus --out <dir>；corpus 另需 --manifest <json> --root <dir> [--solution <sln>] [--allow-dirty]。");
+        return Invalid("run 需要 --profile smoke|corpus|green --out <dir>；corpus 另需 --manifest <json> --root <dir>，green 另需 --scenario <json> --specimen-root <dir> --work-root <dir>。");
     }
 
     AcceptanceReport report;
@@ -88,7 +88,7 @@ static int RunProfile(string[] args)
     {
         if (options.Count != 0)
         {
-            return Invalid("smoke profile 不接受 corpus 参数。");
+            return Invalid("smoke profile 不接受其他 profile 参数。");
         }
 
         report = SmokeRunner.Run(outputDir, allowDirty);
@@ -101,6 +101,11 @@ static int RunProfile(string[] args)
             return Invalid("corpus profile 需要 --manifest <json> --root <dir>。");
         }
 
+        if (options.Keys.Any(key => key is "scenario" or "specimen-root" or "work-root" or "specimen"))
+        {
+            return Invalid("corpus profile 不接受 green 参数。");
+        }
+
         report = CorpusRunner.Run(
             manifestPath,
             root,
@@ -108,9 +113,31 @@ static int RunProfile(string[] args)
             outputDir,
             allowDirty);
     }
+    else if (profile == "green")
+    {
+        if (!options.TryGetValue("scenario", out string? scenarioPath)
+            || !options.TryGetValue("specimen-root", out string? specimenRoot)
+            || !options.TryGetValue("work-root", out string? workRoot))
+        {
+            return Invalid("green profile 需要 --scenario <json> --specimen-root <dir> --work-root <dir>。");
+        }
+
+        if (options.ContainsKey("manifest") || options.ContainsKey("root") || options.ContainsKey("solution"))
+        {
+            return Invalid("green profile 不接受 corpus 参数。");
+        }
+
+        report = GreenRunner.Run(
+            scenarioPath,
+            specimenRoot,
+            workRoot,
+            outputDir,
+            allowDirty,
+            options.GetValueOrDefault("specimen"));
+    }
     else
     {
-        return Invalid("未知 profile；当前支持 smoke|corpus。");
+        return Invalid("未知 profile；当前支持 smoke|corpus|green。");
     }
 
     Console.Out.WriteLine($"验收状态：{report.OverallStatus}（exit {report.ExitCode}）");
@@ -222,7 +249,11 @@ static bool TryParseRunOptions(
             && option != "--out"
             && option != "--manifest"
             && option != "--root"
-            && option != "--solution")
+            && option != "--solution"
+            && option != "--scenario"
+            && option != "--specimen-root"
+            && option != "--work-root"
+            && option != "--specimen")
         {
             return false;
         }
@@ -631,6 +662,7 @@ static void PrintHelp()
     Console.Out.WriteLine("  CadAgent.Acceptance manifest verify --manifest <json> --root <dir>");
     Console.Out.WriteLine("  CadAgent.Acceptance run --profile smoke --out <dir> [--allow-dirty]");
     Console.Out.WriteLine("  CadAgent.Acceptance run --profile corpus --manifest <json> --root <dir> --out <dir> [--solution <sln>] [--allow-dirty]");
+    Console.Out.WriteLine("  CadAgent.Acceptance run --profile green --scenario <json> --specimen-root <dir> --work-root <dir> --out <dir> [--specimen <file>] [--allow-dirty]");
     Console.Out.WriteLine("  CadAgent.Acceptance report --input <report.json> --format json|markdown [--out <file>]");
 }
 
