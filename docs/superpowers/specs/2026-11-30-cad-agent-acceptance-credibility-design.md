@@ -329,3 +329,135 @@ smoke 不要求真实语料、AutoCAD、天正桥或 LLM。
 - Qoder `cad-agent-acceptance` 技能。
 - 验收协议文档与本机真实证据目录。
 - 全量门禁、smoke、corpus、green 四类结果记录。
+
+---
+
+## §12 执行记录（Task 7 收尾验收，2026-12-01）
+
+本节为**执行记录**（按任务书要求以“§12 执行记录”命名并追加于文末）：只追加证据与结果，不改动上文任何设计决策；正文 §12「测试策略」为设计章节，编号与内容均未变。
+
+### 12.1 提交与技能
+
+- 起点 HEAD：`38743ed`（工作树干净）。
+- 本切片收尾提交：`6648bdc` `feat(acceptance): 本地技能与跨机复跑协议`
+  （`skills/cad-agent-acceptance/SKILL.md`、`docs/verification/acceptance-credibility-protocol.md`）。
+- 技能两副本 SHA-256 相同：`e86e7c8b1494be9c14d911e7ea760d5e997c2eb139372ecafbd3bb9226764c38`
+  （仓库源 `skills/cad-agent-acceptance/SKILL.md`；本机安装 `~/.qoder-cn/skills/cad-agent-acceptance/SKILL.md`）。
+  安装副本不属于 git 提交；技能流程 `init-manifest|verify|smoke|corpus|green|report` 与三条硬约束逐字落地。
+- RED（技能缺失基线，真实命令输出见 `outputs/acceptance/t7-red.log`）：仓库 `skills/cad-agent-acceptance`
+  与本机安装目录均不存在；`--help` 仅证明 CLI 可用，不证明技能存在。
+
+### 12.2 全 sln 双门禁
+
+命令形态（两轮相同；`--no-build` 指向前一轮已构建产物，代码未变）：
+
+```bash
+dotnet test <每个测试项目.csproj> --no-build \
+  --filter "Category!=RequiresAutoCAD&FullyQualifiedName!~RealVisionScanE2ETests" \
+  --logger "console;verbosity=minimal"
+```
+
+| 轮次 | 通过 | 失败 | 跳过 | 总计 | 日志 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 第 1 轮 | 2794 | 0 | 1 | 2795 | `outputs/acceptance/sln-gate1.log` |
+| 第 2 轮 | 2794 | 0 | 1 | 2795 | `outputs/acceptance/sln-gate2.log` |
+
+分项目（两轮一致）：Core 292 / Data 823 / Llm 33 / Report 31 / View 714 / Cli 370（+1 skip）/
+TArchBridge 76 / Zwcad 16 / Acad 166 / PerfBaseline 90 / Acceptance 183。
+
+**两个排除项只针对环境，不是本切片代码**（逐项证据如下）：
+
+1. `Category=RequiresAutoCAD`（真机 AutoCAD 类）：本机 `dotnet test` 会经 `AcadProbe` 激活 AutoCAD，
+   `NETLOAD` 等待未签名桥 DLL 的**交互式安全确认框**，桥测试硬上限 10 分钟/例，无人可点。
+   实测进程树：`acad.exe`(父=testhost) 由测试会话启动；该轮已终止（日志
+   `outputs/acceptance/sln-gate1-attempt1-acad-live-aborted.log`，终止后无 acad/testhost 残留）。
+2. `RealVisionScanE2ETests`（真实 DashScope 出境视觉 E2E）：本切片安全边界是**不上传图纸**，
+   该例需实时云端与出境同意。主基线 PR#37 门禁该例 50 s 通过；本机当前在套件内 4 s 失败（exit 1），
+   隔离复跑挂起（日志 `outputs/acceptance/t7-cloudvision-isolated.log`，按 600 s 上限终止）。
+
+并行整树运行的环境性不稳定（非本切片代码）另有两份记录：`sln-gate1-attempt2-acad-filtered-cloudvision-fail.log`
+（唯一失败=上述云端例）与 `sln-gate1-attempt3-full-sln-flake.log`
+（唯一失败=`EnsureAppTArch_OwnershipMismatchAlways_ThrowsAfterBoundedRetries`，`probes=1345` 越界；
+该例隔离复跑 1/1 通过，见 `outputs/acceptance/t7-ensureapp-isolated.log`）。最终采用分项目顺序执行以消除并行负载 flake。
+
+### 12.3 smoke
+
+```bash
+dotnet run --project tools/CadAgent.Acceptance -- run --profile smoke --out outputs/acceptance/smoke
+```
+
+`Pass`（exit 0）；用例 8/8 通过；`realCorpusExecuted=false`、`liveGreenExecuted=false`；
+`dirtyTree=false`、`gitCommit=6648bdc`。报告：`outputs/acceptance/smoke/report.json`。
+
+### 12.4 corpus（真实 12 图）
+
+```bash
+dotnet run --project tools/CadAgent.Acceptance -- manifest create \
+  --root outputs/perf-baseline/corpus --out outputs/acceptance/corpus-manifest.json --corpus-id same-project-12
+dotnet run --project tools/CadAgent.Acceptance -- manifest verify \
+  --manifest outputs/acceptance/corpus-manifest.json --root outputs/perf-baseline/corpus
+dotnet <隔离副本>/CadAgent.Acceptance.dll run --profile corpus \
+  --manifest outputs/acceptance/corpus-manifest.json --root outputs/perf-baseline/corpus \
+  --out outputs/acceptance/corpus
+```
+
+- manifest v2 新建成功：12 文件（design 4 / structure 6 / plumbing 2），`verify` 通过；
+  manifest SHA-256 `9f2381a5c768f8aa2312734f028da903c8578b18c2e4a5a097feaae1459016c2`，
+  与报告 `manifestSha256` 完全一致。语料目录内文件未改动（自带 manifest 仍是 v1，未覆盖）。
+- corpus `Pass`（exit 0）；`realCorpusExecuted=true`、`liveGreenExecuted=false`；合并 11 个 TRX 共 7 条
+  真实语料用例全部 `Passed`（Data 4 + View 3）；`testCommand=dotnet test CadAgent.sln --filter "Category=RealCorpus" --logger trx --results-directory trx`；
+  `trxSha256` 前缀 `58F01313A7CA6BA7`（含默认文件名/时间戳，仅本次证据指纹）。
+- 偏差（安全规避）：corpus 子进程会重建整个 sln，直接用 `dotnet run` 会让运行中的验收 DLL 被替换
+  （Task 4 实测陷阱）；本轮把 CLI 输出目录复制到仓库外再运行，报告与命令形态不变。
+- 报告：`outputs/acceptance/corpus/report.json`。
+
+### 12.5 report 复渲染（脱离本机可复核）
+
+```bash
+dotnet run --project tools/CadAgent.Acceptance -- report --input outputs/acceptance/smoke/report.json --format markdown
+dotnet run --project tools/CadAgent.Acceptance -- report --input outputs/acceptance/corpus/report.json --format markdown
+```
+
+两条命令均 exit 0；输出 `report.rerender.md` 首屏含总体状态、两个布尔标志、用例计数与首个失败原因；
+对 `E:\`、`E:/`、`C:\`、用户名、`Users` 的命中数均为 0（`grep -c` = 0）。
+
+### 12.6 真实 Green（未通过，如实记录）
+
+场景构造：`%TEMP%` 下自建 scenario（唯一 `layerRules`、`expectedGate=Green`、`expectedCensusTotal=0`、
+add-text 参数、`scope=isolated-copy`、`allowProductionWrites=false`），不进入 git；work-root 用 `%TEMP%`。
+标本与映射证据均取仓库内既有、非法院归档副本。
+
+| 尝试 | 标本 | 规则来源 | 结果 |
+| --- | --- | --- | --- |
+| A | `outputs/tarch-elec/16#1116_t3.dwg`（SHA `402f9d16…`，同专业 T3 转换件） | 34 层历史用户批准映射（`outputs/tarch-elec/closure-overlay-check.txt`） | `Fail`/1，`green-adjudication` 失败；`liveGreenExecuted=false` |
+| B | `outputs/api-probe/tarch-profile-probe/16#1116.profile-copy.dwg`（SHA `63503c2f…`，天正原生件） | 7 层历史映射（`outputs/tarch-t3/old-mappings-decoded.txt`） | `Fail`/1，`green-intake` 失败（intake exit 2 = Yellow，census 398） |
+
+A 的实测扫描口径（对该副本先跑 `semantic scan --skill electrical`，与历史闭环证据一致）：
+annotations 1774 / 不明确层 71 / 块自动种子 88 / 块近似建议 9 / 块歧义 40。
+34 条历史规则覆盖其中 32 层，剩余 **39 层无显式裁量**。自动裁定实际报错 **88 条**：
+`layer:*:missing` 39、`block:*:ambiguous` 40（25 = 代理图形不可读、15 = 无匹配）、
+`block:*:multi-candidate` 7、`block:*:no-instances` 2；错误清单存档
+`outputs/acceptance/green-adjudication-errors.txt`，报告 `outputs/acceptance/green/report.json`。
+
+根因（不臆造规则）：39 个不明确层（含 `0`、`2D_A建筑-L屋顶`、`0dt`、`L-WIRE`、`新块$0$*`、`_TCH_BOUNDARY` 等）
+与 40 个块歧义（25 个块内无可读几何，25 个需人工判定）、7 个多候选块建议**没有**可唯一决定的显式历史证据；
+按 spec §8.3.4 与技能硬约束，宁可 `Fail` 也不补“看起来对”的规则。因此 tx / 验链 / rollback 环节未执行
+（链路在 `green-adjudication` 即停），`liveGreenExecuted=false`。
+
+B 说明任务书点名的标本候选是**转换前**的天正原生件（census 398），断言 `expectedGate=Green` 必然在 intake 被拦，
+不能作为 Green 标本；Green 能在本机成立的仓库副本是 A 用的 T3 转换件。
+
+安全不变量：两次运行前后源标本 SHA 未变（`402f9d16…` / `63503c2f…`）；
+`green-cleanup` 均 `Passed`，work-root 无 `acceptance-green-*` 残留目录；`dirtyTree=false`。
+
+### 12.7 未覆盖 / 失败项（明示）
+
+1. **真实 Green 未通过**：根因是缺用户对 39 层 + 40 块歧义（含 25 个不可读代理块）+ 7 个多候选块的显式裁定；
+   需用户给出裁定后重跑 `green`（scenario 在临时目录，不入库）。
+2. **Acad `RequiresAutoCAD` 真机类未执行**：交互式 SECURELOAD 确认框不可自动化；本切片零触 Acad 代码。
+3. **`RealVisionScanE2ETests` 未执行**：真实云端出境 + 出境同意，与本切片“不上传图纸”边界冲突；
+   主基线通过记录见 `outputs/perf-baseline/pr37-wave2-final-gate1.log`。
+4. **并行整树运行的 2 例环境 flake** 已留档并在隔离下复跑通过（`t7-ensureapp-isolated.log`）；
+   最终双门禁采用分项目顺序执行。
+5. **`trxSha256` 不可跨机复现**（含机器名/时间戳），只能作本次证据指纹；跨机比较以 §4 字段为准。
+6. 语料目录自带 manifest 仍为 v1（本切片按约束不改 `outputs/`），跨机复跑须先 `manifest create` 生成 v2。
