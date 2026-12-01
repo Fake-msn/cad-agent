@@ -571,7 +571,7 @@ dotnet test <solution> --filter "Category=RealCorpus" --logger trx --results-dir
 ```
 
 4. stdout/stderr 写 `<out>/logs/dotnet-test.stdout.log` / `.stderr.log`。
-5. 枚举 `<out>/trx/*.trx`，逐个用 `TrxSummaryReader.Read` 并合并 `Cases`。零个 TRX（dotnet 退出码为 0）→ MissingPrerequisite + NotRun/2，退出码非 0 仍 Fail；`Passed+Failed==0` → NotRun/2；合并后 `Failed>0` → Fail/1；全部 Passed → Pass/0。默认 TRX 名仅精确到秒，用 stdout 中 `... <Assembly>.dll (netX.Y)` 的实际项目数兜底：项目数大于 TRX 文件数时 Fail。
+5. 枚举 `<out>/trx/*.trx`，逐个用 `TrxSummaryReader.Read` 并合并 `Cases`。零个 TRX（dotnet 退出码为 0）→ MissingPrerequisite + NotRun/2，退出码非 0 仍 Fail；`Passed+Failed==0` → NotRun/2；合并后 `Failed>0` → Fail/1；全部 Passed → Pass/0。默认 TRX 名仅精确到秒，用 stdout 中 `... <Assembly>.dll (netX.Y)` 的实际项目数兜底：项目数大于含结果的 TRX 数（`Total>0`）时 Fail；未匹配过滤器的项目会生成空 TRX，不能按文件数比较。
 6. `realCorpusExecuted = 合并后 Passed+Failed>0`；`TestCommand` 入报告；`TrxSha256` 为按文件名 Ordinal 排序的 `name:sha256\n` 聚合 SHA-256。
 7. 每个合并后的 TRX result 转 `AcceptanceCase`，Evidence 含 `project=<Source>`，保留失败 message；`Cases.Count` 必须等于合并后 Total。
 
