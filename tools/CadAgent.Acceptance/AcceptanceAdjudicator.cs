@@ -216,12 +216,10 @@ public static class AcceptanceAdjudicator
                 errors.Add($"block:{suggestion.BlockName}:{reason}");
                 continue;
             }
-            if (!insertGroups.TryGetValue(suggestion.BlockName, out List<WalkedEntity>? instances)
-                || instances.Count == 0)
-            {
-                errors.Add($"block:{suggestion.BlockName}:no-instances");
-                continue;
-            }
+            // 零实例块没有任何 overlay 影响；仍落“跳过决定”与 0 实例审计，不做不可见的静默。
+            List<WalkedEntity> instances = insertGroups.TryGetValue(suggestion.BlockName, out List<WalkedEntity>? found)
+                ? found
+                : new List<WalkedEntity>();
 
             suggestions.Add(new SuggestionPlan(suggestion.BlockName, candidate.SymbolName, cls,
                 candidate.Confidence, candidate.Distance, instances));

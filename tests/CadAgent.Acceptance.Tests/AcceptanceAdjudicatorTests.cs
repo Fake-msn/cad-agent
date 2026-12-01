@@ -235,6 +235,26 @@ public sealed class AcceptanceAdjudicatorTests
     }
 
     [Fact]
+    public void Apply_ZeroInstanceSuggestion_RecordsSkippedDecisionWithoutAnnotations()
+    {
+        // 零实例块对 overlay 没有任何影响：不阻断，但保留可追溯的 0 实例审计与决定。
+        using var fixture = new Fixture(withBlock: false);
+        var blockMatch = new BlockMatchResult(
+            Array.Empty<BlockAutoSeed>(),
+            new[] { new BlockSuggestion("B1", 0, new[] { new BlockCandidate("SYM", 0.10, 0.70) }) },
+            Array.Empty<BlockAmbiguous>(), 1, 0, 1, 0, 0);
+        var result = fixture.Apply(Array.Empty<GreenLayerRule>(), Array.Empty<AmbiguousLayer>(), blockMatch: blockMatch);
+
+        Assert.Empty(result.Errors);
+        Assert.Empty(fixture.Overlay.Annotations);
+        AdjudicationDecision decision = Assert.Single(result.Decisions);
+        Assert.Equal("B1", decision.Target);
+        var record = Assert.Single(fixture.Audit.ReadAll());
+        Assert.Equal("acceptance-map-block", record.Entry.Kind);
+        Assert.Contains("\"instances\":0", record.Entry.ParamsJson);
+    }
+
+    [Fact]
     public void Apply_MultiCandidateSuggestion_FailsClosedWithNoGeometryInference()
     {
         using var fixture = new Fixture(withBlock: true);
