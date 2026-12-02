@@ -15,7 +15,7 @@ namespace CadAgent.View.Tests;
 /// 项3泛化 Task 6 §6.2：LOD 语义不变——同一点击/选中在 Interactive 与 Refined 两档下
 /// 命中索引与 SelectedSource 全同（LOD 只降像素，不得动选择语义）。
 /// 语料面（前 3 图）把两档实际渲染各跑一帧（降级确实发生）后对拍命中/选择。
-/// 无计时断言；语料缺失静默返回。
+/// 无计时断言；语料缺失时发现阶段 Skipped，根存在但损坏必须失败。
 /// </summary>
 public class LodSemanticInvarianceTests
 {
@@ -59,12 +59,12 @@ public class LodSemanticInvarianceTests
     /// 语料面（前 3 图）：两档各烘一帧（Interactive 触发降级、Refined 全量）后，
     /// 100 随机探针 × 容差 {0.5,5,50} 的命中索引与 SelectedSource 在两档间全等。
     /// </summary>
-    [AvaloniaFact]
+    [Trait("Category", "RealCorpus")]
+    [CorpusAvaloniaFact]
     public void Lod_Quality_DoesNotChangeHitOrSelection_CorpusGated()
     {
         CorpusTestLocator.EnsureValid();
         var drawings = CorpusTestLocator.Drawings();
-        if (drawings.Count == 0) return; // CI 无语料：等价 Skip（不 Assert.Fail）
 
         foreach (string path in drawings.Take(3))
         {

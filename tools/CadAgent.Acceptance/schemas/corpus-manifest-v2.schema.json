@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CadAgent Acceptance Corpus Manifest v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "corpusId",
+    "expectedFileCount",
+    "roleCounts",
+    "files"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 2
+    },
+    "corpusId": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "expectedFileCount": {
+      "const": 12
+    },
+    "roleCounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "design",
+        "structure",
+        "plumbing"
+      ],
+      "properties": {
+        "design": {
+          "const": 4
+        },
+        "structure": {
+          "const": 6
+        },
+        "plumbing": {
+          "const": 2
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "minItems": 12,
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "relativePath",
+          "bytes",
+          "sha256",
+          "role",
+          "required"
+        ],
+        "properties": {
+          "relativePath": {
+            "type": "string",
+            "pattern": "^(design|structure|plumbing)/[^/\\\\]+\\.[dD][wW][gG]$"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9A-Fa-f]{64}$"
+          },
+          "role": {
+            "enum": [
+              "design",
+              "structure",
+              "plumbing"
+            ]
+          },
+          "required": {
+            "const": true
+          }
+        }
+      }
+    }
+  }
+}

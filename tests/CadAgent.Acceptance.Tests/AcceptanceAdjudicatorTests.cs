@@ -1,0 +1,546 @@
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.Tables;
+using CadAgent.Acceptance;
+using CadAgent.Core;
+using CadAgent.Data;
+using CadAgent.Data.Semantic;
+using CSMath;
+
+namespace CadAgent.Acceptance.Tests;
+
+/// <summary>
+/// Task 5：验收专用自动裁定器（spec §8.3.4/§8.3.5）。
+/// 三条硬不变量：非人工 provenance（LayerInference/GeometryInference，绝不 HumanConfirmed）、
+/// `acceptance-*` 审计事件（overlay-only，before==after 哈希）、任何不唯一/缺失 fail-closed
+/// 且不写 overlay。审计库用临时 SqliteAuditStore，Dispose 时 ClearAllPools 后删 db/-wal/-shm。
+/// </summary>
+public sealed class AcceptanceAdjudicatorTests
+{
+    [Fact]
+    public void Apply_UniqueLayerRule_WritesNonHumanProvenanceAndAcceptanceAudit()
+    {
+        var doc = new CadDocument();
+        doc.Entities.Add(new Line { StartPoint = new XYZ(0,0,0), EndPoint = new XYZ(10,0,0), Layer = new Layer("DIM_SYMB") });
+        var session = new DrawingSession("mem", doc);
+        var overlay = new SemanticOverlay();
+        var scan = new ScanResult(overlay, new[] { new AmbiguousLayer("DIM_SYMB", 1, new[]{"1"}, "DIM_SYMB") });
+        var scenario = new GreenScenario(1, new("x.dwg", new string('A',64), "Green", 0),
+            new(true, "isolated-copy", "unique-deterministic", "unique-deterministic", false),
+            Array.Empty<string>(), new[] { new GreenLayerRule("DIM_SYMB", SemanticClass.Annotation) },
+            new("add-text", new Dictionary<string,string>()), new(1,0,true,true,true,true));
+        using var tempDb = new TempDb();
+        using var audit = new SqliteAuditStore(tempDb.DbPath);
+        var result = AcceptanceAdjudicator.Apply(session, overlay, scan, scenario, "run1", audit, new FakeIdentity());
+
+        Assert.Empty(result.Errors);
+        Assert.Single(result.Decisions);
+        Assert.Contains(overlay.Annotations, a => a.Provenance == Provenance.LayerInference && a.Class == SemanticClass.Annotation);
+        Assert.Contains(audit.ReadAll(), r => r.Entry.Kind == "acceptance-map");
+    }
+
+    [Fact]
+    public void Apply_MissingOrDuplicateLayerRule_FailsClosed()
+    {
+        var doc = new CadDocument();
+        doc.Entities.Add(new Line { StartPoint = new XYZ(0,0,0), EndPoint = new XYZ(10,0,0), Layer = new Layer("DIM_SYMB") });
+        var session = new DrawingSession("mem", doc);
+        var overlay = new SemanticOverlay();
+        var scan = new ScanResult(overlay, new[] { new AmbiguousLayer("DIM_SYMB", 1, new[]{"1"}, "DIM_SYMB") });
+        var scenario = new GreenScenario(1, new("x.dwg", new string('A',64), "Green", 0),
+            new(true, "isolated-copy", "unique-deterministic", "unique-deterministic", false),
+            Array.Empty<string>(), Array.Empty<GreenLayerRule>(),
+            new("add-text", new Dictionary<string,string>()), new(1,0,true,true,true,true));
+        using var tempDb = new TempDb();
+        using var audit = new SqliteAuditStore(tempDb.DbPath);
+        var result = AcceptanceAdjudicator.Apply(session, overlay, scan, scenario, "run1", audit, new FakeIdentity());
+        Assert.NotEmpty(result.Errors);
+        Assert.Empty(overlay.Mappings);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // 细化妆备：本类 foreach 用例共享的临时审计库（Dispose：ClearAllPools → 删 db/-wal/-shm）。
+    // ---------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void Apply_LayerRule_AuditIsOverlayOnlyWithEqualHashesAndAcceptanceEvidence()
+    {
+        using var fixture = new Fixture();
+        var result = fixture.Apply(new[] { new GreenLayerRule("DIM_SYMB", SemanticClass.Annotation) },
+            new[] { new AmbiguousLayer("DIM_SYMB", 1, new[] { "1" }, "DIM_SYMB") });
+
+        Assert.Empty(result.Errors);
+        var mapping = Assert.Single(fixture.Overlay.Mappings);
+        Assert.Equal("DIM_SYMB", mapping.LayerName);
+        Assert.Equal(SemanticClass.Annotation, mapping.Class);
+        Assert.Equal("acceptance-auto:run1", mapping.ConfirmedBy);
+
+        var annotation = Assert.Single(fixture.Overlay.Annotations);
+        Assert.Equal(Provenance.LayerInference, annotation.Provenance);
+        Assert.NotEqual(Provenance.HumanConfirmed, annotation.Provenance);
+        Assert.Equal(1.0, annotation.Confidence);
+        Assert.Equal("acceptance-auto:run1:layer:DIM_SYMB", annotation.Evidence);
+
+        var record = Assert.Single(fixture.Audit.ReadAll());
+        Assert.Equal("acceptance", record.Entry.Source);
+        Assert.Equal("acceptance-map", record.Entry.Kind);
+        Assert.Equal("DIM_SYMB", record.Entry.Target);
+        Assert.Equal("run1", record.Entry.Session);
+        Assert.Equal("acceptance-test", record.Entry.Operator);
+        Assert.Equal("Draw", record.Entry.Role);
+        Assert.Equal(record.Entry.BeforeHash, record.Entry.AfterHash);
+        Assert.Equal(fixture.SessionHashBefore, record.Entry.BeforeHash);
+        Assert.Contains("unique-deterministic", record.Entry.ParamsJson, StringComparison.Ordinal);
+        Assert.Contains("Annotation", record.Entry.ParamsJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Apply_DuplicateLayerRule_FailsClosedWithoutOverlayWrites()
+    {
+        using var fixture = new Fixture();
+        var result = fixture.Apply(
+            new[]
+            {
+                new GreenLayerRule("DIM_SYMB", SemanticClass.Annotation),
+                new GreenLayerRule("dim_symb", SemanticClass.Annotation),
+            },
+            new[] { new AmbiguousLayer("DIM_SYMB", 1, new[] { "1" }, "DIM_SYMB") });
+
+        Assert.Contains("layer:DIM_SYMB:duplicate", result.Errors);
+        Assert.Empty(fixture.Overlay.Mappings);
+        Assert.Empty(fixture.Overlay.Annotations);
+        Assert.Empty(fixture.Audit.ReadAll());
+    }
+
+    [Fact]
+    public void Apply_UnknownClassLayerRule_FailsClosed()
+    {
+        using var fixture = new Fixture();
+        var result = fixture.Apply(new[] { new GreenLayerRule("DIM_SYMB", SemanticClass.Unknown) },
+            new[] { new AmbiguousLayer("DIM_SYMB", 1, new[] { "1" }, "DIM_SYMB") });
+
+        Assert.Contains("layer:DIM_SYMB:class-unknown", result.Errors);
+        Assert.Empty(fixture.Overlay.Mappings);
+        Assert.Empty(fixture.Audit.ReadAll());
+    }
+
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("scope")]
+    [InlineData("production-writes")]
+    [InlineData("layer-policy")]
+    [InlineData("block-policy")]
+    public void Apply_PolicyViolation_FailsClosedWithoutOverlayWrites(string mutation)
+    {
+        using var fixture = new Fixture();
+        var policy = mutation switch
+        {
+            "disabled" => new GreenAutoAdjudication(false, "isolated-copy", "unique-deterministic", "unique-deterministic", false),
+            "scope" => new GreenAutoAdjudication(true, "production", "unique-deterministic", "unique-deterministic", false),
+            "production-writes" => new GreenAutoAdjudication(true, "isolated-copy", "unique-deterministic", "unique-deterministic", true),
+            "layer-policy" => new GreenAutoAdjudication(true, "isolated-copy", "name-hint", "unique-deterministic", false),
+            _ => new GreenAutoAdjudication(true, "isolated-copy", "unique-deterministic", "name-hint", false),
+        };
+        var result = fixture.Apply(new[] { new GreenLayerRule("DIM_SYMB", SemanticClass.Annotation) },
+            new[] { new AmbiguousLayer("DIM_SYMB", 1, new[] { "1" }, "DIM_SYMB") }, policy);
+
+        Assert.NotEmpty(result.Errors);
+        Assert.Empty(fixture.Overlay.Mappings);
+        Assert.Empty(fixture.Overlay.Annotations);
+        Assert.Empty(fixture.Audit.ReadAll());
+    }
+
+    [Fact]
+    public void Apply_AutoSeed_RecordsBlockDecisionAndAcceptanceBlockAudit()
+    {
+        using var fixture = new Fixture(withBlock: true);
+        // AutoSeed 必须与扫描器落盘的 GeometryInference 种子并存（fix round 1：缺标注即 fail-closed）。
+        fixture.Overlay.UpsertAnnotation(new SemanticAnnotation(fixture.InsertHandle, SemanticClass.Annotation,
+            Provenance.GeometryInference, 0.9, "block-seed"));
+        var blockMatch = new BlockMatchResult(
+            new[] { new BlockAutoSeed("B1", "SYM", new[] { fixture.InsertHandle }) },
+            Array.Empty<BlockSuggestion>(), Array.Empty<BlockAmbiguous>(), 1, 0, 1, 0, 0);
+        var result = fixture.Apply(Array.Empty<GreenLayerRule>(), Array.Empty<AmbiguousLayer>(), blockMatch: blockMatch);
+
+        Assert.Empty(result.Errors);
+        var decision = Assert.Single(result.Decisions);
+        Assert.Equal("B1", decision.Target);
+        Assert.Equal("block", decision.Kind);
+        Assert.Equal("SYM", decision.Value);
+        Assert.Equal("exact-fingerprint", decision.Rule);
+        var record = Assert.Single(fixture.Audit.ReadAll());
+        Assert.Equal("acceptance-map-block", record.Entry.Kind);
+        Assert.Equal("B1", record.Entry.Target);
+        // AutoSeed 只补决定/审计，不重写扫描器种子。
+        var seed = Assert.Single(fixture.Overlay.Annotations);
+        Assert.Equal(Provenance.GeometryInference, seed.Provenance);
+    }
+
+    [Fact]
+    public void Apply_AutoSeedWithoutGeometryInferenceSeed_FailsClosedWithoutAuditOrDecision()
+    {
+        using var fixture = new Fixture(withBlock: true);
+        // overlay 中无该句柄的 GeometryInference 标注 → 种子来源不可信，整体失败且零写入。
+        var blockMatch = new BlockMatchResult(
+            new[] { new BlockAutoSeed("B1", "SYM", new[] { fixture.InsertHandle }) },
+            Array.Empty<BlockSuggestion>(), Array.Empty<BlockAmbiguous>(), 1, 0, 1, 0, 0);
+        var result = fixture.Apply(Array.Empty<GreenLayerRule>(), Array.Empty<AmbiguousLayer>(), blockMatch: blockMatch);
+
+        Assert.Contains("block:B1:annotation-missing", result.Errors);
+        Assert.Empty(result.Decisions);
+        Assert.Empty(fixture.Overlay.Annotations);
+        Assert.Empty(fixture.Audit.ReadAll());
+    }
+
+    [Fact]
+    public void Apply_AutoSeedPartiallySeededHandles_FailsClosed()
+    {
+        using var fixture = new Fixture(withBlock: true);
+        fixture.Overlay.UpsertAnnotation(new SemanticAnnotation(fixture.LineHandle, SemanticClass.Annotation,
+            Provenance.GeometryInference, 0.9, "block-seed"));
+        var blockMatch = new BlockMatchResult(
+            new[] { new BlockAutoSeed("B1", "SYM", new[] { fixture.LineHandle, "FFFF" }) },
+            Array.Empty<BlockSuggestion>(), Array.Empty<BlockAmbiguous>(), 1, 0, 1, 0, 0);
+        var result = fixture.Apply(Array.Empty<GreenLayerRule>(), Array.Empty<AmbiguousLayer>(), blockMatch: blockMatch);
+
+        Assert.Contains("block:B1:annotation-missing", result.Errors);
+        Assert.Empty(result.Decisions);
+        Assert.Empty(fixture.Audit.ReadAll());
+    }
+
+    [Fact]
+    public void Apply_SingleCandidateSuggestionWithinNearThreshold_WritesGeometryInference()
+    {
+        using var fixture = new Fixture(withBlock: true);
+        var blockMatch = new BlockMatchResult(
+            Array.Empty<BlockAutoSeed>(),
+            new[] { new BlockSuggestion("B1", 1, new[] { new BlockCandidate("SYM", 0.10, 0.70) }) },
+            Array.Empty<BlockAmbiguous>(), 1, 0, 1, 0, 0);
+        var result = fixture.Apply(Array.Empty<GreenLayerRule>(), Array.Empty<AmbiguousLayer>(), blockMatch: blockMatch);
+
+        Assert.Empty(result.Errors);
+        var annotation = Assert.Single(fixture.Overlay.Annotations);
+        Assert.Equal(Provenance.GeometryInference, annotation.Provenance);
+        Assert.NotEqual(Provenance.HumanConfirmed, annotation.Provenance);
+        Assert.Equal(SemanticClass.Annotation, annotation.Class);
+        Assert.Equal(0.70, annotation.Confidence);
+        Assert.Equal("acceptance-auto:run1:block:B1:SYM", annotation.Evidence);
+
+        var decision = Assert.Single(result.Decisions);
+        Assert.Equal(0.10, decision.Distance);
+        Assert.Equal("unique-deterministic", decision.Rule);
+        var record = Assert.Single(fixture.Audit.ReadAll());
+        Assert.Equal("acceptance-map-block", record.Entry.Kind);
+        Assert.Equal(record.Entry.BeforeHash, record.Entry.AfterHash);
+    }
+
+    [Fact]
+    public void Apply_ZeroInstanceSuggestion_RecordsSkippedDecisionWithoutAnnotations()
+    {
+        // 零实例块对 overlay 没有任何影响：不阻断，但保留可追溯的 0 实例审计与决定。
+        using var fixture = new Fixture(withBlock: false);
+        var blockMatch = new BlockMatchResult(
+            Array.Empty<BlockAutoSeed>(),
+            new[] { new BlockSuggestion("B1", 0, new[] { new BlockCandidate("SYM", 0.10, 0.70) }) },
+            Array.Empty<BlockAmbiguous>(), 1, 0, 1, 0, 0);
+        var result = fixture.Apply(Array.Empty<GreenLayerRule>(), Array.Empty<AmbiguousLayer>(), blockMatch: blockMatch);
+
+        Assert.Empty(result.Errors);
+        Assert.Empty(fixture.Overlay.Annotations);
+        AdjudicationDecision decision = Assert.Single(result.Decisions);
+        Assert.Equal("B1", decision.Target);
+        var record = Assert.Single(fixture.Audit.ReadAll());
+        Assert.Equal("acceptance-map-block", record.Entry.Kind);
+        Assert.Contains("\"instances\":0", record.Entry.ParamsJson);
+    }
+
+    [Fact]
+    public void Apply_MultiCandidateSuggestion_FailsClosedWithNoGeometryInference()
+    {
+        using var fixture = new Fixture(withBlock: true);
+        var blockMatch = new BlockMatchResult(
+            Array.Empty<BlockAutoSeed>(),
+            new[]
+            {
+                new BlockSuggestion("B1", 1, new[]
+                {
+                    new BlockCandidate("SYM", 0.05, 0.80),
+                    new BlockCandidate("SYM2", 0.05, 0.80),
+                }),
+            },
+            Array.Empty<BlockAmbiguous>(), 2, 0, 1, 0, 0);
+        var result = fixture.Apply(Array.Empty<GreenLayerRule>(), Array.Empty<AmbiguousLayer>(), blockMatch: blockMatch);
+
+        Assert.Contains("block:B1:multi-candidate", result.Errors);
+        Assert.DoesNotContain(fixture.Overlay.Annotations, a => a.Provenance == Provenance.GeometryInference);
+        Assert.Empty(fixture.Audit.ReadAll());
+    }
+
+    [Fact]
+    public void Apply_SuggestionBeyondNearThresholdOrEmptyCandidates_FailsClosed()
+    {
+        using (var fixture = new Fixture(withBlock: true))
+        {
+            var far = new BlockMatchResult(
+                Array.Empty<BlockAutoSeed>(),
+                new[] { new BlockSuggestion("B1", 1, new[] { new BlockCandidate("SYM", BlockFingerprint.NearThreshold + 0.01, 0.5) }) },
+                Array.Empty<BlockAmbiguous>(), 1, 0, 1, 0, 0);
+            var result = fixture.Apply(Array.Empty<GreenLayerRule>(), Array.Empty<AmbiguousLayer>(), blockMatch: far);
+            Assert.Contains("block:B1:beyond-near-threshold", result.Errors);
+            Assert.DoesNotContain(fixture.Overlay.Annotations, a => a.Provenance == Provenance.GeometryInference);
+        }
+        using (var fixture = new Fixture(withBlock: true))
+        {
+            var none = new BlockMatchResult(
+                Array.Empty<BlockAutoSeed>(),
+                new[] { new BlockSuggestion("B1", 1, Array.Empty<BlockCandidate>()) },
+                Array.Empty<BlockAmbiguous>(), 1, 0, 1, 0, 0);
+            var result = fixture.Apply(Array.Empty<GreenLayerRule>(), Array.Empty<AmbiguousLayer>(), blockMatch: none);
+            Assert.Contains("block:B1:no-candidate", result.Errors);
+            Assert.DoesNotContain(fixture.Overlay.Annotations, a => a.Provenance == Provenance.GeometryInference);
+        }
+    }
+
+    [Fact]
+    public void Apply_AmbiguousBlockMatch_FailsClosed()
+    {
+        using var fixture = new Fixture(withBlock: true);
+        var blockMatch = new BlockMatchResult(
+            Array.Empty<BlockAutoSeed>(), Array.Empty<BlockSuggestion>(),
+            new[]
+            {
+                new BlockAmbiguous("B1", 3, "无匹配", new[] { "1" },
+                    new[] { new BlockHistEntry("Line", 1) }, null),
+            },
+            1, 0, 1, 0, 0);
+        var result = fixture.Apply(Array.Empty<GreenLayerRule>(), Array.Empty<AmbiguousLayer>(), blockMatch: blockMatch);
+
+        Assert.Contains("block:B1:ambiguous:无匹配", result.Errors);
+        Assert.Empty(fixture.Overlay.Annotations);
+        Assert.Empty(fixture.Audit.ReadAll());
+    }
+
+    [Fact]
+    public void Apply_HumanConfirmedHandle_IsNotOverwrittenByAcceptanceAnnotation()
+    {
+        using var fixture = new Fixture();
+        fixture.Overlay.UpsertAnnotation(new SemanticAnnotation(fixture.LineHandle, SemanticClass.Axis, Provenance.HumanConfirmed, 1.0, "人工确认"));
+        var result = fixture.Apply(new[] { new GreenLayerRule("DIM_SYMB", SemanticClass.Annotation) },
+            new[] { new AmbiguousLayer("DIM_SYMB", 1, new[] { "1" }, "DIM_SYMB") });
+
+        Assert.Empty(result.Errors);
+        var annotation = Assert.Single(fixture.Overlay.Annotations);
+        Assert.Equal(Provenance.HumanConfirmed, annotation.Provenance);
+        Assert.Equal(SemanticClass.Axis, annotation.Class);
+    }
+
+    [Fact]
+    public void Apply_ScanOverlayMismatch_FailsClosed()
+    {
+        using var fixture = new Fixture();
+        var foreignOverlay = new SemanticOverlay();
+        var scenario = new GreenScenario(1, new("x.dwg", new string('A', 64), "Green", 0),
+            new(true, "isolated-copy", "unique-deterministic", "unique-deterministic", false),
+            Array.Empty<string>(), new[] { new GreenLayerRule("DIM_SYMB", SemanticClass.Annotation) },
+            new("add-text", new Dictionary<string, string>()), new(1, 0, true, true, true, true));
+        var scan = new ScanResult(foreignOverlay, new[] { new AmbiguousLayer("DIM_SYMB", 1, new[] { "1" }, "DIM_SYMB") });
+
+        var result = AcceptanceAdjudicator.Apply(fixture.Session, fixture.Overlay, scan, scenario, "run1",
+            fixture.Audit, new FakeIdentity());
+
+        Assert.Contains("scenario:overlay-mismatch", result.Errors);
+        Assert.Empty(fixture.Overlay.Mappings);
+        Assert.Empty(fixture.Overlay.Annotations);
+        Assert.Empty(fixture.Audit.ReadAll());
+    }
+
+    [Fact]
+    public void Apply_LayerRuleWithoutEntities_FailsClosed()
+    {
+        using var fixture = new Fixture();
+        // 歧义清单声明了一层但文档里没有该层实体 → 不得静默当作已裁定。
+        var result = fixture.Apply(new[] { new GreenLayerRule("GHOST", SemanticClass.Annotation) },
+            new[] { new AmbiguousLayer("GHOST", 1, new[] { "9" }, "GHOST") });
+
+        Assert.Contains("layer:GHOST:no-entities", result.Errors);
+        Assert.Empty(result.Decisions);
+        Assert.Empty(fixture.Overlay.Mappings);
+        Assert.Empty(fixture.Overlay.Annotations);
+        Assert.Empty(fixture.Audit.ReadAll());
+    }
+
+    [Fact]
+    public void Apply_ThenRescan_KeepsMappingEffectiveWithNonHumanProvenance()
+    {
+        using var fixture = new Fixture();
+        var applied = fixture.Apply(new[] { new GreenLayerRule("DIM_SYMB", SemanticClass.Annotation) },
+            new[] { new AmbiguousLayer("DIM_SYMB", 1, new[] { "1" }, "DIM_SYMB") });
+        Assert.Empty(applied.Errors);
+
+        // 生产扫描器重扫同一 overlay：验收映射不得被翻成 HumanConfirmed（spec §8.3 第 5 步）。
+        var rescanned = SemanticScanner.Scan(fixture.Session, fixture.Overlay);
+
+        Assert.Same(fixture.Overlay, rescanned.Overlay);
+        var annotation = Assert.Single(fixture.Overlay.Annotations,
+            a => a.TargetHandle == fixture.LineHandle && a.Provenance == Provenance.LayerInference);
+        Assert.Equal(SemanticClass.Annotation, annotation.Class);
+        Assert.Equal(1.0, annotation.Confidence);
+        Assert.Contains("acceptance-auto:run1", annotation.Evidence, StringComparison.Ordinal);
+        Assert.Contains("DIM_SYMB", annotation.Evidence, StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Overlay.Annotations,
+            a => a.TargetHandle == fixture.LineHandle && a.Provenance == Provenance.HumanConfirmed);
+        // 映射仍然生效：重扫不再把它当歧义层披露。
+        Assert.DoesNotContain(rescanned.Ambiguous, a => a.LayerName == "DIM_SYMB");
+        Assert.Single(fixture.Overlay.Mappings);
+    }
+
+    [Fact]
+    public void Apply_LayerRule_PreservesGeometryInferenceBlockSeed()
+    {
+        using var fixture = new Fixture();
+        fixture.Overlay.UpsertAnnotation(new SemanticAnnotation(fixture.LineHandle, SemanticClass.Annotation,
+            Provenance.GeometryInference, 0.9, "block-seed"));
+        var result = fixture.Apply(new[] { new GreenLayerRule("DIM_SYMB", SemanticClass.Annotation) },
+            new[] { new AmbiguousLayer("DIM_SYMB", 1, new[] { "1" }, "DIM_SYMB") });
+
+        Assert.Empty(result.Errors);
+        // 层裁定只清 LayerInference（陈旧层推断），块指纹种子必须保留。
+        Assert.Contains(fixture.Overlay.Annotations,
+            a => a.TargetHandle == fixture.LineHandle && a.Provenance == Provenance.GeometryInference);
+        Assert.Contains(fixture.Overlay.Annotations,
+            a => a.TargetHandle == fixture.LineHandle && a.Provenance == Provenance.LayerInference);
+    }
+
+    [Fact]
+    public void Apply_SecondAmbiguousLayerMissingRule_FailsClosedWithoutAnyWrites()
+    {
+        using var fixture = new Fixture(extraLayer: "MISC_X");
+        List<SemanticAnnotation> before = fixture.Overlay.Annotations.ToList();
+
+        // 两个歧义层：第一个有规则、第二个缺规则 → 整体失败，先写的层也必须回滚（零写入）。
+        var result = fixture.Apply(new[] { new GreenLayerRule("DIM_SYMB", SemanticClass.Annotation) },
+            new[]
+            {
+                new AmbiguousLayer("DIM_SYMB", 1, new[] { "1" }, "DIM_SYMB"),
+                new AmbiguousLayer("MISC_X", 1, new[] { "2" }, "MISC_X"),
+            });
+
+        Assert.Contains("layer:MISC_X:missing", result.Errors);
+        Assert.Empty(result.Decisions);
+        Assert.Empty(fixture.Overlay.Mappings);
+        Assert.Equal(before, fixture.Overlay.Annotations);
+        Assert.Empty(fixture.Audit.ReadAll());
+    }
+
+    private sealed class FakeIdentity : IIdentityProvider
+    {
+        public OperatorIdentity Current { get; } = new("acceptance-test", Role.Draw);
+    }
+
+    /// <summary>
+    /// 临时审计库路径 + 终态清理（db/-wal/-shm 逐个删；IO/权限失败不得掩盖用例结论）。
+    /// </summary>
+    private sealed class TempDb : IDisposable
+    {
+        private readonly string _root;
+
+        public TempDb()
+        {
+            _root = Path.Combine(Path.GetTempPath(), "acceptance-adj-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(_root);
+            DbPath = Path.Combine(_root, "audit.db");
+        }
+
+        public string DbPath { get; }
+
+        public void Dispose() => TempArtifacts.Delete(DbPath, _root);
+    }
+
+    /// <summary>临时文件/目录静默清理（db、-wal、-shm、根目录；两族预期失败吞掉）。</summary>
+    private static class TempArtifacts
+    {
+        public static void Delete(string dbPath, string root)
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            foreach (string path in new[] { dbPath + "-wal", dbPath + "-shm", dbPath, root })
+            {
+                try
+                {
+                    if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+                    else if (File.Exists(path)) File.Delete(path);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 单层单实体会话 + 临时审计库夹具。可选附带一个 Insert("B1") 的块实例，
+    /// 与 skill 包（symbols.yaml: SYM=Annotation）供块级裁定解析符号类别。
+    /// </summary>
+    private sealed class Fixture : IDisposable
+    {
+        private readonly string _dbPath;
+        private readonly string _skillDir;
+
+        public Fixture(bool withBlock = false, string? extraLayer = null)
+        {
+            var root = Path.Combine(Path.GetTempPath(), "acceptance-adj-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            _skillDir = Path.Combine(root, "skills", "pkg");
+            Directory.CreateDirectory(_skillDir);
+            File.WriteAllText(Path.Combine(_skillDir, "skill.yaml"), "name: test-pkg\nversion: \"1.0.0\"\n");
+            Directory.CreateDirectory(Path.Combine(_skillDir, "symbols"));
+            File.WriteAllText(Path.Combine(_skillDir, "symbols", "symbols.yaml"),
+                "symbols:\n  - { name: SYM, file: sym.dxf, class: Annotation, description: 夹具 }\n  - { name: SYM2, file: sym2.dxf, class: Annotation, description: 夹具 }\n");
+
+            var doc = new CadDocument();
+            doc.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0), Layer = new Layer("DIM_SYMB") });
+            if (extraLayer is not null)
+                doc.Entities.Add(new Line { StartPoint = new XYZ(0, 5, 0), EndPoint = new XYZ(10, 5, 0), Layer = new Layer(extraLayer) });
+            Insert? insert = null;
+            if (withBlock)
+            {
+                var record = new BlockRecord("B1");
+                record.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) });
+                doc.BlockRecords.Add(record);
+                insert = new Insert(record) { InsertPoint = new XYZ(50, 50, 0) };
+                doc.Entities.Add(insert);
+            }
+
+            Session = new DrawingSession("mem", doc);
+            LineHandle = doc.Entities[0].Handle.ToString();
+            InsertHandle = insert?.Handle.ToString() ?? "";
+            Overlay = new SemanticOverlay();
+            SessionHashBefore = Session.ComputeHash();
+            _dbPath = Path.Combine(root, "audit.db");
+            Audit = new SqliteAuditStore(_dbPath);
+            AuditRoot = root;
+        }
+
+        public DrawingSession Session { get; }
+        public string LineHandle { get; }
+        public string InsertHandle { get; }
+        public SemanticOverlay Overlay { get; }
+        public string SessionHashBefore { get; }
+        public SqliteAuditStore Audit { get; }
+        public string AuditRoot { get; }
+
+        public AdjudicationResult Apply(IReadOnlyList<GreenLayerRule> rules, IReadOnlyList<AmbiguousLayer> ambiguous,
+            GreenAutoAdjudication? policy = null, BlockMatchResult? blockMatch = null)
+        {
+            var scenario = new GreenScenario(1, new("x.dwg", new string('A', 64), "Green", 0),
+                policy ?? new GreenAutoAdjudication(true, "isolated-copy", "unique-deterministic", "unique-deterministic", false),
+                new[] { _skillDir }, rules, new("add-text", new Dictionary<string, string>()), new(1, 0, true, true, true, true));
+            var scan = new ScanResult(Overlay, ambiguous, null, blockMatch);
+            return AcceptanceAdjudicator.Apply(Session, Overlay, scan, scenario, "run1", Audit, new FakeIdentity());
+        }
+
+        public void Dispose()
+        {
+            Audit.Dispose();
+            TempArtifacts.Delete(_dbPath, AuditRoot);
+        }
+    }
+}

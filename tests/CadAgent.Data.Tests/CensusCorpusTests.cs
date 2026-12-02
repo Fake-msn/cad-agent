@@ -3,7 +3,7 @@ using System.Text;
 namespace CadAgent.Data.Tests;
 
 /// <summary>
-/// 项3泛化 Task 6 §6.6：census 语料状态（语料 gated，缺失静默返回）。
+/// 项3泛化 Task 6 §6.6：census 语料状态（语料 gated，缺失时 Skipped）。
 /// 对 12 图逐图验证：
 /// ① <c>Load</c> 成功并记录 <c>Unparsed.TotalCount</c>（含 sidecar 尽力写）；
 /// ② 「二开移走源」：Green 图（census=0）经 v2 sidecar VerifiedEmpty 信任载入成功（免重读源，
@@ -15,12 +15,13 @@ namespace CadAgent.Data.Tests;
 [Collection("ACadSharp IO")]
 public class CensusCorpusTests
 {
-    [Fact]
+    [Trait("Category", "RealCorpus")]
+    [SkippableFact]
     public void Census_CorpusStates_LoadReopenAndSidecarBestEffort()
     {
+        Skip.If(CorpusTestLocator.Resolve() is null, "真实泛化语料未配置或不存在");
         CorpusTestLocator.EnsureValid();
         var drawings = CorpusTestLocator.Drawings();
-        if (drawings.Count == 0) return; // CI 无语料：等价 Skip（不 Assert.Fail）
 
         var failures = new List<string>();
         var table = new StringBuilder();
@@ -82,12 +83,13 @@ public class CensusCorpusTests
             $"census 语料状态失败 {failures.Count}/{drawings.Count} 图:\n" + string.Join("\n", failures));
     }
 
-    [Fact]
+    [Trait("Category", "RealCorpus")]
+    [SkippableFact]
     public void Census_GreenToYellowSourceReplacement_InvalidatesTrustAndRewritesSidecar()
     {
+        Skip.If(CorpusTestLocator.Resolve() is null, "真实泛化语料未配置或不存在");
         CorpusTestLocator.EnsureValid();
         var drawings = CorpusTestLocator.Drawings();
-        if (drawings.Count == 0) return; // CI 无语料：保留既有静默 skip。
 
         string? yellow = null;
         try
@@ -179,12 +181,13 @@ public class CensusCorpusTests
     }
 
     /// <summary>brief 钉法：.cadagent 路径被文件占据（模拟只读项目目录，无需 ACL）→ Save 尽力写返回 false、不抛。</summary>
-    [Fact]
+    [Trait("Category", "RealCorpus")]
+    [SkippableFact]
     public void Load_WhenCadagentPathIsAFile_StillOpens()
     {
+        Skip.If(CorpusTestLocator.Resolve() is null, "真实泛化语料未配置或不存在");
         CorpusTestLocator.EnsureValid();
         var drawings = CorpusTestLocator.Drawings();
-        if (drawings.Count == 0) return; // 无语料静默跳过（CI 无新增 skip 计数）
 
         string project = Path.Combine(Path.GetTempPath(), "ro-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(project);

@@ -262,13 +262,13 @@ public class SemanticE2ETests : IDisposable
     [Fact]
     public void Scan_BlockAmbiguous_GuidanceForProxyReason_NullOtherwise()
     {
-        // 零白名单几何块（仅 TEXT，与天正代理同构）→ "代理图形不可读" + guidance 后缀；
+        // 真 ProxyEntity 块（DXF 往返可保）→ "代理图形不可读" + guidance 后缀；
         // 无匹配块 → "无匹配" + guidance null（加性，JSON 含 null）。
         string pkg = CreateSymbolPackage();
         string blockDxf = DxfFixture.CreateTempDxf(doc =>
         {
             var proxy = new BlockRecord("$equip$0001");
-            proxy.Entities.Add(new TextEntity { InsertPoint = new XYZ(0, 0, 0), Value = "代理", Height = 2.5 });
+            proxy.Entities.Add(new ProxyEntity { OriginalDataFormatDxf = true });
             doc.BlockRecords.Add(proxy);
             var custom = new BlockRecord("自定义块");
             custom.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 5, 0) });
@@ -363,10 +363,11 @@ public class SemanticE2ETests : IDisposable
 
     /// <summary>
     /// ② blockAmbiguous 项加性 histogram/bbox：无匹配块直方图全量类型计数（Type Ordinal
-    /// 排序）+ bbox 数值钉住；代理块（仅 TEXT）histogram 仍披露、bbox=插入点退化口径
-    /// （PointsOf 复用：TextEntity 插入点参与）。**ValueTuple 序列化回归钉住**：
-    /// histogram[0] 必须是非空对象且 type 非空——ValueTuple 字段非属性会退化为 {}。
-    /// 旧字段 block/instances/reason/sampleHandles/guidance 逐字 shape pin 保持。
+    /// 排序）+ bbox 数值钉住；无指纹块（仅 TEXT，FP-EXT 后非 ProxyEntity）histogram 仍披露、
+    /// bbox=插入点退化口径（PointsOf 复用：TextEntity 插入点参与），guidance=null。
+    /// **ValueTuple 序列化回归钉住**：histogram[0] 必须是非空对象且 type 非空——
+    /// ValueTuple 字段非属性会退化为 {}。旧字段 block/instances/reason/sampleHandles/guidance
+    /// 逐字 shape pin 保持（真 ProxyEntity 的 guidance 由 GuidanceForProxyReason 用例覆盖）。
     /// </summary>
     [Fact]
     public void Scan_BlockAmbiguous_HistogramBboxDisclosed_OldKeysShapePinned()
@@ -415,9 +416,9 @@ public class SemanticE2ETests : IDisposable
             Assert.Equal(0, bbox.GetProperty("minY").GetDouble());
             Assert.Equal(3, bbox.GetProperty("maxX").GetDouble());
             Assert.Equal(5, bbox.GetProperty("maxY").GetDouble());
-            // 代理块：histogram 全量（TextEntity 非白名单仍披露）；bbox=插入点退化（PointsOf 口径）
+            // 无指纹块：histogram 全量（TextEntity 非白名单仍披露）；bbox=插入点退化（PointsOf 口径）
             var proxyItem = amb.First(x => x.GetProperty("block").GetString() == "$equip$0001");
-            Assert.Equal("建议天正 T3 转换后重扫", proxyItem.GetProperty("guidance").GetString());
+            Assert.Equal(JsonValueKind.Null, proxyItem.GetProperty("guidance").ValueKind);
             var ph = Assert.Single(proxyItem.GetProperty("histogram").EnumerateArray());
             Assert.Equal("TextEntity", ph.GetProperty("type").GetString());
             Assert.Equal(1, ph.GetProperty("count").GetInt32());

@@ -39,11 +39,37 @@ public sealed record BlockMatchResult(
 /// 自动种子 marker evidence 前缀="几何指纹精确匹配:"——re-scan 仅清此 marker（保墙/轴启发式）。
 /// 精确多符号命中取首（包序+yaml 序确定性，镜像 insert-symbol 首包命中）；
 /// 距离消费固定序 Distance(块fp, 符号fp)（T1 非对称口径）。
-/// 歧义 reason 存短值{"代理图形不可读","无匹配"}——T3 指引后缀由 CLI 披露侧拼接，不入 record。
+/// 歧义 reason 存短值{"代理图形不可读","无指纹几何","指纹预算超限","无匹配"}——T3 指引后缀由 CLI 披露侧拼接，不入 record
+/// （"指纹预算超限"=深度/预算 fail-closed，与"无指纹几何"区分，复审轮 4）。
 /// </summary>
 internal static class BlockSymbolMatcher
 {
     internal const string EvidencePrefix = "几何指纹精确匹配:";
+
+    /// <summary>fp=null 且块内（直接）含 ProxyEntity：真代理，几何不可读。</summary>
+    internal const string ProxyReason = "代理图形不可读";
+
+    /// <summary>fp=null 且块内无 ProxyEntity：只是没有可入指纹的几何（误标纠正，FP-EXT）。</summary>
+    internal const string NoFingerprintReason = "无指纹几何";
+
+    /// <summary>
+    /// fp=null 且提取因深度/预算 fail-closed（复审轮 4 Minor）：与"无指纹几何"区分披露——
+    /// 前者是安全上限拒绝计算，后者是确实没有可哈希几何，运维处置完全不同。
+    /// </summary>
+    internal const string BudgetReason = "指纹预算超限";
+
+    /// <summary>fp=null 的原因判定（直测入口；嵌套代理不展开——直接实体口径）。</summary>
+    internal static string NullFingerprintReason(IEnumerable<Entity> entities)
+        => NullFingerprintReason(BlockFingerprintFailure.None, entities);
+
+    /// <summary>
+    /// fp=null 的原因判定（含提取失败原因）：DepthExceeded/BudgetExceeded → "指纹预算超限"；
+    /// 其余（NoGeometry/NonFiniteOnly/TransformOverflow）沿用代理/无指纹二分。
+    /// </summary>
+    internal static string NullFingerprintReason(BlockFingerprintFailure failure, IEnumerable<Entity> entities)
+        => failure is BlockFingerprintFailure.DepthExceeded or BlockFingerprintFailure.BudgetExceeded
+            ? BudgetReason
+            : entities.Any(e => e is ProxyEntity) ? ProxyReason : NoFingerprintReason;
 
     /// <summary>排除启发：系统/图框前缀（OrdinalIgnoreCase）、空定义、ATTDEF 且 bbox 最长边≥500（图框特征）。</summary>
     internal static bool IsExcluded(BlockRecord block)
@@ -112,7 +138,8 @@ internal static class BlockSymbolMatcher
     /// </summary>
     internal static BlockMatchResult MatchAndSeed(
         CadDocument doc, IReadOnlyList<WalkedEntity> walked, SemanticOverlay overlay,
-        IReadOnlyList<SkillPackage> packages, int minInstances = 3)
+        IReadOnlyList<SkillPackage> packages, int minInstances = 3,
+        IDictionary<BlockRecord, BlockFingerprint.RawGeometry?>? memo = null)
     {
         // 符号索引（读失败/超白名单→跳过计数，不整体失败）；白名单校验先于 Extract。
         // R2 catch 面实证（ACadSharp 3.8.35，坏 DXF 夹具）：DxfReader 抛型异构且不可靠枚举——
@@ -131,7 +158,8 @@ internal static class BlockSymbolMatcher
                     string path = Path.Combine(pkg.SourceDir, "symbols", meta.File);
                     using var fs = File.OpenRead(path);
                     var src = new DxfReader(fs).Read();
-                    if (src.Entities.Any(e => e is not (Line or Circle or Arc or TextEntity))) { skipped++; continue; }
+                    // FP-EXT：删除"仅 Line/Circle/Arc/TextEntity"白名单——Extract 非 null 即可加载；
+                    // 多段线/Hatch 等符号不再被整符号跳过（无几何仍由下方 fp null 计数跳过）。
                     var fp = BlockFingerprint.Extract(src.Entities, out int symDropped);
                     nonFiniteDropped += symDropped; // null（跳过）路径剔除数亦披露
                     if (fp is null) { skipped++; continue; }
@@ -159,19 +187,27 @@ internal static class BlockSymbolMatcher
         var ambiguous = new List<BlockAmbiguous>();
         int scanned = 0, excluded = 0;
 
+        // 本次扫描的叶块恒等几何记忆化（审查③）：嵌套 Insert 展开时复用，避免同一叶块
+        // 在多个父块/多个插入实例下重复展开。仅缓存无嵌套 Insert 的叶块（哈希逐位不变）；
+        // 预算仍由 BlockFingerprint 的段数/节点上限 fail-closed 兜底。
+        memo ??= new Dictionary<BlockRecord, BlockFingerprint.RawGeometry?>();
+
         foreach (var block in doc.BlockRecords)
         {
             if (IsExcluded(block)) { excluded++; continue; }
             scanned++;
             var instances = insertsByBlock.FirstOrDefault(g => g.Key.Equals(block.Name, StringComparison.OrdinalIgnoreCase))?.ToList()
                 ?? new List<WalkedEntity>();
-            var fp = BlockFingerprint.Extract(block.Entities, out int blkDropped);
+            var fp = BlockFingerprint.TryExtract(block.Entities, out int blkDropped,
+                out var failure, memo);
             nonFiniteDropped += blkDropped; // R9③：null（代理）路径剔除数亦披露
             if (fp is null)
             {
-                // 零白名单几何——天正代理同构（代理实体不可读→块内无原生几何）
+                // fp=null：深度/预算 fail-closed → "指纹预算超限"；含 ProxyEntity → 几何不可读；
+                // 否则仅"无指纹几何"（误标纠正）。
                 if (instances.Count >= minInstances)
-                    ambiguous.Add(new BlockAmbiguous(block.Name, instances.Count, "代理图形不可读",
+                    ambiguous.Add(new BlockAmbiguous(block.Name, instances.Count,
+                        NullFingerprintReason(failure, block.Entities),
                         instances.Take(5).Select(w => w.HandlePath).ToList(),
                         HistogramOf(block.Entities), BboxOf(block.Entities)));
                 continue;

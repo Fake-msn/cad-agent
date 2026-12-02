@@ -11,6 +11,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="CadAgent.Data.Tests" />
     <InternalsVisibleTo Include="CadAgent.Cli.Tests" />
+    <InternalsVisibleTo Include="CadAgent.Acceptance" />
+    <InternalsVisibleTo Include="CadAgent.Acceptance.Tests" />
   </ItemGroup>
 
   <ItemGroup>

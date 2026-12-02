@@ -113,13 +113,86 @@ public class BlockSymbolMatcherTests : IDisposable
     }
 
     [Fact]
-    public void ProxyLikeBlock_NoWhitelistGeometry_AmbiguousProxyReason()
+    public void ProxyLikeBlock_NoWhitelistGeometry_AmbiguousNoFingerprintReason()
     {
-        // R4：Hatch 代代理夹具——零白名单几何与天正代理同构（Extract→null→"代理图形不可读"）。
+        // R4（FP-EXT 更正）：Hatch 空边界=无指纹几何，且块内无 ProxyEntity →
+        // reason 不再是"代理图形不可读"，而是"无指纹几何"（误标纠正）。
         var doc = DocWithBlock("$equip$0001", br => br.Entities.Add(new Hatch()));
         var r = Run(doc);
         var a = Assert.Single(r.Ambiguous);
+        Assert.Equal("无指纹几何", a.Reason);
+    }
+
+    /// <summary>真 ProxyEntity 块：reason 仍为"代理图形不可读"（内部判定）。</summary>
+    [Fact]
+    public void ProxyEntityBlock_AmbiguousProxyReason()
+    {
+        var doc = DocWithBlock("$equip$0004", br => br.Entities.Add(new ProxyEntity()));
+        var r = Run(doc);
+        var a = Assert.Single(r.Ambiguous);
         Assert.Equal("代理图形不可读", a.Reason);
+    }
+
+    /// <summary>仅退化多段线（单顶点）块：零几何 → "无指纹几何"（非代理）。</summary>
+    [Fact]
+    public void DegenerateLwPolylineOnlyBlock_NoFingerprintReason()
+    {
+        var doc = DocWithBlock("退化多段线", br => br.Entities.Add(
+            new LwPolyline(new[] { new LwPolyline.Vertex { Location = new XY(1, 1) } })));
+        var r = Run(doc);
+        Assert.Equal("无指纹几何", Assert.Single(r.Ambiguous).Reason);
+    }
+
+    /// <summary>内部判定函数直测：ProxyEntity → 代理 reason；否则无指纹 reason。</summary>
+    [Fact]
+    public void NullFingerprintReason_InternalDecision()
+    {
+        Assert.Equal("代理图形不可读", BlockSymbolMatcher.NullFingerprintReason(
+            new Entity[] { new ProxyEntity() }));
+        Assert.Equal("无指纹几何", BlockSymbolMatcher.NullFingerprintReason(
+            new Entity[] { new TextEntity { Value = "注记" } }));
+        Assert.Equal("无指纹几何", BlockSymbolMatcher.NullFingerprintReason(Array.Empty<Entity>()));
+    }
+
+    /// <summary>
+    /// 复审轮 4③（Minor）：9 层 Insert 链块指纹因深度 fail-closed → 歧义 reason
+    /// "指纹预算超限"（旧实现误归"无指纹几何"）；符号 skipped/歧义计数口径不变。
+    /// </summary>
+    [Fact]
+    public void DepthChainBlock_AmbiguousBudgetReason()
+    {
+        var doc = new CadDocument();
+        var level = new BlockRecord("reasonDepth0");
+        level.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) });
+        for (int d = 1; d <= 9; d++)
+        {
+            var next = new BlockRecord($"reasonDepth{d}");
+            next.Entities.Add(new Line { StartPoint = new XYZ(d * 10, 0, 0), EndPoint = new XYZ(d * 10, 10, 0) });
+            next.Entities.Add(new Insert(level) { InsertPoint = new XYZ(0, 0, 0) });
+            level = next;
+        }
+        doc.BlockRecords.Add(level);
+        for (int i = 0; i < 4; i++)
+            doc.Entities.Add(new Insert(level) { InsertPoint = new XYZ(i * 100, 0, 0) });
+
+        var r = Run(doc);
+        // ACadSharp 会递归登记被引用块：只断言顶层链块的 reason（其余链环块各自有几何→"无匹配"）
+        var a = r.Ambiguous.Single(x => x.BlockName == "reasonDepth9");
+        Assert.Equal("指纹预算超限", a.Reason);
+        Assert.Equal(4, a.Instances);
+        Assert.Equal(1, r.SymbolsLoaded); // 符号索引照常加载（skipped 口径不变）
+        Assert.Equal(0, r.SymbolsSkipped);
+        Assert.DoesNotContain(r.Ambiguous, x => x.Reason == "无指纹几何"); // 深度失败不得再误归无几何
+    }
+
+    /// <summary>复审轮 4③（Minor）：普通仅 Text 块（无几何）reason 仍为"无指纹几何"（判别对）。</summary>
+    [Fact]
+    public void TextOnlyBlock_AmbiguousNoFingerprintReason()
+    {
+        var doc = DocWithBlock("仅文本块", br => br.Entities.Add(
+            new TextEntity { InsertPoint = new XYZ(1, 1, 0), Height = 2, Value = "注记" }));
+        var r = Run(doc);
+        Assert.Equal("无指纹几何", Assert.Single(r.Ambiguous).Reason);
     }
 
     [Fact]
@@ -213,6 +286,38 @@ public class BlockSymbolMatcherTests : IDisposable
         Assert.Single(r.AutoSeeds);
     }
 
+    /// <summary>
+    /// FP-EXT 白名单移除：符号 DXF 含 LwPolyline（旧口径会被整符号跳过）→ 现在可加载，
+    /// 且多段线方形与 4 条 Line 块哈希相等 → 精确自动种子；SymbolsSkipped=0。
+    /// </summary>
+    [Fact]
+    public void LwPolylineSymbol_LoadsAndMatchesLineSquareBlock()
+    {
+        var poly = new CadDocument();
+        poly.Entities.Add(new LwPolyline(new[]
+        {
+            new LwPolyline.Vertex { Location = new XY(0, 0) },
+            new LwPolyline.Vertex { Location = new XY(10, 0) },
+            new LwPolyline.Vertex { Location = new XY(10, 10) },
+            new LwPolyline.Vertex { Location = new XY(0, 10) },
+        }) { IsClosed = true });
+        using (var fs = File.Create(Path.Combine(_pkg, "symbols", "poly.dxf")))
+            DxfWriter.Write(fs, poly);
+        File.WriteAllText(Path.Combine(_pkg, "symbols", "symbols.yaml"),
+            "symbols:\n  - { name: 多段线符号, file: poly.dxf, class: Device, description: 多段线 }\n");
+        var doc = DocWithBlock("方形块", br =>
+        {
+            br.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) });
+            br.Entities.Add(new Line { StartPoint = new XYZ(10, 0, 0), EndPoint = new XYZ(10, 10, 0) });
+            br.Entities.Add(new Line { StartPoint = new XYZ(10, 10, 0), EndPoint = new XYZ(0, 10, 0) });
+            br.Entities.Add(new Line { StartPoint = new XYZ(0, 10, 0), EndPoint = new XYZ(0, 0, 0) });
+        });
+        var r = Run(doc);
+        Assert.Equal(1, r.SymbolsLoaded);
+        Assert.Equal(0, r.SymbolsSkipped);
+        Assert.Equal("多段线符号", Assert.Single(r.AutoSeeds).SymbolName);
+    }
+
     [Fact]
     public void EmptyPackages_EmptyResult_NoThrow()
     {
@@ -221,6 +326,44 @@ public class BlockSymbolMatcherTests : IDisposable
         var r = BlockSymbolMatcher.MatchAndSeed(doc, walked, new SemanticOverlay(), Array.Empty<SkillPackage>());
         Assert.Empty(r.AutoSeeds); Assert.Empty(r.Suggestions); Assert.Empty(r.Ambiguous);
         Assert.Equal(0, r.SymbolsLoaded);
+    }
+
+    /// <summary>审查③：MatchAndSeed 的扫描级记忆化——嵌套叶块在本次扫描内被缓存复用，
+    /// 且匹配结果与不传缓存时一致。</summary>
+    [Fact]
+    public void MatchAndSeed_ScanMemo_ReusesLeafBlocks_ResultUnchanged()
+    {
+        CadDocument NewDoc()
+        {
+            var leaf = new BlockRecord("memo子块");
+            SymbolGeometry(leaf);
+            var parent = new BlockRecord("memo父块");
+            parent.Entities.Add(new Insert(leaf) { InsertPoint = new XYZ(20, 0, 0) });
+            var d = new CadDocument();
+            d.BlockRecords.Add(leaf);
+            d.BlockRecords.Add(parent);
+            for (int i = 0; i < 4; i++)
+                d.Entities.Add(new Insert(parent) { InsertPoint = new XYZ(i * 100, 0, 0) });
+            return d;
+        }
+        var packages = new[] { SkillLoader.LoadDirectory(_pkg) };
+
+        var doc1 = NewDoc();
+        var r1 = BlockSymbolMatcher.MatchAndSeed(doc1,
+            BlockWalker.Walk(doc1, Array.Empty<SheetRecord>()).ToList(),
+            new SemanticOverlay(), packages);
+
+        var doc2 = NewDoc();
+        var memo = new Dictionary<BlockRecord, BlockFingerprint.RawGeometry?>();
+        var r2 = BlockSymbolMatcher.MatchAndSeed(doc2,
+            BlockWalker.Walk(doc2, Array.Empty<SheetRecord>()).ToList(),
+            new SemanticOverlay(), packages, memo: memo);
+
+        Assert.True(memo.Count > 0);
+        Assert.Equal(r1.AutoSeeds.Count, r2.AutoSeeds.Count);
+        Assert.Equal(r1.Suggestions.Count, r2.Suggestions.Count);
+        Assert.Equal(r1.Ambiguous.Count, r2.Ambiguous.Count);
+        Assert.Equal(r1.BlocksScanned, r2.BlocksScanned);
     }
 
     // ---- BF-T3 顺带补 T2 遗留测试缺口（审查建议，sanctioned）----
@@ -475,24 +618,24 @@ public class BlockSymbolMatcherTests : IDisposable
         Assert.Equal(new BlockBbox(0, 0, 3, 5), a.Bbox);
     }
 
-    /// <summary>② 代理块（仅 Hatch，零 PointsOf 点）：Bbox null + Histogram 仍全量披露。</summary>
+    /// <summary>② 无指纹块（仅 Hatch，零 PointsOf 点）：Bbox null + Histogram 仍全量披露。</summary>
     [Fact]
-    public void Ambiguous_ProxyHatchOnly_BboxNull_HistogramFull()
+    public void Ambiguous_HatchOnly_BboxNull_HistogramFull()
     {
         var doc = DocWithBlock("$equip$0001", br => br.Entities.Add(new Hatch()));
         var r = Run(doc);
         var a = Assert.Single(r.Ambiguous);
-        Assert.Equal("代理图形不可读", a.Reason);
+        Assert.Equal("无指纹几何", a.Reason);
         Assert.Null(a.Bbox); // 零几何 → null
         Assert.Equal(new[] { new BlockHistEntry("Hatch", 1) }, a.Histogram);
     }
 
     /// <summary>
-    /// ② 代理块 Hatch+AttDef：Histogram 含全部非白名单类型（AttributeDefinition/Hatch）；
+    /// ② 无指纹块 Hatch+AttDef：Histogram 含全部非白名单类型（AttributeDefinition/Hatch）；
     /// Bbox 按 PointsOf 口径——AttDef : TextEntity（探针实证）插入点参与 → 退化点 bbox。
     /// </summary>
     [Fact]
-    public void Ambiguous_ProxyHatchAttDef_HistogramFull_BboxFromInsertPoint()
+    public void Ambiguous_HatchAttDef_HistogramFull_BboxFromInsertPoint()
     {
         var doc = DocWithBlock("$equip$0002", br =>
         {
@@ -501,7 +644,7 @@ public class BlockSymbolMatcherTests : IDisposable
         });
         var r = Run(doc);
         var a = Assert.Single(r.Ambiguous);
-        Assert.Equal("代理图形不可读", a.Reason);
+        Assert.Equal("无指纹几何", a.Reason);
         Assert.Equal(new[] { new BlockHistEntry("AttributeDefinition", 1), new BlockHistEntry("Hatch", 1) },
             a.Histogram);
         Assert.Equal(new BlockBbox(2, 3, 2, 3), a.Bbox); // 仅 AttDef 插入点 (2,3)
@@ -534,9 +677,9 @@ public class BlockSymbolMatcherTests : IDisposable
         Assert.Equal(2, r.NonFiniteDropped); // 符号 1 + 块 1
     }
 
-    /// <summary>③ NaN-only 代理块（fp null 路径）：剔除数仍累计披露（out 重载通道，不丢计数）。</summary>
+    /// <summary>③ NaN-only 无指纹块（fp null 路径）：剔除数仍累计披露（out 重载通道，不丢计数）。</summary>
     [Fact]
-    public void NonFiniteDropped_NaNOnlyProxyBlock_StillCounted()
+    public void NonFiniteDropped_NaNOnlyNoFingerprintBlock_StillCounted()
     {
         var doc = DocWithBlock("$equip$0003", br =>
         {
@@ -544,7 +687,7 @@ public class BlockSymbolMatcherTests : IDisposable
             br.Entities.Add(new Hatch());
         });
         var r = Run(doc);
-        Assert.Equal("代理图形不可读", Assert.Single(r.Ambiguous).Reason);
+        Assert.Equal("无指纹几何", Assert.Single(r.Ambiguous).Reason);
         Assert.Equal(1, r.NonFiniteDropped);
     }
 

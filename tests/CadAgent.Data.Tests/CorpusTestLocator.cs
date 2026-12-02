@@ -5,7 +5,7 @@ using System.Text.Json;
 namespace CadAgent.Data.Tests;
 
 /// <summary>
-/// 项3泛化语料定位。根目录缺失保留静默跳过；根目录存在则必须通过 manifest
+/// 项3泛化语料定位。根目录缺失由测试入口显式 Skip；根目录存在则必须通过 manifest
 /// 的 12 图、长度与 SHA-256 校验，拒绝把部分/污染语料当作完整语料执行。
 /// </summary>
 internal static class CorpusTestLocator
@@ -20,9 +20,18 @@ internal static class CorpusTestLocator
         return Directory.Exists(path) ? Path.GetFullPath(path) : null;
     }
 
+    public static bool Exists
+    {
+        get
+        {
+            string? root = Resolve();
+            return root is not null && EnsureValid(root);
+        }
+    }
+
     public static string RepoRoot => FindRepoRoot();
 
-    /// <summary>每个根目录每进程至多校验一次（Lazy 同时缓存校验异常）。根目录缺失返回 false。</summary>
+    /// <summary>每个根目录每进程至多校验一次（Lazy 同时缓存校验异常）。无根目录时返回 true，由调用方先判定缺失。</summary>
     public static bool EnsureValid() => Resolve() is not { } root || EnsureValid(root);
 
     /// <summary>显式根目录校验入口；Lazy 缓存以完整路径为键，测试之间不共享校验结果。</summary>
@@ -83,7 +92,7 @@ internal static class CorpusTestLocator
         return dir?.FullName ?? AppContext.BaseDirectory;
     }
 
-    /// <summary>校验通过后按相对路径 ordinal 排序；根目录缺失返回空表。</summary>
+    /// <summary>校验通过后按相对路径 ordinal 排序；根目录缺失返回空表（测试入口必须先 Skip）。</summary>
     public static IReadOnlyList<string> Drawings()
     {
         if (Resolve() is not { } root || !EnsureValid()) return Array.Empty<string>();

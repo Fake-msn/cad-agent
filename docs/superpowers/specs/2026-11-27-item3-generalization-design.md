@@ -410,6 +410,13 @@ CadAgent.PerfBaseline --corpus outputs/perf-baseline/corpus \
 - 自反对照（同新基线自比 `--baseline new --compare-current new`）：REGRESS=0 IMPROVE=0 TARGET_MISS=8
   （`selfcompare-current.md`），证明差异全部来自跨运行方差而非判定逻辑漂移。
 
+> **加性注记（2026-12-02，不改本节决策）**：后续“验收可信度”切片把块几何指纹从仅
+> LINE/CIRCLE/ARC 扩展到 LwPolyline（含 bulge 8 段采样）/Hatch 边界（弧/椭圆 16 段）/
+> Spline 控制点/Ellipse（32 段）/Solid，并递归展开 Insert（仿射复合，深度 8、防环、总段数
+> 200000 fail-closed）；L/C/A 旧口径与阈值 0.15 不变。该扩展只影响块符号匹配与歧义披露，
+> 不改变本节性能/泛化结论；详见
+> `docs/superpowers/specs/2026-11-30-cad-agent-acceptance-credibility-design.md` 的执行记录。
+
 ### 13.3 阈值校准结论（`--calibrate`，只建议）
 
 - 实测 p10 三项**全部低于各自夹取区间下限** → 夹取，无一项落入带内：p10(Hatch 面积 px²)=0.001–0.196 < 0.5、

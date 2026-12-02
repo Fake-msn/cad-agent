@@ -1,4 +1,5 @@
 using ACadSharp.Entities;
+using ACadSharp.Tables;
 using CadAgent.Data.Semantic;
 using CSMath;
 
@@ -321,5 +322,761 @@ public class BlockFingerprintTests
         }, out int dropped);
         Assert.Null(fp); // 退化 bbox null（非零白名单 null——白名单计数=1）
         Assert.Equal(1, dropped);
+    }
+
+    // ---- FP-EXT：多段线/填充/样条/椭圆/实体填充/嵌套块扩展（spec §13.2 加性口径）----
+
+    /// <summary>旧 L/C/A 口径逐位不变：无多段线块的哈希钉住（扩展前实测值，禁止静默漂移）。</summary>
+    [Fact]
+    public void Extract_LegacyLineCircleArc_HashUnchanged()
+    {
+        Assert.Equal("2939D1FC1AC6B8973D01FA8DD286F4C79601BC565847254ACB9DD63F02F3F378",
+            BlockFingerprint.Extract(Symbol())!.Hash);
+        var mixed = Symbol();
+        mixed.Add(new Arc { Center = new XYZ(2, 2, 0), Radius = 1, StartAngle = 0, EndAngle = Math.PI / 2 });
+        Assert.Equal("27A57418F231D5DEF305741932BA9786995D4871334048802FFEB5FDCA366F46",
+            BlockFingerprint.Extract(mixed)!.Hash);
+    }
+
+    private static List<Entity> SquareLines() => new()
+    {
+        new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) },
+        new Line { StartPoint = new XYZ(10, 0, 0), EndPoint = new XYZ(10, 10, 0) },
+        new Line { StartPoint = new XYZ(10, 10, 0), EndPoint = new XYZ(0, 10, 0) },
+        new Line { StartPoint = new XYZ(0, 10, 0), EndPoint = new XYZ(0, 0, 0) },
+    };
+
+    private static LwPolyline SquarePolyline(bool closed) => new(new[]
+    {
+        new LwPolyline.Vertex { Location = new XY(0, 0) },
+        new LwPolyline.Vertex { Location = new XY(10, 0) },
+        new LwPolyline.Vertex { Location = new XY(10, 10) },
+        new LwPolyline.Vertex { Location = new XY(0, 10) },
+    }) { IsClosed = closed };
+
+    /// <summary>多段线方形 ≡ 4 条 Line 的哈希相等（closed 补闭合段）。</summary>
+    [Fact]
+    public void Extract_LwPolylineSquareClosed_EqualsFourLines()
+    {
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash,
+            BlockFingerprint.Extract(new List<Entity> { SquarePolyline(closed: true) })!.Hash);
+    }
+
+    /// <summary>bulge 圆弧采样确定性：同几何重复提取同哈希；平移+均匀缩放不变。</summary>
+    [Fact]
+    public void Extract_LwPolylineBulge_Deterministic_AndTransformInvariant()
+    {
+        static LwPolyline ArcPolyline(double dx, double dy, double scale) => new(new[]
+        {
+            new LwPolyline.Vertex { Location = new XY(dx, dy), Bulge = Math.Tan(Math.PI / 8) },
+            new LwPolyline.Vertex { Location = new XY(10 * scale + dx, dy) },
+        });
+        var a = BlockFingerprint.Extract(new List<Entity> { ArcPolyline(0, 0, 1) })!;
+        var again = BlockFingerprint.Extract(new List<Entity> { ArcPolyline(0, 0, 1) })!;
+        var moved = BlockFingerprint.Extract(new List<Entity> { ArcPolyline(100, -50, 3) })!;
+        Assert.Equal(a.Hash, again.Hash);
+        Assert.Equal(a.Hash, moved.Hash);
+        Assert.Equal(8, a.Geom.Lines.Count); // bulge 采样 8 段/段
+        Assert.Empty(a.Geom.Circles);
+        Assert.Empty(a.Geom.Arcs);
+    }
+
+    /// <summary>Hatch 边界 Line 参与指纹：方形边界 ≡ 4 条 Line。</summary>
+    [Fact]
+    public void Extract_HatchLineBoundary_EqualsFourLines()
+    {
+        var hatch = new Hatch();
+        hatch.Paths.Add(new Hatch.BoundaryPath(new Hatch.BoundaryPath.Edge[]
+        {
+            new Hatch.BoundaryPath.Line { Start = new XY(0, 0), End = new XY(10, 0) },
+            new Hatch.BoundaryPath.Line { Start = new XY(10, 0), End = new XY(10, 10) },
+            new Hatch.BoundaryPath.Line { Start = new XY(10, 10), End = new XY(0, 10) },
+            new Hatch.BoundaryPath.Line { Start = new XY(0, 10), End = new XY(0, 0) },
+        }));
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash,
+            BlockFingerprint.Extract(new List<Entity> { hatch })!.Hash);
+    }
+
+    /// <summary>Spline 实体控制点折线 ≡ 2 条 Line；IsClosed 补闭合段。</summary>
+    [Fact]
+    public void Extract_SplineControlPoints_Polyline()
+    {
+        var spline = new Spline();
+        spline.ControlPoints.AddRange(new[] { new XYZ(0, 0, 0), new XYZ(5, 10, 0), new XYZ(10, 0, 0) });
+        var expected = new List<Entity>
+        {
+            new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(5, 10, 0) },
+            new Line { StartPoint = new XYZ(5, 10, 0), EndPoint = new XYZ(10, 0, 0) },
+        };
+        Assert.Equal(BlockFingerprint.Extract(expected)!.Hash,
+            BlockFingerprint.Extract(new List<Entity> { spline })!.Hash);
+
+        var closed = new Spline { IsClosed = true };
+        closed.ControlPoints.AddRange(new[] { new XYZ(0, 0, 0), new XYZ(5, 10, 0), new XYZ(10, 0, 0) });
+        Assert.Equal(3, BlockFingerprint.Extract(new List<Entity> { closed })!.Geom.Lines.Count);
+    }
+
+    /// <summary>Ellipse 整椭圆按 0..2π 采样 32 段，首尾相接；平移+均匀缩放不变。</summary>
+    [Fact]
+    public void Extract_EllipseFull_SampledLoop32()
+    {
+        static Ellipse E(double dx, double dy, double s) => new()
+        {
+            Center = new XYZ(dx, dy, 0),
+            MajorAxisEndPoint = new XYZ(5 * s, 0, 0),
+            RadiusRatio = 0.5,
+            StartParameter = 0,
+            EndParameter = 2 * Math.PI,
+        };
+        var a = BlockFingerprint.Extract(new List<Entity> { E(0, 0, 1) })!;
+        Assert.Equal(32, a.Geom.Lines.Count);
+        // 采样闭合（未归一化原始几何）：首段起点与末段终点重合（闭合环）
+        var raw = BlockFingerprint.CollectGeometry(new List<Entity> { E(0, 0, 1) }, out _)!;
+        Assert.Equal(32, raw.Lines.Count);
+        var first = raw.Lines[0];
+        var last = raw.Lines[^1];
+        Assert.True(Math.Abs(first.X1 - last.X2) < 1e-9 && Math.Abs(first.Y1 - last.Y2) < 1e-9); // 闭合（浮点容差）
+        Assert.Equal(a.Hash, BlockFingerprint.Extract(new List<Entity> { E(100, 50, 2) })!.Hash);
+    }
+
+    /// <summary>Solid 四角成 4 段 ≡ 4 条 Line。</summary>
+    [Fact]
+    public void Extract_SolidFourCorners_EqualsFourLines()
+    {
+        var solid = new Solid
+        {
+            FirstCorner = new XYZ(0, 0, 0),
+            SecondCorner = new XYZ(10, 0, 0),
+            ThirdCorner = new XYZ(10, 10, 0),
+            FourthCorner = new XYZ(0, 10, 0),
+        };
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash,
+            BlockFingerprint.Extract(new List<Entity> { solid })!.Hash);
+    }
+
+    /// <summary>Insert 平移/旋转/均匀缩放展开 ≡ 等效几何；圆保持为 C（角度随旋转调整）。</summary>
+    [Fact]
+    public void Extract_InsertSimilarity_EqualsFlattenedGeometry()
+    {
+        var block = new BlockRecord("inner");
+        block.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) });
+        block.Entities.Add(new Circle { Center = new XYZ(5, 3, 0), Radius = 2 });
+        var insert = new Insert(block)
+        {
+            InsertPoint = new XYZ(100, 50, 0),
+            Rotation = Math.PI / 2,
+            XScale = 2,
+            YScale = 2,
+        };
+        var expected = new List<Entity>
+        {
+            new Line { StartPoint = new XYZ(100, 50, 0), EndPoint = new XYZ(100, 70, 0) },
+            new Circle { Center = new XYZ(94, 60, 0), Radius = 4 },
+        };
+        var a = BlockFingerprint.Extract(new List<Entity> { insert })!;
+        var b = BlockFingerprint.Extract(expected)!;
+        Assert.Equal(b.Hash, a.Hash);
+        Assert.Single(a.Geom.Circles); // 均匀缩放保持 C
+    }
+
+    /// <summary>Insert 非均匀缩放：嵌套圆采样为段（不保留为 C）；镜像同样采样。</summary>
+    [Fact]
+    public void Extract_InsertNonUniformOrMirror_CircleSampledForSegments()
+    {
+        static Insert Make(BlockRecord br, double sx, double sy) => new(br)
+        {
+            InsertPoint = new XYZ(0, 0, 0), XScale = sx, YScale = sy,
+        };
+        var block = new BlockRecord("inner");
+        block.Entities.Add(new Circle { Center = new XYZ(0, 0, 0), Radius = 5 });
+        var nonUniform = BlockFingerprint.Extract(new List<Entity> { Make(block, 2, 1) })!;
+        Assert.Empty(nonUniform.Geom.Circles);
+        Assert.Equal(32, nonUniform.Geom.Lines.Count);
+        var mirror = BlockFingerprint.Extract(new List<Entity> { Make(block, 1, -1) })!;
+        Assert.Empty(mirror.Geom.Circles);
+        Assert.Equal(32, mirror.Geom.Lines.Count);
+    }
+
+    /// <summary>自引用块（含自身 Insert）必须终止；环被跳过，几何有限且确定。</summary>
+    [Fact]
+    public void Extract_SelfReferencingBlock_Terminates()
+    {
+        var block = new BlockRecord("self");
+        block.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) });
+        block.Entities.Add(new Insert(block) { InsertPoint = new XYZ(0, 0, 0) });
+        var fp = BlockFingerprint.Extract(block.Entities);
+        Assert.NotNull(fp);
+        // 顶层 Line + 自引用展开一次（更深的环被 visited 截断）→ 2 条线，重复提取确定
+        Assert.Equal(2, fp!.Geom.Lines.Count);
+        Assert.Equal(fp.Hash, BlockFingerprint.Extract(block.Entities)!.Hash);
+    }
+
+    /// <summary>非有限多段线整条剔除并计 1（与有限几何基线哈希一致）。</summary>
+    [Fact]
+    public void Extract_NonFinitePolyline_DroppedCounted()
+    {
+        var nan = SquarePolyline(closed: true);
+        nan.Vertices[2].Location = new XY(double.NaN, 10);
+        var ents = SquareLines();
+        ents.Add(nan);
+        var fp = BlockFingerprint.Extract(ents)!;
+        Assert.Equal(1, fp.DroppedNonFinite);
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash, fp.Hash);
+    }
+
+    /// <summary>段数上限 fail-closed：超限返回 null（内部重载小阈值判别）。</summary>
+    [Fact]
+    public void Extract_SegmentLimitExceeded_Null()
+    {
+        var ents = new List<Entity>
+        {
+            new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) },
+            new Line { StartPoint = new XYZ(0, 1, 0), EndPoint = new XYZ(1, 1, 0) },
+            new Line { StartPoint = new XYZ(0, 2, 0), EndPoint = new XYZ(1, 2, 0) },
+        };
+        Assert.Null(BlockFingerprint.Extract(ents, out _, maxSegments: 2)); // 3 > 2 → null
+        Assert.NotNull(BlockFingerprint.Extract(ents, out _, maxSegments: 3)); // 恰等 ≤ 上限
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // 修复轮 1：相似变换正交性 / Hatch 原子剔除 / 阵列 / 分支覆盖 / 预算
+    // -----------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// 审查①（Critical）：外层非均匀缩放 (2,1) + 内层旋转 45° 的复合矩阵两列范数相等但非正交
+    /// （dot=1.5），旧 IsSimilarity 误判相似 → 圆被保留为 Circle（半径 sqrt2，实际椭圆轴 2/1）。
+    /// 修复后必须降级为段采样，且与显式采样段几何哈希一致。
+    /// </summary>
+    [Fact]
+    public void Extract_NestedNonUniformOuterThenRotated45_CircleSampled_MatchesExplicitSegments()
+    {
+        var inner = new BlockRecord("inner");
+        inner.Entities.Add(new Circle { Center = new XYZ(0, 0, 0), Radius = 1 });
+        var mid = new BlockRecord("mid");
+        mid.Entities.Add(new Insert(inner) { Rotation = Math.PI / 4 });
+        var top = new Insert(mid) { XScale = 2, YScale = 1 };
+
+        var fp = BlockFingerprint.Extract(new List<Entity> { top })!;
+        Assert.Empty(fp.Geom.Circles); // 旧实现会误留 1 个 C
+        Assert.Equal(BlockFingerprint.CircleSegments, fp.Geom.Lines.Count);
+
+        // 显式等效段：复合仿射 A=2cos, B=sin, C=-2sin, D=cos（S∘R45）
+        double cos = Math.Cos(Math.PI / 4), sin = Math.Sin(Math.PI / 4);
+        var expected = new List<Entity>();
+        for (int i = 0; i < BlockFingerprint.CircleSegments; i++)
+        {
+            double t0 = 2 * Math.PI * i / BlockFingerprint.CircleSegments;
+            double t1 = 2 * Math.PI * (i + 1) / BlockFingerprint.CircleSegments;
+            (double X, double Y) P(double t)
+            {
+                double x = Math.Cos(t), y = Math.Sin(t);
+                return (2 * cos * x - 2 * sin * y, sin * x + cos * y);
+            }
+            var p0 = P(t0); var p1 = P(t1);
+            expected.Add(new Line { StartPoint = new XYZ(p0.X, p0.Y, 0), EndPoint = new XYZ(p1.X, p1.Y, 0) });
+        }
+        Assert.Equal(BlockFingerprint.Extract(expected)!.Hash, fp.Hash);
+    }
+
+    /// <summary>审查①：真正相似矩阵（旋转+均匀缩放）仍保留 Circle（不误降级）。</summary>
+    [Fact]
+    public void Extract_NestedSimilarity_KeepsCircle()
+    {
+        var inner = new BlockRecord("inner2");
+        inner.Entities.Add(new Circle { Center = new XYZ(0, 0, 0), Radius = 1 });
+        var top = new Insert(inner) { XScale = 3, YScale = 3, Rotation = Math.PI / 3 };
+        var fp = BlockFingerprint.Extract(new List<Entity> { top })!;
+        Assert.Single(fp.Geom.Circles);
+        Assert.Empty(fp.Geom.Lines);
+        // 归一化半径 = 3 / bbox 最长边（外接 6×6） = 0.5
+        Assert.Equal(0.5, fp.Geom.Circles[0].R, 12);
+    }
+
+    /// <summary>审查②（Important）：Hatch 原子剔除——一个合法 path + 一个含 NaN 的 path，
+    /// 整条 Hatch 丢弃（合法 path 段不得进入哈希），Dropped 计 1。</summary>
+    [Fact]
+    public void Extract_HatchPartiallyInvalid_WholeHatchDropped_NoPartialGeometry()
+    {
+        var hatch = new Hatch();
+        hatch.Paths.Add(new Hatch.BoundaryPath(new Hatch.BoundaryPath.Edge[]
+        {
+            new Hatch.BoundaryPath.Line { Start = new XY(100, 100), End = new XY(200, 100) },
+            new Hatch.BoundaryPath.Line { Start = new XY(200, 100), End = new XY(200, 200) },
+        }));
+        hatch.Paths.Add(new Hatch.BoundaryPath(new Hatch.BoundaryPath.Edge[]
+        {
+            new Hatch.BoundaryPath.Line { Start = new XY(double.NaN, 0), End = new XY(10, 0) },
+        }));
+
+        var ents = SquareLines();
+        ents.Add(hatch);
+        var fp = BlockFingerprint.Extract(ents)!;
+        Assert.Equal(1, fp.DroppedNonFinite);
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash, fp.Hash); // 无部分几何
+    }
+
+    /// <summary>审查④（Important）：MINSERT 阵列展开 2x2 ≡ 手动 4 个平移插入。</summary>
+    [Fact]
+    public void Extract_InsertArray2x2_EqualsFourTranslatedInserts()
+    {
+        var block = new BlockRecord("cell");
+        block.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(4, 0, 0) });
+        var arr = new Insert(block)
+        {
+            InsertPoint = new XYZ(10, 20, 0),
+            ColumnCount = 2, RowCount = 2,
+            ColumnSpacing = 7, RowSpacing = 11,
+        };
+        Assert.True(arr.IsMultiple); // 库派生属性（ColumnCount/RowCount > 1）
+        var manual = new List<Entity>();
+        for (int r = 0; r < 2; r++)
+            for (int c = 0; c < 2; c++)
+                manual.Add(new Insert(block) { InsertPoint = new XYZ(10 + c * 7, 20 + r * 11, 0) });
+        Assert.Equal(BlockFingerprint.Extract(manual)!.Hash,
+            BlockFingerprint.Extract(new List<Entity> { arr })!.Hash);
+    }
+
+    /// <summary>审查⑥：Hatch 边界 Arc/Ellipse/Polyline(bulge)/Spline 分支各一例（段数钉住）。</summary>
+    [Fact]
+    public void Extract_HatchBoundaryBranches_AllEmitSegments()
+    {
+        static Hatch With(Hatch.BoundaryPath.Edge edge)
+        {
+            var h = new Hatch();
+            h.Paths.Add(new Hatch.BoundaryPath(new[] { edge }));
+            return h;
+        }
+        Assert.Equal(BlockFingerprint.HatchArcSegments,
+            BlockFingerprint.Extract(new List<Entity> { With(new Hatch.BoundaryPath.Arc
+            { Center = new XY(0, 0), Radius = 5, StartAngle = 0, EndAngle = Math.PI / 2, CounterClockWise = true }) })!
+                .Geom.Lines.Count);
+        Assert.Equal(BlockFingerprint.HatchArcSegments,
+            BlockFingerprint.Extract(new List<Entity> { With(new Hatch.BoundaryPath.Ellipse
+            {
+                Center = new XY(0, 0), MajorAxisEndPoint = new XY(5, 0), RadiusRatio = 0.5,
+                StartAngle = 0, EndAngle = 2 * Math.PI, CounterClockWise = true,
+            }) })!.Geom.Lines.Count);
+        var polyLw = new LwPolyline(new[]
+        {
+            new LwPolyline.Vertex { Location = new XY(0, 0), Bulge = Math.Tan(Math.PI / 8) },
+            new LwPolyline.Vertex { Location = new XY(10, 0) },
+            new LwPolyline.Vertex { Location = new XY(10, 10) },
+        });
+        var poly = new Hatch.BoundaryPath.Polyline(polyLw); // IPolyline 拷贝（bulge 存顶点 Z）
+        Assert.Equal(BlockFingerprint.BulgeSegments + 1,
+            BlockFingerprint.Extract(new List<Entity> { With(poly) })!.Geom.Lines.Count); // 8 采样 + 1 直段
+        var spline = new Hatch.BoundaryPath.Spline();
+        spline.ControlPoints.AddRange(new[] { new XYZ(0, 0, 0), new XYZ(5, 5, 0), new XYZ(10, 0, 0) });
+        Assert.Equal(2, BlockFingerprint.Extract(new List<Entity> { With(spline) })!.Geom.Lines.Count);
+    }
+
+    /// <summary>DXF LWPOLYLINE 42/70：闭合多段线末顶点 bulge 管“末→首”段——
+    /// 闭合段必须按弧采样（与等效 Arc 解析参数逐点对照，容差 1e-6 量级）。</summary>
+    [Fact]
+    public void Extract_LwPolylineClosed_LastVertexBulge_ClosingSegmentIsArc()
+    {
+        var raw = BlockFingerprint.CollectGeometry(new List<Entity> { ClosedSquareWithClosingArc() }, out _)!;
+        AssertClosingEdgeIsArc(raw.Lines, straightCount: 3);
+        // 闭合段为弧 → 与 4 条直段的方形哈希不同（钉住“末顶点 bulge 未被置 0”）
+        Assert.NotEqual(BlockFingerprint.Extract(SquareLines())!.Hash,
+            BlockFingerprint.Extract(new List<Entity> { ClosedSquareWithClosingArc() })!.Hash);
+    }
+
+    /// <summary>DXF HATCH 边界 Polyline 与 LWPOLYLINE 同口径（42/70 组码）：
+    /// 闭合边使用末顶点 bulge 按弧采样，采样点落在等效圆弧上（容差 1e-6 量级）。</summary>
+    [Fact]
+    public void Extract_HatchClosedPolyline_ClosingEdgeUsesLastVertexBulge()
+    {
+        var poly = new Hatch.BoundaryPath.Polyline(ClosedSquareWithClosingArc()); // IsClosed/bulge 随源 LwPolyline
+        var hatch = new Hatch();
+        hatch.Paths.Add(new Hatch.BoundaryPath(new Hatch.BoundaryPath.Edge[] { poly }));
+        var raw = BlockFingerprint.CollectGeometry(new List<Entity> { hatch }, out _)!;
+        AssertClosingEdgeIsArc(raw.Lines, straightCount: 3);
+    }
+
+    /// <summary>闭合方形 + 末顶点 bulge=0.5：(0,0)→(10,0)→(10,10)→(0,10)→(0,0)。</summary>
+    private static LwPolyline ClosedSquareWithClosingArc() => new(new[]
+    {
+        new LwPolyline.Vertex { Location = new XY(0, 0) },
+        new LwPolyline.Vertex { Location = new XY(10, 0) },
+        new LwPolyline.Vertex { Location = new XY(10, 10) },
+        new LwPolyline.Vertex { Location = new XY(0, 10), Bulge = 0.5 },
+    }) { IsClosed = true };
+
+    /// <summary>断言闭合段 8 段采样与等效圆弧（θ=4·atan(b)，R=弦/(2sin(θ/2))，圆心 (r·cos(θ/2),5)）
+    /// 的解析采样逐点一致；同时所有采样点到圆心距离与 R 的偏差 &lt; 1e-6。</summary>
+    private static void AssertClosingEdgeIsArc(
+        IReadOnlyList<(double X1, double Y1, double X2, double Y2)> lines, int straightCount)
+    {
+        Assert.Equal(straightCount + BlockFingerprint.BulgeSegments, lines.Count);
+        const double bulge = 0.5, chord = 10;
+        double theta = 4 * Math.Atan(bulge);
+        double r = chord / (2 * Math.Sin(theta / 2));
+        // 弦 (0,10)→(0,0) 的外法线 (1,0)，圆心 = 中点 + 法线·r·cos(θ/2)
+        double cy = 5, cx = r * Math.Cos(theta / 2);
+        double a0 = Math.Atan2(10 - cy, 0 - cx);
+        var closing = lines.Skip(straightCount).ToList();
+        var actual = closing.Select(s => (s.X1, s.Y1)).ToList();
+        actual.Add((closing[^1].X2, closing[^1].Y2));
+        Assert.Equal(BlockFingerprint.BulgeSegments + 1, actual.Count);
+        for (int i = 0; i <= BlockFingerprint.BulgeSegments; i++)
+        {
+            double a = a0 + theta * i / BlockFingerprint.BulgeSegments;
+            Assert.Equal(cx + r * Math.Cos(a), actual[i].X1, 6);
+            Assert.Equal(cy + r * Math.Sin(a), actual[i].Y1, 6);
+            double dev = Math.Abs(Math.Sqrt((actual[i].X1 - cx) * (actual[i].X1 - cx)
+                + (actual[i].Y1 - cy) * (actual[i].Y1 - cy)) - r);
+            Assert.True(dev < 1e-6, $"采样点偏离等效圆弧 {dev:G3}");
+        }
+    }
+
+    /// <summary>审查⑥：bulge 圆弧采样与解析圆弧数值对照——圆心/半径/端点/中点均在容差内。</summary>
+    [Fact]
+    public void Extract_BulgeSampling_MatchesAnalyticArc()
+    {
+        const double bulge = 0.41421356237309503; // tan(π/8) → 90°
+        var poly = new LwPolyline(new[]
+        {
+            new LwPolyline.Vertex { Location = new XY(0, 0), Bulge = bulge },
+            new LwPolyline.Vertex { Location = new XY(10, 0) },
+        });
+        var raw = BlockFingerprint.CollectGeometry(new List<Entity> { poly }, out _)!;
+        Assert.Equal(8, raw.Lines.Count);
+        // 弦 (0,0)-(10,0)，θ=90°：R=10/(2 sin45)=7.0711，圆心 (5,5)
+        double r = 10 / (2 * Math.Sin(Math.PI / 4));
+        var pts = raw.Lines.SelectMany(l => new[] { (l.X1, l.Y1), (l.X2, l.Y2) }).ToList();
+        Assert.All(pts, p => Assert.Equal(r, Math.Sqrt((p.Item1 - 5) * (p.Item1 - 5) + (p.Item2 - 5) * (p.Item2 - 5)), 9));
+        Assert.Contains(pts, p => Math.Abs(p.Item1) < 1e-9 && Math.Abs(p.Item2) < 1e-9);
+        Assert.Contains(pts, p => Math.Abs(p.Item1 - 10) < 1e-9 && Math.Abs(p.Item2) < 1e-9);
+        // 中点（参数 θ/2）在 (5, 5-R)
+        Assert.Contains(pts, p => Math.Abs(p.Item1 - 5) < 1e-9 && Math.Abs(p.Item2 - (5 - r)) < 1e-9);
+    }
+
+    /// <summary>审查⑥：两层嵌套等价——B 内插入 C（平移+旋转+均匀缩放），顶层再插入 B。</summary>
+    [Fact]
+    public void Extract_TwoLevelNested_EqualsExplicitGeometry()
+    {
+        var c = new BlockRecord("c2");
+        c.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) });
+        c.Entities.Add(new Circle { Center = new XYZ(5, 3, 0), Radius = 2 });
+        var b = new BlockRecord("b2");
+        b.Entities.Add(new Insert(c) { InsertPoint = new XYZ(5, 0, 0), Rotation = Math.PI / 2, XScale = 2, YScale = 2 });
+        var top = new Insert(b) { InsertPoint = new XYZ(100, 100, 0) };
+
+        // C 在 B 内：线 (0,0)-(10,0) → 旋转90°*2 + (5,0) = (5,0)-(5,20)；
+        // 圆 (5,3) → (-1,10) r=4；顶层再平移 (100,100)。
+        var expected = new List<Entity>
+        {
+            new Line { StartPoint = new XYZ(105, 100, 0), EndPoint = new XYZ(105, 120, 0) },
+            new Circle { Center = new XYZ(99, 110, 0), Radius = 4 },
+        };
+        Assert.Equal(BlockFingerprint.Extract(expected)!.Hash,
+            BlockFingerprint.Extract(new List<Entity> { top })!.Hash);
+    }
+
+    /// <summary>审查③：节点预算 fail-closed——5 级 10 叉 Insert 链（约 111k 节点/100k 段）
+    /// 在节点预算 50k 时返回 null；段数上限放宽（证明是节点预算而非段数触发）。</summary>
+    [Fact]
+    public void Extract_NodeBudgetExceeded_FailClosedNull()
+    {
+        var level = new BlockRecord("lvl0");
+        level.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) });
+        for (int d = 1; d <= 5; d++)
+        {
+            var next = new BlockRecord($"lvl{d}");
+            for (int i = 0; i < 10; i++)
+                next.Entities.Add(new Insert(level) { InsertPoint = new XYZ(i * 10, 0, 0) });
+            level = next;
+        }
+        const int hugeSegments = 10_000_000;
+        Assert.Null(BlockFingerprint.Extract(level.Entities, out _, hugeSegments, maxNodes: 50_000, memo: null));
+        Assert.NotNull(BlockFingerprint.Extract(level.Entities, out _, hugeSegments, maxNodes: 500_000, memo: null));
+    }
+
+    /// <summary>审查③：阵列副本也计入节点预算（零几何块 2000×1000 阵列 → fail-closed null）。</summary>
+    [Fact]
+    public void Extract_HugeEmptyArray_ExceedsNodeBudget_Null()
+    {
+        var empty = new BlockRecord("emptyArr");
+        var arr = new Insert(empty) { ColumnCount = 2000, RowCount = 1000 };
+        Assert.Null(BlockFingerprint.Extract(new List<Entity> { arr }, out _, BlockFingerprint.MaxSegments));
+    }
+
+    /// <summary>审查③：记忆化叶块重放——相似与非相似父变换下均与无缓存提取哈希一致；
+    /// 缓存命中后二次提取仍一致。</summary>
+    [Fact]
+    public void Extract_MemoizedLeaf_EqualsDirect_BothTransformKinds()
+    {
+        var leaf = new BlockRecord("memoLeaf");
+        leaf.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) });
+        leaf.Entities.Add(new Circle { Center = new XYZ(5, 3, 0), Radius = 2 });
+        var pa = new BlockRecord("memoPa");
+        pa.Entities.Add(new Insert(leaf) { XScale = 2, YScale = 2, Rotation = 0.3, InsertPoint = new XYZ(5, 5, 0) });
+        var pb = new BlockRecord("memoPb");
+        pb.Entities.Add(new Insert(leaf) { XScale = 2, YScale = 1, Rotation = 0.7, InsertPoint = new XYZ(-5, 2, 0) });
+        var ents = new List<Entity> { new Insert(pa), new Insert(pb) };
+
+        var direct = BlockFingerprint.Extract(ents)!;
+        var memo = new Dictionary<BlockRecord, BlockFingerprint.RawGeometry?>();
+        var cached = BlockFingerprint.Extract(ents, out _, memo)!;
+        Assert.Equal(direct.Hash, cached.Hash);
+        Assert.True(memo.ContainsKey(leaf));
+        Assert.Equal(direct.Hash, BlockFingerprint.Extract(ents, out _, memo)!.Hash);
+    }
+
+    /// <summary>审查③：记忆化带来的预算缓解——同一叶块(500 线)经 10 个父插入展开，
+    /// 无缓存需 ~5k 节点（预算 3k → null），有缓存 ~520 节点（成功），且段数一致。</summary>
+    [Fact]
+    public void Extract_Memoization_RelievesNodeBudget()
+    {
+        var leaf = new BlockRecord("memoLeaf2");
+        for (int i = 0; i < 500; i++)
+            leaf.Entities.Add(new Line { StartPoint = new XYZ(i, 0, 0), EndPoint = new XYZ(i, 1, 0) });
+        var parent = new BlockRecord("memoParent");
+        parent.Entities.Add(new Insert(leaf));
+        var root = new BlockRecord("memoRoot");
+        for (int i = 0; i < 10; i++)
+            root.Entities.Add(new Insert(parent) { InsertPoint = new XYZ(i * 2, 0, 0) });
+
+        Assert.Null(BlockFingerprint.Extract(root.Entities, out _, BlockFingerprint.MaxSegments, 3_000, memo: null));
+        var memo = new Dictionary<BlockRecord, BlockFingerprint.RawGeometry?>();
+        var fp = BlockFingerprint.Extract(root.Entities, out _, BlockFingerprint.MaxSegments, 3_000, memo);
+        Assert.NotNull(fp);
+        Assert.Equal(5000, fp!.Geom.Lines.Count);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // 修复轮 3：记忆化披露 / Hatch 复合边界回退 / Insert 深度 fail-closed
+    // -----------------------------------------------------------------------------------------
+
+    /// <summary>审查①（Important）：记忆化叶块内含 NaN 线段时，重放必须把叶块内剔除数并入
+    /// 调用方 Collector——DroppedNonFinite 与直接展开逐实例一致，哈希不变。</summary>
+    [Fact]
+    public void Extract_InsertMemoizedLeafWithNaN_PreservesDropped()
+    {
+        var leaf = new BlockRecord("nanLeaf");
+        leaf.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) });
+        leaf.Entities.Add(new Line { StartPoint = new XYZ(double.NaN, 0, 0), EndPoint = new XYZ(10, 10, 0) });
+        // 两个外层 Insert 实例：直接展开逐实例各剔除 1（共 2），记忆化重放必须同样并入。
+        var ents = new List<Entity>
+        {
+            new Insert(leaf) { InsertPoint = new XYZ(3, 4, 0) },
+            new Insert(leaf) { InsertPoint = new XYZ(50, 60, 0), Rotation = 0.25 },
+        };
+
+        var direct = BlockFingerprint.Extract(ents, out int directDropped)!;
+        var memo = new Dictionary<BlockRecord, BlockFingerprint.RawGeometry?>();
+        var cached = BlockFingerprint.Extract(ents, out int cachedDropped, memo)!;
+        Assert.Equal(2, directDropped);
+        Assert.Equal(directDropped, cachedDropped);
+        Assert.Equal(direct.DroppedNonFinite, cached.DroppedNonFinite);
+        Assert.Equal(direct.Hash, cached.Hash);
+        Assert.True(memo.ContainsKey(leaf));
+    }
+
+    /// <summary>审查②（Important）：Hatch BoundaryPath 无 Edges 但有 Entities（复合边界）时，
+    /// 回退转换这些实体参与哈希——4 条 Line 边界 ≡ 4 条 Line 实体。</summary>
+    [Fact]
+    public void Extract_HatchCompositeBoundaryEntities_FallsBack()
+    {
+        // 无 Edges 但有 Entities 的复合边界：ACadSharp 的 BoundaryPath(IEnumerable<Entity>)
+        // 会把实体同步转成 Edges 并拒绝 Text，故此处按 DXF 读入形态直接填 Entities。
+        var path = new Hatch.BoundaryPath();
+        path.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) });
+        path.Entities.Add(new Line { StartPoint = new XYZ(10, 0, 0), EndPoint = new XYZ(10, 10, 0) });
+        path.Entities.Add(new Line { StartPoint = new XYZ(10, 10, 0), EndPoint = new XYZ(0, 10, 0) });
+        path.Entities.Add(new Line { StartPoint = new XYZ(0, 10, 0), EndPoint = new XYZ(0, 0, 0) });
+        path.Entities.Add(new TextEntity { InsertPoint = new XYZ(2, 2, 0), Height = 1, Value = "注记" });
+        var hatch = new Hatch();
+        hatch.Paths.Add(path);
+        Assert.Empty(hatch.Paths[0].Edges); // 确为 Entities 回退分支
+        var fp = BlockFingerprint.Extract(new List<Entity> { hatch })!;
+        Assert.Equal(0, fp.DroppedNonFinite);
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash, fp.Hash);
+    }
+
+    /// <summary>审查②（Important）：复合边界含无法换算的几何类实体（Face3D）时，
+    /// 整条 Hatch 原子剔除计 1（合法 Line 不得静默入哈希），哈希与无 Hatch 基线一致。
+    /// 注：Polyline2D/3D 自复审轮 4 起已支持，不再属于“无法换算”类。</summary>
+    [Fact]
+    public void Extract_HatchUnknownCompositeGeometry_InvalidatesWholeHatch()
+    {
+        var path = new Hatch.BoundaryPath();
+        path.Entities.Add(new Line { StartPoint = new XYZ(100, 100, 0), EndPoint = new XYZ(200, 100, 0) });
+        path.Entities.Add(new Face3D()); // 无法换算的几何类（非支持清单）
+        var hatch = new Hatch();
+        hatch.Paths.Add(path);
+        var ents = SquareLines();
+        ents.Add(hatch);
+        var fp = BlockFingerprint.Extract(ents)!;
+        Assert.Equal(1, fp.DroppedNonFinite);
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash, fp.Hash);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // 修复轮 4：Hatch 复合边界实体原子性 / Polyline2D·3D 回退 / 失败原因区分
+    // -----------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// 复审轮 4①（Important）：复合边界的**实体自身坐标**非有限时，白名单分支只 Dropped++，
+    /// 旧实现仍 MergeFrom 已收集段 → 部分几何入哈希。修复后每 path 独立临时 Collector：
+    /// 任一实体整条剔除 → 整条 Hatch 作废且只计 1，哈希与无 Hatch 基线一致。
+    /// </summary>
+    [Fact]
+    public void Extract_HatchCompositeEntityWithNaN_InvalidatesWholeHatch()
+    {
+        var path = new Hatch.BoundaryPath();
+        path.Entities.Add(new Line { StartPoint = new XYZ(100, 100, 0), EndPoint = new XYZ(200, 100, 0) }); // 合法
+        path.Entities.Add(new Line { StartPoint = new XYZ(double.NaN, 0, 0), EndPoint = new XYZ(10, 10, 0) }); // NaN
+        var hatch = new Hatch();
+        hatch.Paths.Add(path);
+
+        // 与基线同提：合法 Line 段不得进入哈希，只计 1 次剔除
+        var ents = SquareLines();
+        ents.Add(hatch);
+        var fp = BlockFingerprint.Extract(ents)!;
+        Assert.Equal(1, fp.DroppedNonFinite);
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash, fp.Hash);
+
+        // Hatch 单独存在：全部几何作废 → fp null，剔除仍计 1（不因部分合法段产生指纹）
+        Assert.Null(BlockFingerprint.Extract(new List<Entity> { hatch }, out int dropped));
+        Assert.Equal(1, dropped);
+    }
+
+    /// <summary>
+    /// 复审轮 4②（Important）：DXF 源边界可含 Polyline2D/Polyline3D（XML 支持集
+    /// Arc/Circle/Ellipse/Line/Polyline2D/Polyline3D/Spline），旧回退白名单缺它们。
+    /// 修复后按 Vertices（Vertex.Location）折算，闭合补段 → 方形闭合多段线 ≡ 4 条 Line。
+    /// </summary>
+    [Fact]
+    public void Extract_HatchCompositePolyline2DEntities_FallsBack()
+    {
+        static Hatch With(Entity boundary)
+        {
+            var path = new Hatch.BoundaryPath();
+            path.Entities.Add(boundary);
+            path.Entities.Add(new TextEntity { InsertPoint = new XYZ(2, 2, 0), Height = 1, Value = "注记" });
+            var hatch = new Hatch();
+            hatch.Paths.Add(path);
+            return hatch;
+        }
+
+        var p2 = new Polyline2D { IsClosed = true };
+        p2.Vertices.Add(new Vertex2D { Location = new XYZ(0, 0, 0) });
+        p2.Vertices.Add(new Vertex2D { Location = new XYZ(10, 0, 0) });
+        p2.Vertices.Add(new Vertex2D { Location = new XYZ(10, 10, 0) });
+        p2.Vertices.Add(new Vertex2D { Location = new XYZ(0, 10, 0) });
+        var fp2 = BlockFingerprint.Extract(new List<Entity> { With(p2) })!;
+        Assert.Equal(0, fp2.DroppedNonFinite);
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash, fp2.Hash);
+
+        var p3 = new Polyline3D { IsClosed = true };
+        p3.Vertices.Add(new Vertex3D { Location = new XYZ(0, 0, 0) });
+        p3.Vertices.Add(new Vertex3D { Location = new XYZ(10, 0, 0) });
+        p3.Vertices.Add(new Vertex3D { Location = new XYZ(10, 10, 0) });
+        p3.Vertices.Add(new Vertex3D { Location = new XYZ(0, 10, 0) });
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash,
+            BlockFingerprint.Extract(new List<Entity> { With(p3) })!.Hash);
+
+        // 非有限顶点：整条 Hatch 作废计 1（不得部分入哈希）
+        p2.Vertices[2].Location = new XYZ(double.NaN, 10, 0);
+        Assert.Null(BlockFingerprint.Extract(new List<Entity> { With(p2) }, out int dropped));
+        Assert.Equal(1, dropped);
+    }
+
+    /// <summary>
+    /// 复审轮 4③（Minor）：失败原因可区分——深链=DepthExceeded、节点预算=BudgetExceeded、
+    /// 仅文本=NoGeometry、全 NaN=NonFiniteOnly；成功路径 None。
+    /// </summary>
+    [Fact]
+    public void TryExtract_FailureReasons_Distinguished()
+    {
+        // 仅文本 → NoGeometry
+        Assert.Null(BlockFingerprint.TryExtract(
+            new List<Entity> { new TextEntity { Height = 1 } }, out _, out var noGeom));
+        Assert.Equal(BlockFingerprintFailure.NoGeometry, noGeom);
+
+        // 仅 NaN 线 → NonFiniteOnly（剔除计数 1 不丢）
+        Assert.Null(BlockFingerprint.TryExtract(new List<Entity>
+        {
+            new Line { StartPoint = new XYZ(double.NaN, 0, 0), EndPoint = new XYZ(1, 1, 0) },
+        }, out int nanDropped, out var nonFinite));
+        Assert.Equal(1, nanDropped);
+        Assert.Equal(BlockFingerprintFailure.NonFiniteOnly, nonFinite);
+
+        // 9 层 Insert 链 → DepthExceeded
+        var level = new BlockRecord("failDepth0");
+        level.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) });
+        for (int d = 1; d <= 9; d++)
+        {
+            var next = new BlockRecord($"failDepth{d}");
+            next.Entities.Add(new Line { StartPoint = new XYZ(d * 10, 0, 0), EndPoint = new XYZ(d * 10, 10, 0) });
+            next.Entities.Add(new Insert(level) { InsertPoint = new XYZ(0, 0, 0) });
+            level = next;
+        }
+        Assert.Null(BlockFingerprint.TryExtract(level.Entities.ToList(), out _, out var depth));
+        Assert.Equal(BlockFingerprintFailure.DepthExceeded, depth);
+
+        // 节点预算 → BudgetExceeded
+        var budget = new List<Entity>
+        {
+            new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) },
+            new Line { StartPoint = new XYZ(0, 1, 0), EndPoint = new XYZ(1, 1, 0) },
+            new Line { StartPoint = new XYZ(0, 2, 0), EndPoint = new XYZ(1, 2, 0) },
+        };
+        Assert.Null(BlockFingerprint.TryExtract(budget, out _, out var seg, maxSegments: 2, maxNodes: 100));
+        Assert.Equal(BlockFingerprintFailure.BudgetExceeded, seg);
+
+        // 成功路径 → None
+        Assert.NotNull(BlockFingerprint.TryExtract(Symbol(), out _, out var ok));
+        Assert.Equal(BlockFingerprintFailure.None, ok);
+    }
+
+    /// <summary>审查③（Important）：Insert 递归深度超过 MaxInsertDepth=8 → 整个 Extract
+    /// fail-closed 返回 null（不得静默截断产生“假精确”同哈希）；8 层边界仍可提取。</summary>
+    [Fact]
+    public void Extract_InsertDepthLimit_FailsClosed()
+    {
+        static List<Entity> Chain(int insCount)
+        {
+            // 每层都带独立几何：静默截断会产生“部分几何指纹”（非 null），
+            // 从而保证 Assert.Null 只可能来自深度 fail-closed。
+            var level = new BlockRecord("depth0");
+            level.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) });
+            for (int d = 1; d <= insCount; d++)
+            {
+                var next = new BlockRecord($"depth{d}");
+                next.Entities.Add(new Line
+                {
+                    StartPoint = new XYZ(d * 10, 0, 0),
+                    EndPoint = new XYZ(d * 10, 10, 0),
+                });
+                next.Entities.Add(new Insert(level) { InsertPoint = new XYZ(0, 0, 0) });
+                level = next;
+            }
+            return level.Entities.ToList();
+        }
+
+        Assert.Null(BlockFingerprint.Extract(Chain(9))); // 9 层：第 9 个 Insert 落在 depth=8 → null
+        var eight = BlockFingerprint.Extract(Chain(8)); // 8 层：边界内，正常指纹
+        Assert.NotNull(eight);
+        Assert.Equal(9, eight!.Geom.Lines.Count);
+    }
+
+    /// <summary>审查③：A↔B 互环必须由祖先集合终止（不得依赖深度上限兜底）。</summary>
+    [Fact]
+    public void Extract_MutualInsertCycle_Terminates()
+    {
+        var a = new BlockRecord("cycA");
+        var b = new BlockRecord("cycB");
+        a.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) });
+        a.Entities.Add(new Insert(b) { InsertPoint = new XYZ(0, 0, 0) });
+        b.Entities.Add(new Line { StartPoint = new XYZ(0, 5, 0), EndPoint = new XYZ(10, 5, 0) });
+        b.Entities.Add(new Insert(a) { InsertPoint = new XYZ(0, 0, 0) });
+
+        var fp = BlockFingerprint.Extract(new List<Entity> { new Insert(a) });
+        Assert.NotNull(fp);
+        Assert.Equal(2, fp!.Geom.Lines.Count); // A 线 + B 线；回到 A 时祖先集合截断
+        Assert.Equal(fp.Hash, BlockFingerprint.Extract(new List<Entity> { new Insert(a) })!.Hash);
     }
 }
