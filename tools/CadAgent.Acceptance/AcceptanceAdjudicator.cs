@@ -54,7 +54,7 @@ public static class AcceptanceAdjudicator
 
     /// <summary>阶段一产物：近似建议计划（阶段二才落标注）。</summary>
     private sealed record SuggestionPlan(string BlockName, string SymbolName, SemanticClass Class,
-        double Confidence, double Distance, IReadOnlyList<WalkedEntity> Instances);
+        double Confidence, double Distance, IReadOnlyList<WalkedEntity> Instances, bool Skipped = false);
 
     public static AdjudicationResult Apply(DrawingSession session, SemanticOverlay overlay, ScanResult scan,
         GreenScenario scenario, string runId, IAuditStore audit, IIdentityProvider identity)
@@ -194,6 +194,18 @@ public static class AcceptanceAdjudicator
         // 近似建议：唯一候选且距离不超 NearThreshold 才确认（同分/多候选/无候选/超阈 → 失败）。
         foreach (BlockSuggestion suggestion in match.Suggestions)
         {
+            // 零实例块对 overlay 没有任何影响：先于候选唯一性判定记录“跳过决定”，
+            // 否则 0 实例 + 多候选会被误报为 multi-candidate（矩阵实测缺陷）。
+            List<WalkedEntity> instances = insertGroups.TryGetValue(suggestion.BlockName, out List<WalkedEntity>? found)
+                ? found
+                : new List<WalkedEntity>();
+            if (instances.Count == 0)
+            {
+                suggestions.Add(new SuggestionPlan(suggestion.BlockName, "no-instances", SemanticClass.Unknown,
+                    0, suggestion.Candidates.Count > 0 ? suggestion.Candidates[0].Distance : 1.0,
+                    Array.Empty<WalkedEntity>(), Skipped: true));
+                continue;
+            }
             if (suggestion.Candidates.Count == 0)
             {
                 errors.Add($"block:{suggestion.BlockName}:no-candidate");
@@ -216,10 +228,6 @@ public static class AcceptanceAdjudicator
                 errors.Add($"block:{suggestion.BlockName}:{reason}");
                 continue;
             }
-            // 零实例块没有任何 overlay 影响；仍落“跳过决定”与 0 实例审计，不做不可见的静默。
-            List<WalkedEntity> instances = insertGroups.TryGetValue(suggestion.BlockName, out List<WalkedEntity>? found)
-                ? found
-                : new List<WalkedEntity>();
 
             suggestions.Add(new SuggestionPlan(suggestion.BlockName, candidate.SymbolName, cls,
                 candidate.Confidence, candidate.Distance, instances));
@@ -283,6 +291,14 @@ public static class AcceptanceAdjudicator
     {
         foreach (SuggestionPlan plan in plans)
         {
+            if (plan.Skipped)
+            {
+                audit.Append(BlockAuditEntry(op, runId, hash, plan.BlockName, "no-instances", SemanticClass.Unknown,
+                    0, plan.Distance, exact: false));
+                decisions.Add(new AdjudicationDecision(plan.BlockName, "block-skip", "no-instances",
+                    null, null, "skip-no-instances"));
+                continue;
+            }
             foreach (WalkedEntity instance in plan.Instances)
             {
                 if (humanHandles.Contains(instance.HandlePath)) continue; // 人工决定永不覆盖
