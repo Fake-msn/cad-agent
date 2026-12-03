@@ -1,5 +1,6 @@
 using System.Text.Json;
 using ACadSharp.Entities;
+using ACadSharp.Tables;
 using CadAgent.Core;
 using CadAgent.Data;
 using CadAgent.Data.Semantic;
@@ -26,7 +27,9 @@ public sealed record AdjudicationResult(IReadOnlyList<AdjudicationDecision> Deci
 /// 一一对应（任一 handle 缺标注 → <c>block:{block}:annotation-missing</c>），通过后只记录决定于审计；
 /// 近似 Suggestions 仅当"唯一候选且 Distance&lt;=BlockFingerprint.NearThreshold"才应用，
 /// 写 <see cref="Provenance.GeometryInference"/>，evidence <c>acceptance-auto:{runId}:block:{block}:{symbol}</c>；
-/// 多候选/无候选/超阈/歧义一律 Errors，不静默跳过。</item>
+/// 多候选/无候选/超阈/歧义一律 Errors，不静默跳过。唯一例外：块级歧义 reason="无指纹几何" 且块定义
+/// 全部实体皆注记类（纯文字块，如总平面功能分区文字标识）→ <c>block-skip/text-only</c> 决定 +
+/// 0 几何审计后跳过（overlay 零写入）；其余"无指纹几何/预算超限"仍失败。</item>
 /// <item>审计：<c>acceptance-map</c> / <c>acceptance-map-block</c>，Source="acceptance"，
 /// Session=runId，overlay-only 故 before==after（hash=session.ComputeHash()）。</item>
 /// <item>绝不调用会 stamp HumanConfirmed 的生产 semantic map/map-block；HumanConfirmed 句柄跳过，
@@ -55,6 +58,12 @@ public static class AcceptanceAdjudicator
     /// <summary>阶段一产物：近似建议计划（阶段二才落标注）。</summary>
     private sealed record SuggestionPlan(string BlockName, string SymbolName, SemanticClass Class,
         double Confidence, double Distance, IReadOnlyList<WalkedEntity> Instances, bool Skipped = false);
+
+    /// <summary>
+    /// 阶段一产物：纯文字块跳过计划（阶段二写 block-skip/text-only 决定 + 0 几何审计）。
+    /// 只对扫描歧义 reason="无指纹几何" 且块定义全部实体皆注记类（无任何几何类实体）的块生成。
+    /// </summary>
+    private sealed record TextOnlySkipPlan(string BlockName, int Instances, int TextEntities);
 
     public static AdjudicationResult Apply(DrawingSession session, SemanticOverlay overlay, ScanResult scan,
         GreenScenario scenario, string runId, IAuditStore audit, IIdentityProvider identity)
@@ -95,12 +104,13 @@ public static class AcceptanceAdjudicator
             .Select(a => a.TargetHandle)
             .ToHashSet(StringComparer.Ordinal);
 
-        // 阶段一：全部校验只在内存完成（计划 = 层 + 种子 + 建议），任何错误都不产生写入。
+        // 阶段一：全部校验只在内存完成（计划 = 层 + 种子 + 建议 + 纯文字跳过），任何错误都不产生写入。
         var layerPlans = new List<LayerPlan>();
         var seedPlans = new List<SeedPlan>();
         var suggestionPlans = new List<SuggestionPlan>();
+        var textOnlySkips = new List<TextOnlySkipPlan>();
         PlanLayers(scan, scenario, byLayer, layerPlans, errors);
-        PlanBlocks(overlay, scan, scenario, walked, seedPlans, suggestionPlans, errors);
+        PlanBlocks(session, overlay, scan, scenario, walked, seedPlans, suggestionPlans, textOnlySkips, errors);
 
         // 零写入出口：先写后错已被消除——阶段一有过任何失败即不 ConfirmMapping/不改 Annotations/
         // 不写 AuditEntry，Decisions 返回空清单（GreenRunner 只据 Errors 判失败）。
@@ -113,6 +123,7 @@ public static class AcceptanceAdjudicator
         CommitLayers(overlay, layerPlans, runId, audit, op, hash, humanHandles, decisions);
         CommitSeeds(seedPlans, runId, audit, op, hash, decisions);
         CommitSuggestions(overlay, suggestionPlans, runId, audit, op, hash, humanHandles, decisions);
+        CommitTextOnlySkips(textOnlySkips, runId, audit, op, hash, decisions);
 
         return new AdjudicationResult(decisions, errors);
     }
@@ -155,16 +166,26 @@ public static class AcceptanceAdjudicator
         }
     }
 
-    private static void PlanBlocks(SemanticOverlay overlay, ScanResult scan, GreenScenario scenario,
-        IReadOnlyList<WalkedEntity> walked, List<SeedPlan> seeds, List<SuggestionPlan> suggestions,
-        List<string> errors)
+    private static void PlanBlocks(DrawingSession session, SemanticOverlay overlay, ScanResult scan,
+        GreenScenario scenario, IReadOnlyList<WalkedEntity> walked, List<SeedPlan> seeds,
+        List<SuggestionPlan> suggestions, List<TextOnlySkipPlan> textOnlySkips, List<string> errors)
     {
         BlockMatchResult? match = scan.BlockMatch;
         if (match is null) return;
 
         // 块级歧义：扫描器已披露但无法自动裁定 → 失败（spec §8.3.4 第 5 步，不静默跳过）。
+        // 唯一例外：reason="无指纹几何" 且块定义全部实体皆注记类（纯文字块，如总平面功能分区文字标识）
+        // ——该块不承载符号语义，记录跳过决定 + 0 几何审计，不阻断（其余 reason 仍 fail-closed）。
         foreach (BlockAmbiguous ambiguous in match.Ambiguous)
+        {
+            if (PlanTextOnlySkip(session, ambiguous) is TextOnlySkipPlan skip)
+            {
+                textOnlySkips.Add(skip);
+                continue;
+            }
+
             errors.Add($"block:{ambiguous.BlockName}:ambiguous:{ambiguous.Reason}");
+        }
 
         var insertGroups = walked
             .Where(w => w.Entity is Insert)
@@ -232,6 +253,27 @@ public static class AcceptanceAdjudicator
             suggestions.Add(new SuggestionPlan(suggestion.BlockName, candidate.SymbolName, cls,
                 candidate.Confidence, candidate.Distance, instances));
         }
+    }
+
+    /// <summary>
+    /// 纯文字块判定（矩阵实测缺口：总图 A$C087F5DE4 = 总平面功能分区文字标识，TextEntity×62）：
+    /// 仅当 reason 精确等于扫描器"无指纹几何"、块定义可在 <see cref="DrawingSession.Doc"/> 中按块名
+    /// （OrdinalIgnoreCase）解析、且块内非空并**全部**为注记类实体（TextEntity/MText/
+    /// AttributeDefinition/AttributeEntity，后两者 : TextEntity）时才计划跳过（返回计划，否则 null）。
+    /// "指纹预算超限"、含 Proxy/未知几何、块定义缺失一律返回 null → 仍 fail-closed。
+    /// </summary>
+    private static TextOnlySkipPlan? PlanTextOnlySkip(DrawingSession session, BlockAmbiguous ambiguous)
+    {
+        if (!string.Equals(ambiguous.Reason, BlockSymbolMatcher.NoFingerprintReason, StringComparison.Ordinal))
+            return null;
+        BlockRecord? block = session.Doc.BlockRecords
+            .FirstOrDefault(b => string.Equals(b.Name, ambiguous.BlockName, StringComparison.OrdinalIgnoreCase));
+        if (block is null) return null;
+        var entities = block.Entities.ToList();
+        if (entities.Count == 0) return null;
+        // 注记类不产几何：任何其他实体（含 Proxy/未知几何）都不得借纯文字口径放过。
+        if (!entities.All(e => e is TextEntity or MText or AttributeDefinition or AttributeEntity)) return null;
+        return new TextOnlySkipPlan(ambiguous.BlockName, ambiguous.Instances, entities.Count);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -314,6 +356,33 @@ public static class AcceptanceAdjudicator
                 plan.Instances.Count, plan.Distance, exact: false));
             decisions.Add(new AdjudicationDecision(plan.BlockName, "block", plan.SymbolName,
                 plan.Confidence, plan.Distance, Policy));
+        }
+    }
+
+    /// <summary>
+    /// 纯文字块跳过提交：overlay 零写入（不落任何标注），只写 block-skip/text-only 决定
+    /// 与 0 几何审计（geometry=0），before==after 保持 overlay-only 不变量。
+    /// </summary>
+    private static void CommitTextOnlySkips(IReadOnlyList<TextOnlySkipPlan> plans, string runId,
+        IAuditStore audit, OperatorIdentity op, string hash, List<AdjudicationDecision> decisions)
+    {
+        foreach (TextOnlySkipPlan plan in plans)
+        {
+            audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(),
+                runId, AuditSource, BlockAuditKind, plan.BlockName,
+                JsonSerializer.Serialize(new
+                {
+                    block = plan.BlockName,
+                    skip = "text-only",
+                    geometry = 0,
+                    textEntities = plan.TextEntities,
+                    instances = plan.Instances,
+                    runId,
+                    policy = Policy,
+                }),
+                hash, hash, "", ""));
+            decisions.Add(new AdjudicationDecision(plan.BlockName, "block-skip", "text-only", null, null,
+                "skip-text-only"));
         }
     }
 
