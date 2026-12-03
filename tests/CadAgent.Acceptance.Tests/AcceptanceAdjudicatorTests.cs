@@ -255,6 +255,33 @@ public sealed class AcceptanceAdjudicatorTests
     }
 
     [Fact]
+    public void Apply_ZeroInstanceMultiCandidate_SkipsBeforeCandidateChecks()
+    {
+        using var fixture = new Fixture(withBlock: false);
+        var blockMatch = new BlockMatchResult(
+            Array.Empty<BlockAutoSeed>(),
+            new[]
+            {
+                new BlockSuggestion("B1", 0, new[]
+                {
+                    new BlockCandidate("SYM", 0.05, 0.80),
+                    new BlockCandidate("SYM2", 0.05, 0.80),
+                }),
+            },
+            Array.Empty<BlockAmbiguous>(), 2, 0, 1, 0, 0);
+        var result = fixture.Apply(Array.Empty<GreenLayerRule>(), Array.Empty<AmbiguousLayer>(), blockMatch: blockMatch);
+
+        // 零实例块无 overlay 影响，多候选不应误报；保留可追溯的跳过决定与 0 实例审计。
+        Assert.Empty(result.Errors);
+        Assert.Empty(fixture.Overlay.Annotations);
+        AdjudicationDecision decision = Assert.Single(result.Decisions);
+        Assert.Equal("block-skip", decision.Kind);
+        Assert.Equal("skip-no-instances", decision.Rule);
+        var record = Assert.Single(fixture.Audit.ReadAll());
+        Assert.Contains("\"instances\":0", record.Entry.ParamsJson);
+    }
+
+    [Fact]
     public void Apply_MultiCandidateSuggestion_FailsClosedWithNoGeometryInference()
     {
         using var fixture = new Fixture(withBlock: true);
