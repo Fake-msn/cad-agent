@@ -33,8 +33,9 @@ public enum BlockFingerprintFailure
 /// R1 API 定型：Line/Arc 点属性为 CSMath.XYZ；Arc.StartAngle/EndAngle 为弧度
 /// （DoorArcExtractor 已对 ACadSharp 3.8.35 核实）；Arc : Circle 继承，
 /// switch 用 <c>when e is not Arc</c> 守卫防止圆分支吞掉弧。
-/// FP-EXT（加性）：多段线（含 bulge 采样）/Hatch 边界/Spline/Ellipse/Solid 换算为
-/// Lines 段列表；Insert 递归展开（仿射复合，深度/环守卫）。旧 L/C/A 口径逐位不变。
+/// FP-EXT（加性）：多段线（LwPolyline/Polyline2D/Polyline3D，含 bulge 采样与闭合补段）/Hatch 边界/
+/// Spline/Ellipse/Solid 换算为 Lines 段列表；Insert 递归展开（仿射复合，深度/环守卫）。
+/// 旧 L/C/A 口径逐位不变（无这些类型的块哈希不受影响）。
 /// </summary>
 public static class BlockFingerprint
 {
@@ -93,9 +94,9 @@ public static class BlockFingerprint
         int Dropped);
 
     /// <summary>
-    /// 提取块几何指纹。LINE/CIRCLE/ARC 原样入哈希；多段线/Hatch/Spline/Ellipse/Solid/Insert
-    /// 按 FP-EXT 口径换算；NaN/∞ 坐标实体整条剔除；无几何或最长边 &lt; 1e-9（退化）→ null。
-    /// 旧签名逐字保持（委托失败原因重载）。
+    /// 提取块几何指纹。LINE/CIRCLE/ARC 原样入哈希；多段线（LwPolyline/Polyline2D/Polyline3D）/
+    /// Hatch/Spline/Ellipse/Solid/Insert 按 FP-EXT 口径换算；NaN/∞ 坐标实体整条剔除；
+    /// 无几何或最长边 &lt; 1e-9（退化）→ null。旧签名逐字保持（委托失败原因重载）。
     /// </summary>
     public static Fingerprint? Extract(IEnumerable<Entity> entities) => Extract(entities, out _);
 
@@ -397,6 +398,12 @@ public static class BlockFingerprint
             case LwPolyline lw:
                 AddLwPolyline(lw, m, c);
                 break;
+            case Polyline2D p2:
+                AddPolyEntity(p2, m, c);
+                break;
+            case Polyline3D p3:
+                AddPolyEntity(p3, m, c);
+                break;
             case Hatch h:
                 AddHatch(h, m, c, visiting, depth, memo);
                 break;
@@ -466,6 +473,23 @@ public static class BlockFingerprint
         }
     }
 
+    /// <summary>
+    /// 块级 Polyline2D/Polyline3D（FP-EXT 加性，矩阵实测缺口）：与 Hatch 复合边界回退
+    /// <see cref="AddHatchBoundaryEntity"/> 同一换算口径——Vertices 的 Location/Bulge、
+    /// IsClosed 补“末→首”段、bulge 按 8 段采样；Z 分量不入 2D 投影口径。
+    /// 顶点非有限 → 整条实体剔除计 1（与 LwPolyline 剔除口径一致）；顶点数 &lt; 2 不产段。
+    /// 只新增实体类型分支，不改 L/C/A 及既有换算，旧块哈希逐位不变。
+    /// </summary>
+    private static void AddPolyEntity(Entity e, Affine m, Collector c)
+    {
+        var tmp = new List<(double X1, double Y1, double X2, double Y2)>();
+        if (!AppendPolyEntityLocal(e, tmp)) { c.Dropped++; return; }
+        foreach (var s in tmp)
+        {
+            if (!AddTransformedSegment(s.X1, s.Y1, s.X2, s.Y2, m, c)) break;
+        }
+    }
+
     private static void AddHatch(Hatch h, Affine m, Collector c, HashSet<BlockRecord> visiting, int depth,
         IDictionary<BlockRecord, RawGeometry?>? memo)
     {
@@ -516,7 +540,8 @@ public static class BlockFingerprint
 
     /// <summary>
     /// Hatch 复合边界单实体换算：白名单几何类走 <see cref="AddEntity"/>；
-    /// Polyline2D/Polyline3D（DXF 源边界形态）按 Vertices 折线/弧段折算（复审轮 4）；
+    /// Polyline2D/Polyline3D（DXF 源边界形态）按 Vertices 折线/弧段折算（复审轮 4，与块级
+    /// <see cref="AddPolyEntity"/> 同口径）；
     /// 返回 false 表示该几何类无法按本口径换算（整条 Hatch 原子剔除）。
     /// </summary>
     private static bool AddHatchBoundaryEntity(Entity ent, Affine m, Collector c,
@@ -543,7 +568,7 @@ public static class BlockFingerprint
 
     /// <summary>Hatch 复合边界：可换算实体（与 AddEntity 的几何分支一一对应；
     /// LwPolyline 保留给程序构造/其他来源，Polyline2D/Polyline3D 由
-    /// <see cref="AddHatchBoundaryEntity"/> 专支换算）。</summary>
+    /// <see cref="AddHatchBoundaryEntity"/> 专支换算——块级亦已支持，见 <see cref="AddPolyEntity"/>）。</summary>
     private static bool IsHatchBoundaryConvertible(Entity e)
         => e is Line or Circle or Arc or LwPolyline or Spline or Ellipse or Solid;
 

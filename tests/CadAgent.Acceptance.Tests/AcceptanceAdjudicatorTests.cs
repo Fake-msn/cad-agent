@@ -347,6 +347,135 @@ public sealed class AcceptanceAdjudicatorTests
         Assert.Empty(fixture.Audit.ReadAll());
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // 纯文字块口径（矩阵实测缺口）：总图 A$C087F5DE4 是“总平面功能分区文字标识”块
+    // （TextEntity×62，无任何几何），块级指纹天然不可得。用户确认该块不承载符号语义，
+    // 故 reason=“无指纹几何” 且块定义仅注记类实体时记录 block-skip/text-only + 0 几何审计并跳过；
+    // 其余“无指纹几何/预算超限”仍 fail-closed。
+    // ---------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void Apply_TextOnlyAmbiguousBlock_RecordsSkipWithZeroGeometryAudit()
+    {
+        using var fixture = new Fixture();
+        BlockRecord block = fixture.AddBlock("A$C087F5DE4",
+            new TextEntity { InsertPoint = new XYZ(0, 0, 0), Height = 2, Value = "总平面功能分区" },
+            new MText { Value = "文字标识" },
+            new AttributeDefinition { Tag = "A", Value = "x", InsertPoint = new XYZ(1, 1, 0), Height = 2 });
+        var blockMatch = new BlockMatchResult(
+            Array.Empty<BlockAutoSeed>(), Array.Empty<BlockSuggestion>(),
+            new[]
+            {
+                new BlockAmbiguous(block.Name, 62, "无指纹几何", new[] { "1" },
+                    new[] { new BlockHistEntry("TextEntity", 62) }, null),
+            },
+            1, 0, 1, 0, 0);
+        var result = fixture.Apply(Array.Empty<GreenLayerRule>(), Array.Empty<AmbiguousLayer>(), blockMatch: blockMatch);
+
+        Assert.Empty(result.Errors);
+        AdjudicationDecision decision = Assert.Single(result.Decisions);
+        Assert.Equal("A$C087F5DE4", decision.Target);
+        Assert.Equal("block-skip", decision.Kind);
+        Assert.Equal("text-only", decision.Value);
+        Assert.Equal("skip-text-only", decision.Rule);
+        Assert.Null(decision.Confidence);
+        // 纯文字块不承载符号语义：不写任何标注。
+        Assert.Empty(fixture.Overlay.Annotations);
+
+        AuditRecord record = Assert.Single(fixture.Audit.ReadAll());
+        Assert.Equal("acceptance-map-block", record.Entry.Kind);
+        Assert.Equal("A$C087F5DE4", record.Entry.Target);
+        Assert.Contains("\"geometry\":0", record.Entry.ParamsJson);
+        Assert.Contains("\"text-only\"", record.Entry.ParamsJson);
+        Assert.Equal(record.Entry.BeforeHash, record.Entry.AfterHash);
+    }
+
+    [Fact]
+    public void Apply_NoFingerprintBlockWithNonTextEntity_StillFailsClosed()
+    {
+        using var fixture = new Fixture();
+        // 未知几何类（Face3D 不入指纹）：即便 reason=“无指纹几何”也不得按纯文字块放过。
+        fixture.AddBlock("$UNKNOWNGEO", new Face3D());
+        var blockMatch = new BlockMatchResult(
+            Array.Empty<BlockAutoSeed>(), Array.Empty<BlockSuggestion>(),
+            new[]
+            {
+                new BlockAmbiguous("$UNKNOWNGEO", 5, "无指纹几何", new[] { "1" },
+                    new[] { new BlockHistEntry("Face3D", 1) }, null),
+            },
+            1, 0, 1, 0, 0);
+        var result = fixture.Apply(Array.Empty<GreenLayerRule>(), Array.Empty<AmbiguousLayer>(), blockMatch: blockMatch);
+
+        Assert.Contains("block:$UNKNOWNGEO:ambiguous:无指纹几何", result.Errors);
+        Assert.Empty(result.Decisions);
+        Assert.Empty(fixture.Audit.ReadAll());
+    }
+
+    [Fact]
+    public void Apply_TextOnlyReasonButHiddenGeometry_StillFailsClosed()
+    {
+        using var fixture = new Fixture();
+        // 注记 + 几何混合块：只有“全部实体皆注记类”才可跳过，混入几何仍 fail-closed。
+        fixture.AddBlock("$TEXTPLUSLINE",
+            new TextEntity { InsertPoint = new XYZ(0, 0, 0), Height = 2, Value = "标注" },
+            new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) });
+        var blockMatch = new BlockMatchResult(
+            Array.Empty<BlockAutoSeed>(), Array.Empty<BlockSuggestion>(),
+            new[]
+            {
+                new BlockAmbiguous("$TEXTPLUSLINE", 4, "无指纹几何", new[] { "1" },
+                    new[] { new BlockHistEntry("Line", 1), new BlockHistEntry("TextEntity", 1) }, null),
+            },
+            1, 0, 1, 0, 0);
+        var result = fixture.Apply(Array.Empty<GreenLayerRule>(), Array.Empty<AmbiguousLayer>(), blockMatch: blockMatch);
+
+        Assert.Contains("block:$TEXTPLUSLINE:ambiguous:无指纹几何", result.Errors);
+        Assert.Empty(result.Decisions);
+        Assert.Empty(fixture.Audit.ReadAll());
+    }
+
+    [Fact]
+    public void Apply_TextOnlyBlockButBudgetReason_StillFailsClosed()
+    {
+        using var fixture = new Fixture();
+        fixture.AddBlock("$TEXTBUDGET",
+            new TextEntity { InsertPoint = new XYZ(0, 0, 0), Height = 2, Value = "标注" });
+        // reason=指纹预算超限 属安全上限拒绝计算，不得借纯文字口径跳过（reason 闸精确匹配）。
+        var blockMatch = new BlockMatchResult(
+            Array.Empty<BlockAutoSeed>(), Array.Empty<BlockSuggestion>(),
+            new[]
+            {
+                new BlockAmbiguous("$TEXTBUDGET", 4, "指纹预算超限", new[] { "1" },
+                    new[] { new BlockHistEntry("TextEntity", 1) }, null),
+            },
+            1, 0, 1, 0, 0);
+        var result = fixture.Apply(Array.Empty<GreenLayerRule>(), Array.Empty<AmbiguousLayer>(), blockMatch: blockMatch);
+
+        Assert.Contains("block:$TEXTBUDGET:ambiguous:指纹预算超限", result.Errors);
+        Assert.Empty(result.Decisions);
+        Assert.Empty(fixture.Audit.ReadAll());
+    }
+
+    [Fact]
+    public void Apply_TextOnlyBlockMissingDefinition_StillFailsClosed()
+    {
+        using var fixture = new Fixture();
+        // 查不到块定义 → 无法证明“仅注记类”，必须 fail-closed（不得凭 reason 猜）。
+        var blockMatch = new BlockMatchResult(
+            Array.Empty<BlockAutoSeed>(), Array.Empty<BlockSuggestion>(),
+            new[]
+            {
+                new BlockAmbiguous("$GHOSTTEXT", 3, "无指纹几何", new[] { "1" },
+                    new[] { new BlockHistEntry("TextEntity", 1) }, null),
+            },
+            1, 0, 1, 0, 0);
+        var result = fixture.Apply(Array.Empty<GreenLayerRule>(), Array.Empty<AmbiguousLayer>(), blockMatch: blockMatch);
+
+        Assert.Contains("block:$GHOSTTEXT:ambiguous:无指纹几何", result.Errors);
+        Assert.Empty(result.Decisions);
+        Assert.Empty(fixture.Audit.ReadAll());
+    }
+
     [Fact]
     public void Apply_HumanConfirmedHandle_IsNotOverwrittenByAcceptanceAnnotation()
     {
@@ -553,6 +682,15 @@ public sealed class AcceptanceAdjudicatorTests
         public string SessionHashBefore { get; }
         public SqliteAuditStore Audit { get; }
         public string AuditRoot { get; }
+
+        /// <summary>追加块定义（纯文字块判定按块名查 session.Doc.BlockRecords）。</summary>
+        public BlockRecord AddBlock(string name, params Entity[] entities)
+        {
+            var record = new BlockRecord(name);
+            foreach (Entity entity in entities) record.Entities.Add(entity);
+            Session.Doc.BlockRecords.Add(record);
+            return record;
+        }
 
         public AdjudicationResult Apply(IReadOnlyList<GreenLayerRule> rules, IReadOnlyList<AmbiguousLayer> ambiguous,
             GreenAutoAdjudication? policy = null, BlockMatchResult? blockMatch = null)

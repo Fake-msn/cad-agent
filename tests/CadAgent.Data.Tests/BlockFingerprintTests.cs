@@ -1079,4 +1079,168 @@ public class BlockFingerprintTests
         Assert.Equal(2, fp!.Geom.Lines.Count); // A 线 + B 线；回到 A 时祖先集合截断
         Assert.Equal(fp.Hash, BlockFingerprint.Extract(new List<Entity> { new Insert(a) })!.Hash);
     }
+
+    // -----------------------------------------------------------------------------------------
+    // 块级 Polyline2D/Polyline3D（FP-EXT 加性；与 Hatch 复合边界回退同一换算口径）
+    // 矩阵实测缺口：1#/10-11# 的 $TelecSys$00000011 块仅含 1 条 Polyline2D，
+    // 旧实现块级 AddEntity/CollectGeometry 不识该类型 → fp=null（"无指纹几何"）。
+    // -----------------------------------------------------------------------------------------
+
+    private static Polyline2D SquarePolyline2D(bool closed, double bulgeLast = 0)
+    {
+        var p = new Polyline2D { IsClosed = closed };
+        p.Vertices.Add(new Vertex2D { Location = new XYZ(0, 0, 0) });
+        p.Vertices.Add(new Vertex2D { Location = new XYZ(10, 0, 0) });
+        p.Vertices.Add(new Vertex2D { Location = new XYZ(10, 10, 0) });
+        p.Vertices.Add(new Vertex2D { Location = new XYZ(0, 10, 0), Bulge = bulgeLast });
+        return p;
+    }
+
+    /// <summary>块级 Polyline2D 闭合方形 ≡ 4 条 Line；CollectGeometry（符号导出用）同口径给 4 段原始线。</summary>
+    [Fact]
+    public void Extract_Polyline2DSquareClosed_EqualsFourLines()
+    {
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash,
+            BlockFingerprint.Extract(new List<Entity> { SquarePolyline2D(closed: true) })!.Hash);
+
+        var raw = BlockFingerprint.CollectGeometry(new List<Entity> { SquarePolyline2D(closed: true) }, out int dropped)!;
+        Assert.Equal(4, raw.Lines.Count);
+        Assert.Empty(raw.Circles);
+        Assert.Empty(raw.Arcs);
+        Assert.Equal(0, dropped);
+    }
+
+    /// <summary>IsClosed 补“末→首”段：同一顶点列开态 3 段、闭态 4 段。</summary>
+    [Fact]
+    public void Extract_Polyline2DOpenVersusClosed_ClosingSegmentDiffers()
+    {
+        var open = new Polyline2D { IsClosed = false };
+        open.Vertices.Add(new Vertex2D { Location = new XYZ(0, 0, 0) });
+        open.Vertices.Add(new Vertex2D { Location = new XYZ(10, 0, 0) });
+        open.Vertices.Add(new Vertex2D { Location = new XYZ(10, 10, 0) });
+        var openRaw = BlockFingerprint.CollectGeometry(new List<Entity> { open }, out _)!;
+        Assert.Equal(2, openRaw.Lines.Count);
+        Assert.DoesNotContain(openRaw.Lines, l => Near(l.X2, l.Y2, 0, 0) && Near(l.X1, l.Y1, 10, 10));
+
+        open.IsClosed = true;
+        var closedRaw = BlockFingerprint.CollectGeometry(new List<Entity> { open }, out _)!;
+        Assert.Equal(3, closedRaw.Lines.Count);
+        Assert.Contains(closedRaw.Lines, l => Near(l.X1, l.Y1, 10, 10) && Near(l.X2, l.Y2, 0, 0));
+
+        static bool Near(double x, double y, double ex, double ey)
+            => Math.Abs(x - ex) < 1e-9 && Math.Abs(y - ey) < 1e-9;
+    }
+
+    /// <summary>闭合段 bulge 按弧采样（42 组码语义）：闭合边 8 段落在等效圆弧上，哈希异于直边方形。</summary>
+    [Fact]
+    public void Extract_Polyline2DClosed_LastVertexBulge_ClosingSegmentIsArc()
+    {
+        var p = SquarePolyline2D(closed: true, bulgeLast: 0.5);
+        var raw = BlockFingerprint.CollectGeometry(new List<Entity> { p }, out _)!;
+        AssertClosingEdgeIsArc(raw.Lines, straightCount: 3);
+        Assert.NotEqual(BlockFingerprint.Extract(SquareLines())!.Hash,
+            BlockFingerprint.Extract(new List<Entity> { p })!.Hash);
+    }
+
+    /// <summary>Polyline3D 投影到 XY：Z 分量不入 2D 口径 → 同 XY 不同 Z 块同哈希。</summary>
+    [Fact]
+    public void Extract_Polyline3DSquareClosed_ProjectedToXY_EqualsFourLines()
+    {
+        static Polyline3D Square(double z)
+        {
+            var p = new Polyline3D { IsClosed = true };
+            p.Vertices.Add(new Vertex3D { Location = new XYZ(0, 0, z) });
+            p.Vertices.Add(new Vertex3D { Location = new XYZ(10, 0, z + 1) });
+            p.Vertices.Add(new Vertex3D { Location = new XYZ(10, 10, z) });
+            p.Vertices.Add(new Vertex3D { Location = new XYZ(0, 10, z + 2) });
+            return p;
+        }
+
+        Assert.Equal(BlockFingerprint.Extract(SquareLines())!.Hash,
+            BlockFingerprint.Extract(new List<Entity> { Square(0) })!.Hash);
+        Assert.Equal(BlockFingerprint.Extract(new List<Entity> { Square(0) })!.Hash,
+            BlockFingerprint.Extract(new List<Entity> { Square(7) })!.Hash);
+        Assert.Equal(4, BlockFingerprint.CollectGeometry(new List<Entity> { Square(0) }, out _)!.Lines.Count);
+    }
+
+    /// <summary>非有限顶点（Polyline2D/3D）→ 整条实体剔除计 1（与 LwPolyline 口径一致）。</summary>
+    [Fact]
+    public void Extract_NonFinitePolyline2D_EntityDroppedCounted()
+    {
+        var p2 = SquarePolyline2D(closed: true);
+        p2.Vertices[2].Location = new XYZ(double.NaN, 10, 0);
+        Assert.Null(BlockFingerprint.Extract(new List<Entity> { p2 }, out int dropped2));
+        Assert.Equal(1, dropped2);
+
+        var p3 = new Polyline3D { IsClosed = true };
+        p3.Vertices.Add(new Vertex3D { Location = new XYZ(0, 0, 0) });
+        p3.Vertices.Add(new Vertex3D { Location = new XYZ(double.PositiveInfinity, 0, 0) });
+        Assert.Null(BlockFingerprint.Extract(new List<Entity> { p3 }, out int dropped3));
+        Assert.Equal(1, dropped3);
+    }
+
+    /// <summary>
+    /// 无 Polyline2D/3D 的旧块哈希逐位不变（加性扩展的安全边界）：L/C/A 常量与
+    /// LwPolyline/Hatch/Spline/Ellipse/Solid/嵌套 Insert 复合块常量均在加入块级
+    /// Polyline2D/3D 分支**之前**产出，扩展后必须逐字相等。
+    /// </summary>
+    [Fact]
+    public void Extract_LegacyCompositeHashesUnchanged_ByPolylineSupport()
+    {
+        Assert.Equal("2939D1FC1AC6B8973D01FA8DD286F4C79601BC565847254ACB9DD63F02F3F378",
+            BlockFingerprint.Extract(Symbol())!.Hash);
+        Assert.Equal("9D54B97B44DB817D7BCA49D426039B20044891586126044832F5B3AE3456EA97",
+            BlockFingerprint.Extract(SquareLines())!.Hash); // 同时是 Polyline2D/3D 方形的期望哈希
+        Assert.Equal("7B7503DF0B91D36299274486FA112444553E2DD7763DB476D6A738A332F1C97E",
+            BlockFingerprint.Extract(LegacyCompositeBlock())!.Hash);
+    }
+
+    /// <summary>旧复合块（不含 Polyline2D/3D）：LwPolyline(bulge/闭合) + Hatch(线+弧边界)
+    /// + Spline + Ellipse + Solid + 嵌套 Insert(均匀缩放+旋转 → 保留 C)。</summary>
+    private static List<Entity> LegacyCompositeBlock()
+    {
+        var ents = new List<Entity>
+        {
+            new LwPolyline(new[]
+            {
+                new LwPolyline.Vertex { Location = new XY(0, 0), Bulge = Math.Tan(Math.PI / 16) },
+                new LwPolyline.Vertex { Location = new XY(10, 0) },
+                new LwPolyline.Vertex { Location = new XY(10, 10) },
+                new LwPolyline.Vertex { Location = new XY(0, 10) },
+            }) { IsClosed = true },
+        };
+
+        var hatch = new Hatch();
+        hatch.Paths.Add(new Hatch.BoundaryPath(new Hatch.BoundaryPath.Edge[]
+        {
+            new Hatch.BoundaryPath.Line { Start = new XY(2, 2), End = new XY(8, 2) },
+            new Hatch.BoundaryPath.Arc
+            {
+                Center = new XY(5, 2), Radius = 3, StartAngle = 0, EndAngle = Math.PI, CounterClockWise = true,
+            },
+        }));
+        ents.Add(hatch);
+
+        var spline = new Spline();
+        spline.ControlPoints.AddRange(new[] { new XYZ(0, 0, 0), new XYZ(3, 7, 0), new XYZ(9, 4, 0) });
+        ents.Add(spline);
+
+        ents.Add(new Ellipse { Center = new XYZ(4, 4, 0), MajorAxisEndPoint = new XYZ(2, 0, 0), RadiusRatio = 0.5 });
+        ents.Add(new Solid
+        {
+            FirstCorner = new XYZ(0, 0, 0),
+            SecondCorner = new XYZ(2, 0, 0),
+            ThirdCorner = new XYZ(1, 2, 0),
+            FourthCorner = new XYZ(4, 3, 0),
+        });
+
+        var inner = new BlockRecord("legacyInner");
+        inner.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) });
+        inner.Entities.Add(new Circle { Center = new XYZ(0, 1, 0), Radius = 0.5 });
+        ents.Add(new Insert(inner)
+        {
+            InsertPoint = new XYZ(5, 5, 0), Rotation = Math.PI / 6, XScale = 2, YScale = 2,
+        });
+        return ents;
+    }
 }
