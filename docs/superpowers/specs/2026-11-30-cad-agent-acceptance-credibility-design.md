@@ -547,3 +547,17 @@ B 说明任务书点名的标本候选是**转换前**的天正原生件（censu
 3. DXF 写出会把弧角归一为 `[0,360)`；符号导出对 ARC 角度做了写回原始弧度/负角的显式后处理，
    仅影响生成符号文件，不改变指纹的 L/C/A 角度口径。
 4. 本次未扩大语料：仅验证该导出件；其他标本/跨机复跑仍需按协议重新执行。
+
+## 执行记录（矩阵复跑，2026-12-04）
+
+真实标本矩阵（2D 电气施工图，T3 导出；层规则按 `outputs/acceptance/matrix/layer-proposals.md` 整体采纳）：
+
+| 图纸 | 结果 |
+|---|---|
+| 16#1116（基线）、14#1116、15#1116、17#1116 | Green Pass（liveGreenExecuted=true） |
+| 1#、10#楼11#楼、地下室接地平面图 | Green Pass（块级 Polyline2D/3D 支持 + 专属符号包） |
+| 电气总平面图 | Fail：21 块在符号导出工具 `DrawingSession.Load` 中 `MISSING`（扫描器可见），待导出工具改为 `DwgReader.BlockRecords` 同口径 |
+
+- 纯文字块（如总平面功能分区文字标识）按 `block-skip/text-only` 披露跳过。
+- 零实例多候选块按 `block-skip/skip-no-instances` 跳过（PR #40）。
+- 证据目录：`outputs/acceptance/matrix/`（未入库）。
