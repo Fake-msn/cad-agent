@@ -556,7 +556,7 @@ B 说明任务书点名的标本候选是**转换前**的天正原生件（censu
 |---|---|
 | 16#1116（基线）、14#1116、15#1116、17#1116 | Green Pass（liveGreenExecuted=true） |
 | 1#、10#楼11#楼、地下室接地平面图 | Green Pass（块级 Polyline2D/3D 支持 + 专属符号包） |
-| 电气总平面图 | Fail：21 块在符号导出工具 `DrawingSession.Load` 中 `MISSING`（扫描器可见），待导出工具改为 `DwgReader.BlockRecords` 同口径 |
+| 电气总平面图 | Green Pass（纠正 scenario 键冲突：此前误用 1# scenario；修正后 8/8 正例全绿） |
 
 - 纯文字块（如总平面功能分区文字标识）按 `block-skip/text-only` 披露跳过。
 - 零实例多候选块按 `block-skip/skip-no-instances` 跳过（PR #40）。
