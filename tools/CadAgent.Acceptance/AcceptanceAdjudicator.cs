@@ -271,8 +271,14 @@ public static class AcceptanceAdjudicator
         if (block is null) return null;
         var entities = block.Entities.ToList();
         if (entities.Count == 0) return null;
-        // 注记类不产几何：任何其他实体（含 Proxy/未知几何）都不得借纯文字口径放过。
-        if (!entities.All(e => e is TextEntity or MText or AttributeDefinition or AttributeEntity)) return null;
+        // 注记类与零长度线（用户裁定 2026-12-04 视为无效图元）不产有效几何；
+        // 任何其他实体（含 Proxy/未知几何）都不得借该口径放过。
+        foreach (var e in entities)
+        {
+            if (e is TextEntity or MText or AttributeDefinition or AttributeEntity) continue;
+            if (e is Line l && Math.Abs(l.StartPoint.X - l.EndPoint.X) < 1e-9 && Math.Abs(l.StartPoint.Y - l.EndPoint.Y) < 1e-9) continue;
+            return null;
+        }
         return new TextOnlySkipPlan(ambiguous.BlockName, ambiguous.Instances, entities.Count);
     }
 

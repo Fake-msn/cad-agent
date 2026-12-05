@@ -357,6 +357,8 @@ public static class BlockFingerprint
                 break;
             case Line l:
                 if (!Finite(l.StartPoint.X, l.StartPoint.Y, l.EndPoint.X, l.EndPoint.Y)) { c.Dropped++; return; }
+                // 零长度线为退化图元：不计入指纹并归类为 Dropped（用户裁定 2026-12-04）。
+                if (Math.Abs(l.StartPoint.X - l.EndPoint.X) < 1e-9 && Math.Abs(l.StartPoint.Y - l.EndPoint.Y) < 1e-9) { c.Dropped++; return; }
                 {
                     var p1 = m.Apply(l.StartPoint.X, l.StartPoint.Y);
                     var p2 = m.Apply(l.EndPoint.X, l.EndPoint.Y);
