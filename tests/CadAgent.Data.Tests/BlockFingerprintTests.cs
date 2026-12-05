@@ -1243,4 +1243,28 @@ public class BlockFingerprintTests
         });
         return ents;
     }
+
+    [Fact]
+    public void Extract_ZeroLengthLine_IsDroppedAndDoesNotChangeHash()
+    {
+        var withZero = new Entity[]
+        {
+            new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) },
+            new Line { StartPoint = new XYZ(3, 3, 0), EndPoint = new XYZ(3, 3, 0) },
+        };
+        var withoutZero = new Entity[]
+        {
+            new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) },
+        };
+
+        var fpWith = BlockFingerprint.Extract(withZero, out int dropped);
+        var fpWithout = BlockFingerprint.Extract(withoutZero, out int droppedClean);
+
+        Assert.NotNull(fpWith);
+        Assert.NotNull(fpWithout);
+        Assert.Equal(fpWithout!.Hash, fpWith!.Hash);
+        Assert.Equal(1, dropped);
+        Assert.Equal(0, droppedClean);
+    }
+
 }
