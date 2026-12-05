@@ -16,7 +16,8 @@ public enum BlockFingerprintFailure
     None = 0,
     /// <summary>无白名单几何，或几何退化（bbox 最长边 &lt; 1e-9）。</summary>
     NoGeometry = 1,
-    /// <summary>候选实体全部因非有限坐标整条剔除（DroppedNonFinite&gt;0 且无剩余几何）。</summary>
+    /// <summary>候选实体全部被剔除（非有限坐标或零长度线；DroppedNonFinite&gt;0 且无剩余几何）。
+    /// 名称沿用历史，实际含义为“剔除后无剩余几何”。</summary>
     NonFiniteOnly = 2,
     /// <summary>Insert 嵌套深度超 <see cref="BlockFingerprint.MaxInsertDepth"/> → fail-closed。</summary>
     DepthExceeded = 3,

@@ -60,3 +60,10 @@
 - 真实图纸多样性与导出质量不可控；负例必须保留，避免为了“全绿”放宽口径。
 - 前缀冒充修复若改为结构化字段，会触及 `LayerMapping` 签名，需要兼容旧 overlay。
 - 3D 相关图元只做投影级处理，不承诺 3D 模型语义。
+
+## 追加更正（2026-12-05，PR #41 审查）
+
+1. **零长度线兼容边界**：`BlockFingerprint` 将零长度线按无效图元剔除后，**含零长度线的块哈希会变化**，旧 `GeometryInference` 种子可能失效；无零长度线的块哈希逐位不变。此项为有意口径变更，不是静默漂移。
+2. **Dropped 语义**：`DroppedNonFinite` / `NonFiniteOnly` 名称沿用历史，实际包含“非有限坐标 + 零长度线”；对外披露与审计文案按“剔除数/剔除后无剩余几何”理解。
+3. **门禁口径统一**：以 `docs/verification/acceptance-credibility-protocol.md` §7 为准——本地门禁可去掉 `RealVisionScanE2ETests` 排除；`RequiresAutoCAD` 仅在已信任桥的本机/self-hosted 纳入；设计文档早期命令中的排除项仅为历史记录。
+4. **非目标样本清单**：`地下室强电系统图_t3_export.dwg`、`地下室迅施系统图_t3_export.dwg` 仅保留 intake Green/census=0 证据，不要求 Green。
