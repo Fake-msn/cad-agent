@@ -282,6 +282,34 @@ public sealed class AcceptanceAdjudicatorTests
     }
 
     [Fact]
+    public void Apply_ZeroLengthOnlyBlock_IsSkippedWithAudit()
+    {
+        using var tempDb = new TempDb();
+        var doc = new CadDocument();
+        var record = new BlockRecord("ZERO_LINE");
+        record.Entities.Add(new Line { StartPoint = new XYZ(1, 1, 0), EndPoint = new XYZ(1, 1, 0) });
+        doc.BlockRecords.Add(record);
+        doc.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0), Layer = new Layer("DIM_SYMB") });
+        var session = new DrawingSession("mem", doc);
+        var overlay = new SemanticOverlay();
+        var scan = new ScanResult(overlay, new[] { new AmbiguousLayer("DIM_SYMB", 1, new[] { "1" }, "DIM_SYMB") });
+        var scenario = new GreenScenario(1, new("x.dwg", new string('A', 64), "Green", 0),
+            new(true, "isolated-copy", "unique-deterministic", "unique-deterministic", false),
+            Array.Empty<string>(), new[] { new GreenLayerRule("DIM_SYMB", SemanticClass.Annotation) },
+            new("add-text", new Dictionary<string, string>()), new(1, 0, true, true, true, true));
+        var blockMatch = new BlockMatchResult(Array.Empty<BlockAutoSeed>(), Array.Empty<BlockSuggestion>(),
+            new[] { new BlockAmbiguous("ZERO_LINE", 3, "无指纹几何", new[] { "1" }, Array.Empty<BlockHistEntry>(), null) }, 1, 0, 1, 0, 0);
+        scan = new ScanResult(overlay, scan.Ambiguous, null, blockMatch);
+        using var audit = new SqliteAuditStore(tempDb.DbPath);
+
+        var result = AcceptanceAdjudicator.Apply(session, overlay, scan, scenario, "run1", audit, new FakeIdentity());
+
+        Assert.Empty(result.Errors);
+        Assert.Contains(result.Decisions, d => d.Kind == "block-skip" && d.Value == "text-only");
+        Assert.Contains(audit.ReadAll(), r => r.Entry.Kind == "acceptance-map-block");
+    }
+
+    [Fact]
     public void Apply_MultiCandidateSuggestion_FailsClosedWithNoGeometryInference()
     {
         using var fixture = new Fixture(withBlock: true);
