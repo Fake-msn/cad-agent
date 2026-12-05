@@ -416,7 +416,7 @@ public sealed class AcceptanceAdjudicatorTests
         Assert.Equal("acceptance-map-block", record.Entry.Kind);
         Assert.Equal("A$C087F5DE4", record.Entry.Target);
         Assert.Contains("\"geometry\":0", record.Entry.ParamsJson);
-        Assert.Contains("\"text-only\"", record.Entry.ParamsJson);
+        Assert.Contains("\"skip\":\"no-valid-geometry\"", record.Entry.ParamsJson);
         Assert.Equal(record.Entry.BeforeHash, record.Entry.AfterHash);
     }
 
