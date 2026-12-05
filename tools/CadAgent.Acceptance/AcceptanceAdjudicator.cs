@@ -63,7 +63,7 @@ public static class AcceptanceAdjudicator
     /// 阶段一产物：纯文字块跳过计划（阶段二写 block-skip/text-only 决定 + 0 几何审计）。
     /// 只对扫描歧义 reason="无指纹几何" 且块定义全部实体皆注记类（无任何几何类实体）的块生成。
     /// </summary>
-    private sealed record TextOnlySkipPlan(string BlockName, int Instances, int TextEntities);
+    private sealed record TextOnlySkipPlan(string BlockName, int Instances, int TextEntities, int ZeroLengthLines);
 
     public static AdjudicationResult Apply(DrawingSession session, SemanticOverlay overlay, ScanResult scan,
         GreenScenario scenario, string runId, IAuditStore audit, IIdentityProvider identity)
@@ -279,7 +279,9 @@ public static class AcceptanceAdjudicator
             if (e is Line l && Math.Abs(l.StartPoint.X - l.EndPoint.X) < 1e-9 && Math.Abs(l.StartPoint.Y - l.EndPoint.Y) < 1e-9) continue;
             return null;
         }
-        return new TextOnlySkipPlan(ambiguous.BlockName, ambiguous.Instances, entities.Count);
+        int textCount = entities.Count(e => e is TextEntity or MText or AttributeDefinition or AttributeEntity);
+        int zeroCount = entities.Count(e => e is Line l && Math.Abs(l.StartPoint.X - l.EndPoint.X) < 1e-9 && Math.Abs(l.StartPoint.Y - l.EndPoint.Y) < 1e-9);
+        return new TextOnlySkipPlan(ambiguous.BlockName, ambiguous.Instances, textCount, zeroCount);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -379,16 +381,17 @@ public static class AcceptanceAdjudicator
                 JsonSerializer.Serialize(new
                 {
                     block = plan.BlockName,
-                    skip = "text-only",
+                    skip = "no-valid-geometry",
                     geometry = 0,
                     textEntities = plan.TextEntities,
+                    zeroLengthLines = plan.ZeroLengthLines,
                     instances = plan.Instances,
                     runId,
                     policy = Policy,
                 }),
                 hash, hash, "", ""));
-            decisions.Add(new AdjudicationDecision(plan.BlockName, "block-skip", "text-only", null, null,
-                "skip-text-only"));
+            decisions.Add(new AdjudicationDecision(plan.BlockName, "block-skip", "no-valid-geometry", null, null,
+                "skip-no-valid-geometry"));
         }
     }
 

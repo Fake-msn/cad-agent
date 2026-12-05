@@ -305,8 +305,10 @@ public sealed class AcceptanceAdjudicatorTests
         var result = AcceptanceAdjudicator.Apply(session, overlay, scan, scenario, "run1", audit, new FakeIdentity());
 
         Assert.Empty(result.Errors);
-        Assert.Contains(result.Decisions, d => d.Kind == "block-skip" && d.Value == "text-only");
-        Assert.Contains(audit.ReadAll(), r => r.Entry.Kind == "acceptance-map-block");
+        Assert.Contains(result.Decisions, d => d.Kind == "block-skip" && d.Value == "no-valid-geometry");
+        var auditRecord = Assert.Single(audit.ReadAll(), r => r.Entry.Kind == "acceptance-map-block");
+        Assert.Contains("\"textEntities\":0", auditRecord.Entry.ParamsJson);
+        Assert.Contains("\"zeroLengthLines\":1", auditRecord.Entry.ParamsJson);
     }
 
     [Fact]
@@ -404,8 +406,8 @@ public sealed class AcceptanceAdjudicatorTests
         AdjudicationDecision decision = Assert.Single(result.Decisions);
         Assert.Equal("A$C087F5DE4", decision.Target);
         Assert.Equal("block-skip", decision.Kind);
-        Assert.Equal("text-only", decision.Value);
-        Assert.Equal("skip-text-only", decision.Rule);
+        Assert.Equal("no-valid-geometry", decision.Value);
+        Assert.Equal("skip-no-valid-geometry", decision.Rule);
         Assert.Null(decision.Confidence);
         // 纯文字块不承载符号语义：不写任何标注。
         Assert.Empty(fixture.Overlay.Annotations);
