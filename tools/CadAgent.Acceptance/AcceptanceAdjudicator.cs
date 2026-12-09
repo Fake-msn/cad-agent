@@ -262,7 +262,7 @@ public static class AcceptanceAdjudicator
     /// AttributeDefinition/AttributeEntity，后两者 : TextEntity）时才计划跳过（返回计划，否则 null）。
     /// "指纹预算超限"、含 Proxy/未知几何、块定义缺失一律返回 null → 仍 fail-closed。
     /// </summary>
-    private static bool HasNoEffectiveSegment(IEnumerable<CSMath.XYZ> vertices)
+    private static bool HasNoEffectiveSegment(IEnumerable<(double X, double Y)> vertices)
     {
         var pts = vertices.ToList();
         if (pts.Count < 2) return true;
@@ -286,12 +286,15 @@ public static class AcceptanceAdjudicator
         {
             if (e is TextEntity or MText or AttributeDefinition or AttributeEntity) continue;
             if (e is Line l && Math.Abs(l.StartPoint.X - l.EndPoint.X) < 1e-6 && Math.Abs(l.StartPoint.Y - l.EndPoint.Y) < 1e-6) continue;
-            if (e is ACadSharp.Entities.Polyline2D p2 && HasNoEffectiveSegment(p2.Vertices.Select(v => v.Location))) continue;
-            if (e is ACadSharp.Entities.Polyline3D p3 && HasNoEffectiveSegment(p3.Vertices.Select(v => v.Location))) continue;
+            if (e is ACadSharp.Entities.Polyline2D p2 && HasNoEffectiveSegment(p2.Vertices.Select(v => (v.Location.X, v.Location.Y)))) continue;
+            if (e is ACadSharp.Entities.Polyline3D p3 && HasNoEffectiveSegment(p3.Vertices.Select(v => (v.Location.X, v.Location.Y)))) continue;
+            if (e is LwPolyline lw && HasNoEffectiveSegment(lw.Vertices.Select(v => (v.Location.X, v.Location.Y)))) continue;
             return null;
         }
         int textCount = entities.Count(e => e is TextEntity or MText or AttributeDefinition or AttributeEntity);
-        int zeroCount = entities.Count(e => e is Line l && Math.Abs(l.StartPoint.X - l.EndPoint.X) < 1e-6 && Math.Abs(l.StartPoint.Y - l.EndPoint.Y) < 1e-6);
+        int zeroCount = entities.Count(e =>
+            (e is Line l && Math.Abs(l.StartPoint.X - l.EndPoint.X) < 1e-6 && Math.Abs(l.StartPoint.Y - l.EndPoint.Y) < 1e-6)
+            || (e is LwPolyline lw && HasNoEffectiveSegment(lw.Vertices.Select(v => (v.Location.X, v.Location.Y)))));
         return new TextOnlySkipPlan(ambiguous.BlockName, ambiguous.Instances, textCount, zeroCount);
     }
 

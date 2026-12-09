@@ -206,15 +206,15 @@ public static class BlockFingerprint
             AddEntity(e, Affine.Identity, c, new HashSet<BlockRecord>(), 0, memo);
             if (c.Failed) break;
         }
-        droppedNonFinite = c.Dropped;
         failure = c.Failure;
-        if (c.Failed) return null;
+        if (c.Failed) { droppedNonFinite = c.Dropped; return null; }
         var kept = new List<(double, double, double, double)>(c.Lines.Count);
         foreach (var l in c.Lines)
         {
             if (Math.Abs(l.Item1 - l.Item3) < 1e-6 && Math.Abs(l.Item2 - l.Item4) < 1e-6) { c.Dropped++; continue; }
             kept.Add(l);
         }
+        droppedNonFinite = c.Dropped;
         return new RawGeometry(kept, c.Circles, c.Arcs, c.Dropped);
     }
 
