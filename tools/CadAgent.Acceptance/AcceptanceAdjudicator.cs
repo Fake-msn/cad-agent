@@ -262,6 +262,15 @@ public static class AcceptanceAdjudicator
     /// AttributeDefinition/AttributeEntity，后两者 : TextEntity）时才计划跳过（返回计划，否则 null）。
     /// "指纹预算超限"、含 Proxy/未知几何、块定义缺失一律返回 null → 仍 fail-closed。
     /// </summary>
+    private static bool HasNoEffectiveSegment(IEnumerable<CSMath.XYZ> vertices)
+    {
+        var pts = vertices.ToList();
+        if (pts.Count < 2) return true;
+        for (int i = 0; i + 1 < pts.Count; i++)
+            if (Math.Abs(pts[i].X - pts[i + 1].X) >= 1e-6 || Math.Abs(pts[i].Y - pts[i + 1].Y) >= 1e-6) return false;
+        return Math.Abs(pts[^1].X - pts[0].X) < 1e-6 && Math.Abs(pts[^1].Y - pts[0].Y) < 1e-6;
+    }
+
     private static TextOnlySkipPlan? PlanTextOnlySkip(DrawingSession session, BlockAmbiguous ambiguous)
     {
         if (!string.Equals(ambiguous.Reason, BlockSymbolMatcher.NoFingerprintReason, StringComparison.Ordinal))
@@ -276,11 +285,13 @@ public static class AcceptanceAdjudicator
         foreach (var e in entities)
         {
             if (e is TextEntity or MText or AttributeDefinition or AttributeEntity) continue;
-            if (e is Line l && Math.Abs(l.StartPoint.X - l.EndPoint.X) < 1e-9 && Math.Abs(l.StartPoint.Y - l.EndPoint.Y) < 1e-9) continue;
+            if (e is Line l && Math.Abs(l.StartPoint.X - l.EndPoint.X) < 1e-6 && Math.Abs(l.StartPoint.Y - l.EndPoint.Y) < 1e-6) continue;
+            if (e is ACadSharp.Entities.Polyline2D p2 && HasNoEffectiveSegment(p2.Vertices.Select(v => v.Location))) continue;
+            if (e is ACadSharp.Entities.Polyline3D p3 && HasNoEffectiveSegment(p3.Vertices.Select(v => v.Location))) continue;
             return null;
         }
         int textCount = entities.Count(e => e is TextEntity or MText or AttributeDefinition or AttributeEntity);
-        int zeroCount = entities.Count(e => e is Line l && Math.Abs(l.StartPoint.X - l.EndPoint.X) < 1e-9 && Math.Abs(l.StartPoint.Y - l.EndPoint.Y) < 1e-9);
+        int zeroCount = entities.Count(e => e is Line l && Math.Abs(l.StartPoint.X - l.EndPoint.X) < 1e-6 && Math.Abs(l.StartPoint.Y - l.EndPoint.Y) < 1e-6);
         return new TextOnlySkipPlan(ambiguous.BlockName, ambiguous.Instances, textCount, zeroCount);
     }
 
