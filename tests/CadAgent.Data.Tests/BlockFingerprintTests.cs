@@ -1267,4 +1267,19 @@ public class BlockFingerprintTests
         Assert.Equal(0, droppedClean);
     }
 
+
+    [Fact]
+    public void CollectGeometry_ZeroLengthSegment_IsDroppedAndCountsMatch()
+    {
+        var raw = BlockFingerprint.CollectGeometry(new Entity[]
+        {
+            new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) },
+            new Line { StartPoint = new XYZ(5, 5, 0), EndPoint = new XYZ(5, 5, 0) },
+        }, out int dropped);
+
+        Assert.NotNull(raw);
+        Assert.Single(raw!.Lines);
+        Assert.Equal(raw.Dropped, dropped);
+        Assert.True(dropped >= 1);
+    }
 }
