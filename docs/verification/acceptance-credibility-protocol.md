@@ -309,3 +309,9 @@ jobs:
 - `manifest create` 的 `--out` 每轮必须唯一（上面用 `github.run_id`）；目标已存在会 `exit 1`。
 - `--out` 目录同样每轮唯一（`corpus-<run_id>` / `green-<run_id>`），不要复用历史证据目录。
 - 远端 CI 的结果与本地报告用 §4 的字段做等价性比较；`trxSha256`/耗时只作观察。
+
+## 7. 环境套件实测与门禁口径（2026-12-04）
+
+- 真实云端视觉 E2E：本机实测通过（1m12s，qwen3-vl 出境链）；本地门禁可去掉 `RealVisionScanE2ETests` 排除；CI 仅限具备标本/DPAPI 密钥的 self-hosted。
+- RequiresAutoCAD：桥 NETLOAD 信任后套件 10s 完成（1 pass / 14 skip，跳过项为缺少指定标本/环境）；`TRUSTEDPATHS` 条目不得带引号且须显式 `SECURELOAD=1`。本地可纳入门禁，CI 仅 self-hosted 且已信任桥的交互式机器。
+- 其余环境类排除（与真实标本/云服务相关）必须在具备条件的机器实跑通过后才能移除。
