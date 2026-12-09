@@ -14,7 +14,7 @@ public enum BlockFingerprintFailure
 {
     /// <summary>无失败（提取成功）。</summary>
     None = 0,
-    /// <summary>无白名单几何，或几何退化（bbox 最长边 &lt; 1e-9）。</summary>
+    /// <summary>无白名单几何，或几何退化（bbox 最长边 &lt; 1e-6）。</summary>
     NoGeometry = 1,
     /// <summary>候选实体全部因非有限坐标整条剔除（DroppedNonFinite&gt;0 且无剩余几何）。</summary>
     NonFiniteOnly = 2,
@@ -94,7 +94,7 @@ public static class BlockFingerprint
 
     /// <summary>
     /// 提取块几何指纹。LINE/CIRCLE/ARC 原样入哈希；多段线/Hatch/Spline/Ellipse/Solid/Insert
-    /// 按 FP-EXT 口径换算；NaN/∞ 坐标实体整条剔除；无几何或最长边 &lt; 1e-9（退化）→ null。
+    /// 按 FP-EXT 口径换算；NaN/∞ 坐标实体整条剔除；无几何或最长边 &lt; 1e-6（退化）→ null。
     /// 旧签名逐字保持（委托失败原因重载）。
     /// </summary>
     public static Fingerprint? Extract(IEnumerable<Entity> entities) => Extract(entities, out _);
@@ -156,7 +156,7 @@ public static class BlockFingerprint
             return null;
         }
         double w = maxX - minX, h = maxY - minY, scale = Math.Max(w, h);
-        if (scale < 1e-9)
+        if (scale < 1e-6)
         {
             failure = BlockFingerprintFailure.NoGeometry; // 退化 bbox（点状几何）
             return null;
@@ -207,7 +207,15 @@ public static class BlockFingerprint
         droppedNonFinite = c.Dropped;
         failure = c.Failure;
         if (c.Failed) return null;
-        return new RawGeometry(c.Lines, c.Circles, c.Arcs, c.Dropped);
+        // 集中过滤：多段线/嵌套展开生成的近似零长段与实体级零长线同口径，
+        // 统一以下游 1e-6 判定剔除并计入 Dropped（避免块/符号写盘往返增删导致哈希漂移）。
+        var kept = new List<(double, double, double, double)>(c.Lines.Count);
+        foreach (var l in c.Lines)
+        {
+            if (Math.Abs(l.Item1 - l.Item3) < 1e-6 && Math.Abs(l.Item2 - l.Item4) < 1e-6) { c.Dropped++; continue; }
+            kept.Add(l);
+        }
+        return new RawGeometry(kept, c.Circles, c.Arcs, c.Dropped);
     }
 
     // ---------------------------------------------------------------------------------------------
