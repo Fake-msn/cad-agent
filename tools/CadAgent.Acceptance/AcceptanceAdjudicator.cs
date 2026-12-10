@@ -294,7 +294,9 @@ public static class AcceptanceAdjudicator
         int textCount = entities.Count(e => e is TextEntity or MText or AttributeDefinition or AttributeEntity);
         int zeroCount = entities.Count(e =>
             (e is Line l && Math.Abs(l.StartPoint.X - l.EndPoint.X) < 1e-6 && Math.Abs(l.StartPoint.Y - l.EndPoint.Y) < 1e-6)
-            || (e is LwPolyline lw && HasNoEffectiveSegment(lw.Vertices.Select(v => (v.Location.X, v.Location.Y)))));
+            || (e is LwPolyline lw && HasNoEffectiveSegment(lw.Vertices.Select(v => (v.Location.X, v.Location.Y))))
+            || (e is ACadSharp.Entities.Polyline2D p2 && HasNoEffectiveSegment(p2.Vertices.Select(v => (v.Location.X, v.Location.Y))))
+            || (e is ACadSharp.Entities.Polyline3D p3 && HasNoEffectiveSegment(p3.Vertices.Select(v => (v.Location.X, v.Location.Y)))));
         return new TextOnlySkipPlan(ambiguous.BlockName, ambiguous.Instances, textCount, zeroCount);
     }
 
