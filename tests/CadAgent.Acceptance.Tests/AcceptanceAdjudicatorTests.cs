@@ -1,5 +1,6 @@
 using ACadSharp;
 using ACadSharp.Entities;
+using ACadSharp.IO;
 using ACadSharp.Tables;
 using CadAgent.Acceptance;
 using CadAgent.Core;
@@ -326,6 +327,61 @@ public sealed class AcceptanceAdjudicatorTests
         var overlay = new SemanticOverlay();
         var blockMatch = new BlockMatchResult(Array.Empty<BlockAutoSeed>(), Array.Empty<BlockSuggestion>(),
             new[] { new BlockAmbiguous("DEGEN_LW", 3, "无指纹几何", new[] { "1" }, Array.Empty<BlockHistEntry>(), null) }, 1, 0, 1, 0, 0);
+        var scan = new ScanResult(overlay, new[] { new AmbiguousLayer("DIM_SYMB", 1, new[] { "1" }, "DIM_SYMB") }, null, blockMatch);
+        var scenario = new GreenScenario(1, new("x.dwg", new string('A', 64), "Green", 0),
+            new(true, "isolated-copy", "unique-deterministic", "unique-deterministic", false),
+            Array.Empty<string>(), new[] { new GreenLayerRule("DIM_SYMB", SemanticClass.Annotation) },
+            new("add-text", new Dictionary<string, string>()), new(1, 0, true, true, true, true));
+        using var audit = new SqliteAuditStore(tempDb.DbPath);
+
+        var result = AcceptanceAdjudicator.Apply(session, overlay, scan, scenario, "run1", audit, new FakeIdentity());
+
+        Assert.Empty(result.Errors);
+        Assert.Contains(result.Decisions, d => d.Kind == "block-skip" && d.Value == "no-valid-geometry");
+    }
+
+    [Fact]
+    public void Apply_DegeneratePolyline2DBlock_AfterDxfRoundTrip_IsSkipped()
+    {
+        var doc = RoundTripWithBlock("DEGEN_P2D",
+            new Polyline2D(new[] { new Vertex2D(new XYZ(0, 0, 0)), new Vertex2D(new XYZ(0, 0, 0)) }, true));
+        AssertSkip(doc, "DEGEN_P2D");
+    }
+
+    [Fact]
+    public void Apply_DegeneratePolyline3DBlock_AfterDxfRoundTrip_IsSkipped()
+    {
+        var doc = RoundTripWithBlock("DEGEN_P3D", new Polyline3D(new[] { new Vertex3D(new XYZ(0, 0, 0)) }));
+        AssertSkip(doc, "DEGEN_P3D");
+    }
+
+    private static CadDocument RoundTripWithBlock(string blockName, Entity blockEntity)
+    {
+        var doc = new CadDocument();
+        var record = new BlockRecord(blockName);
+        record.Entities.Add(blockEntity);
+        doc.BlockRecords.Add(record);
+        doc.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0), Layer = new Layer("DIM_SYMB") });
+        string path = Path.Combine(Path.GetTempPath(), "adj-rt-" + Guid.NewGuid().ToString("N") + ".dxf");
+        DxfWriter.Write(path, doc, false);
+        try
+        {
+            using var fs = File.OpenRead(path);
+            return new DxfReader(fs).Read();
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    private static void AssertSkip(CadDocument doc, string blockName)
+    {
+        using var tempDb = new TempDb();
+        var session = new DrawingSession("mem", doc);
+        var overlay = new SemanticOverlay();
+        var blockMatch = new BlockMatchResult(Array.Empty<BlockAutoSeed>(), Array.Empty<BlockSuggestion>(),
+            new[] { new BlockAmbiguous(blockName, 3, "无指纹几何", new[] { "1" }, Array.Empty<BlockHistEntry>(), null) }, 1, 0, 1, 0, 0);
         var scan = new ScanResult(overlay, new[] { new AmbiguousLayer("DIM_SYMB", 1, new[] { "1" }, "DIM_SYMB") }, null, blockMatch);
         var scenario = new GreenScenario(1, new("x.dwg", new string('A', 64), "Green", 0),
             new(true, "isolated-copy", "unique-deterministic", "unique-deterministic", false),
