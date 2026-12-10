@@ -345,14 +345,14 @@ public sealed class AcceptanceAdjudicatorTests
     {
         var doc = RoundTripWithBlock("DEGEN_P2D",
             new Polyline2D(new[] { new Vertex2D(new XYZ(0, 0, 0)), new Vertex2D(new XYZ(0, 0, 0)) }, true));
-        AssertSkip(doc, "DEGEN_P2D");
+        AssertSkip(doc, "DEGEN_P2D", typeof(Polyline2D), 2, 1);
     }
 
     [Fact]
     public void Apply_DegeneratePolyline3DBlock_AfterDxfRoundTrip_IsSkipped()
     {
         var doc = RoundTripWithBlock("DEGEN_P3D", new Polyline3D(new[] { new Vertex3D(new XYZ(0, 0, 0)) }));
-        AssertSkip(doc, "DEGEN_P3D");
+        AssertSkip(doc, "DEGEN_P3D", typeof(Polyline3D), 1, 1);
     }
 
     private static CadDocument RoundTripWithBlock(string blockName, Entity blockEntity)
@@ -375,7 +375,7 @@ public sealed class AcceptanceAdjudicatorTests
         }
     }
 
-    private static void AssertSkip(CadDocument doc, string blockName)
+    private static void AssertSkip(CadDocument doc, string blockName, Type entityType, int vertexCount, int expectedZero)
     {
         using var tempDb = new TempDb();
         var session = new DrawingSession("mem", doc);
