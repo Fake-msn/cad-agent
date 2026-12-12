@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Globalization;
 using System.Text.Json;
 using Avalonia;
@@ -240,6 +241,23 @@ public sealed class MainWindow : Window
     /// <summary>天读证据行点击定位失败提示（镜像 _editWarning 机制：OnCanvasInvalidated
     /// 拼接到状态栏尾部；下一次成功定位/选中态接管时清除，避免陈旧提示误导）。</summary>
     private string _deepReadLocateNote = "";
+
+    /// <summary>房间候选定位失败提示（无几何/假定候选）：拼在面板状态文本尾部。</summary>
+    private string _roomLocateNote = "";
+
+    /// <summary>
+    /// 修复轮 I1：房间候选面板刷新的重入护栏。面板刷新现已由多条通道驱动
+    /// （Confirmed/Changed 事件、StatusMessage/IsStale/SelectedRow 的 PropertyChanged、
+    /// 定位回调），且刷新过程中可能再触发 VM 属性通知——同一轮内不重复执行。
+    /// </summary>
+    private bool _updatingRoomPanel;
+
+    /// <summary>房间候选/障碍叠加的数据源 overlay（切片#2 T9；与 VM 持同一实例，
+    /// 重扫刷新时同步换绑——画布叠加与面板行必须同源）。</summary>
+    private SemanticOverlay? _roomOverlay;
+
+    /// <summary>overlay 文件路径（.cadagent/semantic.json，写入型确认落盘目标）。</summary>
+    private string _roomOverlayPath = "";
 
     /// <summary>Task 3：渲染配置载入警告状态栏注（非空即拼到 _baseStatus 尾部；无告警为空串）。</summary>
     private string _renderConfigNote = "";
@@ -1076,16 +1094,129 @@ public sealed class MainWindow : Window
         deepReadPanel.Children.Add(deepReadError);
         deepReadPanel.Children.Add(new ScrollViewer { Content = deepReadSections }); // LastChildFill
 
+        // 切片#2 T9：房间候选确认 tab（列表 + 确认/驳回 + 房间/障碍只读叠加开关）。
+        // 确认/驳回一律走 RoomConfirmationService（与 CLI 同一入口，不变量 10）；View 不触发 COM
+        // 深读——overlay 无候选时只提示「需先在 CLI 跑 semantic scan」。
+        // 审计/落盘用注入委托：writeAudit（同源 IAuditStore）+ overlay.Save（先落盘后审计）。
+        // 修复轮 I2：错误行控件必须先于 overlay 加载赋值——TryLoadRoomOverlay 失败时
+        // SetRoomOverlayError 才能把「semantic.json 读取失败」落到红字行（原先错误行在
+        // 加载之后才创建，打开窗口时的损坏被静默吞掉，只剩「无候选」提示误导操作者）。
+        var roomError = new TextBlock
+        {
+            Margin = new Thickness(6, 2),
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = Brushes.IndianRed,
+            IsVisible = false
+        };
+        RoomCandidateError = roomError;
+
+        _roomOverlayPath = Path.Combine(agentDir, "semantic.json");
+        _roomOverlay = TryLoadRoomOverlay();
+        var roomCandidates = new RoomCandidateViewModel(
+            _roomOverlay,
+            () => SafeDrawingHash(vm) ?? "",
+            entry => _writeAudit?.Append(entry),
+            () => _roomOverlay!.Save(_roomOverlayPath),
+            _auditIdentity);
+        RoomCandidates = roomCandidates;
+        // 修复轮 I1：确认与驳回成功都走 Changed → 重推画布叠加（驳回后 Rejected=true）与
+        // 头部计数；所有拒绝路径（stale/已驳回/未选中/落盘失败）经 StatusMessage 的
+        // PropertyChanged 同样驱动 UpdateRoomPanel，拒绝理由落到面板状态文本。
+        roomCandidates.Changed += UpdateRoomPanel;
+        roomCandidates.PropertyChanged += OnRoomCandidatePropertyChanged;
+
+        var roomHeader = new TextBlock
+        {
+            Text = "房间候选",
+            FontWeight = FontWeight.Bold,
+            Margin = new Thickness(6, 4),
+            TextWrapping = TextWrapping.Wrap
+        };
+        RoomCandidateHeader = roomHeader;
+
+        var showRooms = new CheckBox
+        {
+            Content = "显示房间",
+            IsChecked = false,
+            Margin = new Thickness(4, 2)
+        };
+        showRooms.IsCheckedChanged += (_, _) =>
+        {
+            if (Canvas is not null) Canvas.ShowRooms = showRooms.IsChecked == true;
+        };
+        ShowRoomsCheck = showRooms;
+
+        var showObstacles = new CheckBox
+        {
+            Content = "显示障碍",
+            IsChecked = false,
+            Margin = new Thickness(4, 2)
+        };
+        showObstacles.IsCheckedChanged += (_, _) =>
+        {
+            if (Canvas is not null) Canvas.ShowObstacles = showObstacles.IsChecked == true;
+        };
+        ShowObstaclesCheck = showObstacles;
+
+        var roomOverlayToggles = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        roomOverlayToggles.Children.Add(showRooms);
+        roomOverlayToggles.Children.Add(showObstacles);
+
+        ListBox roomList = DeepReadSection<RoomCandidateRow>(roomCandidates.Rows, r =>
+            $"{r.Id} · {r.Name ?? "—"} · {r.SheetId ?? "—"} · {r.AreaText} · {r.ConfidenceText}"
+            + $"{Environment.NewLine}{r.StateText}");
+        roomList.Height = 220;
+        roomList.SelectionChanged += (_, _) =>
+        {
+            roomCandidates.SelectedRow = roomList.SelectedItem as RoomCandidateRow;
+            LocateRoomRow(roomCandidates.SelectedRow);
+        };
+        RoomCandidateList = roomList;
+
+        var confirmRoom = new Button { Content = "确认", Margin = new Thickness(4, 2) };
+        confirmRoom.Click += (_, _) => roomCandidates.ConfirmCommand.Execute(null);
+        RoomConfirmButton = confirmRoom;
+        var rejectRoom = new Button { Content = "驳回", Margin = new Thickness(4, 2) };
+        rejectRoom.Click += (_, _) => roomCandidates.RejectCommand.Execute(null);
+        RoomRejectButton = rejectRoom;
+        var refreshRoom = new Button { Content = "刷新", Margin = new Thickness(4, 2) };
+        refreshRoom.Click += (_, _) => ReloadRoomCandidates(); // 重读磁盘 overlay + 重推叠加/面板
+        var roomButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        roomButtons.Children.Add(confirmRoom);
+        roomButtons.Children.Add(rejectRoom);
+        roomButtons.Children.Add(refreshRoom);
+
+        var roomStatus = new TextBlock { Margin = new Thickness(6, 2), TextWrapping = TextWrapping.Wrap };
+        RoomCandidateStatus = roomStatus;
+
+        var roomCandidatePanel = new DockPanel();
+        DockPanel.SetDock(roomHeader, Dock.Top);
+        roomCandidatePanel.Children.Add(roomHeader);
+        DockPanel.SetDock(roomError, Dock.Top);
+        roomCandidatePanel.Children.Add(roomError);
+        DockPanel.SetDock(roomOverlayToggles, Dock.Top);
+        roomCandidatePanel.Children.Add(roomOverlayToggles);
+        DockPanel.SetDock(roomButtons, Dock.Top);
+        roomCandidatePanel.Children.Add(roomButtons);
+        DockPanel.SetDock(roomStatus, Dock.Top);
+        roomCandidatePanel.Children.Add(roomStatus);
+        roomCandidatePanel.Children.Add(roomList); // LastChildFill：列表占满其余区域
+
+        // 刷新时机：初始加载（构造内已 Refresh）/ 语义扫描·映射完成（SemanticChanged）/ 画布下拉“刷新”。
+        semantic.SemanticChanged += ReloadRoomCandidates;
+        UpdateRoomPanel();
+
         // T8：左栏三 tab（图层默认选中，T4 行为不变；未选中 tab 内容不进入视觉树）。
         // 视图闭环 T10：计划面板加入既有 TabControl（第四 tab）——不动主 DockPanel
         // 子序（LastChildFill 教训：画布必须保持最后一个子控件）。
-        // 天读证据：只读 overlay 深读面板追加为第五 tab。
+        // 天读证据：只读 overlay 深读面板追加为第五 tab；切片#2 T9 房间候选=第六 tab。
         var tabs = new TabControl { Width = 220 };
         tabs.Items.Add(new TabItem { Header = "图层", Content = panel });
         tabs.Items.Add(new TabItem { Header = "纠偏", Content = semanticPanel });
         tabs.Items.Add(new TabItem { Header = "裁定", Content = adjudicationPanel });
         tabs.Items.Add(new TabItem { Header = "计划", Content = planPanel });
         tabs.Items.Add(new TabItem { Header = "天读证据", Content = deepReadPanel });
+        tabs.Items.Add(new TabItem { Header = "房间候选", Content = roomCandidatePanel });
         LeftTabs = tabs;
 
         var dock = new DockPanel();
@@ -1283,6 +1414,33 @@ public sealed class MainWindow : Window
 
     /// <summary>天读证据错误文本（overlay 损坏/IO 失败时可见）。</summary>
     public TextBlock? DeepReadError { get; }
+
+    /// <summary>房间候选确认视图模型（切片#2 T9，加载成功时非 null；无候选时 Rows 为空）。</summary>
+    public RoomCandidateViewModel? RoomCandidates { get; }
+
+    /// <summary>房间候选列表（headless 测试入口；行=RoomCandidateRow）。</summary>
+    public ListBox? RoomCandidateList { get; }
+
+    /// <summary>房间候选确认按钮（确认走 RoomConfirmationService 单一入口）。</summary>
+    public Button? RoomConfirmButton { get; }
+
+    /// <summary>房间候选驳回按钮。</summary>
+    public Button? RoomRejectButton { get; }
+
+    /// <summary>房间候选头部（计数 + stale 徽章）。</summary>
+    public TextBlock? RoomCandidateHeader { get; }
+
+    /// <summary>房间候选状态文本（VM.StatusMessage + 定位失败提示）。</summary>
+    public TextBlock? RoomCandidateStatus { get; }
+
+    /// <summary>房间候选 overlay 错误文本（semantic.json 损坏/IO 失败时可见）。</summary>
+    public TextBlock? RoomCandidateError { get; }
+
+    /// <summary>房间叠加开关（有房间才可勾选；默认关）。</summary>
+    public CheckBox? ShowRoomsCheck { get; }
+
+    /// <summary>障碍叠加开关（有障碍才可勾选；默认关）。</summary>
+    public CheckBox? ShowObstaclesCheck { get; }
 
     /// <summary>手动编辑视图模型（T9，加载成功时非 null；所有编辑经 StepEngine）。</summary>
     public EditViewModel? Edit { get; }
@@ -2021,6 +2179,152 @@ public sealed class MainWindow : Window
     {
         DeepRead?.Reload();
         UpdateDeepReadPanel();
+    }
+
+    /// <summary>
+    /// 切片#2 T9：读 .cadagent/semantic.json（overlay 损坏/IO 失败 → 空 overlay + 面板错误提示，
+    /// 不抛——窗口照常打开，房间面板显示「无候选」）。
+    /// </summary>
+    private SemanticOverlay TryLoadRoomOverlay()
+    {
+        try
+        {
+            SetRoomOverlayError(null);
+            return SemanticOverlay.Load(_roomOverlayPath);
+        }
+        catch (Exception ex)
+        {
+            SetRoomOverlayError($"semantic.json 读取失败：{ex.Message}");
+            return new SemanticOverlay();
+        }
+    }
+
+    /// <summary>
+    /// 切片#2 T9：重读 overlay → 换绑 VM → 重推画布叠加/面板（语义扫描完成、面板「刷新」）。
+    /// 只在磁盘数据变化时调用；确认/驳回自写 overlay 后不重读（避免覆盖未落盘状态）。
+    /// </summary>
+    private void ReloadRoomCandidates()
+    {
+        if (RoomCandidates is null) return;
+        _roomOverlay = TryLoadRoomOverlay();
+        RoomCandidates.ReplaceOverlay(_roomOverlay);
+        UpdateRoomPanel();
+    }
+
+    /// <summary>
+    /// 修复轮 I1/I3：房间候选 VM 属性联动。
+    /// ① <see cref="RoomCandidateViewModel.StatusMessage"/> / <see cref="RoomCandidateViewModel.IsStale"/>
+    /// 变化（含全部拒绝路径的理由文案）→ 刷新面板（状态文本/头部计数/画布叠加），拒绝不再静默；
+    /// ② <see cref="RoomCandidateViewModel.SelectedRow"/> 变化且与列表实际选中不一致 → 回写列表
+    /// 选中（Refresh 重建行后 ListBox 选择被清空，VM 按 Id 保留的选中在 UI 上不可见——按钮会
+    /// 对「看不见的选中」操作，修复轮 I3）。回写触发 SelectionChanged → 同实例赋回 VM
+    /// （ReferenceEquals 短路，见 VM.SelectedRow 注释）→ 无循环。
+    /// </summary>
+    private void OnRoomCandidatePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (RoomCandidates is null) return;
+        if (e.PropertyName is nameof(RoomCandidateViewModel.StatusMessage)
+            or nameof(RoomCandidateViewModel.IsStale))
+        {
+            UpdateRoomPanel();
+        }
+        else if (e.PropertyName == nameof(RoomCandidateViewModel.SelectedRow)
+            && RoomCandidateList is not null
+            && !ReferenceEquals(RoomCandidateList.SelectedItem, RoomCandidates.SelectedRow))
+        {
+            RoomCandidateList.SelectedItem = RoomCandidates.SelectedRow;
+        }
+    }
+
+    /// <summary>
+    /// 切片#2 T9：overlay → 画布只读叠加（房间/障碍）+ 头部计数/stale 徽章 + 开关可用性 + 状态文本。
+    /// 叠加数据与面板行同源（同一 overlay 实例），显隐由两个复选框控制（默认关）。
+    /// 修复轮 I1：重入护栏（见 <see cref="_updatingRoomPanel"/>）。
+    /// </summary>
+    private void UpdateRoomPanel()
+    {
+        if (_updatingRoomPanel || RoomCandidates is null || _roomOverlay is null) return;
+        _updatingRoomPanel = true;
+        try
+        {
+            UpdateRoomPanelCore();
+        }
+        finally { _updatingRoomPanel = false; }
+    }
+
+    private void UpdateRoomPanelCore()
+    {
+        if (RoomCandidates is null || _roomOverlay is null) return;
+        List<RoomCandidate> candidates = _roomOverlay.RoomCandidates;
+        Canvas?.SetRooms(candidates
+            .Select(c => new RoomOverlay(c.Id, c.Name, c.Polygon, c.InscribeRect, c.Confirmed, c.Rejected))
+            .ToList());
+        Canvas?.SetObstacles(_roomOverlay.Obstacles
+            .Select(o => new ObstacleOverlay(o.Handle, o.Class, o.Bbox, o.Outline, o.GeometryAvailable))
+            .ToList());
+
+        // 无数据不可开（同中心线开关口径）；数据消失 → 强制关闭叠加。
+        if (ShowRoomsCheck is not null)
+        {
+            ShowRoomsCheck.IsEnabled = candidates.Count > 0;
+            if (candidates.Count == 0 && ShowRoomsCheck.IsChecked == true) ShowRoomsCheck.IsChecked = false;
+        }
+        if (ShowObstaclesCheck is not null)
+        {
+            ShowObstaclesCheck.IsEnabled = _roomOverlay.Obstacles.Count > 0;
+            if (_roomOverlay.Obstacles.Count == 0 && ShowObstaclesCheck.IsChecked == true)
+                ShowObstaclesCheck.IsChecked = false;
+        }
+
+        int confirmed = candidates.Count(c => c.Confirmed);
+        int rejected = candidates.Count(c => c.Rejected);
+        int pending = candidates.Count - confirmed - rejected;
+        if (RoomCandidateHeader is not null)
+            RoomCandidateHeader.Text =
+                $"房间候选 — {candidates.Count} 个（待确认 {pending} / 已确认 {confirmed} / 已驳回 {rejected}）"
+                + (RoomCandidates.IsStale && candidates.Count > 0 ? " · 已过期：图纸已变化，需重扫后再确认" : "");
+
+        if (RoomCandidateStatus is not null)
+        {
+            string status = RoomCandidates.StatusMessage;
+            if (_roomLocateNote.Length > 0)
+                status = status.Length == 0 ? _roomLocateNote : $"{status} | {_roomLocateNote}";
+            RoomCandidateStatus.Text = status;
+        }
+    }
+
+    /// <summary>
+    /// 切片#2 T9：候选行定位——先按证据墙句柄走既有 SelectByHandle（高亮墙环，命中不了则忽略：
+    /// 候选几何来自深读墙段，可能不在当前幅面渲染图元里），再平移到内接矩形中心
+    /// （<see cref="CanvasViewModel.CenterOnPoint"/>；叠加不是图元，没有可命中的句柄）。
+    /// 无几何（假定/未归属）→ 面板提示，不臆造位置。
+    /// </summary>
+    private void LocateRoomRow(RoomCandidateRow? row)
+    {
+        if (row is null || Canvas is null || _roomOverlay is null) return;
+        RoomCandidate? candidate = _roomOverlay.RoomCandidates.FirstOrDefault(c =>
+            string.Equals(c.Id, row.Id, StringComparison.OrdinalIgnoreCase));
+        if (candidate is not null)
+            foreach (string handle in candidate.EvidenceHandles)
+                if (Canvas.SelectByHandle(handle)) break;
+        if (RoomCandidates?.CenterOf(row.Id) is (double x, double y))
+        {
+            Canvas.CenterOnPoint(x, y);
+            _roomLocateNote = "";
+        }
+        else
+        {
+            _roomLocateNote = "该候选无几何（假定/未归属），无法定位";
+        }
+        UpdateRoomPanel();
+    }
+
+    /// <summary>房间候选 overlay 错误文本（损坏/IO 失败时可见）。</summary>
+    private void SetRoomOverlayError(string? message)
+    {
+        if (RoomCandidateError is null) return;
+        RoomCandidateError.Text = message ?? "";
+        RoomCandidateError.IsVisible = message is not null;
     }
 
     /// <summary>天读证据：五区列表源/计数标题/中心线开关态/错误展示刷新。</summary>

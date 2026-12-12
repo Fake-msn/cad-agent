@@ -10,7 +10,7 @@ namespace CadAgent.Core;
 /// <summary>图层别名：院标图层名 → 语义类别（aliases.yaml，class 枚举 ignoreCase）。</summary>
 public sealed record SkillAlias(string LayerName, SemanticClass Class);
 
-/// <summary>一个已加载的 skill 包：清单 + 规则 + 别名 + 步骤模板 + 符号元数据 + 来源目录。支持对象初始化器构造。</summary>
+/// <summary>一个已加载的 skill 包：清单 + 规则 + 别名 + 步骤模板 + 符号元数据 + 房名词表 + 来源目录。支持对象初始化器构造。</summary>
 public sealed class SkillPackage
 {
     public required SkillManifest Manifest { get; init; }
@@ -18,6 +18,10 @@ public sealed class SkillPackage
     public IReadOnlyList<SkillAlias> Aliases { get; init; } = Array.Empty<SkillAlias>();
     public IReadOnlyList<StepTemplate> Steps { get; init; } = Array.Empty<StepTemplate>();
     public IReadOnlyList<SymbolMeta> Symbols { get; init; } = Array.Empty<SymbolMeta>();
+
+    /// <summary>可选 rooms.yaml 的房名词表（切片#2 spec §5）；无文件→空数组。院标可扩，内置默认见 RoomNameLexicon。</summary>
+    public IReadOnlyList<string> RoomNames { get; init; } = Array.Empty<string>();
+
     public required string SourceDir { get; init; }
 }
 
@@ -26,7 +30,8 @@ public sealed class SkillPackage
 /// rules/*.yaml 经 RuleLoader.LoadYaml（包内 Id 重复拒绝）；aliases.yaml 可选；
 /// steps/*.yaml 可选（2b-ii-b Task 7：模板 schema strict，包内模板名重复拒绝）；
 /// symbols/symbols.yaml 可选（2b-ii-b Task 9：元数据 strict，包内符号名重复拒绝；
-/// 文件存在性不强制——跨文档导入计划 3）。异常带文件名并保留内层异常。
+/// 文件存在性不强制——跨文档导入计划 3）；rooms.yaml 可选（切片#2 T2：房名词表 strict，
+/// 空名/重复名拒绝）。异常带文件名并保留内层异常。
 /// </summary>
 public static class SkillLoader
 {
@@ -54,6 +59,7 @@ public static class SkillLoader
         var aliases = LoadAliases(Path.Combine(dir, "aliases.yaml"));
         var steps = LoadSteps(Path.Combine(dir, "steps"));
         var symbols = LoadSymbols(Path.Combine(dir, "symbols", "symbols.yaml"));
+        var roomNames = LoadRoomNames(Path.Combine(dir, "rooms.yaml"));
 
         return new SkillPackage
         {
@@ -62,6 +68,7 @@ public static class SkillLoader
             Aliases = aliases,
             Steps = steps,
             Symbols = symbols,
+            RoomNames = roomNames,
             SourceDir = dir,
         };
     }
@@ -162,6 +169,40 @@ public static class SkillLoader
             aliases.Add(new SkillAlias(entry.LayerName!, parsed));
         }
         return aliases;
+    }
+
+    private static IReadOnlyList<string> LoadRoomNames(string path)
+    {
+        if (!File.Exists(path))
+            return Array.Empty<string>();
+
+        RoomsFileDto? dto;
+        try
+        {
+            dto = Deserializer.Deserialize<RoomsFileDto>(File.ReadAllText(path));
+        }
+        catch (YamlException ex)
+        {
+            throw new InvalidSkillException($"rooms.yaml: {ex.Message}", ex);
+        }
+
+        if (dto is null)
+            throw new InvalidSkillException("rooms.yaml: empty document");
+        if (dto.Names is null)
+            return Array.Empty<string>();
+
+        var names = new List<string>(dto.Names.Count);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var raw in dto.Names)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                throw new InvalidSkillException("rooms.yaml: name must not be empty");
+            string name = raw.Trim();
+            if (!seen.Add(name))
+                throw new InvalidSkillException($"rooms.yaml: duplicate name '{name}' in skill package");
+            names.Add(name);
+        }
+        return names;
     }
 
     private static IReadOnlyList<StepTemplate> LoadSteps(string stepsDir)
@@ -322,6 +363,12 @@ public static class SkillLoader
         public string? File { get; set; }
         public string? Class { get; set; }
         public string? Description { get; set; }
+    }
+
+    /// <summary>rooms.yaml DTO：names 必须是字符串序列；标量会被 YamlDotNet 判为类型错误 → InvalidSkillException。</summary>
+    private sealed class RoomsFileDto
+    {
+        public List<string>? Names { get; set; }
     }
 
     /// <summary>

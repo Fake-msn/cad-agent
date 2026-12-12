@@ -84,6 +84,7 @@ public class SemanticScanVisionRelayTests : IDisposable
         var (code, stdout, stderr) = Run("semantic", "scan", "--drawing", _drawing);
 
         Assert.Equal(0, code);
+        // census-0 夹具 → 判定 census-zero（非降级），本用例同时钉住 stderr 无降级行。
         Assert.Empty(stderr);
         // legacy stdout 四键（version/annotations/ambiguous/sheets）逐字契约（既有 SemanticCommandTests 钉住全文）
         Assert.Contains("\"version\"", stdout);

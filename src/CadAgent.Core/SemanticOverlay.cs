@@ -27,7 +27,20 @@ public sealed class SemanticOverlay
     // JSON 加性：旧 overlay 无此字段→null→Load 归一为空 List；重扫整表替换（TarchDerive.Enrich）。
     public List<BlockDefTdbEntry> BlockDefTdb { get; set; } = new();
 
+    // 切片#2（spec §6）：房间候选与障碍集两张独立表——overlay-only，不写图纸、不进 DrawingHash。
+    // JSON 加性：旧 overlay 无此字段 → null → Load 归一为空 List（消费端免判空）。
+    public List<RoomCandidate> RoomCandidates { get; set; } = new();
+    public List<ObstacleItem> Obstacles { get; set; } = new();
+
     public int Version { get; set; }
+
+    /// <summary>
+    /// 房间候选/障碍集来自哪一版图纸（图纸内容哈希）：候选的确认只对生成它的那版图纸成立。
+    /// JSON 加性：旧 overlay 无此字段 → 反序列化 null（Load 也保持 null，表示“来源未知”），
+    /// 由 <c>RoomConfirmationService.IsStale</c> 判定过期（列表 stale 徽标/确认闸①共用单一判据）；
+    /// 重扫时的确认保留在 <c>CommandRouter.ApplyRoomArtifacts</c>（同 Id + 同 PolygonHash 才继承，R27）。
+    /// </summary>
+    public string? RoomSourceHash { get; set; }
 
     public static SemanticOverlay Load(string path)
     {
@@ -38,6 +51,8 @@ public sealed class SemanticOverlay
         overlay.NativeEntities ??= new();
         overlay.ExplodeEvidence ??= new();
         overlay.BlockDefTdb ??= new();
+        overlay.RoomCandidates ??= new();
+        overlay.Obstacles ??= new();
         return overlay;
     }
 
@@ -74,6 +89,22 @@ public sealed class SemanticOverlay
     {
         int i = ExplodeEvidence.FindIndex(x => string.Equals(x.Handle, e.Handle, StringComparison.OrdinalIgnoreCase));
         if (i >= 0) ExplodeEvidence[i] = e; else ExplodeEvidence.Add(e);
+    }
+
+    /// <summary>按 Id 幂等替换（确认/驳回/stale 都走这里，保证单行）。</summary>
+    public void UpsertRoomCandidate(RoomCandidate c)
+    {
+        // Id 比较 OrdinalIgnoreCase：Id 常由句柄/图面标签拼出，大小写不稳定，不同大小写仍是同一房间。
+        int i = RoomCandidates.FindIndex(x => string.Equals(x.Id, c.Id, StringComparison.OrdinalIgnoreCase));
+        if (i >= 0) RoomCandidates[i] = c; else RoomCandidates.Add(c);
+    }
+
+    /// <summary>按 Handle 幂等替换（重扫整表刷新由调用方先 Clear 再逐条 Upsert）。</summary>
+    public void UpsertObstacle(ObstacleItem o)
+    {
+        // Handle 比较 OrdinalIgnoreCase：同上（M6 口径）——COM 原生句柄大写、遍历句柄可能小写。
+        int i = Obstacles.FindIndex(x => string.Equals(x.Handle, o.Handle, StringComparison.OrdinalIgnoreCase));
+        if (i >= 0) Obstacles[i] = o; else Obstacles.Add(o);
     }
 
     public void ConfirmMapping(LayerMapping m)

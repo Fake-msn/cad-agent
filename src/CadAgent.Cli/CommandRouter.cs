@@ -598,7 +598,7 @@ public static partial class CommandRouter
     {
         if (positional.Length < 2)
         {
-            stderr.WriteLine("semantic 需要子命令: scan|show|map|map-block|promote");
+            stderr.WriteLine("semantic 需要子命令: scan|show|map|map-block|promote|rooms|confirm-room");
             return 1;
         }
         return positional[1] switch
@@ -609,13 +609,16 @@ public static partial class CommandRouter
             // BF-T4（块级纠偏切片，spec §13.3）：块→符号人工确认（复核制，overlay-only）。
             "map-block" => SemanticMapBlock(args, agentDir, session, stdout, stderr),
             "promote" => SemanticPromote(args, agentDir, session, stdout, stderr),
+            // 切片#2 T8（spec §9/§11）：房间候选列表与人工确认——同一入口 RoomConfirmationService。
+            "rooms" => SemanticRooms(args, agentDir, session, stdout, stderr),
+            "confirm-room" => SemanticConfirmRoom(args, RequireOption(args, "--drawing"), agentDir, session, stdout, stderr),
             _ => UnknownSemanticSubcommand(positional[1], stderr)
         };
     }
 
     private static int UnknownSemanticSubcommand(string sub, TextWriter stderr)
     {
-        stderr.WriteLine($"未知 semantic 子命令: {sub}（可用: scan|show|map|map-block|promote）");
+        stderr.WriteLine($"未知 semantic 子命令: {sub}（可用: scan|show|map|map-block|promote|rooms|confirm-room）");
         return 1;
     }
 
@@ -708,6 +711,80 @@ public static partial class CommandRouter
         result.Overlay.Save(overlayPath);
         // 扫描不改图纸：前后哈希一致（沿用 intake 的诚实留痕）。
         string hash = drawing.ComputeHash();
+        // 切片#2 T7b2（spec §7/§11；R17/R19/R20）：默认自动深读。判定必须在 Scan + 首次
+        // overlay Save **之后**（census/字体/外来实例都是本轮扫描事实），且在既有
+        // --native/--explode 两块**之前**——两块按 autoNative/autoExplode 加宽条件复用
+        // （R20：不搬代码，显式旗标与自动路径共用同一条代码路径，不变量 10）。
+        // 显式 --native/--explode → 自动路径不介入（reason=explicit-flag；旧计数/旧审计/旧
+        // stdout 逐字不变，深读仍由用户旗标驱动）。
+        // 计划 §9：`--auto-deep` 是默认行为（自动深读）的**可读性别名**，恒等于默认——
+        // 没有分支读取它（不强制通道、不覆盖策略判定），仅作为可读性旗标被接受并忽略；
+        // 强制深读由 `--native`/`--explode` 承担，关闭由 `--no-deep` 承担。
+        bool explicitDeep = args.Contains("--native") || args.Contains("--explode");
+        bool autoNative = false, autoExplode = false;
+        string deepReason;
+        string? deepGuidance = null;
+        bool deepDegraded = false;
+        if (explicitDeep)
+        {
+            deepReason = "explicit-flag";
+        }
+        else
+        {
+            // R17（fail-closed）：census/前置检查任何异常都不得落成 census-zero——后者意味着
+            // 「本题无需深读」的确定事实，而失败只是「不知道」；一律 census-failed 且两条通道
+            // 都不跑（宁可少读，不得把未知当已知）。
+            try
+            {
+                int tchClasses = drawing.Unparsed.Classes.Sum(c => c.Count);
+                var deepInputs = DeepReadPreflight.CollectInputs(args, drawing, tchClasses);
+                // R21：`DeepReadPolicy` 的优先序是唯一口径
+                // （opted-out → census-zero → runtime-not-acad → foreign-instance → font-missing →
+                // bridge-unavailable），CLI **只消费**判定结果，不得按别的顺序二次判定——
+                // 故 census 0 时无论运行时是 acad 还是 zwcad，理由都必须是 census-zero。
+                var deepDecision = DeepReadPolicy.Decide(deepInputs);
+                deepReason = deepDecision.SkipReason ?? "ok";
+                deepGuidance = deepDecision.Guidance;
+                // 降级披露口径：opted-out/census-zero 是「无需深读」的正常结论，不算降级。
+                deepDegraded = deepDecision.SkipReason is not null
+                    and not DeepReadPolicy.SkipReasons.OptedOut
+                    and not DeepReadPolicy.SkipReasons.CensusZero;
+                audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(),
+                    session, "semantic", "deep-read-attempted", drawingPath,
+                    JsonSerializer.Serialize(new
+                    {
+                        runNative = deepDecision.RunNative,
+                        runExplode = deepDecision.RunExplode,
+                        skipReason = deepDecision.SkipReason,
+                        tchClasses = deepInputs.TchClassCount,
+                        bridgeAvailable = deepInputs.BridgeAvailable,
+                        fontPreflightOk = deepInputs.FontPreflightOk,
+                        foreignInstance = deepInputs.ForeignInstanceRunning
+                    }), hash, hash, "", ""));
+                if (deepDegraded)
+                {
+                    audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(),
+                        session, "semantic", "deep-read-degraded", drawingPath,
+                        JsonSerializer.Serialize(new { reason = deepReason, guidance = deepDecision.Guidance }),
+                        hash, hash, "", ""));
+                    stderr.WriteLine($"自动深读降级（{deepReason}）：{deepDecision.Guidance}");
+                }
+                autoNative = deepDecision.RunNative;
+                autoExplode = deepDecision.RunExplode;
+            }
+            catch (Exception ex)
+            {
+                deepReason = "census-failed";
+                deepGuidance = null;
+                deepDegraded = true;
+                autoNative = autoExplode = false;
+                audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(),
+                    session, "semantic", "deep-read-degraded", drawingPath,
+                    JsonSerializer.Serialize(new { reason = deepReason, error = ex.Message }),
+                    hash, hash, "", ""));
+                stderr.WriteLine($"自动深读降级（{deepReason}）：{ex.Message}");
+            }
+        }
         // T6（切片A）：--native COM 原生读参 → NativeEntities 独立表 + Class!=Unknown&&ReadOk
         // 同步产 NativeParameter 0.95 标注（NativeParamSeeder）。顺序钉住（计划台账 T3 note）：
         // Seed 必须在 SemanticScanner.Scan 之后——Scan 末尾按存活句柄剪枝，先 seed 会被当
@@ -724,7 +801,8 @@ public static partial class CommandRouter
         // params{error}）+ stderr 含上下文警示，计数保持 0，扫描继续到正常 stdout/审计/exit 0
         //（理解侧诚实降级：COM 不可用不得毁掉既有确定性扫描结果）。
         int nativeRead = 0, nativeClassified = 0, nativeReadFailed = 0;
-        if (args.Contains("--native"))
+        // R20：条件加宽 autoNative——显式 --native 与自动深读走同一份代码（块体逐字不变）。
+        if (args.Contains("--native") || autoNative)
         {
             void NativeReadFailed(Exception ex)
             {
@@ -785,7 +863,8 @@ public static partial class CommandRouter
         IReadOnlyList<SymbolCandidate> explodeCandidates = Array.Empty<SymbolCandidate>();
         // B1（边界补齐）：块定义 TDb 独立段（定义计数 ≠ 实例数）——加性披露/持久化；无 --explode 恒空。
         IReadOnlyList<BlockDefTdbEntry> blockDefTdb = Array.Empty<BlockDefTdbEntry>();
-        if (args.Contains("--explode"))
+        // R20：条件加宽 autoExplode——显式 --explode 与自动深读走同一份代码（块体逐字不变）。
+        if (args.Contains("--explode") || autoExplode)
         {
             void ExplodeReadFailed(Exception ex)
             {
@@ -900,6 +979,66 @@ public static partial class CommandRouter
                 }
             }
         }
+        // 切片#2 T7b2：自动深读真跑过（任一条通道）→ 同轮收敛墙体、房间候选、障碍集落 overlay
+        // （R19：包列表用本轮 --skill 的 LoadSkillPackages 结果 packages；R14：弧墙排除数须披露，
+        // 否则「因弧墙缺环」会被误读成裸 Assumed）。候选/障碍只落 overlay（不写图纸、不进
+        // DrawingHash），确认保留逻辑在 ApplyRoomArtifacts 内。整段 try/catch：理解侧产物失败
+        // 不得毁掉既有确定性扫描（与 --native/--explode 既有降级口径一致，exit 仍 0）。
+        // R14（合并前修复波 F2 加性披露）：弧墙剔除数提升到 stdout deepRead——恒在
+        // （自动路径未跑=0），旧键 native/explode/degraded/reason 逐字不变。
+        int arcWallsExcluded = 0;
+        if (autoNative || autoExplode)
+        {
+            try
+            {
+                var walked = BlockWalker.Walk(drawing.Doc, drawing.Sheets).ToList();
+                var walls = WallGeometryBuilder.Build(walked, result.Overlay.NativeEntities,
+                    result.Overlay.ExplodeEvidence, result.Overlay);
+                ApplyRoomArtifacts(result.Overlay, walls, walked, packages, hash);
+                arcWallsExcluded = walls.Count(w => w.IsArc);
+                audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(),
+                    session, "semantic", "room-candidates", drawingPath,
+                    JsonSerializer.Serialize(new
+                    {
+                        count = result.Overlay.RoomCandidates.Count,
+                        confirmed = result.Overlay.RoomCandidates.Count(c => c.Confirmed),
+                        assumed = result.Overlay.RoomCandidates.Count(c => c.Flags.HasFlag(RoomCandidateFlags.Assumed)),
+                        rotated = result.Overlay.RoomCandidates.Count(c => c.Flags.HasFlag(RoomCandidateFlags.Rotated)),
+                        unassigned = result.Overlay.RoomCandidates.Count(c => c.Flags.HasFlag(RoomCandidateFlags.Unassigned)),
+                        walls = walls.Count,
+                        arcWallsExcluded
+                    }), hash, hash, "", ""));
+                audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(),
+                    session, "semantic", "obstacles-collected", drawingPath,
+                    JsonSerializer.Serialize(new
+                    {
+                        count = result.Overlay.Obstacles.Count,
+                        unavailable = result.Overlay.Obstacles.Count(o => !o.GeometryAvailable)
+                    }), hash, hash, "", ""));
+                // 恰一次额外 Save（证据/标注/块定义段已各自 Save 过）：候选与障碍须持久化，
+                // 否则下次 scan Load 读不到本轮房间表。
+                result.Overlay.Save(overlayPath);
+            }
+            catch (Exception ex)
+            {
+                // 加性降级条目：候选/障碍未落盘（磁盘保留上一轮行），消费侧以本轮
+                // room-candidates/obstacles-collected 缺失 + 本条目为准。
+                audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(),
+                    session, "semantic", "room-artifacts-failed", drawingPath,
+                    JsonSerializer.Serialize(new { error = ex.Message }), hash, hash, "", ""));
+                stderr.WriteLine($"自动深读产物失败（{ex.Message}），房间候选/障碍集未更新（理解侧降级）");
+            }
+        }
+        // R14（合并前修复波 F2 披露口径）：自动路径真跑过且弧墙剔除数 > 0 → deepRead.guidance
+        // 追加弧墙提示 + stderr 一行——「因弧墙缺环」不得被误读成裸 Assumed（调用方必须披露，
+        // RoomReconstructor.ExtractRings 契约）；剔除数 0（或自动路径未跑）→ 旧行为逐字不变。
+        string deepReadGuidance = deepGuidance ?? "";
+        if (arcWallsExcluded > 0)
+        {
+            string arcNote = $"环缺失可能由弧墙引起（arcWallsExcluded={arcWallsExcluded}），房间候选可能偏少";
+            deepReadGuidance = deepReadGuidance.Length > 0 ? deepReadGuidance + "；" + arcNote : arcNote;
+            stderr.WriteLine(arcNote);
+        }
         // 候选披露载荷（审计与 stdout 共用；字段序固定 handle/blockName/kind/classHint，只披露不落标注）。
         var explodeCandidateDtos = explodeCandidates
             .Select(c => new { handle = c.Handle, blockName = c.BlockName, kind = c.Kind, classHint = c.ClassHint })
@@ -986,7 +1125,24 @@ public static partial class CommandRouter
             // 无 --explode / 运行时无此能力 → 空数组。旧键逐字不变。
             blockDefTdb = blockDefTdb
                 .Select(d => new { blockName = d.BlockName, rxClass = d.RxClass, count = d.Count })
-                .ToArray()
+                .ToArray(),
+            // 切片#2 T7b2 stdout 加性三键恒在（旧键名字/顺序逐字不变）：overlay 房间候选数、
+            // 障碍集数、自动深读摘要 { native, explode, degraded, reason, guidance, arcWallsExcluded }——
+            // native/explode 即既有 nativeRead/explodeRead 计数（未跑恒 0；显式旗标时 reason=
+            // explicit-flag、degraded=false、guidance 空串）。reason 取值见 DeepReadPolicy.SkipReasons + ok。
+            // R14（合并前修复波）：deepRead 加性 arcWallsExcluded 恒在（自动路径未跑=0）；
+            // >0 时 guidance 已追加弧墙提示（上方 F2 块），guidance 旧语义（policy 一次性指引）不变。
+            roomCandidates = result.Overlay.RoomCandidates.Count,
+            obstacles = result.Overlay.Obstacles.Count,
+            deepRead = new
+            {
+                native = nativeRead,
+                explode = explodeRead,
+                degraded = deepDegraded,
+                reason = deepReason,
+                guidance = deepReadGuidance,
+                arcWallsExcluded
+            }
         }, SemanticJsonOpts));
         return 0;
     }

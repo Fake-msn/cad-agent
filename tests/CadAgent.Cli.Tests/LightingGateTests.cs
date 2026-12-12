@@ -106,6 +106,7 @@ public class LightingGateTests : IDisposable
         Assert.Empty(vErr);
         var (sCode, _, sErr) = Run("semantic", "scan", "--drawing", _drawing, "--skill", _skillCopy);
         Assert.Equal(0, sCode);
+        // census-0 夹具 → 自动深读判定为 census-zero（非降级），stderr 必须为空。
         Assert.Empty(sErr);
         var overlay = SemanticOverlay.Load(Path.Combine(_project, ".cadagent", "semantic.json"));
         Assert.Contains(overlay.Annotations, a => a.Class == SemanticClass.Lighting && a.Confidence >= 0.8);
