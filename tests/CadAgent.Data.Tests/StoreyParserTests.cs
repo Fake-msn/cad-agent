@@ -93,6 +93,28 @@ public class StoreyParserTests
     }
 
     [Fact]
+    public void Parse_SynonymousBasementNotations_SingleFloor()
+    {
+        // R2：同一规则（Basement）两处同义命中「地下二层」≡「B2F」楼层集一致 → 单一证据来源 [-2]，
+        // 全部命中片段须一并掩去，残留「2F」不得被单层规则误读为正层伪造跨规则冲突。
+        var r = StoreyParser.Parse(Sheet("地下二层平面图（B2F）"));
+        Assert.Equal(new[] { -2 }, r.Floors);
+        Assert.Equal(FloorKind.Basement, r.Kind);
+        Assert.Equal(0.95, r.Confidence);
+        Assert.False(r.RequiresConfirmation);
+    }
+
+    [Fact]
+    public void Parse_SynonymousBasementPrefix_SingleFloor()
+    {
+        // R2：前缀写法「B1」与「地下一层」同为 {-1}，不得因只掩第一处而误冲突。
+        var r = StoreyParser.Parse(Sheet("B1地下一层平面图"));
+        Assert.Equal(new[] { -1 }, r.Floors);
+        Assert.Equal(FloorKind.Basement, r.Kind);
+        Assert.False(r.RequiresConfirmation);
+    }
+
+    [Fact]
     public void Parse_TitleAttributeTakesPriorityOverName()
     {
         var attrs = new Dictionary<string, string> { ["图名"] = "五层平面图" };

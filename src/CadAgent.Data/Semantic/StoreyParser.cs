@@ -66,43 +66,57 @@ public static class StoreyParser
             return (Empty(source, "(空)", FloorKind.Unknown, requires: true), false);
 
         // 跨规则不短路：收集所有命中规则的楼层集，任意两处不同→冲突（spec §7「多匹配冲突→空集合+两处证据」，不猜）。
-        // 命中片段从后续规则匹配中掩去（“地下2层”的“2层”属地下室规则，不被单层规则重复计数）。
+        // 每条规则用 Matches 全量收集命中并掩去**全部**命中片段（“地下2层”的“2层”属地下室规则，不被单层规则重复计数；
+        // “地下二层平面图（B2F）”两处同义命中也须一并掩去，残留“2F”不得被单层规则误读为正层伪造冲突）。
+        // 同一规则内多次命中：楼层集一致→视为一个证据来源；不一致→冲突（空集合+双证据，不猜）。
         var hits = new List<(IReadOnlyList<int> Floors, StoreyParseResult Result)>();
         string rest = text;
 
         // 地下室优先（“地下2层”含数字，避免被单层正则吞掉）
-        var bm = BasementRx.Match(rest);
-        if (bm.Success)
+        var bmSpans = new List<(int Index, int Length)>();
+        var bmValues = new List<int>();
+        foreach (Match bm in BasementRx.Matches(rest))
         {
             string raw = bm.Groups["n"].Success ? bm.Groups["n"].Value : bm.Groups["n2"].Value;
             int? n = ParseNum(raw);
-            if (n is not null)
-            {
-                hits.Add((new[] { -n.Value }, Single(-n.Value, FloorKind.Basement, source, text)));
-                rest = rest.Remove(bm.Index, bm.Length);
-            }
+            if (n is null) continue;
+            bmValues.Add(-n.Value);
+            bmSpans.Add((bm.Index, bm.Length));
+        }
+        if (bmValues.Count > 0)
+        {
+            var distinct = bmValues.Distinct().ToList();
+            if (distinct.Count > 1)
+                return (Conflict(source, text, distinct), true);
+            hits.Add((new[] { distinct[0] }, Single(distinct[0], FloorKind.Basement, source, text)));
+            rest = MaskAll(rest, bmSpans);
         }
 
         // 区间/列表（必须先于单层正则）
-        var lm = ListRx.Match(rest);
-        if (lm.Success)
+        var lmSpans = new List<(int Index, int Length)>();
+        var lmSets = new List<IReadOnlyList<int>>();
+        foreach (Match lm in ListRx.Matches(rest))
         {
             var floors = ParseFloorList(lm.Groups["list"].Value);
-            if (floors.Count > 1)
-            {
-                hits.Add((floors, new StoreyParseResult(null, floors, KindOf(floors[0]), $"[{source}] {text}",
-                    ConfRange, true)));
-                rest = rest.Remove(lm.Index, lm.Length);
-            }
+            if (floors.Count <= 1) continue;
+            lmSets.Add(floors);
+            lmSpans.Add((lm.Index, lm.Length));
+        }
+        if (lmSets.Count > 0)
+        {
+            if (lmSets.Any(s => !s.SequenceEqual(lmSets[0])))
+                return (Conflict(source, text, lmSets.SelectMany(s => s).Distinct().ToList()), true);
+            hits.Add((lmSets[0], new StoreyParseResult(null, lmSets[0], KindOf(lmSets[0][0]), $"[{source}] {text}",
+                ConfRange, true)));
+            rest = MaskAll(rest, lmSpans);
         }
 
-        // 单层（可能有多个匹配 → 冲突）
+        // 单层（可能有多个匹配 → 同规则内冲突）
         var singles = SingleRx.Matches(rest)
             .Select(m => m.Groups["n"].Success ? m.Groups["n"].Value : m.Groups["f"].Value)
             .Select(ParseNum).Where(v => v is not null).Select(v => v!.Value).Distinct().ToList();
         if (singles.Count > 1)
-            return (new StoreyParseResult(null, Array.Empty<int>(), FloorKind.Unknown,
-                $"[{source}] {text}（冲突层号: {string.Join("/", singles)}）", 0, true), true);
+            return (Conflict(source, text, singles), true);
         if (singles.Count == 1)
             hits.Add((new[] { singles[0] }, Single(singles[0], KindOf(singles[0]), source, text)));
 
@@ -159,6 +173,19 @@ public static class StoreyParser
 
     private static StoreyParseResult Single(int floor, FloorKind kind, string source, string text) =>
         new(floor.ToString(), new[] { floor }, kind, $"[{source}] {text}", ConfSingle, false);
+
+    /// <summary>冲突结果：空集合 + 原文证据（含冲突层号），绝不猜。</summary>
+    private static StoreyParseResult Conflict(string source, string text, IReadOnlyList<int> values) =>
+        new(null, Array.Empty<int>(), FloorKind.Unknown,
+            $"[{source}] {text}（冲突层号: {string.Join("/", values)}）", 0, true);
+
+    /// <summary>掩去全部命中片段（倒序 Remove，避免索引偏移）。</summary>
+    private static string MaskAll(string text, IReadOnlyList<(int Index, int Length)> spans)
+    {
+        foreach (var (index, length) in spans.OrderByDescending(s => s.Index))
+            text = text.Remove(index, length);
+        return text;
+    }
 
     private static StoreyParseResult Empty(string source, string text, FloorKind kind, bool requires) =>
         new(null, Array.Empty<int>(), kind, $"[{source}] {text}", 0, requires);
