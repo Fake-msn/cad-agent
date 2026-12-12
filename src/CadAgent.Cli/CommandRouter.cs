@@ -714,6 +714,9 @@ public static partial class CommandRouter
         // （R20：不搬代码，显式旗标与自动路径共用同一条代码路径，不变量 10）。
         // 显式 --native/--explode → 自动路径不介入（reason=explicit-flag；旧计数/旧审计/旧
         // stdout 逐字不变，深读仍由用户旗标驱动）。
+        // 计划 §9：`--auto-deep` 是默认行为（自动深读）的**可读性别名**，恒等于默认——
+        // 没有分支读取它（不强制通道、不覆盖策略判定），仅作为可读性旗标被接受并忽略；
+        // 强制深读由 `--native`/`--explode` 承担，关闭由 `--no-deep` 承担。
         bool explicitDeep = args.Contains("--native") || args.Contains("--explode");
         bool autoNative = false, autoExplode = false;
         string deepReason;
@@ -732,14 +735,11 @@ public static partial class CommandRouter
             {
                 int tchClasses = drawing.Unparsed.Classes.Sum(c => c.Count);
                 var deepInputs = DeepReadPreflight.CollectInputs(args, drawing, tchClasses);
+                // R21：`DeepReadPolicy` 的优先序是唯一口径
+                // （opted-out → census-zero → runtime-not-acad → foreign-instance → font-missing →
+                // bridge-unavailable），CLI **只消费**判定结果，不得按别的顺序二次判定——
+                // 故 census 0 时无论运行时是 acad 还是 zwcad，理由都必须是 census-zero。
                 var deepDecision = DeepReadPolicy.Decide(deepInputs);
-                // CLI 理由口径（两个门禁测试钉死：census 0 + 运行时 acad → census-zero；
-                // census 0 + 运行时非 acad → runtime-not-acad）：两者同时成立时先披露**可行动**
-                // 的那条前提（CADAGENT_RUNTIME=acad）。Data 判定优先序（census-zero 先行）保持不变，
-                // 此处按「非 acad」重建一次判定以复用同一份理由/指引文本，通道决定不受影响。
-                if (deepDecision.SkipReason == DeepReadPolicy.SkipReasons.CensusZero
-                    && !deepInputs.RuntimeIsAcad)
-                    deepDecision = DeepReadPolicy.Decide(deepInputs with { TchClassCount = 1 });
                 deepReason = deepDecision.SkipReason ?? "ok";
                 deepGuidance = deepDecision.Guidance;
                 // 降级披露口径：opted-out/census-zero 是「无需深读」的正常结论，不算降级。

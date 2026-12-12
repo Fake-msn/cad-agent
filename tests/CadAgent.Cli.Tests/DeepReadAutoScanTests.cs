@@ -5,8 +5,9 @@ using CadAgent.Cli;
 
 namespace CadAgent.Cli.Tests;
 
-/// <summary>切片#2 T7b2：scan 默认自动深读——census-zero/非 acad/显式 --no-deep 三条降级路径都不得激活 COM；
-/// stdout 加性三键恒在；旧键逐字不变；显式 --native 不叠加自动路径（旧计数与旧行为逐字不变）。</summary>
+/// <summary>切片#2 T7b2：scan 默认自动深读——census-zero/显式 --no-deep/显式 --native 三条路径都不得
+/// 激活 COM；判定理由逐字取自 <c>DeepReadPolicy</c>（R21：优先序是唯一口径，CLI 不二次判定）；
+/// <c>--auto-deep</c> 是默认等价别名（不强制任何通道）；stdout 加性三键恒在；旧键逐字不变。</summary>
 public class DeepReadAutoScanTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "deepread-scan-" + Guid.NewGuid().ToString("N"));
@@ -81,19 +82,43 @@ public class DeepReadAutoScanTests : IDisposable
     }
 
     [Fact]
-    public void Scan_RuntimeNotAcad_DegradesWithGuidanceAndExitZero()
+    public void Scan_CensusZeroBeatsRuntimeNotAcad_NoDegradeNoStderr()
     {
+        // R21：`DeepReadPolicy` 的优先序是唯一口径（census-zero 先于 runtime-not-acad），
+        // 故 zwcad 下 census-0 夹具同样判为 census-zero——「无需深读」的正常结论，
+        // 不算降级、不打降级指引行（stderr 为空）。runtime-not-acad 的理由与指引文本
+        // 由 tests/CadAgent.Data.Tests/DeepReadPolicyTests.Decide_RuntimeNotAcad_SkipsWithEnvGuidance 覆盖。
         CommandRouter.RuntimeFactory = MustNotCreateRuntime;
         Environment.SetEnvironmentVariable("CADAGENT_RUNTIME", "zwcad");
 
         var (code, stdout, stderr) = Scan();
 
         Assert.Equal(0, code);
+        Assert.Equal(0, _runtimeCreations);
         var deep = Json(stdout).GetProperty("deepRead");
-        Assert.Equal("runtime-not-acad", deep.GetProperty("reason").GetString());
-        Assert.True(deep.GetProperty("degraded").GetBoolean());
-        Assert.Contains("CADAGENT_RUNTIME=acad", stderr);
-        Assert.Contains("CADAGENT_RUNTIME=acad", deep.GetProperty("guidance").GetString());
+        Assert.Equal("census-zero", deep.GetProperty("reason").GetString());
+        Assert.False(deep.GetProperty("degraded").GetBoolean());
+        Assert.Empty(stderr);
+    }
+
+    [Fact]
+    public void Scan_AutoDeepFlag_IsNoOpAliasOfDefault()
+    {
+        // 计划 §9：--auto-deep 是默认行为（自动深读）的可读性别名——不得强制任何通道。
+        // census-0 夹具下与无旗标同判：census-zero、非降级、不构造运行时、stderr 为空。
+        CommandRouter.RuntimeFactory = MustNotCreateRuntime;
+        Environment.SetEnvironmentVariable("CADAGENT_RUNTIME", "zwcad");
+
+        var (code, stdout, stderr) = Scan("--auto-deep");
+
+        Assert.Equal(0, code);
+        Assert.Equal(0, _runtimeCreations);
+        var deep = Json(stdout).GetProperty("deepRead");
+        Assert.Equal("census-zero", deep.GetProperty("reason").GetString());
+        Assert.False(deep.GetProperty("degraded").GetBoolean());
+        Assert.Equal(0, deep.GetProperty("native").GetInt32());
+        Assert.Equal(0, deep.GetProperty("explode").GetInt32());
+        Assert.Empty(stderr);
     }
 
     [Fact]
