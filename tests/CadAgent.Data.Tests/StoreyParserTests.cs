@@ -1,0 +1,119 @@
+using CadAgent.Core;
+using CadAgent.Data.Semantic;
+
+namespace CadAgent.Data.Tests;
+
+/// <summary>切片#6 T2：楼层解析矩阵——单一层号自动（0.95）、区间/列表待确认（0.5）、
+/// 无层号类型桶（屋面/设备层等）、无层号不可判定、冲突不猜、标题栏优先。</summary>
+public class StoreyParserTests
+{
+    private static SheetRecord Sheet(string name, string? number = null,
+        IReadOnlyDictionary<string, string>? attrs = null) =>
+        new("S0", name, number, "1:100", "电气", null, (0, 0, 100, 100), null,
+            attrs ?? new Dictionary<string, string>());
+
+    [Theory]
+    [InlineData("一层平面图", 1, FloorKind.Ground)]
+    [InlineData("1F平面图", 1, FloorKind.Ground)]
+    [InlineData("三层平面图", 3, FloorKind.Upper)]
+    [InlineData("十层平面图", 10, FloorKind.Upper)]
+    [InlineData("十一层平面图", 11, FloorKind.Upper)]
+    [InlineData("二十三层平面图", 23, FloorKind.Upper)]
+    [InlineData("负一层平面图", -1, FloorKind.Basement)]
+    [InlineData("地下2层平面图", -2, FloorKind.Basement)]
+    [InlineData("B1平面图", -1, FloorKind.Basement)]
+    public void Parse_SingleFloor_AutoWithHighConfidence(string name, int floor, FloorKind kind)
+    {
+        var r = StoreyParser.Parse(Sheet(name));
+        Assert.Equal(new[] { floor }, r.Floors);
+        Assert.Equal(kind, r.Kind);
+        Assert.Equal(0.95, r.Confidence);
+        Assert.False(r.RequiresConfirmation);
+    }
+
+    [Theory]
+    [InlineData("屋面平面图", FloorKind.Roof)]
+    [InlineData("屋顶平面图", FloorKind.Roof)]
+    [InlineData("机房层平面图", FloorKind.Equipment)]
+    [InlineData("设备层平面图", FloorKind.Equipment)]
+    [InlineData("夹层平面图", FloorKind.Mezzanine)]
+    [InlineData("避难层平面图", FloorKind.Refuge)]
+    public void Parse_NoNumberButKindKnown_TypedBucketWithoutConfirmation(string name, FloorKind kind)
+    {
+        var r = StoreyParser.Parse(Sheet(name));
+        Assert.Empty(r.Floors);
+        Assert.Equal(kind, r.Kind);
+        Assert.Equal(0.95, r.Confidence);
+        Assert.False(r.RequiresConfirmation);
+    }
+
+    [Theory]
+    [InlineData("1~3层平面图", new[] { 1, 2, 3 })]
+    [InlineData("1-4层平面图", new[] { 1, 2, 3, 4 })]
+    [InlineData("2，4，6层平面图", new[] { 2, 4, 6 })]
+    public void Parse_RangeOrList_RequiresConfirmation(string name, int[] floors)
+    {
+        var r = StoreyParser.Parse(Sheet(name));
+        Assert.Equal(floors, r.Floors);
+        Assert.Equal(0.5, r.Confidence);
+        Assert.True(r.RequiresConfirmation);   // 永不自动归属（spec §4 不变量 1）
+        Assert.Null(r.FloorLabel);
+    }
+
+    [Fact]
+    public void Parse_NoFloorAndNoKind_EmptyAndRequiresConfirmation()
+    {
+        var r = StoreyParser.Parse(Sheet("平面图"));
+        Assert.Empty(r.Floors);
+        Assert.Equal(FloorKind.Unknown, r.Kind);
+        Assert.True(r.RequiresConfirmation);
+        Assert.Equal(0, r.Confidence);
+    }
+
+    [Fact]
+    public void Parse_ConflictingFloors_DoesNotGuess()
+    {
+        var r = StoreyParser.Parse(Sheet("三层平面图（1F）"));
+        Assert.Empty(r.Floors);
+        Assert.True(r.RequiresConfirmation);
+        Assert.Contains("三层", r.Evidence);
+        Assert.Contains("1F", r.Evidence);
+    }
+
+    [Fact]
+    public void Parse_TitleAttributeTakesPriorityOverName()
+    {
+        var attrs = new Dictionary<string, string> { ["图名"] = "五层平面图" };
+        var r = StoreyParser.Parse(Sheet("平面图", attrs: attrs));
+        Assert.Equal(new[] { 5 }, r.Floors);
+        Assert.Contains("图名", r.Evidence);
+    }
+
+    [Fact]
+    public void Parse_AttributeMissing_FallsBackToNameWithSourceNoted()
+    {
+        var r = StoreyParser.Parse(Sheet("二层平面图", number: "E-02"));
+        Assert.Equal(new[] { 2 }, r.Floors);
+        Assert.Contains("Name", r.Evidence);
+    }
+
+    [Fact]
+    public void ParseFloorList_AcceptsRangeTildeAndComma()
+    {
+        Assert.Equal(new[] { 1, 2, 3 }, StoreyParser.ParseFloorList("1-3"));
+        Assert.Equal(new[] { 1, 2, 3 }, StoreyParser.ParseFloorList("1~3"));
+        Assert.Equal(new[] { 2, 4, 6 }, StoreyParser.ParseFloorList("2,4,6"));
+        Assert.Equal(new[] { 5 }, StoreyParser.ParseFloorList("5"));
+    }
+
+    [Fact]
+    public void ParseChineseNumeral_HandlesUpToNinetyNine()
+    {
+        Assert.Equal(1, StoreyParser.ParseChineseNumeral("一"));
+        Assert.Equal(10, StoreyParser.ParseChineseNumeral("十"));
+        Assert.Equal(11, StoreyParser.ParseChineseNumeral("十一"));
+        Assert.Equal(23, StoreyParser.ParseChineseNumeral("二十三"));
+        Assert.Equal(99, StoreyParser.ParseChineseNumeral("九十九"));
+        Assert.Null(StoreyParser.ParseChineseNumeral("甲"));
+    }
+}
