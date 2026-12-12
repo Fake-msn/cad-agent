@@ -70,6 +70,11 @@ public static partial class CommandRouter
                     : AuditVerify(args, agentDir, stdout, stderr);
                 case "roles": return RolesShow(agentDir, stdout);
                 case "semantic": return Semantic(args, positional, agentDir, session, stdout, stderr);
+                case "building": return positional.Length > 1 && positional[1] == "confirm-floors"
+                    ? BuildingConfirmFloors(args, agentDir, session, stdout, stderr)
+                    : positional.Length > 1 && positional[1] == "describe"
+                        ? BuildingDescribe(args, RequireOption(args, "--drawing"), agentDir, session, stdout, stderr)
+                        : UnknownBuildingSubcommand(positional.Length > 1 ? positional[1] : "", stderr);
                 case "check": return Check(args, RequireOption(args, "--drawing"), agentDir, session, stdout, stderr);
                 case "rule": return Rule(args, positional, agentDir, session, stdout, stderr);
                 case "skill": return Skill(args, positional, agentDir, session, stdout, stderr);
