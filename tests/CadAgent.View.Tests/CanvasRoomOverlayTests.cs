@@ -140,8 +140,9 @@ public class CanvasRoomOverlayTests
         finally { window.Close(); }
     }
 
-    /// <summary>统计绿色叠加像素（0x00C853：一通道近 0、一通道 &gt;150；背景 30/30/30 与
-    /// 白线 255/255/255 均不满足）。不依赖帧通道序。</summary>
+    /// <summary>统计绿色叠加像素（0x00C853）。修复轮 minor：要求绿色通道主导——三通道
+    /// 排序后最高通道须显著高于次高（青色 0x00E5FF 绿蓝同亮被排除），且一通道近 0、
+    /// 最高 &gt;150；背景 30/30/30 与白线 255/255/255 均不满足。不依赖帧通道序。</summary>
     private static int CountGreenPixels(WriteableBitmap frame)
     {
         using ILockedFramebuffer fb = frame.Lock();
@@ -150,12 +151,10 @@ public class CanvasRoomOverlayTests
             for (int x = 0; x < fb.Size.Width; x++)
             {
                 int offset = y * fb.RowBytes + x * 4;
-                int c0 = Marshal.ReadByte(fb.Address, offset);
-                int c1 = Marshal.ReadByte(fb.Address, offset + 1);
-                int c2 = Marshal.ReadByte(fb.Address, offset + 2);
-                int min = Math.Min(c0, Math.Min(c1, c2));
-                int max = Math.Max(c0, Math.Max(c1, c2));
-                if (min < 60 && max > 150) count++;
+                int[] ch = { Marshal.ReadByte(fb.Address, offset), Marshal.ReadByte(fb.Address, offset + 1), Marshal.ReadByte(fb.Address, offset + 2) };
+                Array.Sort(ch);
+                int min = ch[0], mid = ch[1], max = ch[2];
+                if (min < 60 && max > 150 && max - mid > 60) count++;
             }
         return count;
     }

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Globalization;
 using System.Text.Json;
 using Avalonia;
@@ -243,6 +244,13 @@ public sealed class MainWindow : Window
 
     /// <summary>房间候选定位失败提示（无几何/假定候选）：拼在面板状态文本尾部。</summary>
     private string _roomLocateNote = "";
+
+    /// <summary>
+    /// 修复轮 I1：房间候选面板刷新的重入护栏。面板刷新现已由多条通道驱动
+    /// （Confirmed/Changed 事件、StatusMessage/IsStale/SelectedRow 的 PropertyChanged、
+    /// 定位回调），且刷新过程中可能再触发 VM 属性通知——同一轮内不重复执行。
+    /// </summary>
+    private bool _updatingRoomPanel;
 
     /// <summary>房间候选/障碍叠加的数据源 overlay（切片#2 T9；与 VM 持同一实例，
     /// 重扫刷新时同步换绑——画布叠加与面板行必须同源）。</summary>
@@ -1090,6 +1098,18 @@ public sealed class MainWindow : Window
         // 确认/驳回一律走 RoomConfirmationService（与 CLI 同一入口，不变量 10）；View 不触发 COM
         // 深读——overlay 无候选时只提示「需先在 CLI 跑 semantic scan」。
         // 审计/落盘用注入委托：writeAudit（同源 IAuditStore）+ overlay.Save（先落盘后审计）。
+        // 修复轮 I2：错误行控件必须先于 overlay 加载赋值——TryLoadRoomOverlay 失败时
+        // SetRoomOverlayError 才能把「semantic.json 读取失败」落到红字行（原先错误行在
+        // 加载之后才创建，打开窗口时的损坏被静默吞掉，只剩「无候选」提示误导操作者）。
+        var roomError = new TextBlock
+        {
+            Margin = new Thickness(6, 2),
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = Brushes.IndianRed,
+            IsVisible = false
+        };
+        RoomCandidateError = roomError;
+
         _roomOverlayPath = Path.Combine(agentDir, "semantic.json");
         _roomOverlay = TryLoadRoomOverlay();
         var roomCandidates = new RoomCandidateViewModel(
@@ -1099,11 +1119,11 @@ public sealed class MainWindow : Window
             () => _roomOverlay!.Save(_roomOverlayPath),
             _auditIdentity);
         RoomCandidates = roomCandidates;
-        roomCandidates.Confirmed += () =>
-        {
-            // 确认只改 overlay 状态（颜色由画布按 Confirmed 着色）→ 重推叠加数据即可。
-            UpdateRoomPanel();
-        };
+        // 修复轮 I1：确认与驳回成功都走 Changed → 重推画布叠加（驳回后 Rejected=true）与
+        // 头部计数；所有拒绝路径（stale/已驳回/未选中/落盘失败）经 StatusMessage 的
+        // PropertyChanged 同样驱动 UpdateRoomPanel，拒绝理由落到面板状态文本。
+        roomCandidates.Changed += UpdateRoomPanel;
+        roomCandidates.PropertyChanged += OnRoomCandidatePropertyChanged;
 
         var roomHeader = new TextBlock
         {
@@ -1113,15 +1133,6 @@ public sealed class MainWindow : Window
             TextWrapping = TextWrapping.Wrap
         };
         RoomCandidateHeader = roomHeader;
-
-        var roomError = new TextBlock
-        {
-            Margin = new Thickness(6, 2),
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = Brushes.IndianRed,
-            IsVisible = false
-        };
-        RoomCandidateError = roomError;
 
         var showRooms = new CheckBox
         {
@@ -2201,10 +2212,47 @@ public sealed class MainWindow : Window
     }
 
     /// <summary>
+    /// 修复轮 I1/I3：房间候选 VM 属性联动。
+    /// ① <see cref="RoomCandidateViewModel.StatusMessage"/> / <see cref="RoomCandidateViewModel.IsStale"/>
+    /// 变化（含全部拒绝路径的理由文案）→ 刷新面板（状态文本/头部计数/画布叠加），拒绝不再静默；
+    /// ② <see cref="RoomCandidateViewModel.SelectedRow"/> 变化且与列表实际选中不一致 → 回写列表
+    /// 选中（Refresh 重建行后 ListBox 选择被清空，VM 按 Id 保留的选中在 UI 上不可见——按钮会
+    /// 对「看不见的选中」操作，修复轮 I3）。回写触发 SelectionChanged → 同实例赋回 VM
+    /// （ReferenceEquals 短路，见 VM.SelectedRow 注释）→ 无循环。
+    /// </summary>
+    private void OnRoomCandidatePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (RoomCandidates is null) return;
+        if (e.PropertyName is nameof(RoomCandidateViewModel.StatusMessage)
+            or nameof(RoomCandidateViewModel.IsStale))
+        {
+            UpdateRoomPanel();
+        }
+        else if (e.PropertyName == nameof(RoomCandidateViewModel.SelectedRow)
+            && RoomCandidateList is not null
+            && !ReferenceEquals(RoomCandidateList.SelectedItem, RoomCandidates.SelectedRow))
+        {
+            RoomCandidateList.SelectedItem = RoomCandidates.SelectedRow;
+        }
+    }
+
+    /// <summary>
     /// 切片#2 T9：overlay → 画布只读叠加（房间/障碍）+ 头部计数/stale 徽章 + 开关可用性 + 状态文本。
     /// 叠加数据与面板行同源（同一 overlay 实例），显隐由两个复选框控制（默认关）。
+    /// 修复轮 I1：重入护栏（见 <see cref="_updatingRoomPanel"/>）。
     /// </summary>
     private void UpdateRoomPanel()
+    {
+        if (_updatingRoomPanel || RoomCandidates is null || _roomOverlay is null) return;
+        _updatingRoomPanel = true;
+        try
+        {
+            UpdateRoomPanelCore();
+        }
+        finally { _updatingRoomPanel = false; }
+    }
+
+    private void UpdateRoomPanelCore()
     {
         if (RoomCandidates is null || _roomOverlay is null) return;
         List<RoomCandidate> candidates = _roomOverlay.RoomCandidates;

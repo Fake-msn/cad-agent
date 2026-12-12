@@ -79,7 +79,8 @@ public sealed class DrawingCanvas : Control
     // 「存在但不可测」（GeometryAvailable=false）红叉：反假绿关键口径（spec §11）。
     private static readonly Pen ObstacleUnavailablePen = new(new SolidColorBrush(Color.FromRgb(0xFF, 0x45, 0x45)), 2);
 
-    // 项3 T2：统一绘制器 + 画笔/文字缓存（帧内复用；Task 3 位图缓存层复用同一 Resolver）。    // 绘制器需注入 options → 构造体内赋值（字段初始化器先于 ctor 体，拿不到 _options）。
+    // 项3 T2：统一绘制器 + 画笔/文字缓存（帧内复用；Task 3 位图缓存层复用同一 Resolver）。
+    // 绘制器需注入 options → 构造体内赋值（字段初始化器先于 ctor 体，拿不到 _options）。
     private readonly RenderItemDrawer _drawer;
     private readonly PenResolver _pens = new();
     private readonly TextCache _texts = new();

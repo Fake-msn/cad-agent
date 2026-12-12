@@ -64,11 +64,16 @@ public sealed class RoomCandidateViewModel : INotifyPropertyChanged
     public ICommand ConfirmCommand { get; }
     public ICommand RejectCommand { get; }
 
-    /// <summary>当前选中行（确认/驳回作用对象；null → 命令拒绝并提示）。</summary>
+    /// <summary>
+    /// 当前选中行（确认/驳回作用对象；null → 命令拒绝并提示）。相等判定用实例
+    /// （ReferenceEquals）而非 record 值相等——修复轮 I3：<see cref="Refresh"/> 重建行后
+    /// 「同值新实例」必须发 PropertyChanged，否则 View 无法把列表选中镜像到 VM 保留的行
+    /// （ListBox 对 Rows.Clear() 的选择清除不触发 SelectionChanged，UI 选中会静默漂移）。
+    /// </summary>
     public RoomCandidateRow? SelectedRow
     {
         get => _selected;
-        set { if (_selected == value) return; _selected = value; OnChanged(); }
+        set { if (ReferenceEquals(_selected, value)) return; _selected = value; OnChanged(); }
     }
 
     /// <summary>最近一次操作结果/拒绝理由（空串=无提示）。UI 状态栏展示。</summary>
@@ -90,6 +95,13 @@ public sealed class RoomCandidateViewModel : INotifyPropertyChanged
 
     /// <summary>确认成功（供 UI 刷新叠加/重绘）；驳回不触发。</summary>
     public event Action? Confirmed;
+
+    /// <summary>
+    /// 确认<b>或</b>驳回成功（两者都触发；修复轮 I1：驳回同样改 overlay 状态，View 据此
+    /// 重推画布叠加 Rejected=true/头部计数——只订 <see cref="Confirmed"/> 会让驳回后的
+    /// 画布/头部停在旧态）。
+    /// </summary>
+    public event Action? Changed;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -180,6 +192,7 @@ public sealed class RoomCandidateViewModel : INotifyPropertyChanged
         Refresh();
         StatusMessage = "";
         if (!reject) Confirmed?.Invoke();
+        Changed?.Invoke(); // 确认与驳回成功都通知（View 重推叠加/面板；见事件注释）
     }
 
     /// <summary>失败审计 kind 按机器可读原因分派（不嗅探明文——明文只说给人听）。</summary>
