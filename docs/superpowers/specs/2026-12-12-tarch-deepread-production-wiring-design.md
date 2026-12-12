@@ -307,7 +307,7 @@ stdout 加性键（无深读时恒 0/空，旧键逐字不变）：
 
 **门禁**：全 sln 两轮 `dotnet test CadAgent.sln` 均 **2985 通过 / 0 失败 / 35 跳过（3020）**，EXIT=0（日志 `outputs/gate/sln-gate1.log`、`sln-gate2.log`，相对路径）。跳过项：Acad 真机 12+RequiresAutoCAD 守卫、视觉 corpus 门控 3、View corpus 3、Cli 14 等环境守卫——skip≠pass，均有明文原因。
 
-**真机验收（未覆盖项）**：`AcadDeepReadRoomLiveTests` 2 用例已交付但**未执行**——需用户在场授权 AutoCAD 2014+T20 电气 V5.0（NETLOAD/许可，桥看门狗 ≥3600s），按 `docs/verification/tarch-deepread-protocol.md` 执行后回填本节。真实标本（elec-tdbe、16#1116_t3 对照）与 View 真机截图（`outputs/deepread-view/`）同理待取。
+**真机验收（2026-12-12 已执行，2/2 Pass）**：按 `docs/verification/tarch-deepread-protocol.md` 完成，证据 `outputs/deepread-acceptance/`（live-run2.log、specimen-elec-tdbe-01.txt、live-run-notes.txt，gitignored）。①标本 elec-tdbe-01（原生天正）：`deepReason=ok`、native=177、explode=177、rooms=1（消防控制室，`Unassigned` conf 0.4——该标本为桥架/配件大样图无闭合墙环，不造假环的预期诚实输出）、obstacles=1812（unavailable=115 按障碍处理）；②16#1116_t3_export（T3 对照）：`census-zero`、roomCandidates=0、不拉深读。字体链修复波（提交 `7342cb3`）：无扩展名 SHX 探测 + `INSTALLDIR\Fonts`（注册表 `ACAD-D001\Install`）+ TArch `sys` 目录 → 缺失 22→12；剩余 12 个工程字体（SIMPLEX/zwgj_enc/hztxt1/hzasc/JZFZ_ENA/KaiTi_GB2312.ttf/romans-sx/t.shx/ltypeshp/aecom-*）原设计环境专属、真实缺失 → 人工忽略决定 `CADAGENT_SKIP_FONT_PREFLIGHT=1`（协议 §1「忽略」的显式机制，缺失清单仍入证据）。运行中实测陷阱 3（Drawing1 保存框）按 `Close(false)→Quit` + 残留框代点【否】处置，无 NETLOAD/许可弹窗（受信桥）。View 真机截图未产出，以逐图记录+审计为证。
 
 **裁定**（详见台账 `.superpowers/sdd/2026-12-12-tarch-deepread-production-wiring/progress.md`）：R1–R22，关键项：R11 bbox 六分量、R12 消费侧过滤、R14/R19/R20 通道复用与披露、R15 障碍 bbox 四分量、R16 墙体实体化、R17 census-failed、R21 判定顺序绑死、R22 CLI 审计口径。
 
