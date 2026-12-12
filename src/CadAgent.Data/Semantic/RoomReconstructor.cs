@@ -29,6 +29,18 @@ public static class RoomReconstructor
     /// <summary>轴对齐角度容差（°）：与 X 或 Y 夹角不超过该值即视为轴对齐。</summary>
     public const double AxisAlignToleranceDeg = 1.0;
 
+    /// <summary>置信度上限：恒 &lt; 闸口 0.8，房间候选因此永远需要人工确认。</summary>
+    public const double MaxConfidence = 0.75;
+
+    /// <summary>面积偏差阈值：图面标注面积与几何面积相对偏差超过该比例即披露 AreaMismatch。</summary>
+    public const double AreaMismatchRatio = 0.20;
+
+    /// <summary>无墙厚参数（仅图层约定/无 TotalWidth）时的置信度。</summary>
+    private const double ConfNoWallParams = 0.6;
+
+    /// <summary>无环可依（Assumed / Unassigned）时的置信度——只列证据、不自动布灯。</summary>
+    private const double ConfAssumed = 0.4;
+
     private const double DegToRad = Math.PI / 180.0;
 
     /// <summary>闭合环：归一后的世界坐标多边形 + 哈希 + 面积 + 证据句柄 + 轴对齐/墙参数/冲突标志。</summary>
@@ -299,6 +311,130 @@ public static class RoomReconstructor
         return result;
     }
 
+    // ───────────────────────── Task 4b2：房间候选装配（锚点归属 / 置信度 / 标志） ─────────────────────────
+
+    /// <summary>
+    /// 房名文字（WalkedEntity）→ <see cref="RoomAnchor"/>：句柄取 <see cref="WalkedEntity.HandlePath"/>，
+    /// 落点取世界坐标 <see cref="WalkedEntity.WorldX"/>/<see cref="WalkedEntity.WorldY"/>（检测器统一口径）。
+    /// </summary>
+    /// <param name="w">已遍历实体（房名文字/块内文字）。</param>
+    /// <param name="name">房名（调用方归一后传入，本算子不做词表归一）。</param>
+    public static RoomAnchor AnchorFromWalked(WalkedEntity w, string name)
+    {
+        ArgumentNullException.ThrowIfNull(w);
+        return new RoomAnchor(w.HandlePath, name, w.WorldX, w.WorldY, w.SheetId);
+    }
+
+    /// <summary>
+    /// 房间候选装配：墙段 → 闭合环（<see cref="ExtractRings(IReadOnlyList{WallSegment})"/>）→
+    /// 逐个锚点归属「内含该落点的<b>最小</b>环」（面积并列按 <see cref="RingPolygon.PolygonHash"/> Ordinal tie-break）。
+    /// <para>
+    /// 置信度恒 &lt; <see cref="MaxConfidence"/>(0.75) &lt; 闸口 0.8：候选只做 overlay，必须人工确认才可被写入型 handler 消费。
+    /// 有墙厚参数 0.75 / 仅图层约定 0.6 / 无环可依 0.4。
+    /// </para>
+    /// <para>
+    /// <b>无命中不造假环</b>：环存在但落点不在任何环内 → <see cref="RoomCandidateFlags.Unassigned"/>（只列证据不归属）；
+    /// 一条环都没有 → <see cref="RoomCandidateFlags.Assumed"/>。两者 Polygon 空、PolygonHash 空串、
+    /// InscribeRect null（禁止自动布灯），置信度 0.4。
+    /// </para>
+    /// <para>
+    /// <b>不臆造几何</b>：非轴对齐环 → <see cref="RoomCandidateFlags.Rotated"/> 且 InscribeRect 必为 null；
+    /// 轴对齐但内接矩形内核返回 null（退化/网格上限）→ 追加 <see cref="RoomCandidateFlags.Assumed"/> 披露「不可自动放置」。
+    /// 墙多源冲突与标注面积偏差（&gt; <see cref="AreaMismatchRatio"/>）只披露标志，<b>不改几何、不改面积</b>。
+    /// </para>
+    /// <para>
+    /// 确定性：锚点按 <see cref="RoomAnchor.Handle"/> Ordinal 排序后逐个产出，环提取本身与墙输入顺序无关，
+    /// 故同一锚点集在墙序重排下得到相同的 Id/Polygon/PolygonHash/Flags 序列。
+    /// </para>
+    /// </summary>
+    /// <param name="walls">墙段集合（弧墙已在 <see cref="ExtractRings(IReadOnlyList{WallSegment})"/> 内部剔除）。</param>
+    /// <param name="anchors">房名落点锚点。</param>
+    /// <param name="labelAreas">图面标注面积（可空；仅用于 AreaMismatch 披露，同名取首个 label&gt;0 的项）。</param>
+    public static IReadOnlyList<RoomCandidate> Reconstruct(
+        IReadOnlyList<WallSegment> walls,
+        IReadOnlyList<RoomAnchor> anchors,
+        IReadOnlyList<RoomLabelArea>? labelAreas = null)
+    {
+        var rings = ExtractRings(walls ?? Array.Empty<WallSegment>());
+        if (anchors is null || anchors.Count == 0) return Array.Empty<RoomCandidate>();
+
+        // 锚点序确定：Handle Ordinal（与输入顺序无关）
+        var ordered = anchors.ToArray();
+        Array.Sort(ordered, (p, q) => string.CompareOrdinal(p.Handle, q.Handle));
+
+        var result = new List<RoomCandidate>(ordered.Length);
+        foreach (var anchor in ordered)
+        {
+            var ring = SmallestContainingRing(rings, anchor.X, anchor.Y);
+
+            if (ring is null)
+            {
+                // 环存在却无命中 = Unassigned；一条环都没有 = Assumed。两者都不产出几何。
+                var miss = rings.Count > 0 ? RoomCandidateFlags.Unassigned : RoomCandidateFlags.Assumed;
+                result.Add(new RoomCandidate(
+                    "room-" + anchor.Handle, anchor.Name, anchor.SheetId,
+                    Array.Empty<double>(), null, 0, ConfAssumed, Provenance.GeometryInference,
+                    Array.Empty<string>(), miss, string.Empty, false, null, null));
+                continue;
+            }
+
+            var flags = RoomCandidateFlags.None;
+            if (!ring.AxisAligned) flags |= RoomCandidateFlags.Rotated;
+            if (ring.SourceConflict) flags |= RoomCandidateFlags.SourceConflict;
+            if (IsAreaMismatch(ring.AreaM2, anchor.Name, labelAreas)) flags |= RoomCandidateFlags.AreaMismatch;
+
+            InscribeRect? rect = null;
+            if (ring.AxisAligned)
+            {
+                rect = LargestInscribedRect(ring.Polygon);
+                if (rect is null) flags |= RoomCandidateFlags.Assumed;   // 轴对齐但不可放置：披露，不猜
+            }
+
+            double confidence = Math.Min(ring.HasWidth ? MaxConfidence : ConfNoWallParams, MaxConfidence);
+
+            result.Add(new RoomCandidate(
+                "room-" + anchor.Handle, anchor.Name, anchor.SheetId,
+                ring.Polygon, rect, ring.AreaM2, confidence,
+                ring.HasWidth ? Provenance.NativeParameter : Provenance.GeometryInference,
+                ring.Evidence, flags, ring.PolygonHash, false, null, null));
+        }
+        return result;
+    }
+
+    /// <summary>内含落点的最小环；面积并列按 PolygonHash Ordinal 取最小（确定性）。无命中 → null。</summary>
+    private static RingPolygon? SmallestContainingRing(IReadOnlyList<RingPolygon> rings, double x, double y)
+    {
+        RingPolygon? best = null;
+        for (int i = 0; i < rings.Count; i++)
+        {
+            var r = rings[i];
+            if (!PointInPolygon(x, y, r.Polygon)) continue;
+            if (best is null) { best = r; continue; }
+
+            int byArea = r.AreaM2.CompareTo(best.AreaM2);
+            if (byArea < 0 || (byArea == 0 && string.CompareOrdinal(r.PolygonHash, best.PolygonHash) < 0))
+                best = r;
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// 同名标注面积与几何面积的相对偏差是否 &gt; <see cref="AreaMismatchRatio"/>。
+    /// 只披露不修正：同名取首个 label&gt;0 的项（零/负标注面积无意义，跳过避免除零）。
+    /// </summary>
+    private static bool IsAreaMismatch(double areaM2, string? name, IReadOnlyList<RoomLabelArea>? labelAreas)
+    {
+        if (labelAreas is null || name is null) return false;
+        for (int i = 0; i < labelAreas.Count; i++)
+        {
+            var label = labelAreas[i];
+            if (label is null || !(label.AreaM2 > 0)) continue;
+            if (!string.Equals(label.Name, name, StringComparison.Ordinal)) continue;
+            return Math.Abs(areaM2 - label.AreaM2) / label.AreaM2 > AreaMismatchRatio;
+        }
+        return false;
+    }
+
     /// <summary>环记录装配：轴对齐/墙参数/冲突标志与去重排序后的证据句柄。</summary>
     private static RingPolygon BuildRing(
         IReadOnlyList<double> polygon, string hash, double areaM2, List<WallSegment> walls)
@@ -424,3 +560,12 @@ public static class RoomReconstructor
         return sum / 2;
     }
 }
+
+/// <summary>
+/// 房名落点锚点：句柄（块内为 <c>"{parent}:{i}"</c> 路径）+ 房名 + 世界坐标落点 + 幅面。
+/// 由 <see cref="RoomReconstructor.AnchorFromWalked"/> 从房名文字产出。
+/// </summary>
+public sealed record RoomAnchor(string Handle, string Name, double X, double Y, string? SheetId);
+
+/// <summary>图面标注面积（房名旁标注的 m²）：只用于 AreaMismatch 披露，永不回写几何。</summary>
+public sealed record RoomLabelArea(string Name, double AreaM2);
