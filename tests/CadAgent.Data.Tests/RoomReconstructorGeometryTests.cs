@@ -58,4 +58,17 @@ public class RoomReconstructorGeometryTests
         Assert.Equal(a.Width, b.Width, 6);
         Assert.Equal(a.Depth, b.Depth, 6);
     }
+
+    [Fact]
+    public void LargestInscribedRect_TieBreakPrefersMinXThenMinY()
+    {
+        // U 形：左右两臂各 3000×4000，面积并列且等高；必须取 X 更小的左臂
+        var u = new double[] { 0,0, 3000,0, 3000,4000, 5000,4000, 5000,0, 8000,0, 8000,4000, 0,4000 };
+        var r = RoomReconstructor.LargestInscribedRect(u);
+        Assert.NotNull(r);
+        Assert.Equal(0, r!.X, 6);
+        Assert.Equal(0, r.Y, 6);
+        Assert.Equal(3000, r.Width, 6);
+        Assert.Equal(4000, r.Depth, 6);
+    }
 }

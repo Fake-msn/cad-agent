@@ -76,6 +76,8 @@ public static class RoomReconstructor
         int nx = (int)Math.Floor((maxX - minX) / GridStep);
         int ny = (int)Math.Floor((maxY - minY) / GridStep);
         if (nx <= 0 || ny <= 0) return null;
+        // 网格单元数上限：超大环（如 R≈145m 的整层轮廓）→ 诚实返回 null 由调用方披露，而非 OOM/int 溢出
+        if ((long)nx * ny > 4_000_000L) return null;
 
         // 单元可用矩阵：行优先 [j*nx + i]，j 沿 Y 递增
         var usable = new bool[nx * ny];
