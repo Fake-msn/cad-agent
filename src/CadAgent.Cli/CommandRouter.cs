@@ -716,9 +716,27 @@ public static partial class CommandRouter
         // 接线位置裁定（覆盖 brief 草图的"深读产物块之后+独立 Save"）：并入本轮既有 Save——
         // 每 scan 多一次 Save 会推高 overlay.Version，破坏 SemanticE2ETests 钉死的
         // version 值（scan=1/map=2/rescan=3，"Save 每次+1"），与"旧 stdout 键逐字不变"冲突。
-        ApplyStoreys(result.Overlay, drawing.Sheets, ComputeStoreySourceHash(drawing.Sheets),
-            audit, op, session, drawingPath, stderr);
-        result.Overlay.Save(overlayPath);
+        // R1 save-before-audit：ApplyStoreys 只返回解析汇总，storey-parsed 在 Save 成功后记账
+        //（#2 先落盘后审计口径）；Save 失败不记账 + 如实报错 exit 1。
+        var storey = ApplyStoreys(result.Overlay, drawing.Sheets, ComputeStoreySourceHash(drawing.Sheets),
+            audit, op, session, stderr);
+        try
+        {
+            result.Overlay.Save(overlayPath);
+        }
+        catch (Exception ex)
+        {
+            stderr.WriteLine($"overlay 落盘失败: {ex.Message}（storey-parsed 未记账）");
+            return 1;
+        }
+        audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
+            "semantic", "storey-parsed", drawingPath,
+            JsonSerializer.Serialize(new
+            {
+                count = storey.Count, parsed = storey.Parsed,
+                pending = storey.Pending, stale = storey.Stale, unresolved = storey.Unresolved
+            }),
+            "", "", "", ""));
         // 扫描不改图纸：前后哈希一致（沿用 intake 的诚实留痕）。
         string hash = drawing.ComputeHash();
         // 切片#2 T7b2（spec §7/§11；R17/R19/R20）：默认自动深读。判定必须在 Scan + 首次

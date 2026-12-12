@@ -96,8 +96,8 @@ EOF
         var overlay = new SemanticOverlay();
         string auditPath = Path.Combine(_dir, "a1.db");
 
-        CommandRouter.ApplyStoreys(overlay, sheets, hash,
-            new SqliteAuditStore(auditPath), Op, "sess", _dwg, new StringWriter());
+        var summary = CommandRouter.ApplyStoreys(overlay, sheets, hash,
+            new SqliteAuditStore(auditPath), Op, "sess", new StringWriter());
 
         var st = Assert.Single(overlay.Storeys);
         Assert.Equal(new[] { 3 }, st.Floors);
@@ -106,7 +106,14 @@ EOF
         Assert.Equal(Provenance.GeometryInference, st.Provenance);
         Assert.False(st.Confirmed);
         Assert.Equal(hash, overlay.StoreySourceHash);
-        Assert.Contains(Kinds(auditPath), k => k == "storey-parsed");
+        // R1 save-before-audit：storey-parsed 记账移出 ApplyStoreys（scan 在 Save 成功后写），
+        // 解析层不得记账；汇总返回值即记账载荷。
+        Assert.DoesNotContain(Kinds(auditPath), k => k == "storey-parsed");
+        Assert.Equal(1, summary.Count);
+        Assert.Equal(1, summary.Parsed);
+        Assert.Equal(0, summary.Pending);
+        Assert.Equal(0, summary.Stale);
+        Assert.Equal(0, summary.Unresolved);
     }
 
     [Fact]
@@ -117,7 +124,7 @@ EOF
         var overlay = new SemanticOverlay();
 
         CommandRouter.ApplyStoreys(overlay, sheets, hash,
-            new SqliteAuditStore(Path.Combine(_dir, "a2.db")), Op, "sess", _dwg, new StringWriter());
+            new SqliteAuditStore(Path.Combine(_dir, "a2.db")), Op, "sess", new StringWriter());
 
         var st = Assert.Single(overlay.Storeys);
         Assert.Equal(new[] { 1, 2, 3 }, st.Floors);
@@ -136,7 +143,7 @@ EOF
             "e", 1.0, Provenance.HumanConfirmed, false, true, "alice", ts));
 
         CommandRouter.ApplyStoreys(overlay, sheets, hash,
-            new SqliteAuditStore(Path.Combine(_dir, "a3.db")), Op, "sess", _dwg, new StringWriter());
+            new SqliteAuditStore(Path.Combine(_dir, "a3.db")), Op, "sess", new StringWriter());
 
         var st = Assert.Single(overlay.Storeys);
         Assert.True(st.Confirmed);
@@ -155,7 +162,7 @@ EOF
         var err = new StringWriter();
 
         CommandRouter.ApplyStoreys(overlay, sheets, CommandRouter.ComputeStoreySourceHash(sheets),
-            new SqliteAuditStore(auditPath), Op, "sess", _dwg, err);
+            new SqliteAuditStore(auditPath), Op, "sess", err);
 
         var st = Assert.Single(overlay.Storeys);
         Assert.False(st.Confirmed);                      // 失效 → 回到解析态
@@ -189,9 +196,9 @@ EOF
         foreach (var (opt, syntax) in new[] { ("1-3", "range"), ("1~3", "tilde"), ("1,2,3", "list") })
         {
             var (code, _, _) = Run("semantic", "confirm-storey", "--drawing", _dwg, "--sheet", "S0", "--floors", opt);
-            Assert.Equal(0, code);                       // 三写法均接受
+            // R1 nit：syntax 参与断言消息（原 `_ = syntax` 死写法）——失败时指明哪种写法不被接受。
+            Assert.True(code == 0, $"{syntax} 写法（--floors {opt}）应被接受");
             Assert.Equal(new[] { 1, 2, 3 }, Overlay().Storeys.First(s => s.SheetId == "S0").Floors);
-            _ = syntax;
         }
     }
 
@@ -269,6 +276,32 @@ EOF
         Assert.Empty(o.Storeys[0].Floors);
         Assert.True(o.Storeys[0].RequiresConfirmation);
         Assert.False(string.IsNullOrEmpty(o.StoreySourceHash));
+    }
+
+    [Fact]
+    public void ConfirmStorey_FloorAndFloorsTogether_UsageError()
+    {
+        // R1 nit：--floor 与 --floors 并给 → 用法错误（二选一）+ exit 1，不静默取前者。
+        var (code, _, err) = Run("semantic", "confirm-storey", "--drawing", _dwg, "--sheet", "S0",
+            "--floor", "3", "--floors", "1-3");
+
+        Assert.Equal(1, code);
+        Assert.Contains("二选一", err);
+    }
+
+    [Fact]
+    public void Scan_OverlaySaveFails_NoStoreyParsedAudit()
+    {
+        // R1 save-before-audit 次序判别（可观察行为，无 mock）：把 semantic.json 顶成同名目录，
+        // overlay Save 的 File.Move 必失败——记账先于落盘的次序会先写下 storey-parsed 再崩；
+        // 先落盘后审计则 Save 失败 → 不记账 + 如实报错 exit 1（能判别 Save 未发生即够）。
+        Directory.CreateDirectory(Path.Combine(_dir, ".cadagent", "semantic.json"));
+
+        var (code, _, err) = Run("semantic", "scan", "--drawing", _dwg);
+
+        Assert.Equal(1, code);
+        Assert.NotEmpty(err);                                    // 如实报错
+        Assert.DoesNotContain(Kinds(AuditPath), k => k == "storey-parsed");
     }
 
     [Fact]

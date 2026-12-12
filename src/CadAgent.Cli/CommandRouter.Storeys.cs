@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -34,13 +35,21 @@ public static partial class CommandRouter
             Provenance.GeometryInference, r.RequiresConfirmation, false, null, null);
 
     /// <summary>
+    /// ApplyStoreys 解析汇总 = storey-parsed 审计载荷（键序 count/parsed/pending/stale/unresolved）。
+    /// R1 save-before-audit：本记录由调用方在 overlay Save 成功后记账（Save 失败不记账）。
+    /// </summary>
+    internal sealed record StoreyParseSummary(int Count, int Parsed, int Pending, int Stale, int Unresolved);
+
+    /// <summary>
     /// 逐幅面解析楼层并落 overlay：StoreySourceHash 未变时保留人工确认；变化即失效并记 storey-stale。
     /// 永不自动归属未确认解析（RequiresConfirmation 的行只是记录，不产生 Confirmed）。
-    /// 审计 payload 含 spec §9 的 {count,parsed,unresolved,pending} 与 brief 的 stale（加性，
+    /// 返回 <see cref="StoreyParseSummary"/>：storey-parsed 记账不在本方法内——由 scan 在 overlay
+    /// Save 成功后写（R1 先落盘后审计，#2 save-before-audit 口径；Save 失败不记账并如实报错）。
+    /// 记账 payload 含 spec §9 的 {count,parsed,unresolved,pending} 与 brief 的 stale（加性，
     /// 见报告：spec/brief 键名冲突取并集）。
     /// </summary>
-    internal static void ApplyStoreys(SemanticOverlay overlay, IReadOnlyList<SheetRecord> sheets, string hash,
-        SqliteAuditStore audit, OperatorIdentity op, string session, string drawingPath, TextWriter stderr)
+    internal static StoreyParseSummary ApplyStoreys(SemanticOverlay overlay, IReadOnlyList<SheetRecord> sheets, string hash,
+        SqliteAuditStore audit, OperatorIdentity op, string session, TextWriter stderr)
     {
         bool hashSame = string.Equals(overlay.StoreySourceHash ?? "", hash, StringComparison.Ordinal);
         int parsed = 0, pending = 0, stale = 0;
@@ -64,10 +73,7 @@ public static partial class CommandRouter
         overlay.StoreySourceHash = hash;
         // unresolved=未解析出层号的行（Floors 空，含类型桶/冲突/未知）；stale=本轮被哈希变化作废的人工确认。
         int unresolved = overlay.Storeys.Count(s => s.Floors.Count == 0);
-        audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
-            "semantic", "storey-parsed", drawingPath,
-            JsonSerializer.Serialize(new { count = overlay.Storeys.Count, parsed, pending, stale, unresolved }),
-            "", "", "", ""));
+        return new StoreyParseSummary(overlay.Storeys.Count, parsed, pending, stale, unresolved);
     }
 
     /// <summary>
@@ -136,6 +142,9 @@ public static partial class CommandRouter
         string sheetId = RequireOption(args, "--sheet");
         string? floor = GetOption(args, "--floor");
         string? floorsOpt = GetOption(args, "--floors");
+        // R1 nit：--floor 与 --floors 并给是用法错误（静默取前者=诚实缺口）；二选一，exit 1。
+        if (floor is not null && floorsOpt is not null)
+        { stderr.WriteLine("用法: --floor 与 --floors 二选一，不能同时给出"); return 1; }
         if (floor is null && floorsOpt is null)
         { stderr.WriteLine("用法: confirm-storey 需 --floor <label> 或 --floors <1-3|1~3|1,2,3>"); return 1; }
 
@@ -165,7 +174,9 @@ public static partial class CommandRouter
         IReadOnlyList<int> floors;
         if (floor is not null)
         {
-            if (!int.TryParse(floor, out int one)) { stderr.WriteLine($"无法解析楼层: {floor}"); return 1; }
+            // R1 nit：InvariantCulture——数量解析不随区域设置漂移。
+            if (!int.TryParse(floor, NumberStyles.Integer, CultureInfo.InvariantCulture, out int one))
+            { stderr.WriteLine($"无法解析楼层: {floor}"); return 1; }
             floors = new[] { one };
         }
         else
