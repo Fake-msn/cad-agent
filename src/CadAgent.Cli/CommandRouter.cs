@@ -723,8 +723,8 @@ public static partial class CommandRouter
         // version 值（scan=1/map=2/rescan=3，"Save 每次+1"），与"旧 stdout 键逐字不变"冲突。
         // R1 save-before-audit：ApplyStoreys 只返回解析汇总，storey-parsed 在 Save 成功后记账
         //（#2 先落盘后审计口径）；Save 失败不记账 + 如实报错 exit 1。
-        var storey = ApplyStoreys(result.Overlay, drawing.Sheets, ComputeStoreySourceHash(drawing.Sheets),
-            audit, op, session, stderr);
+        // D：storey-stale 记账同移至 Save 成功后（AppendStaleAudits）——Save 失败失效不留痕。
+        var storey = ApplyStoreys(result.Overlay, drawing.Sheets, ComputeStoreySourceHash(drawing.Sheets));
         try
         {
             result.Overlay.Save(overlayPath);
@@ -734,6 +734,7 @@ public static partial class CommandRouter
             stderr.WriteLine($"overlay 落盘失败: {ex.Message}（storey-parsed 未记账）");
             return 1;
         }
+        AppendStaleAudits(storey, audit, op, session, stderr);
         audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
             "semantic", "storey-parsed", drawingPath,
             JsonSerializer.Serialize(new

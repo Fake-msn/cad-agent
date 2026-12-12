@@ -43,7 +43,31 @@ public class ProjectAggregateStoreTests : IDisposable
             new[] { new ProjectAggregateEntry("b.dwg", "h2", Array.Empty<StoreyRecord>(), Array.Empty<string>(), 0, null) },
             DateTimeOffset.UnixEpoch));
         Assert.Equal("b.dwg", ProjectAggregateStore.Load(p).Drawings[0].DrawingPath);
-        Assert.False(File.Exists(p + ".tmp"));   // 原子写不留残留
+        Assert.Empty(Directory.GetFiles(_dir, "*.tmp"));   // 原子写不留残留（含 GUID 后缀 tmp 名）
+    }
+
+    [Fact]
+    public void Save_ConcurrentWrites_GuidTmpNamesDoNotClobber()
+    {
+        // R14a：固定名 path+".tmp" 并发写会互踩（同名 tmp 互相截断→发布撕裂内容）——GUID 后缀后
+        // 各写独立 tmp，发布物必完整。Windows Move 同目标替换有瞬时竞态（UnauthorizedAccessException，
+        // 属 MoveFile 互斥而非 tmp 互踩，R14a 范围外）——容忍重试外的瞬时失败，判据是不互踩两相：
+        // ①无任何 tmp 残留 ②已发布终值必为完整合法聚合（撕裂 JSON 会被 Load 判空而红）。
+        Directory.CreateDirectory(_dir);
+        string p = Path.Combine(_dir, "project.json");
+        Parallel.For(0, 8, i =>
+        {
+            try
+            {
+                ProjectAggregateStore.Save(p, new ProjectAggregate(
+                    new[] { new ProjectAggregateEntry($"f{i}.dwg", "h", Array.Empty<StoreyRecord>(), Array.Empty<string>(), 0, null) },
+                    DateTimeOffset.UnixEpoch));
+            }
+            catch (Exception) { /* MoveFile 同目标瞬时竞态：丢弃本次发布，不算 tmp 互踩 */ }
+        });
+
+        Assert.Empty(Directory.GetFiles(_dir, "*.tmp"));          // 互踩修复判据①：无同名/异名 tmp 残留
+        Assert.NotEmpty(ProjectAggregateStore.Load(p).Drawings); // 互踩修复判据②：终值完整（不撕裂、不空）
     }
 
     // —— 以下为用户关键要求的加性用例（brief 模板三例逐字保留）：损坏文件口径 + 确认字段序列化 ——

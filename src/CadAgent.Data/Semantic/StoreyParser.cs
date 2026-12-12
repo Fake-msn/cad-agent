@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using CadAgent.Core;
 
@@ -26,13 +27,21 @@ public static class StoreyParser
     };
 
     private static readonly Regex BasementRx =
-        new(@"(?:地下|负)\s*(?<n>\d+|[一二三四五六七八九十]+)\s*层|(?:^|[^A-Za-z])B\s*(?<n2>\d+)(?![0-9])",
+        new(@"(?:地下|负)\s*(?<n>\d+|[一二三四五六七八九十]+)\s*层|(?:^|[^A-Za-z])B\s*(?<n2>\d+)(?![0-9]|[~～\-—,，、])",
             RegexOptions.Compiled);
+    // A：数字位收阿拉伯与中文（复用 ParseChineseNumeral）；后缀兼容「层」与「F」（"1~3F"）。
+    // 非捕获组必须包裹整个选择——裸 `a|b` 插值会让 `|` 吞掉后续拼接。
+    private const string NumPattern = @"(?:\d+|[一二三四五六七八九十]+)";
     private static readonly Regex ListRx =
-        new(@"(?<list>\d+\s*[~～\-—,，、]\s*\d+(?:\s*[~～\-—,，、]\s*\d+)*)\s*层", RegexOptions.Compiled);
+        new($@"(?<list>{NumPattern}\s*[~～\-—,，、]\s*{NumPattern}(?:\s*[~～\-—,，、]\s*{NumPattern})*)\s*(?:层|F(?![A-Za-z0-9]))",
+            RegexOptions.Compiled);
     private static readonly Regex SingleRx =
         new(@"(?:第)?\s*(?<n>\d+|[一二三四五六七八九十]+)\s*层|(?<f>\d+)\s*F(?![A-Za-z0-9])",
             RegexOptions.Compiled);
+
+    /// <summary>区间/列表分隔符全集（A 兜底判别与 ParseFloorList 共用语义）。</summary>
+    private const string ListSeparators = "~～—-，,、";
+    private const string ChineseDigits = "零一二三四五六七八九十";
 
     public static StoreyParseResult Parse(SheetRecord sheet)
     {
@@ -99,6 +108,13 @@ public static class StoreyParser
         {
             var floors = ParseFloorList(lm.Groups["list"].Value);
             if (floors.Count <= 1) continue;
+            // C：紧邻前缀 地下|负|B → 整体取负（"地下1~2层"→[-1,-2]，区间列表永不自动归属）。
+            string prefix = rest[..lm.Index].TrimEnd();
+            if (prefix.EndsWith("地下室", StringComparison.Ordinal) ||
+                prefix.EndsWith("地下", StringComparison.Ordinal) ||
+                prefix.EndsWith("负", StringComparison.Ordinal) ||
+                prefix.EndsWith("B", StringComparison.OrdinalIgnoreCase))
+                floors = floors.Select(f => -f).ToList();
             lmSets.Add(floors);
             lmSpans.Add((lm.Index, lm.Length));
         }
@@ -109,6 +125,12 @@ public static class StoreyParser
             hits.Add((lmSets[0], new StoreyParseResult(null, lmSets[0], KindOf(lmSets[0][0]), $"[{source}] {text}",
                 ConfRange, true)));
             rest = MaskAll(rest, lmSpans);
+        }
+        else if (text.IndexOfAny(ListSeparators.ToCharArray()) >= 0)
+        {
+            // A 兜底：文本含区间/列表分隔符（~～—-，,、 任一）而 ListRx 未命中 → 一律空集合+待确认
+            //（宁可待确认不猜）——覆盖单层/地下室部分命中，防"一~三层"残片被单层规则误自动归属。
+            return (Empty(source, text, FloorKind.Unknown, requires: true), true);
         }
 
         // 单层（可能有多个匹配 → 同规则内冲突）
@@ -138,22 +160,76 @@ public static class StoreyParser
         return (Empty(source, text, FloorKind.Unknown, requires: true), false);
     }
 
+    /// <summary>
+    /// 楼层列表/区间解析（`1~3`/`1-3`/`2,4,6`/`一~三`/`-3~-1`）。
+    /// 分隔符只切 [~～—,，、] 与**区间中缀** `-`；数内/开头负号保留（B：按 `-` 盲切会把
+    /// "-3~-1" 切成 [1,3]、"-1"→[1]，用户照文档 `confirm-storey --floors -3~-1` 会把地下
+    /// 共享图静默确认成地上层）。两端阿拉伯/中文数字等价（A），列表保序不去重排序语义混淆。
+    /// </summary>
     internal static IReadOnlyList<int> ParseFloorList(string token)
     {
-        var parts = token.Split(new[] { '~', '～', '-', '—', ',', '，', '、' },
-            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var nums = parts.Select(p => int.TryParse(p, out int v) ? (int?)v : null).ToList();
-        if (nums.Any(n => n is null) || nums.Count == 0) return Array.Empty<int>();
-        if (nums.Count == 2 && token.IndexOfAny(new[] { '~', '～', '-', '—' }) >= 0
-            && nums[0]!.Value <= nums[1]!.Value)
-            return Enumerable.Range(nums[0]!.Value, nums[1]!.Value - nums[0]!.Value + 1).ToList();
-        return nums.Select(n => n!.Value).Distinct().OrderBy(v => v).ToList();
+        var values = new List<int>();
+        var seps = new List<char>();   // seps[i] = values[i] 与其后值之间的分隔符
+        int i = 0;
+        while (i < token.Length)
+        {
+            while (i < token.Length && char.IsWhiteSpace(token[i])) i++;
+            if (i >= token.Length) break;
+
+            bool neg = token[i] == '-';                    // 开头/数内负号保留
+            if (neg) i++;
+            int start = i;
+            while (i < token.Length && char.IsDigit(token[i])) i++;
+            int? parsed = null;
+            if (i > start)
+            {
+                if (int.TryParse(token.AsSpan(start, i - start), NumberStyles.Integer,
+                        CultureInfo.InvariantCulture, out int a))
+                    parsed = neg ? -a : a;                  // R11：InvariantCulture——数量解析不随区域漂移
+            }
+            else
+            {
+                int cs = i;
+                while (i < token.Length && ChineseDigits.IndexOf(token[i]) >= 0) i++;
+                if (i > cs)
+                {
+                    var cn = ParseChineseNumeral(token.Substring(cs, i - cs));
+                    if (cn is not null) parsed = neg ? -cn : cn;
+                }
+            }
+            if (parsed is null) return Array.Empty<int>();
+            values.Add(parsed.Value);
+
+            while (i < token.Length && char.IsWhiteSpace(token[i])) i++;
+            if (i >= token.Length) break;
+            char c = token[i];
+            if (c is '~' or '～' or '—' or ',' or '，' or '、')
+            {
+                seps.Add(c); i++;
+            }
+            else if (c == '-')
+            {
+                // 区间中缀 `-`：其后须为另一数（`1-3`）；`1--3` 负号重叠有歧义不支持（返回空）。
+                int j = i + 1;
+                while (j < token.Length && char.IsWhiteSpace(token[j])) j++;
+                if (j < token.Length && (char.IsDigit(token[j]) || ChineseDigits.IndexOf(token[j]) >= 0))
+                { seps.Add('-'); i = j; }
+                else return Array.Empty<int>();
+            }
+            else return Array.Empty<int>();               // 夹杂不可解析字符 → 不猜
+        }
+
+        if (values.Count == 0) return Array.Empty<int>();
+        if (values.Count == 2 && seps.Count >= 1 && seps[0] is '~' or '～' or '—' or '-'
+            && values[0] <= values[1])
+            return Enumerable.Range(values[0], values[1] - values[0] + 1).ToList();
+        return values.Distinct().ToList();                // 列表保序（"-1,-2"→[-1,-2]）
     }
 
     internal static int? ParseChineseNumeral(string s)
     {
         if (string.IsNullOrWhiteSpace(s)) return null;
-        if (int.TryParse(s, out int direct)) return direct;
+        if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int direct)) return direct;
         const string digits = "零一二三四五六七八九";
         int total = 0, current = 0; bool sawDigit = false;
         foreach (char c in s)

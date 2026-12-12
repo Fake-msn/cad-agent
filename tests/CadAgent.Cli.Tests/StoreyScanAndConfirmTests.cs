@@ -96,8 +96,7 @@ EOF
         var overlay = new SemanticOverlay();
         string auditPath = Path.Combine(_dir, "a1.db");
 
-        var summary = CommandRouter.ApplyStoreys(overlay, sheets, hash,
-            new SqliteAuditStore(auditPath), Op, "sess", new StringWriter());
+        var summary = CommandRouter.ApplyStoreys(overlay, sheets, hash);
 
         var st = Assert.Single(overlay.Storeys);
         Assert.Equal(new[] { 3 }, st.Floors);
@@ -123,8 +122,7 @@ EOF
         string hash = CommandRouter.ComputeStoreySourceHash(sheets);
         var overlay = new SemanticOverlay();
 
-        CommandRouter.ApplyStoreys(overlay, sheets, hash,
-            new SqliteAuditStore(Path.Combine(_dir, "a2.db")), Op, "sess", new StringWriter());
+        CommandRouter.ApplyStoreys(overlay, sheets, hash);
 
         var st = Assert.Single(overlay.Storeys);
         Assert.Equal(new[] { 1, 2, 3 }, st.Floors);
@@ -142,8 +140,7 @@ EOF
         overlay.UpsertStorey(new StoreyRecord("S0", "3", new[] { 3 }, FloorKind.Upper,
             "e", 1.0, Provenance.HumanConfirmed, false, true, "alice", ts));
 
-        CommandRouter.ApplyStoreys(overlay, sheets, hash,
-            new SqliteAuditStore(Path.Combine(_dir, "a3.db")), Op, "sess", new StringWriter());
+        CommandRouter.ApplyStoreys(overlay, sheets, hash);
 
         var st = Assert.Single(overlay.Storeys);
         Assert.True(st.Confirmed);
@@ -152,7 +149,7 @@ EOF
     }
 
     [Fact]
-    public void ApplyStoreys_HashChanged_InvalidatesConfirmationAndAuditsStale()
+    public void ApplyStoreys_HashChanged_InvalidatesConfirmation_StaleAuditOnlyAfterSave()
     {
         var sheets = new[] { Sheet("S0", "三层平面图") };
         var overlay = new SemanticOverlay { StoreySourceHash = "old-hash" };
@@ -161,11 +158,18 @@ EOF
         string auditPath = Path.Combine(_dir, "a4.db");
         var err = new StringWriter();
 
-        CommandRouter.ApplyStoreys(overlay, sheets, CommandRouter.ComputeStoreySourceHash(sheets),
-            new SqliteAuditStore(auditPath), Op, "sess", err);
+        var summary = CommandRouter.ApplyStoreys(overlay, sheets, CommandRouter.ComputeStoreySourceHash(sheets));
 
         var st = Assert.Single(overlay.Storeys);
         Assert.False(st.Confirmed);                      // 失效 → 回到解析态
+        // D 次序断言：stale 记账与 storey-parsed 同为 Save 成功后写（镜像 R9）——
+        // ApplyStoreys 阶段不得留痕；Save 失败则失效不留痕（不做 HumanConfirmed 固化的假账）。
+        Assert.DoesNotContain(Kinds(auditPath), k => k == "storey-stale");
+        Assert.Equal(1, summary.Stale);
+        Assert.Equal(new[] { "S0" }, summary.StaleSheetIds);
+
+        CommandRouter.AppendStaleAudits(summary, new SqliteAuditStore(auditPath), Op, "sess", err);   // Save 成功后镜像记账
+
         Assert.Contains(Kinds(auditPath), k => k == "storey-stale");
         Assert.Contains("S0", err.ToString());
     }

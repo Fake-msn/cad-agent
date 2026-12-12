@@ -51,6 +51,9 @@ public class StoreyParserTests
     [InlineData("1~3层平面图", new[] { 1, 2, 3 })]
     [InlineData("1-4层平面图", new[] { 1, 2, 3, 4 })]
     [InlineData("2，4，6层平面图", new[] { 2, 4, 6 })]
+    [InlineData("一~三层平面图", new[] { 1, 2, 3 })]      // A：中文区间（修前误判 [3] 0.95 自动归属）
+    [InlineData("二，四，六层平面图", new[] { 2, 4, 6 })]  // A：中文列表（修前误判 [6] 0.95 自动归属）
+    [InlineData("1~3F平面图", new[] { 1, 2, 3 })]         // A：F 后缀区间（修前 Single 拾 "3F" 自动归属）
     public void Parse_RangeOrList_RequiresConfirmation(string name, int[] floors)
     {
         var r = StoreyParser.Parse(Sheet(name));
@@ -58,6 +61,34 @@ public class StoreyParserTests
         Assert.Equal(0.5, r.Confidence);
         Assert.True(r.RequiresConfirmation);   // 永不自动归属（spec §4 不变量 1）
         Assert.Null(r.FloorLabel);
+    }
+
+    [Theory]
+    [InlineData("地下1~2层平面图", new[] { -1, -2 })]   // C：紧邻前缀「地下」→ 整体取负
+    [InlineData("负1~2层平面图", new[] { -1, -2 })]     // C：前缀「负」
+    [InlineData("B1~2层平面图", new[] { -1, -2 })]       // C：前缀「B」（区间形态，非单层 B1）
+    public void Parse_BasementRange_NegatesWholeSet(string name, int[] floors)
+    {
+        var r = StoreyParser.Parse(Sheet(name));
+        Assert.Equal(floors, r.Floors);
+        Assert.Equal(FloorKind.Basement, r.Kind);
+        Assert.Equal(0.5, r.Confidence);
+        Assert.True(r.RequiresConfirmation);
+    }
+
+    [Theory]
+    // A 兜底：文本含区间/列表分隔符而 ListRx 未命中 → 空集合+待确认（宁可待确认不猜），
+    // 覆盖单层/地下室部分命中（"一层，北区"修前被单层规则误自动归属 [1]）。
+    [InlineData("一层，北区平面图")]
+    [InlineData("3~屋面层平面图")]
+    public void Parse_SeparatorPresentButListUnparsed_EmptyAndRequiresConfirmation(string name)
+    {
+        var r = StoreyParser.Parse(Sheet(name));
+        Assert.Empty(r.Floors);
+        Assert.Equal(FloorKind.Unknown, r.Kind);
+        Assert.Equal(0, r.Confidence);
+        Assert.True(r.RequiresConfirmation);
+        Assert.Contains(name, r.Evidence);   // 证据原文
     }
 
     [Fact]
@@ -138,6 +169,24 @@ public class StoreyParserTests
         Assert.Equal(new[] { 1, 2, 3 }, StoreyParser.ParseFloorList("1~3"));
         Assert.Equal(new[] { 2, 4, 6 }, StoreyParser.ParseFloorList("2,4,6"));
         Assert.Equal(new[] { 5 }, StoreyParser.ParseFloorList("5"));
+    }
+
+    [Fact]
+    public void ParseFloorList_ChineseNumerals_RangeAndList()
+    {
+        Assert.Equal(new[] { 1, 2, 3 }, StoreyParser.ParseFloorList("一~三"));   // A：confirm-storey 同语法可用
+        Assert.Equal(new[] { 2, 4, 6 }, StoreyParser.ParseFloorList("二，四，六"));
+    }
+
+    [Fact]
+    public void ParseFloorList_PreservesNegativeSigns()
+    {
+        // B：分隔符盲切 `-` 会把负楼层切成正数（"-3~-1"→[1,3]、"-1"→[1]），
+        // 用户照文档 confirm-storey --floors -3~-1 会把地下共享图静默确认成地上层——回归钉死。
+        Assert.Equal(new[] { -3, -2, -1 }, StoreyParser.ParseFloorList("-3~-1"));
+        Assert.Equal(new[] { -1 }, StoreyParser.ParseFloorList("-1"));
+        Assert.Equal(new[] { -1, -2 }, StoreyParser.ParseFloorList("-1,-2"));
+        Assert.Equal(new[] { 1, 2, 3 }, StoreyParser.ParseFloorList("1-3"));     // 正区间中缀不回归
     }
 
     [Fact]

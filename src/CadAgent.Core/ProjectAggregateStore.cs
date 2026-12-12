@@ -28,8 +28,18 @@ public static class ProjectAggregateStore
     public static void Save(string path, ProjectAggregate agg)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-        string tmp = path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(agg, Opts));
-        File.Move(tmp, path, overwrite: true);
+        // R14a：固定名 path+".tmp" 并发写会互踩——GUID 后缀保证每写独立临时文件（原子 tmp+Move 不变）。
+        string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(agg, Opts));
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch
+        {
+            // 失败不留残骸（同目标并发替换瞬时竞态亦然）：清掉本次 tmp 再如实上抛。
+            try { File.Delete(tmp); } catch { /* 清理尽力而为，原始异常优先 */ }
+            throw;
+        }
     }
 }

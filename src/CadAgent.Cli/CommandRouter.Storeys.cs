@@ -10,7 +10,7 @@ namespace CadAgent.Cli;
 
 /// <summary>
 /// 切片#6：楼层归属编排（spec §8/§9）。解析是确定性规则，零 IO/COM；
-/// 人工确认在 StoreySourceHash 未变时跨重扫保留，变化即失效并记 storey-stale。
+/// 人工确认在 StoreySourceHash 未变时跨重扫保留，变化即失效（storey-stale 记账在 Save 成功后，D）。
 /// </summary>
 public static partial class CommandRouter
 {
@@ -35,24 +35,29 @@ public static partial class CommandRouter
             Provenance.GeometryInference, r.RequiresConfirmation, false, null, null);
 
     /// <summary>
-    /// ApplyStoreys 解析汇总 = storey-parsed 审计载荷（键序 count/parsed/pending/stale/unresolved）。
-    /// R1 save-before-audit：本记录由调用方在 overlay Save 成功后记账（Save 失败不记账）。
+    /// ApplyStoreys 解析汇总 = storey-parsed / storey-stale 审计载荷（键序 count/parsed/pending/stale/unresolved）。
+    /// R1 save-before-audit：storey-parsed 与 storey-stale（D）都由调用方在 overlay Save 成功后记账
+    /// （Save 失败不记账——失效不留痕，不做 HumanConfirmed 固化的假账）。StaleSheetIds/PreviousHash/NewHash
+    /// 即 <see cref="AppendStaleAudits"/> 的输入。
     /// </summary>
-    internal sealed record StoreyParseSummary(int Count, int Parsed, int Pending, int Stale, int Unresolved);
+    internal sealed record StoreyParseSummary(int Count, int Parsed, int Pending, int Stale, int Unresolved,
+        IReadOnlyList<string> StaleSheetIds, string? PreviousHash, string NewHash);
 
     /// <summary>
-    /// 逐幅面解析楼层并落 overlay：StoreySourceHash 未变时保留人工确认；变化即失效并记 storey-stale。
-    /// 永不自动归属未确认解析（RequiresConfirmation 的行只是记录，不产生 Confirmed）。
-    /// 返回 <see cref="StoreyParseSummary"/>：storey-parsed 记账不在本方法内——由 scan 在 overlay
-    /// Save 成功后写（R1 先落盘后审计，#2 save-before-audit 口径；Save 失败不记账并如实报错）。
+    /// 逐幅面解析楼层并落 overlay：StoreySourceHash 未变时保留人工确认；变化即失效并列入
+    /// <see cref="StoreyParseSummary.StaleSheetIds"/>。永不自动归属未确认解析（RequiresConfirmation
+    /// 的行只是记录，不产生 Confirmed）。纯函数无 IO：返回 <see cref="StoreyParseSummary"/>，
+    /// storey-parsed 与 storey-stale 记账都不在本方法内——由 scan 在 overlay Save 成功后写
+    /// （R1 先落盘后审计，#2 save-before-audit 口径；D：stale 同理，Save 失败不记账并如实报错）。
     /// 记账 payload 含 spec §9 的 {count,parsed,unresolved,pending} 与 brief 的 stale（加性，
     /// 见报告：spec/brief 键名冲突取并集）。
     /// </summary>
-    internal static StoreyParseSummary ApplyStoreys(SemanticOverlay overlay, IReadOnlyList<SheetRecord> sheets, string hash,
-        SqliteAuditStore audit, OperatorIdentity op, string session, TextWriter stderr)
+    internal static StoreyParseSummary ApplyStoreys(SemanticOverlay overlay, IReadOnlyList<SheetRecord> sheets, string hash)
     {
-        bool hashSame = string.Equals(overlay.StoreySourceHash ?? "", hash, StringComparison.Ordinal);
+        string? previousHash = overlay.StoreySourceHash;
+        bool hashSame = string.Equals(previousHash ?? "", hash, StringComparison.Ordinal);
         int parsed = 0, pending = 0, stale = 0;
+        var staleSheetIds = new List<string>();
         foreach (var sheet in sheets.OrderBy(s => s.SheetId, StringComparer.Ordinal))
         {
             var existing = overlay.Storeys.FirstOrDefault(s => s.SheetId == sheet.SheetId);
@@ -60,11 +65,7 @@ public static partial class CommandRouter
             if (existing is { Confirmed: true } && !hashSame)
             {
                 stale++;
-                audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
-                    "semantic", "storey-stale", sheet.SheetId,
-                    JsonSerializer.Serialize(new { reason = "图名/标题栏属性变化", oldHash = overlay.StoreySourceHash, newHash = hash }),
-                    "", "", "", ""));
-                stderr.WriteLine($"楼层归属已失效（图名/标题栏变化）：{sheet.SheetId}，请重新 confirm-storey");
+                staleSheetIds.Add(sheet.SheetId);   // 记账延至 Save 成功后（D：镜像 R9）
             }
             var rec = ToRecord(sheet.SheetId, StoreyParser.Parse(sheet));
             overlay.UpsertStorey(rec);
@@ -73,7 +74,25 @@ public static partial class CommandRouter
         overlay.StoreySourceHash = hash;
         // unresolved=未解析出层号的行（Floors 空，含类型桶/冲突/未知）；stale=本轮被哈希变化作废的人工确认。
         int unresolved = overlay.Storeys.Count(s => s.Floors.Count == 0);
-        return new StoreyParseSummary(overlay.Storeys.Count, parsed, pending, stale, unresolved);
+        return new StoreyParseSummary(overlay.Storeys.Count, parsed, pending, stale, unresolved,
+            staleSheetIds, previousHash, hash);
+    }
+
+    /// <summary>
+    /// storey-stale 记账（D）：镜像 R9 save-before-audit——由 scan 在 overlay Save 成功后调用；
+    /// Save 失败不调用（失效不留痕）。逐幅面记账并提示重新 confirm-storey。
+    /// </summary>
+    internal static void AppendStaleAudits(StoreyParseSummary summary, SqliteAuditStore audit,
+        OperatorIdentity op, string session, TextWriter stderr)
+    {
+        foreach (var sheetId in summary.StaleSheetIds)
+        {
+            audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
+                "semantic", "storey-stale", sheetId,
+                JsonSerializer.Serialize(new { reason = "图名/标题栏属性变化", oldHash = summary.PreviousHash, newHash = summary.NewHash }),
+                "", "", "", ""));
+            stderr.WriteLine($"楼层归属已失效（图名/标题栏变化）：{sheetId}，请重新 confirm-storey");
+        }
     }
 
     /// <summary>
