@@ -45,7 +45,9 @@ public class RoomNameLexiconTests : IDisposable
         var lex = RoomNameLexicon.Resolve(new[] { pkg });
         Assert.Contains("商铺", lex);
         Assert.Contains("客厅", lex);
-        Assert.Equal(lex.Count, lex.Distinct(StringComparer.Ordinal).Count());
+        // 并集精确大小：内置 13 + trim 后的“商铺” = 14；“客厅”与“商铺 ”均不得新增条目
+        Assert.Equal(14, lex.Count);
+        Assert.DoesNotContain("商铺 ", lex);   // 未 trim 的原串不得残留在词表里
     }
 
     [Fact]
@@ -79,5 +81,17 @@ public class RoomNameLexiconTests : IDisposable
         Assert.Equal("商铺", shop.Name);
         Assert.Equal(6000, shop.Width, 0);
         Assert.Equal(4000, shop.Depth, 0);
+    }
+
+    [Fact]
+    public void AnnotateRooms_WithCustomLexicon_MarksShopTextAsRoom()
+    {
+        // 标注路径（SemanticScanner/T7 复用）同样受词表参数化支配：传 “商铺” 才标 Room
+        var session = DrawingSession.Load(_path);
+        var overlay = new SemanticOverlay();
+        string handle = session.Doc.Entities.OfType<TextEntity>().Single(t => t.Value == "商铺").Handle.ToString();
+        RoomDetector.AnnotateRooms(session, overlay, new[] { "商铺" });
+        var room = overlay.Annotations.Single(a => a.TargetHandle == handle && a.Class == SemanticClass.Room);
+        Assert.True(room.Confidence >= 0.6);
     }
 }
