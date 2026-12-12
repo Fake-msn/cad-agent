@@ -167,22 +167,54 @@ public static class RoomReconstructor
     /// 该规则下每个有界面按顺时针收敛（有向面积为负，与 spec 的「墙面内侧」口径一致），外轮廓为逆时针；
     /// 只保留有界面，零面积/退化环丢弃。
     /// </para>
+    /// <para>
+    /// <b>弧墙剔除</b>：<see cref="WallSegment.IsArc"/> 为 true 的墙在 noding/建边<b>之前</b>剔除，永不成环边。
+    /// 弧墙端点来自 bbox 导出的弦，弦是一条「假直线边界」：在密集节点处会与邻近直墙焊接，
+    /// 悄悄闭出一个 AxisAligned/HasWidth 仍为 true 的<b>假房间</b>——spec §7/§11 明令禁止假房间，
+    /// 故宁可少闭一个环也不凭空造墙。<c>arcWallsExcluded</c> 回报剔除条数，
+    /// <b>调用方必须把该降级（环缺失/未闭合可能由弧墙引起）向上披露</b>，不得静默吞掉；
+    /// 真实弧几何（圆心/半径/张角）是后续切片，本算子不支持。
+    /// </para>
     /// </summary>
     internal static IReadOnlyList<RingPolygon> ExtractRings(IReadOnlyList<WallSegment> walls)
+        => ExtractRings(walls, out _);
+
+    /// <summary>
+    /// 同 <see cref="ExtractRings(IReadOnlyList{WallSegment})"/>，并回报被剔除的弧墙条数。
+    /// 弧墙一律剔除（弦会伪造直线边界、闭出假房间），<b>调用方必须披露该降级</b>；真实弧支持为后续切片。
+    /// </summary>
+    /// <param name="walls">墙段集合。</param>
+    /// <param name="arcWallsExcluded">被剔除的 <see cref="WallSegment.IsArc"/> 墙条数（每条只计一次）。</param>
+    internal static IReadOnlyList<RingPolygon> ExtractRings(
+        IReadOnlyList<WallSegment> walls, out int arcWallsExcluded)
     {
+        arcWallsExcluded = 0;
         if (walls is null || walls.Count == 0) return Array.Empty<RingPolygon>();
 
-        var (nodes, clusterOf) = WeldNodes(walls);
+        // 弧墙（IsArc）先剔除：弦端点会在密集节点处焊接、静默闭出假房间（见 summary「弧墙剔除」）。
+        int arcCount = 0;
+        for (int i = 0; i < walls.Count; i++) if (walls[i].IsArc) arcCount++;
+        IReadOnlyList<WallSegment> straightWalls = walls;
+        if (arcCount > 0)
+        {
+            arcWallsExcluded = arcCount;
+            var filtered = new List<WallSegment>(walls.Count - arcCount);
+            for (int i = 0; i < walls.Count; i++) if (!walls[i].IsArc) filtered.Add(walls[i]);
+            if (filtered.Count == 0) return Array.Empty<RingPolygon>();   // 全是弧墙 → 无环可提
+            straightWalls = filtered;
+        }
+
+        var (nodes, clusterOf) = WeldNodes(straightWalls);
 
         // 无向边去重：同一对节点只保留一条边，但合并全部来源墙（证据/标志按并集口径）。
         var edgeWalls = new Dictionary<(int A, int B), List<WallSegment>>();
-        for (int i = 0; i < walls.Count; i++)
+        for (int i = 0; i < straightWalls.Count; i++)
         {
             int a = clusterOf[2 * i], b = clusterOf[2 * i + 1];
             if (a < 0 || b < 0 || a == b) continue;   // 非有限端点或两端同簇（已被焊接吸收）
             var key = a < b ? (a, b) : (b, a);
             if (!edgeWalls.TryGetValue(key, out var list)) edgeWalls[key] = list = new List<WallSegment>();
-            list.Add(walls[i]);
+            list.Add(straightWalls[i]);
         }
         if (edgeWalls.Count == 0) return Array.Empty<RingPolygon>();
 

@@ -80,6 +80,16 @@ public class RoomReconstructorRingsTests
     }
 
     [Fact]
+    public void ExtractRings_ArcWall_ExcludedAndCounted()
+    {
+        var w = Rect(0, 0, 6000, 4000);
+        w[1] = w[1] with { IsArc = true };   // 弧墙按弦参与会伪造直线边界、闭出假房间 → 必须剔除并计数
+        var rings = RoomReconstructor.ExtractRings(w, out int arcWallsExcluded);
+        Assert.Empty(rings);
+        Assert.Equal(1, arcWallsExcluded);
+    }
+
+    [Fact]
     public void ExtractRings_LayerConventionWalls_FlagsNoWidth()
     {
         var r = Assert.Single(RoomReconstructor.ExtractRings(
