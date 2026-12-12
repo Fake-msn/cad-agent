@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using CadAgent.Core;
+using CadAgent.Core.Llm;
 using CadAgent.Data;
 using CadAgent.Data.Semantic;
 using CadAgent.Llm;
@@ -40,15 +41,15 @@ public static partial class CommandRouter
         { stderr.WriteLine($"用法: --floors 须为正整数（收到 {floors}）"); return 1; }
         int? below = null;
         string? belowRaw = GetOption(args, "--below");
-        if (belowRaw is not null && (!int.TryParse(belowRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int b) || b < 0))
+        int b = 0;                       // 先声明后 out（短路条件中 out 变量在 else 分支非确定赋值，CS0165）
+        if (belowRaw is not null && (!int.TryParse(belowRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out b) || b < 0))
         { stderr.WriteLine($"用法: --below 须为非负整数（收到 {belowRaw}）"); return 1; }
-        else if (belowRaw is not null) below = int.Parse(belowRaw, CultureInfo.InvariantCulture);
+        else if (belowRaw is not null) below = b;
 
         using var audit = OpenAudit(agentDir);
         var op = Identity(agentDir).Current;
         var rec = new BuildingRecord(above, below, op.Account, DateTimeOffset.UtcNow);
         string p = BuildingRecordPath(agentDir);
-        Directory.CreateDirectory(agentDir);
         string tmp = p + ".tmp";
         // 偏差②（brief 测试逐字 `"Above":3`）：紧凑序列化（WriteIndented 会产 `"Above": 3` 带空格）。
         File.WriteAllText(tmp, JsonSerializer.Serialize(rec));
@@ -148,14 +149,27 @@ public static partial class CommandRouter
         var profile = store.Profiles.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
         if (profile is null) return new DescriptionResult(factsMd, DescriptionMode.Facts, "no-provider");
 
-        // 出境闸：LocalOnly 只许 localhost；CloudAllowed 须显式 --confirm-egress
-        bool egressOk = profile.DataPolicy == DataPolicy.LocalOnly
-            ? IsLocalhostEndpoint(profile.Endpoint)
-            : args.Contains("--confirm-egress");
-        if (!egressOk)
+        // 出境闸：复用 EgressPolicy(agentDir)（Agent/Repl/VisionScan 同源口径，VisionScanMode:179-181）——
+        // .cadagent/local-only.txt 硬约束覆盖一切（--confirm-egress 亦不可绕开）；
+        // CloudAllowed 首次出境须 --confirm-egress 显式确认（flag 即确认通道：持久化 cloud-consent.json + 留痕）。
+        var egress = new EgressPolicy(agentDir);
+        var decision = egress.Evaluate(profile, drawingData: true);
+        if (decision == EgressDecision.BlockedLocalOnly)
         {
-            stderr.WriteLine($"LLM 出境未确认（profile={profile.Name}, policy={profile.DataPolicy}）：降级纯事实模式");
-            return new DescriptionResult(factsMd, DescriptionMode.Facts, "egress-not-confirmed");
+            stderr.WriteLine($"数据出境被本地约束阻止（local-only，profile={profile.Name}）：降级纯事实模式");
+            return new DescriptionResult(factsMd, DescriptionMode.Facts, "egress-blocked");
+        }
+        if (decision == EgressDecision.NeedsFirstCloudConsent)
+        {
+            if (!args.Contains("--confirm-egress"))
+            {
+                stderr.WriteLine($"LLM 出境未确认（profile={profile.Name}, policy={profile.DataPolicy}）：降级纯事实模式");
+                return new DescriptionResult(factsMd, DescriptionMode.Facts, "egress-not-confirmed");
+            }
+            egress.ConfirmCloudConsent();
+            audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
+                "building", "egress-consent", profile.Name,
+                JsonSerializer.Serialize(new { profile = profile.Name, endpoint = profile.Endpoint }), "", "", "", ""));
         }
 
         var protector = new DpapiKeyProtector(keysDir);

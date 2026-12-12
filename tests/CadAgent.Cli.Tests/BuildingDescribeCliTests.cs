@@ -1,5 +1,6 @@
 using CadAgent.Core;
 using CadAgent.Cli;
+using CadAgent.Llm;
 
 namespace CadAgent.Cli.Tests;
 
@@ -140,6 +141,98 @@ public class BuildingDescribeCliTests : IDisposable
         Assert.Contains("缺失", md);
         Assert.Contains("1,2", md);                                   // 1、2 层平面缺失
     }
+
+    /// <summary>假 ILlmClient：LlmClientFactory seam 真注入；回复须过事实校验器（只引 building:floors、无数字）。</summary>
+    private sealed class FakeDescribeClient : ILlmClient
+    {
+        public int Calls;
+        public Task<ChatResponse> ChatAsync(ChatRequest request, CancellationToken ct = default)
+        {
+            Calls++;
+            return Task.FromResult(new ChatResponse("- 各层平面以事实为准 [fact:building:floors]", new TokenUsage(10, 5), "m"));
+        }
+        public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<string>>(new[] { "m" });
+    }
+
+    [Fact]
+    public void Describe_LocalOnlyProfileLocalhost_UsesLlmViaFactory()
+    {
+        Run("semantic", "scan", "--drawing", _dwg);
+        WriteProfile(name: "local", endpoint: "http://localhost:11434/v1", policy: DataPolicy.LocalOnly);
+        StoreKey("local", "sk-local-key");
+        var fake = new FakeDescribeClient();
+        CommandRouter.LlmClientFactory = (p, k) => fake;
+        string outMd = Path.Combine(_dir, "llm-local.md");
+        var (code, stdout, _) = Run("building", "describe", "--drawing", _dwg, "--out", outMd);
+
+        Assert.Equal(0, code);
+        Assert.Contains("mode=llm", stdout);
+        Assert.Equal(1, fake.Calls);                                 // 假 client 真被调用（注入生效）
+        Assert.Contains("LLM 改写", File.ReadAllText(outMd));
+    }
+
+    [Fact]
+    public void Describe_LocalOnlyProfileCloudEndpoint_DegradesToFacts()
+    {
+        Run("semantic", "scan", "--drawing", _dwg);
+        WriteProfile(name: "local", endpoint: "https://api.example.com/v1", policy: DataPolicy.LocalOnly);
+        StoreKey("local", "sk-local-key");                           // 有 key 也必须被 LocalOnly 硬约束挡住
+        var fake = new FakeDescribeClient();
+        CommandRouter.LlmClientFactory = (p, k) => fake;
+        string outMd = Path.Combine(_dir, "facts-local.md");
+        var (code, stdout, stderr) = Run("building", "describe", "--drawing", _dwg, "--out", outMd);
+
+        Assert.Equal(0, code);
+        Assert.Contains("mode=facts", stdout);
+        Assert.Contains("egress-blocked", stdout);                   // EgressPolicy BlockedLocalOnly 专门语义
+        Assert.Equal(0, fake.Calls);                                 // 不得发送
+        Assert.Contains("数据出境被本地约束阻止", stderr);
+    }
+
+    [Fact]
+    public void Describe_CloudProfileWithConfirmEgress_UsesLlmViaFactory()
+    {
+        Run("semantic", "scan", "--drawing", _dwg);
+        WriteProfile(name: "cloud", endpoint: "https://api.example.com/v1", policy: DataPolicy.CloudAllowed);
+        StoreKey("cloud", "sk-cloud-key");
+        var fake = new FakeDescribeClient();
+        CommandRouter.LlmClientFactory = (p, k) => fake;
+        string outMd = Path.Combine(_dir, "llm-cloud.md");
+        var (code, stdout, _) = Run("building", "describe", "--drawing", _dwg, "--out", outMd, "--confirm-egress");
+
+        Assert.Equal(0, code);
+        Assert.Contains("mode=llm", stdout);
+        Assert.Equal(1, fake.Calls);
+        Assert.Contains("LLM 改写", File.ReadAllText(outMd));
+        // 既有调用方语义：flag 即确认通道 → cloud-consent.json 持久化 + egress-consent 留痕
+        var audit = new SqliteAuditStore(Path.Combine(_dir, ".cadagent", "audit.db"));
+        Assert.Contains(audit.ReadAll().Select(r => r.Entry.Kind), k => k == "egress-consent");
+    }
+
+    [Fact]
+    public void Describe_LocalOnlyFile_BlockedEvenWithConfirmEgress()
+    {
+        // R1 回归锁：local-only.txt 硬约束覆盖一切——即使 --confirm-egress 也不得发送。
+        Run("semantic", "scan", "--drawing", _dwg);
+        WriteProfile(name: "cloud", endpoint: "https://api.example.com/v1", policy: DataPolicy.CloudAllowed);
+        StoreKey("cloud", "sk-cloud-key");
+        File.WriteAllText(Path.Combine(_dir, ".cadagent", "local-only.txt"), "图纸数据禁止出境");
+        var fake = new FakeDescribeClient();
+        CommandRouter.LlmClientFactory = (p, k) => fake;
+        string outMd = Path.Combine(_dir, "blocked.md");
+        var (code, stdout, stderr) = Run("building", "describe", "--drawing", _dwg, "--out", outMd, "--confirm-egress");
+
+        Assert.Equal(0, code);
+        Assert.Contains("mode=facts", stdout);
+        Assert.Contains("egress-blocked", stdout);
+        Assert.Equal(0, fake.Calls);                                 // 一票否决，client 不得被触达
+        Assert.Contains("数据出境被本地约束阻止", stderr);
+        Assert.Contains("纯事实", File.ReadAllText(outMd));
+    }
+
+    private void StoreKey(string name, string key) =>
+        new DpapiKeyProtector(Path.Combine(_dir, ".cadagent", "keys")).Store(name, key);
 
     private void WriteProfile(string name, string endpoint, DataPolicy policy)
     {
