@@ -106,4 +106,28 @@ public class BuildingDescriptionServiceTests
         Assert.Equal(DescriptionMode.Facts, r.Mode);
         Assert.Equal("validation-failed", r.Reason);
     }
+
+    [Fact]
+    public void RenderWithLlm_DigitBearingFactIdCitation_KeepsLlmMode()
+    {
+        // R1 回归：sheet:S0 的 FactId 含数字 "0"，允许集只来自图号 E-01 → {"01"}；
+        // 引用尾的数字不是陈述数字，不得误拒。
+        string reply = "- 独立平面：三层平面图（图号 E-01）[fact:sheet:S0]\n";
+        Assert.True(BuildingDescriptionService.Validate(reply, Facts(), out string reason), reason);
+        var r = BuildingDescriptionService.RenderWithLlm(Facts(), new FakeClient(reply), "d.dwg");
+        Assert.Equal(DescriptionMode.Llm, r.Mode);
+        Assert.Null(r.Reason);
+    }
+
+    [Fact]
+    public void RenderWithLlm_OutOfFactNumberDespiteDigitCitationTail_DegradesToFacts()
+    {
+        // R1 回归：引用尾带数字不救正文越界数字——999 不在 sheet:S0 允许集 {"01"}，仍须拒绝。
+        string reply = "- 幅面有 999 张 [fact:sheet:S0]\n";
+        Assert.False(BuildingDescriptionService.Validate(reply, Facts(), out string reason));
+        Assert.StartsWith("number-not-in-fact", reason);
+        var r = BuildingDescriptionService.RenderWithLlm(Facts(), new FakeClient(reply), "d.dwg");
+        Assert.Equal(DescriptionMode.Facts, r.Mode);
+        Assert.Equal("validation-failed", r.Reason);
+    }
 }

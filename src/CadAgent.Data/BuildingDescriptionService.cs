@@ -13,6 +13,7 @@ public sealed record DescriptionResult(string Markdown, DescriptionMode Mode, st
 public static class BuildingDescriptionService
 {
     private static readonly Regex CitationRx = new(@"\[fact:(?<id>[^\]]+)\]\s*$", RegexOptions.Compiled);
+    private static readonly Regex CitationMarkRx = new(@"\[fact:[^\]]+\]", RegexOptions.Compiled);
     private static readonly Regex NumberRx = new(@"\d+(?:\.\d+)?", RegexOptions.Compiled);
 
     public static string RenderFacts(BuildingFacts facts, string drawingName)
@@ -138,7 +139,8 @@ public static class BuildingDescriptionService
                     .Concat(new[] { facts.Reconciliation.AuthoritativeAbove?.ToString() ?? "", facts.Reconciliation.AuthoritativeBelow?.ToString() ?? "" })
                     .Where(s => s.Length > 0).SelectMany(s => NumberRx.Matches(s).Select(x => x.Value)), StringComparer.Ordinal);
 
-            foreach (Match num in NumberRx.Matches(line))
+            // R1：FactId 可含数字（sheet:S0→"0"），引用段不算陈述数字——只对剥掉 [fact:…] 后的陈述文本抽数字。
+            foreach (Match num in NumberRx.Matches(CitationMarkRx.Replace(line, "")))
                 if (!allowed.Contains(num.Value)) { reason = $"number-not-in-fact:{id}:{num.Value}"; return false; }
         }
         return true;
