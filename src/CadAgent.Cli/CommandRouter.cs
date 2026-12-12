@@ -598,7 +598,7 @@ public static partial class CommandRouter
     {
         if (positional.Length < 2)
         {
-            stderr.WriteLine("semantic 需要子命令: scan|show|map|map-block|promote");
+            stderr.WriteLine("semantic 需要子命令: scan|show|map|map-block|promote|rooms|confirm-room");
             return 1;
         }
         return positional[1] switch
@@ -609,13 +609,16 @@ public static partial class CommandRouter
             // BF-T4（块级纠偏切片，spec §13.3）：块→符号人工确认（复核制，overlay-only）。
             "map-block" => SemanticMapBlock(args, agentDir, session, stdout, stderr),
             "promote" => SemanticPromote(args, agentDir, session, stdout, stderr),
+            // 切片#2 T8（spec §9/§11）：房间候选列表与人工确认——同一入口 RoomConfirmationService。
+            "rooms" => SemanticRooms(args, agentDir, stdout, stderr),
+            "confirm-room" => SemanticConfirmRoom(args, RequireOption(args, "--drawing"), agentDir, session, stdout, stderr),
             _ => UnknownSemanticSubcommand(positional[1], stderr)
         };
     }
 
     private static int UnknownSemanticSubcommand(string sub, TextWriter stderr)
     {
-        stderr.WriteLine($"未知 semantic 子命令: {sub}（可用: scan|show|map|map-block|promote）");
+        stderr.WriteLine($"未知 semantic 子命令: {sub}（可用: scan|show|map|map-block|promote|rooms|confirm-room）");
         return 1;
     }
 

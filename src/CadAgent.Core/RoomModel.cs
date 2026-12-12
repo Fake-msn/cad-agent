@@ -36,7 +36,10 @@ public sealed record RoomCandidate(
     IReadOnlyList<double> Polygon, InscribeRect? InscribeRect,
     double AreaM2, double Confidence, Provenance Provenance,
     IReadOnlyList<string> EvidenceHandles, RoomCandidateFlags Flags, string PolygonHash,
-    bool Confirmed, string? ConfirmedBy, DateTimeOffset? ConfirmedTs);
+    bool Confirmed, string? ConfirmedBy, DateTimeOffset? ConfirmedTs,
+    // 切片#2 T8：人工驳回（末位可选参数——既有构造点逐字兼容）。Rejected=true 的候选
+    // 不得被 confirm 复活（RoomConfirmationService 第二闸），且跨重扫存活（ApplyRoomArtifacts）。
+    bool Rejected = false);
 
 /// <summary>障碍集来源（深读优先，图层约定与块指纹兜底）。</summary>
 public enum ObstacleSource { Native, Explode, LayerConvention, BlockFingerprint }

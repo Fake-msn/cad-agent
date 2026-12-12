@@ -10,7 +10,9 @@ namespace CadAgent.Cli;
 /// <para>
 /// <b>确认保留</b>：重扫会整表重算候选，人工确认不能因此白丢——同一房间（Id 相同）
 /// 且几何没变（PolygonHash 相同）且旧行已确认 → 继承 Confirmed/ConfirmedBy/ConfirmedTs；
-/// 其余一律重置为未确认（几何变了，旧确认不再成立）。Id 比较 OrdinalIgnoreCase、
+/// 其余一律重置为未确认（几何变了，旧确认不再成立）。**驳回（Rejected）同条件继承**，
+/// 重扫不得复活被驳回的候选。
+/// Id 比较 OrdinalIgnoreCase、
 /// PolygonHash 比较 Ordinal（与 <see cref="SemanticOverlay.UpsertRoomCandidate"/> 同口径）；
 /// 旧 overlay 若含重复 Id（手工编辑/旧版本），只认首行，不抛异常。
 /// </para>
@@ -59,16 +61,20 @@ public static partial class CommandRouter
         overlay.RoomCandidates.Clear();
         foreach (var c in candidates)
         {
-            // 继承条件：同 Id + 同 PolygonHash + 旧行已确认（形状没变，确认仍然成立）。
+            // 继承条件：同 Id + 同 PolygonHash（形状没变，人工判定仍然成立）。形状变了即新行——
+            // 旧确认/驳回不得跨形状沿用（否则改了图还沿用旧结论）。
             if (previous.TryGetValue(c.Id, out var old)
-                && string.Equals(old.PolygonHash, c.PolygonHash, StringComparison.Ordinal)
-                && old.Confirmed)
+                && string.Equals(old.PolygonHash, c.PolygonHash, StringComparison.Ordinal))
             {
+                // Rejected 一律继承：驳回是“这个房间不该自动处理”的人工结论，重扫不得复活
+                // （spec §9；被驳回行 Confirmed 恒 false，故确认继承条件收敛到 !old.Rejected）。
+                bool keepConfirmed = old.Confirmed && !old.Rejected;
                 overlay.UpsertRoomCandidate(c with
                 {
-                    Confirmed = true,
-                    ConfirmedBy = old.ConfirmedBy,
-                    ConfirmedTs = old.ConfirmedTs,
+                    Confirmed = keepConfirmed,
+                    ConfirmedBy = keepConfirmed ? old.ConfirmedBy : null,
+                    ConfirmedTs = keepConfirmed ? old.ConfirmedTs : null,
+                    Rejected = old.Rejected || c.Rejected,
                 });
             }
             else overlay.UpsertRoomCandidate(c);

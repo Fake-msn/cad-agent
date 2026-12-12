@@ -48,6 +48,20 @@ public class RoomArtifactsTests
     }
 
     [Fact]
+    public void Apply_RejectedCandidate_SurvivesRescan()
+    {
+        var o = new SemanticOverlay();
+        CommandRouter.ApplyRoomArtifacts(o, Rect(), new[] { Shop() }, new[] { ShopPkg() }, "h1");
+        o.UpsertRoomCandidate(o.RoomCandidates[0] with { Rejected = true });
+
+        CommandRouter.ApplyRoomArtifacts(o, Rect(), new[] { Shop() }, new[] { ShopPkg() }, "h1");
+
+        var after = Assert.Single(o.RoomCandidates);   // T8：驳回跨重扫存活，不得复活
+        Assert.True(after.Rejected);
+        Assert.False(after.Confirmed);
+    }
+
+    [Fact]
     public void Apply_NewShape_ResetsConfirmation()
     {
         var o = new SemanticOverlay();
