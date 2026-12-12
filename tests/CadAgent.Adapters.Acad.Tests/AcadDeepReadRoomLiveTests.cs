@@ -134,7 +134,8 @@ public class AcadDeepReadRoomLiveTests
     /// 无论 CADAGENT_RUNTIME 是 acad 还是 zwcad，census 0 一律 census-zero，不触发 COM、不出
     /// 房间候选（roomCandidates=0）、不出障碍（obstacles=0）。反向不变量（R17 fail-closed：
     /// census/前置检查异常 → census-failed，绝不落 census-zero）由 Cli.Tests
-    /// DeepReadAutoScanTests 以 fake 钉住，本用例只证真实标本的正向事实。
+    /// <c>DeepReadAutoScanTests.Scan_CensusPresent_PreflightProbeThrows_FailClosedCensusFailed</c>
+    /// 以 fake 探针钉住，本用例只证真实标本的正向事实。
     /// </summary>
     [SkippableFact]
     public void AutoDeepRead_OnT3Export_IsSkippedAsCensusZero()

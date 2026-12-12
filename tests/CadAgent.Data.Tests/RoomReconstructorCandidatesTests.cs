@@ -186,4 +186,23 @@ public class RoomReconstructorCandidatesTests
         Assert.Equal(a[0].PolygonHash, b[0].PolygonHash);
         Assert.Equal(a[0].Polygon, b[0].Polygon);
     }
+
+    [Fact]
+    public void Reconstruct_AxisAlignedRing_InscribeKernelGridCap_AppendsAssumed()
+    {
+        // R23 组装级分支：轴对齐闭合环存在（600m×600m → 内接矩形内核 nx·ny=6000×6000
+        // 超过 4,000,000 单元上限 → LargestInscribedRect 诚实返回 null，网格矩阵不建），
+        // 候选仍按环出（Polygon/PolygonHash/面积照常），但追加 Assumed 披露「不可自动放置」；
+        // 置信度仍按环证据取值（有墙厚 0.75），不落回无环 Assumed 的 0.4。禁止自动布灯由
+        // InscribeRect=null 保证（#1 消费口径）。
+        var r = Assert.Single(RoomReconstructor.Reconstruct(
+            RectWalls(0, 0, 600000, 600000), new[] { A("t14", "商铺", 300000, 300000) }));
+        Assert.True(r.Flags.HasFlag(RoomCandidateFlags.Assumed));
+        Assert.False(r.Flags.HasFlag(RoomCandidateFlags.Rotated));   // 轴对齐环：无 Rotated
+        Assert.Equal(0.75, r.Confidence, 6);                          // 环级置信度（非 0.4）
+        Assert.Null(r.InscribeRect);
+        Assert.NotEqual("", r.PolygonHash);                           // 环确实闭合提取了
+        Assert.Equal(4, r.EvidenceHandles.Count);
+        Assert.Equal(360000.0, r.AreaM2, 6);                          // 600m×600m
+    }
 }

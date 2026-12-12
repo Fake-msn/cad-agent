@@ -22,7 +22,9 @@ namespace CadAgent.Cli;
 /// </para>
 /// <para>
 /// <b>来源哈希</b>：末了写 <see cref="SemanticOverlay.RoomSourceHash"/> = 本轮图纸哈希，
-/// 供 <see cref="MarkStaleRooms"/> 判定候选是否过期。
+/// 供 <see cref="RoomConfirmationService.IsStale"/> 判定候选是否过期（确认闸①与列表 stale 徽标
+/// 共用的单一判据；R27 裁定：本切片不设独立的「哈希变化即清确认」入口——失效只拦确认闸，
+/// 重扫保留逻辑见上方确认保留段）。
 /// </para>
 /// </summary>
 public static partial class CommandRouter
@@ -90,27 +92,5 @@ public static partial class CommandRouter
         foreach (var o in obstacles) overlay.UpsertObstacle(o);
 
         overlay.RoomSourceHash = drawingHash;
-    }
-
-    /// <summary>
-    /// 图纸哈希变化 → 清除全部确认并按新哈希更新 RoomSourceHash；返回是否有失效。
-    /// 哈希未变 → 原样返回 false（幂等：调用方可能每次命令都调一次）。
-    /// </summary>
-    internal static bool MarkStaleRooms(SemanticOverlay overlay, string drawingHash)
-    {
-        ArgumentNullException.ThrowIfNull(overlay);
-        // 单一判据（RoomConfirmationService.IsStale），本处只负责清除 + 写新哈希。
-        if (!RoomConfirmationService.IsStale(overlay, drawingHash)) return false;
-
-        bool any = false;
-        for (int i = 0; i < overlay.RoomCandidates.Count; i++)
-        {
-            var c = overlay.RoomCandidates[i];
-            if (!c.Confirmed) continue;
-            overlay.RoomCandidates[i] = c with { Confirmed = false, ConfirmedBy = null, ConfirmedTs = null };
-            any = true;
-        }
-        overlay.RoomSourceHash = drawingHash;
-        return any;
     }
 }

@@ -122,31 +122,9 @@ public class RoomArtifactsTests
         Assert.Equal("变配电站", Assert.Single(o.RoomCandidates).Name);
     }
 
-    [Fact]
-    public void MarkStale_HashChange_ClearsConfirmationsAndReturnsTrue()
-    {
-        var o = new SemanticOverlay();
-        CommandRouter.ApplyRoomArtifacts(o, Rect(), new[] { Shop() }, new[] { ShopPkg() }, "h1");
-        o.UpsertRoomCandidate(o.RoomCandidates[0] with
-        { Confirmed = true, ConfirmedBy = "Fake-msn", ConfirmedTs = DateTimeOffset.UnixEpoch });
-
-        bool stale = CommandRouter.MarkStaleRooms(o, "h2");
-
-        Assert.True(stale);
-        Assert.Equal("h2", o.RoomSourceHash);
-        Assert.False(o.RoomCandidates[0].Confirmed);
-        Assert.Null(o.RoomCandidates[0].ConfirmedBy);
-        Assert.False(CommandRouter.MarkStaleRooms(o, "h2"));   // 幂等
-    }
-
-    [Fact]
-    public void MarkStale_SameHash_NoChange()
-    {
-        var o = new SemanticOverlay();
-        CommandRouter.ApplyRoomArtifacts(o, Rect(), new[] { Shop() }, new[] { ShopPkg() }, "h1");
-        o.UpsertRoomCandidate(o.RoomCandidates[0] with
-        { Confirmed = true, ConfirmedBy = "Fake-msn", ConfirmedTs = DateTimeOffset.UnixEpoch });
-        Assert.False(CommandRouter.MarkStaleRooms(o, "h1"));
-        Assert.True(o.RoomCandidates[0].Confirmed);
-    }
+    // R27（PR#44 合并前修复波）：孤儿 MarkStaleRooms 及其两测试已删除——图纸哈希失效的
+    // 唯一机制是 RoomConfirmationService.IsStale（确认闸①/列表徽标），重扫保留在
+    // ApplyRoomArtifacts（Id+PolygonHash）；删除前两条用例（MarkStale_HashChange/SameHash）
+    // 的行为已由 RoomConfirmCliTests.ConfirmRoom_StaleDrawing_RefusesAndMarksStale 与
+    // RoomConfirmationServiceTests 覆盖。
 }

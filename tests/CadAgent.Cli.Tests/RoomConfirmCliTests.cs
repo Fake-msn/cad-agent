@@ -21,7 +21,11 @@ public class RoomConfirmCliTests : IDisposable
     {
         Directory.CreateDirectory(_dir);
         _drawing = Path.Combine(_dir, "plain.dxf");
-        File.WriteAllBytes(_drawing, File.ReadAllBytes(DxfFixture.CreateTempDxf(DxfFixture.AddSampleLine)));
+        // F4（PR#44 合并前修复波）：CreateTempDxf 的临时源用后即删——复制内容留在 _dir 内
+        // 随 Dispose 整目录清理，%TEMP% 不留 cadagent-test-*.dxf 孤儿。
+        string temp = DxfFixture.CreateTempDxf(DxfFixture.AddSampleLine);
+        try { File.WriteAllBytes(_drawing, File.ReadAllBytes(temp)); }
+        finally { File.Delete(temp); }
         _overlayPath = Path.Combine(_dir, ".cadagent", "semantic.json");
         _auditPath = Path.Combine(_dir, ".cadagent", "audit.db");
         // 预置 overlay：两个候选（一个可确认、一个已驳回）+ 与当前图纸一致的 RoomSourceHash

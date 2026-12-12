@@ -77,7 +77,7 @@ public static class RoomConfirmationService
             .ToList();
 
     /// <summary>
-    /// 候选是否过期（单一判据，CLI 列表徽标 / MarkStaleRooms / 确认闸① 共用，不得各写一份比较）：
+    /// 候选是否过期（单一判据，CLI 列表徽标 / 确认闸① 共用，不得各写一份比较）：
     /// overlay 记录的来源哈希 ≠ 当前图纸哈希。null 归一为空串（旧 overlay 无此字段 → 视为过期）。
     /// </summary>
     public static bool IsStale(SemanticOverlay overlay, string currentDrawingHash) =>

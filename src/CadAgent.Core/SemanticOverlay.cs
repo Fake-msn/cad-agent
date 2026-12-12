@@ -37,7 +37,8 @@ public sealed class SemanticOverlay
     /// <summary>
     /// 房间候选/障碍集来自哪一版图纸（图纸内容哈希）：候选的确认只对生成它的那版图纸成立。
     /// JSON 加性：旧 overlay 无此字段 → 反序列化 null（Load 也保持 null，表示“来源未知”），
-    /// 由后续 <c>CommandRouter.MarkStaleRooms</c> 判定过期并在重扫时更新。
+    /// 由 <c>RoomConfirmationService.IsStale</c> 判定过期（列表 stale 徽标/确认闸①共用单一判据）；
+    /// 重扫时的确认保留在 <c>CommandRouter.ApplyRoomArtifacts</c>（同 Id + 同 PolygonHash 才继承，R27）。
     /// </summary>
     public string? RoomSourceHash { get; set; }
 

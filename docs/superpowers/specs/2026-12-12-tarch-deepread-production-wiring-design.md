@@ -162,6 +162,7 @@ public sealed record ClearanceRule(
 
 **确认闭环**
 `semantic confirm-room --id` 写 `Confirmed=true` + `ConfirmedBy` + `ConfirmedTs`，并追加审计 `room-confirmed`（含 `PolygonHash`、`InscribeRect`、`SheetId`）；`--reject` 写 `room-rejected`，被拒候选不得被后续自动流程复活。重扫/重深读后若 `PolygonHash` 或所属图纸哈希变化 → 该确认失效为 stale，`layout-lighting`（#1）拒绝执行并提示重新确认。
+（R29 口径收正：重扫确认保留的唯一判据是 **Id + PolygonHash**；图纸哈希 staleness 走独立机制 `RoomSourceHash`/`RoomConfirmationService.IsStale`——拦确认闸与列表徽标，不在重扫时清除确认行。详见 §13。）
 
 ## 8. 数据流
 
@@ -190,12 +191,14 @@ semantic rooms（或 View 候选列表）→ 人工逐间核对（多边形/内�
 |---|---|
 | `semantic scan [--auto-deep \| --no-deep]` | 默认 `--auto-deep`；`--no-deep` 完全跳过深读（旧行为） |
 | `semantic rooms [--sheet <id>] [--json]` | 列候选：Id/Name/SheetId/面积/置信度/Flags/内接矩形/证据句柄/确认状态 |
-| `semantic confirm-room --id <id> [--reject] [--note <text>]` | 确认或驳回；幂等；写审计 |
+| `semantic confirm-room --id <id> [--reject] [--note <text>]` | 确认或驳回；幂等；写审计；**必填 `--drawing`**（stale 判定与审计 target 都取当前图纸哈希） |
 
 stdout 加性键（无深读时恒 0/空，旧键逐字不变）：
-`roomCandidates`、`obstacles`、`deepRead{ native, explode, degraded, reason, guidance }`。
+`roomCandidates`、`obstacles`、`deepRead{ native, explode, degraded, reason, guidance, arcWallsExcluded }`
+（合并前修复波：arcWallsExcluded 加性恒在，自动路径未跑=0；>0 时 guidance 追加弧墙提示并 stderr 一行，R14）。
 
-退出码：理解侧降级 = 0（照常出扫描结果）；确认/写入失败 = 1；未执行 = 2；非法输入 = 3。
+退出码：理解侧降级 = 0（照常出扫描结果）；确认/写入失败 = 1；未执行 = 2；非法输入 = 3
+（注：非法输入实际走 house 既有用法错误口径 **exit 1**，本仓库未用 3——本行 3 不落地）。
 
 新增审计 kind（全部加性）：`deep-read-attempted`、`deep-read-degraded`、`room-candidates`、`room-confirmed`、`room-rejected`、`room-stale`、`obstacles-collected`。
 
@@ -286,6 +289,8 @@ stdout 加性键（无深读时恒 0/空，旧键逐字不变）：
 
 - **#6（楼层归属 + 房间清单 + 逐层文字描述）** 消费：`RoomCandidate`（含 `SheetId`、`Name`、`AreaM2`、`Flags`）+ `SheetRecord`（`Name`/`Number`/`TitleAttributes`）。新增 `Storey` 归属与跨图对账；确定性层只出结构化事实，自然语言描述由 LLM 逐条挂事实来源生成。
 - **#1（半自动布灯 + 净距）** 消费：已确认 `RoomCandidate.InscribeRect` + `Obstacles` + skill 的 `ClearanceRule`。新增 `ClearanceChecker`（确定性最小位移）、`preview-lighting`（只读）、`layout-lighting` 可选 `roomId`/`clearance`。**preview 与 run 必须共用同一 `ClearanceChecker` 与同一参数序列化**，不一致即 `preview-run-divergence` 并 fail-closed。
+  - **暂缓接线（R28）**：`ClearanceRule` 本切片只交付 schema（`RoomModel.cs` 记录定义），**加载器未交付**——本切片无任何 skill 提供/解析净距规则；#1 必须先交付 `ClearanceRule` 加载器（院标 skill → 规则集），方可消费。
+- **确认保留口径（R29）**：§7「确认闭环」的重扫失效措辞按实现口径收正——**确认跨重扫保留的唯一判据是 Id + PolygonHash**（几何没变即继承，见 `ApplyRoomArtifacts`）；**图纸哈希 staleness 是独立机制**（`RoomSourceHash` + `RoomConfirmationService.IsStale`：只拦确认闸①/列表徽标，不在重扫时清除确认行）。两判据不混用。
 - 契约记录字段冻结后，任一侧需要改字段必须回到本 spec 修订并重跑两侧回归，不得单方改。
 
 ## 14. 风险与对策
@@ -307,7 +312,7 @@ stdout 加性键（无深读时恒 0/空，旧键逐字不变）：
 
 **门禁**：全 sln 两轮 `dotnet test CadAgent.sln` 均 **2985 通过 / 0 失败 / 35 跳过（3020）**，EXIT=0（日志 `outputs/gate/sln-gate1.log`、`sln-gate2.log`，相对路径）。跳过项：Acad 真机 12+RequiresAutoCAD 守卫、视觉 corpus 门控 3、View corpus 3、Cli 14 等环境守卫——skip≠pass，均有明文原因。
 
-**真机验收（2026-12-12 已执行，2/2 Pass）**：按 `docs/verification/tarch-deepread-protocol.md` 完成，证据 `outputs/deepread-acceptance/`（live-run2.log、specimen-elec-tdbe-01.txt、live-run-notes.txt，gitignored）。①标本 elec-tdbe-01（原生天正）：`deepReason=ok`、native=177、explode=177、rooms=1（消防控制室，`Unassigned` conf 0.4——该标本为桥架/配件大样图无闭合墙环，不造假环的预期诚实输出）、obstacles=1812（unavailable=115 按障碍处理）；②16#1116_t3_export（T3 对照）：`census-zero`、roomCandidates=0、不拉深读。字体链修复波（提交 `7342cb3`）：无扩展名 SHX 探测 + `INSTALLDIR\Fonts`（注册表 `ACAD-D001\Install`）+ TArch `sys` 目录 → 缺失 22→12；剩余 12 个工程字体（SIMPLEX/zwgj_enc/hztxt1/hzasc/JZFZ_ENA/KaiTi_GB2312.ttf/romans-sx/t.shx/ltypeshp/aecom-*）原设计环境专属、真实缺失 → 人工忽略决定 `CADAGENT_SKIP_FONT_PREFLIGHT=1`（协议 §1「忽略」的显式机制，缺失清单仍入证据）。运行中实测陷阱 3（Drawing1 保存框）按 `Close(false)→Quit` + 残留框代点【否】处置，无 NETLOAD/许可弹窗（受信桥）。View 真机截图未产出，以逐图记录+审计为证。
+**真机验收（2026-12-12 已执行，2/2 Pass）**：按 `docs/verification/tarch-deepread-protocol.md` 完成，证据 `outputs/deepread-acceptance/`（live-run2.log、specimen-elec-tdbe-01.txt、live-run-notes.txt，gitignored）。①标本 elec-tdbe-01（原生天正）：`deepReason=ok`、native=177、explode=177、rooms=1（消防控制室，`Unassigned` conf 0.4——该标本为桥架/配件大样图无闭合墙环，不造假环的预期诚实输出）、obstacles=1812（unavailable=115 按障碍处理）；②16#1116_t3_export（T3 对照）：`census-zero`、roomCandidates=0、不拉深读。字体链修复波（提交 `7342cb3`）：无扩展名 SHX 探测 + `INSTALLDIR\Fonts`（注册表 `ACAD-D001\Install`）→ 缺失 22→12（TArch `sys` 目录不是代码来源，是人工经 `CADAGENT_FONT_PATHS` 指定进入搜索链——合并前收正）；剩余 12 个工程字体（SIMPLEX/zwgj_enc/hztxt1/hzasc/JZFZ_ENA/KaiTi_GB2312.ttf/romans-sx/t.shx/ltypeshp/aecom-*）原设计环境专属、真实缺失 → 人工忽略决定 `CADAGENT_SKIP_FONT_PREFLIGHT=1`（协议 §1「忽略」的显式机制，缺失清单仍入证据）。运行中实测陷阱 3（Drawing1 保存框）按 `Close(false)→Quit` + 残留框代点【否】处置，无 NETLOAD/许可弹窗（受信桥）。View 真机截图未产出，以逐图记录+审计为证。
 
 **裁定**（详见台账 `.superpowers/sdd/2026-12-12-tarch-deepread-production-wiring/progress.md`）：R1–R22，关键项：R11 bbox 六分量、R12 消费侧过滤、R14/R19/R20 通道复用与披露、R15 障碍 bbox 四分量、R16 墙体实体化、R17 census-failed、R21 判定顺序绑死、R22 CLI 审计口径。
 
@@ -316,3 +321,5 @@ stdout 加性键（无深读时恒 0/空，旧键逐字不变）：
 **终审收口（docs-only，R23–R26）**：R23 `Assumed` 语义修正——有房名但无可用几何（无闭合墙环，**或**闭合环内接矩形退化/超限），两者均禁止自动布灯；本节 §6/§7 为契约口径，`RoomModel.cs` 行内注释不动（行内漂移以 spec 为准）。R24 多边形起点改「字典序最小顶点（X 再 Y）」（句柄无关，实现既定口径；§6 约束、§7 确定性口径、§14 风险表同步）。R25 `ObstacleSource.BlockFingerprint` 暂缓接线——指纹分类事实经 overlay 标注（`Source=LayerConvention`）进入障碍集（§7 ObstacleCollector 注）。R26 `AreaMismatch` 纯函数已实现并有测试，labelAreas 提取属 #6/图签表格提取范围，本切片不接线，生产路径暂不触发该 flag。协议文档 §4 `degraded=` 枚举同步为实际 `deepRead.reason` 集（ok / opted-out / census-zero / runtime-not-acad / foreign-instance / font-missing / bridge-unavailable / census-failed / explicit-flag；通道级时延/空读/网载超时留在 §2/§11 各自章节）。
 
 **测试增量**：Core 292→309、Data 870→948、Cli 379→389（含 14 环境跳过）、View 723→728、Acad 171/12skip、Acceptance 194、PerfBaseline 90——总计 3020，两轮一致。
+
+**合并前修复波（PR#44 门禁双 ISTQB 轴后，R27–R29）**：F1 深读披露面覆盖（census-failed fail-closed、runtime-not-acad 披露、产物块真跑 + `room-candidates`/`obstacles-collected` 审计，fake seams 零 COM）；F2/R14 stdout `deepRead.arcWallsExcluded` 加性披露（>0 时 guidance 追加 + stderr 一行，§9 已同步）；F5/R23 内接矩形内核网格上限 → `Assumed` 组装级测试；F6/R27 孤儿 `MarkStaleRooms` 删除（失效唯一机制 = `RoomConfirmationService.IsStale`，§7/§13 措辞收正）；F7/R28 `ClearanceRule` 加载器暂缓披露（schema-only）、R29 确认保留判据 = Id+PolygonHash（图纸哈希 staleness 独立）；F3/F4 注释与临时文件清理。裁定全文见台账。

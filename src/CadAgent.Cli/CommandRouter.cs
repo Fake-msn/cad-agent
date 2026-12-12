@@ -984,6 +984,9 @@ public static partial class CommandRouter
         // 否则「因弧墙缺环」会被误读成裸 Assumed）。候选/障碍只落 overlay（不写图纸、不进
         // DrawingHash），确认保留逻辑在 ApplyRoomArtifacts 内。整段 try/catch：理解侧产物失败
         // 不得毁掉既有确定性扫描（与 --native/--explode 既有降级口径一致，exit 仍 0）。
+        // R14（合并前修复波 F2 加性披露）：弧墙剔除数提升到 stdout deepRead——恒在
+        // （自动路径未跑=0），旧键 native/explode/degraded/reason 逐字不变。
+        int arcWallsExcluded = 0;
         if (autoNative || autoExplode)
         {
             try
@@ -992,7 +995,7 @@ public static partial class CommandRouter
                 var walls = WallGeometryBuilder.Build(walked, result.Overlay.NativeEntities,
                     result.Overlay.ExplodeEvidence, result.Overlay);
                 ApplyRoomArtifacts(result.Overlay, walls, walked, packages, hash);
-                int arcWallsExcluded = walls.Count(w => w.IsArc);
+                arcWallsExcluded = walls.Count(w => w.IsArc);
                 audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(),
                     session, "semantic", "room-candidates", drawingPath,
                     JsonSerializer.Serialize(new
@@ -1025,6 +1028,16 @@ public static partial class CommandRouter
                     JsonSerializer.Serialize(new { error = ex.Message }), hash, hash, "", ""));
                 stderr.WriteLine($"自动深读产物失败（{ex.Message}），房间候选/障碍集未更新（理解侧降级）");
             }
+        }
+        // R14（合并前修复波 F2 披露口径）：自动路径真跑过且弧墙剔除数 > 0 → deepRead.guidance
+        // 追加弧墙提示 + stderr 一行——「因弧墙缺环」不得被误读成裸 Assumed（调用方必须披露，
+        // RoomReconstructor.ExtractRings 契约）；剔除数 0（或自动路径未跑）→ 旧行为逐字不变。
+        string deepReadGuidance = deepGuidance ?? "";
+        if (arcWallsExcluded > 0)
+        {
+            string arcNote = $"环缺失可能由弧墙引起（arcWallsExcluded={arcWallsExcluded}），房间候选可能偏少";
+            deepReadGuidance = deepReadGuidance.Length > 0 ? deepReadGuidance + "；" + arcNote : arcNote;
+            stderr.WriteLine(arcNote);
         }
         // 候选披露载荷（审计与 stdout 共用；字段序固定 handle/blockName/kind/classHint，只披露不落标注）。
         var explodeCandidateDtos = explodeCandidates
@@ -1114,9 +1127,11 @@ public static partial class CommandRouter
                 .Select(d => new { blockName = d.BlockName, rxClass = d.RxClass, count = d.Count })
                 .ToArray(),
             // 切片#2 T7b2 stdout 加性三键恒在（旧键名字/顺序逐字不变）：overlay 房间候选数、
-            // 障碍集数、自动深读摘要 { native, explode, degraded, reason, guidance }——
+            // 障碍集数、自动深读摘要 { native, explode, degraded, reason, guidance, arcWallsExcluded }——
             // native/explode 即既有 nativeRead/explodeRead 计数（未跑恒 0；显式旗标时 reason=
             // explicit-flag、degraded=false、guidance 空串）。reason 取值见 DeepReadPolicy.SkipReasons + ok。
+            // R14（合并前修复波）：deepRead 加性 arcWallsExcluded 恒在（自动路径未跑=0）；
+            // >0 时 guidance 已追加弧墙提示（上方 F2 块），guidance 旧语义（policy 一次性指引）不变。
             roomCandidates = result.Overlay.RoomCandidates.Count,
             obstacles = result.Overlay.Obstacles.Count,
             deepRead = new
@@ -1125,7 +1140,8 @@ public static partial class CommandRouter
                 explode = explodeRead,
                 degraded = deepDegraded,
                 reason = deepReason,
-                guidance = deepGuidance ?? ""
+                guidance = deepReadGuidance,
+                arcWallsExcluded
             }
         }, SemanticJsonOpts));
         return 0;
