@@ -21,12 +21,13 @@ namespace CadAgent.Cli;
 public static partial class CommandRouter
 {
     /// <summary>
-    /// semantic rooms：只读列表（不入审计）。--sheet 过滤幅面；--json 输出结构化（含几何与
-    /// 置信度——不变量 2：置信度上限 0.75 必须对操作者可见）。
-    /// --drawing 可选：给定则顺带算 stale（overlay.RoomSourceHash ≠ 当前图纸哈希），
+    /// semantic rooms：只读列表（成功路径不入审计——不建 audit.db）。--sheet 过滤幅面；--json 输出
+    /// 结构化（含几何与置信度——不变量 2：置信度上限 0.75 必须对操作者可见）。
+    /// --drawing 可选：给定则顺带算 stale（单一判据 <see cref="RoomConfirmationService.IsStale"/>），
     /// 只披露不拒绝（确认/驳回命令才 fail-closed）。
+    /// overlay Load 失败必须留痕（intake-rejected，镜像 <see cref="LoadOrReject"/>）+ exit 1。
     /// </summary>
-    private static int SemanticRooms(string[] args, string agentDir,
+    private static int SemanticRooms(string[] args, string agentDir, string session,
         TextWriter stdout, TextWriter stderr)
     {
         string overlayPath = SemanticOverlayPath(agentDir);
@@ -37,6 +38,12 @@ public static partial class CommandRouter
         }
         catch (Exception ex)
         {
+            // 只读命令的成功路径不写审计；失败路径仍须留痕（spec §9：错误全部入审计）。
+            using var audit = OpenAudit(agentDir);
+            var op = Identity(agentDir).Current;
+            audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(),
+                session, "semantic", "intake-rejected", overlayPath,
+                JsonSerializer.Serialize(new { Error = ex.Message, File = overlayPath }), "", "", "", ""));
             stderr.WriteLine(ex.Message);
             return 1;
         }
@@ -53,7 +60,7 @@ public static partial class CommandRouter
                 stderr.WriteLine($"图纸加载失败: {ex.Message}");
                 return 1;
             }
-            stale = !string.Equals(overlay.RoomSourceHash ?? "", drawing.ComputeHash(), StringComparison.Ordinal);
+            stale = RoomConfirmationService.IsStale(overlay, drawing.ComputeHash());
         }
 
         string? sheet = GetOption(args, "--sheet");
@@ -118,33 +125,43 @@ public static partial class CommandRouter
             ? RoomConfirmationService.Reject(overlay, id, op.Account, hash)
             : RoomConfirmationService.Confirm(overlay, id, op.Account, hash);
 
+        // 回显/审计一律用落库的规范 Id（Id 匹配 OrdinalIgnoreCase，请求的原样大小写可能不同）；
+        // 失败时也可能已定位到行（闸③），未定位（stale/不存在）才退回请求值。
+        string target = r.Candidate?.Id ?? id;
+
         void Audit(string kind, object payload) =>
             audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
-                "semantic", kind, id, JsonSerializer.Serialize(payload), hash, hash, "", ""));
+                "semantic", kind, target, JsonSerializer.Serialize(payload), hash, hash, "", ""));
 
         if (!r.Ok)
         {
-            Audit(r.Error.Contains("过期") ? "room-stale" : reject ? "room-rejected-failed" : "room-confirm-failed",
-                new { error = r.Error, note });
+            // Save 先于 Audit（SemanticMap 先例）：落盘失败即无“成功/陈旧已清除”的假记录。
             // stale 时确认已被清除 → 必须落盘（否则下次命令仍读到旧确认）。
             overlay.Save(overlayPath);
+            // 失败 kind 按机器可读原因分派，不嗅探明文（明文只说给人听）。
+            Audit(r.Failure switch
+            {
+                RoomConfirmFailure.Stale => "room-stale",
+                _ => reject ? "room-rejected-failed" : "room-confirm-failed",
+            }, new { error = r.Error, note });
             stderr.WriteLine(r.Error);
             return 1;
         }
 
+        // Save 先于 Audit（同上）：Save 抛异常时不得留下声称成功的审计行。
+        overlay.Save(overlayPath);
         Audit(reject ? "room-rejected" : "room-confirmed", new
         {
-            id,
+            id = target,
             name = r.Candidate!.Name,
             sheetId = r.Candidate.SheetId,
             polygonHash = r.Candidate.PolygonHash,
             inscribeRect = r.Candidate.InscribeRect,
             note,
         });
-        overlay.Save(overlayPath);
         stdout.WriteLine(JsonSerializer.Serialize(new
         {
-            id,
+            id = target,
             rejected = reject,
             confirmed = r.Candidate.Confirmed,
             polygonHash = r.Candidate.PolygonHash,

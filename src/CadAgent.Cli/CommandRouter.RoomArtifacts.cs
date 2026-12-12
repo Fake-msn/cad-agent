@@ -66,15 +66,17 @@ public static partial class CommandRouter
             if (previous.TryGetValue(c.Id, out var old)
                 && string.Equals(old.PolygonHash, c.PolygonHash, StringComparison.Ordinal))
             {
-                // Rejected 一律继承：驳回是“这个房间不该自动处理”的人工结论，重扫不得复活
-                // （spec §9；被驳回行 Confirmed 恒 false，故确认继承条件收敛到 !old.Rejected）。
+                // 驳回一律继承：驳回是“这个房间不该自动处理”的人工结论，重扫不得复活
+                // （spec §9）。Reconstruct 产出的新行 Rejected 恒为 false，故继承源只有 old.Rejected
+                // （不需要 `|| c.Rejected`）。被驳回行经 RoomConfirmationService 时 Confirmed 恒 false，
+                // 但 overlay 可能被手工编辑，故确认继承仍显式排除 old.Rejected（双保险，非死代码）。
                 bool keepConfirmed = old.Confirmed && !old.Rejected;
                 overlay.UpsertRoomCandidate(c with
                 {
                     Confirmed = keepConfirmed,
                     ConfirmedBy = keepConfirmed ? old.ConfirmedBy : null,
                     ConfirmedTs = keepConfirmed ? old.ConfirmedTs : null,
-                    Rejected = old.Rejected || c.Rejected,
+                    Rejected = old.Rejected,
                 });
             }
             else overlay.UpsertRoomCandidate(c);
@@ -97,7 +99,8 @@ public static partial class CommandRouter
     internal static bool MarkStaleRooms(SemanticOverlay overlay, string drawingHash)
     {
         ArgumentNullException.ThrowIfNull(overlay);
-        if (string.Equals(overlay.RoomSourceHash, drawingHash, StringComparison.Ordinal)) return false;
+        // 单一判据（RoomConfirmationService.IsStale），本处只负责清除 + 写新哈希。
+        if (!RoomConfirmationService.IsStale(overlay, drawingHash)) return false;
 
         bool any = false;
         for (int i = 0; i < overlay.RoomCandidates.Count; i++)

@@ -610,7 +610,7 @@ public static partial class CommandRouter
             "map-block" => SemanticMapBlock(args, agentDir, session, stdout, stderr),
             "promote" => SemanticPromote(args, agentDir, session, stdout, stderr),
             // 切片#2 T8（spec §9/§11）：房间候选列表与人工确认——同一入口 RoomConfirmationService。
-            "rooms" => SemanticRooms(args, agentDir, stdout, stderr),
+            "rooms" => SemanticRooms(args, agentDir, session, stdout, stderr),
             "confirm-room" => SemanticConfirmRoom(args, RequireOption(args, "--drawing"), agentDir, session, stdout, stderr),
             _ => UnknownSemanticSubcommand(positional[1], stderr)
         };

@@ -87,6 +87,52 @@ public class RoomConfirmCliTests : IDisposable
         Assert.Equal(0, code);
         var overlay = SemanticOverlay.Load(_overlayPath);
         Assert.True(overlay.RoomCandidates.First(c => c.Id == "room-a").Rejected);
+
+        var audit = new SqliteAuditStore(_auditPath);
+        var row = Assert.Single(audit.ReadAll(), r => r.Entry.Kind == "room-rejected");
+        Assert.Equal("room-a", row.Entry.Target);                 // 审计 target 用规范 Id
+        Assert.Contains("\"id\":\"room-a\"", row.Entry.ParamsJson);
+    }
+
+    [Fact]
+    public void ConfirmRoom_RejectTwice_StaysExitZero()
+    {
+        var (first, _, _) = Run("semantic", "confirm-room", "--id", "room-a", "--reject", "--drawing", _drawing);
+        var (second, _, _) = Run("semantic", "confirm-room", "--id", "room-a", "--reject", "--drawing", _drawing);
+
+        Assert.Equal(0, first);
+        Assert.Equal(0, second);                                  // 幂等：重复驳回不是错误
+        Assert.Equal(2, new SqliteAuditStore(_auditPath).ReadAll().Count(r => r.Entry.Kind == "room-rejected"));
+    }
+
+    [Fact]
+    public void Rooms_StaleBadge_TrueForMismatchedHash()
+    {
+        var overlay = SemanticOverlay.Load(_overlayPath);
+        overlay.RoomSourceHash = "stale-hash";
+        overlay.Save(_overlayPath);
+
+        var (code, stdout, _) = Run("semantic", "rooms", "--drawing", _drawing, "--json");
+
+        Assert.Equal(0, code);
+        using var doc = JsonDocument.Parse(stdout);
+        Assert.True(doc.RootElement.GetProperty("stale").GetBoolean());   // 单一判据 IsStale
+    }
+
+    [Fact]
+    public void Rooms_CorruptOverlay_ExitsOneWithIntakeRejectedAudit()
+    {
+        File.WriteAllText(_overlayPath, "{ this is not json");
+
+        var (code, _, err) = Run("semantic", "rooms", "--json");
+
+        Assert.Equal(1, code);
+        Assert.NotEqual("", err.Trim());
+        var audit = new SqliteAuditStore(_auditPath);
+        var row = Assert.Single(audit.ReadAll(), r => r.Entry.Kind == "intake-rejected");
+        Assert.Equal("semantic", row.Entry.Source);
+        Assert.Equal(_overlayPath, row.Entry.Target);
+        Assert.Contains("File", row.Entry.ParamsJson);
     }
 
     [Fact]

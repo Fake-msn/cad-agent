@@ -35,6 +35,7 @@ public class RoomConfirmationServiceTests
         var r = RoomConfirmationService.Confirm(o, "room-nope", "Fake-msn", "h1");
         Assert.False(r.Ok);
         Assert.Contains("room-nope", r.Error);
+        Assert.Equal(RoomConfirmFailure.NotFound, r.Failure);
         Assert.Null(r.Candidate);
     }
 
@@ -48,6 +49,7 @@ public class RoomConfirmationServiceTests
 
         Assert.False(r.Ok);
         Assert.Contains("过期", r.Error);
+        Assert.Equal(RoomConfirmFailure.Stale, r.Failure);
         Assert.False(o.RoomCandidates[0].Confirmed);      // 旧确认已失效
         Assert.Null(o.RoomCandidates[0].ConfirmedBy);
     }
@@ -62,6 +64,8 @@ public class RoomConfirmationServiceTests
 
         Assert.False(r.Ok);
         Assert.Contains("已驳回", r.Error);
+        Assert.Equal(RoomConfirmFailure.Rejected, r.Failure);   // 确认侧永不幂等放行
+        Assert.NotNull(r.Candidate);                            // 行已定位 → 审计可用规范 Id
         Assert.False(o.RoomCandidates[0].Confirmed);
     }
 
@@ -76,6 +80,63 @@ public class RoomConfirmationServiceTests
         Assert.True(r.Ok);
         Assert.True(o.RoomCandidates[0].Rejected);
         Assert.False(o.RoomCandidates[0].Confirmed);
+    }
+
+    [Fact]
+    public void Reject_Twice_IsIdempotent()
+    {
+        var o = new SemanticOverlay { RoomSourceHash = "h1" };
+        o.UpsertRoomCandidate(Cand("room-t1", confirmed: true));
+        Assert.True(RoomConfirmationService.Reject(o, "room-t1", "Fake-msn", "h1").Ok);
+        var snapshot = o.RoomCandidates[0];
+        Assert.True(snapshot.Rejected);
+        Assert.Null(snapshot.ConfirmedTs);
+
+        var second = RoomConfirmationService.Reject(o, "room-t1", "Fake-msn", "h1");
+
+        Assert.True(second.Ok);                                // 重复驳回=幂等成功，不报错（spec §9）
+        Assert.Same(snapshot, o.RoomCandidates[0]);             // 行原样返回，不改任何字段
+        Assert.Equal(RoomConfirmFailure.None, second.Failure);
+        Assert.True(second.Candidate!.Rejected);
+        Assert.Null(o.RoomCandidates[0].ConfirmedTs);           // 时间戳不动
+        Assert.Single(o.RoomCandidates);
+    }
+
+    [Fact]
+    public void Reject_OnStaleDrawing_FailsClosedWithStaleReason()
+    {
+        var o = new SemanticOverlay { RoomSourceHash = "h1" };
+        o.UpsertRoomCandidate(Cand("room-t1"));
+
+        var r = RoomConfirmationService.Reject(o, "room-t1", "Fake-msn", "h2");
+
+        Assert.False(r.Ok);
+        Assert.Contains("过期", r.Error);
+        Assert.Equal(RoomConfirmFailure.Stale, r.Failure);
+        Assert.False(o.RoomCandidates[0].Rejected);
+    }
+
+    [Fact]
+    public void Reject_UnknownId_FailsClosedWithNotFoundReason()
+    {
+        var o = new SemanticOverlay { RoomSourceHash = "h1" };
+
+        var r = RoomConfirmationService.Reject(o, "room-nope", "Fake-msn", "h1");
+
+        Assert.False(r.Ok);
+        Assert.Contains("room-nope", r.Error);
+        Assert.Equal(RoomConfirmFailure.NotFound, r.Failure);
+        Assert.Null(r.Candidate);
+    }
+
+    [Fact]
+    public void IsStale_ComparesHashAndTreatsNullAsStale()
+    {
+        var o = new SemanticOverlay();
+        Assert.True(RoomConfirmationService.IsStale(o, "h1"));      // 旧 overlay 无来源哈希 → 过期
+        o.RoomSourceHash = "h1";
+        Assert.False(RoomConfirmationService.IsStale(o, "h1"));
+        Assert.True(RoomConfirmationService.IsStale(o, "h2"));
     }
 
     [Fact]
