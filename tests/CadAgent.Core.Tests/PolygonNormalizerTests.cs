@@ -58,6 +58,17 @@ public class PolygonNormalizerTests
         Assert.Throws<ArgumentException>(() => PolygonNormalizer.Normalize(new double[] { }));
     }
 
+    /// <summary>3 个以上互不重复但共线的顶点：有向面积恰为 0，归一化两个方向都会抛（否则正/反向序列不同 → 哈希不同，
+    /// 违反反向不变契约并让已确认房间在重扫后被误判 stale）。</summary>
+    [Fact]
+    public void Normalize_CollinearPoints_Throws()
+    {
+        Assert.Throws<ArgumentException>(() =>
+            PolygonNormalizer.Normalize(new[] { 0d, 0, 1000, 0, 2000, 0 }));
+        Assert.Throws<ArgumentException>(() =>
+            PolygonNormalizer.Normalize(new[] { 2000d, 0, 1000, 0, 0, 0 }));
+    }
+
     [Fact]
     public void Normalize_NonFinite_Throws()
     {

@@ -42,6 +42,8 @@ public static class PolygonNormalizer
             var p = pts[i]; var q = pts[(i + 1) % pts.Count];
             area2 += (double)p.X * q.Y - (double)q.X * p.Y;
         }
+        if (area2 == 0)
+            throw new ArgumentException("退化多边形：有向面积为 0", nameof(poly));
         if (area2 > 0) pts.Reverse();
 
         int start = 0;
