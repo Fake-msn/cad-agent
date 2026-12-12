@@ -81,6 +81,18 @@ public class StoreyParserTests
     }
 
     [Fact]
+    public void Parse_ConflictingAcrossRules_ReturnsEmptyWithBothEvidence()
+    {
+        // R1：Basement 命中后不得短路——「三层」也命中单层规则，跨规则楼层集不同→空集合+双证据（spec §7 不猜）
+        var r = StoreyParser.Parse(Sheet("负一层平面图（三层）"));
+        Assert.Empty(r.Floors);
+        Assert.Equal(FloorKind.Unknown, r.Kind);
+        Assert.True(r.RequiresConfirmation);
+        Assert.Contains("负一", r.Evidence);
+        Assert.Contains("三层", r.Evidence);
+    }
+
+    [Fact]
     public void Parse_TitleAttributeTakesPriorityOverName()
     {
         var attrs = new Dictionary<string, string> { ["图名"] = "五层平面图" };

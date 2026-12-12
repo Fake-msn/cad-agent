@@ -65,33 +65,55 @@ public static class StoreyParser
         if (string.IsNullOrWhiteSpace(text))
             return (Empty(source, "(空)", FloorKind.Unknown, requires: true), false);
 
+        // 跨规则不短路：收集所有命中规则的楼层集，任意两处不同→冲突（spec §7「多匹配冲突→空集合+两处证据」，不猜）。
+        // 命中片段从后续规则匹配中掩去（“地下2层”的“2层”属地下室规则，不被单层规则重复计数）。
+        var hits = new List<(IReadOnlyList<int> Floors, StoreyParseResult Result)>();
+        string rest = text;
+
         // 地下室优先（“地下2层”含数字，避免被单层正则吞掉）
-        var bm = BasementRx.Match(text);
+        var bm = BasementRx.Match(rest);
         if (bm.Success)
         {
             string raw = bm.Groups["n"].Success ? bm.Groups["n"].Value : bm.Groups["n2"].Value;
             int? n = ParseNum(raw);
-            if (n is not null) return (Single(-n.Value, FloorKind.Basement, source, text), true);
+            if (n is not null)
+            {
+                hits.Add((new[] { -n.Value }, Single(-n.Value, FloorKind.Basement, source, text)));
+                rest = rest.Remove(bm.Index, bm.Length);
+            }
         }
 
         // 区间/列表（必须先于单层正则）
-        var lm = ListRx.Match(text);
+        var lm = ListRx.Match(rest);
         if (lm.Success)
         {
             var floors = ParseFloorList(lm.Groups["list"].Value);
             if (floors.Count > 1)
-                return (new StoreyParseResult(null, floors, KindOf(floors[0]), $"[{source}] {text}",
-                    ConfRange, true), true);
+            {
+                hits.Add((floors, new StoreyParseResult(null, floors, KindOf(floors[0]), $"[{source}] {text}",
+                    ConfRange, true)));
+                rest = rest.Remove(lm.Index, lm.Length);
+            }
         }
 
         // 单层（可能有多个匹配 → 冲突）
-        var singles = SingleRx.Matches(text)
+        var singles = SingleRx.Matches(rest)
             .Select(m => m.Groups["n"].Success ? m.Groups["n"].Value : m.Groups["f"].Value)
             .Select(ParseNum).Where(v => v is not null).Select(v => v!.Value).Distinct().ToList();
-        if (singles.Count == 1) return (Single(singles[0], KindOf(singles[0]), source, text), true);
         if (singles.Count > 1)
             return (new StoreyParseResult(null, Array.Empty<int>(), FloorKind.Unknown,
                 $"[{source}] {text}（冲突层号: {string.Join("/", singles)}）", 0, true), true);
+        if (singles.Count == 1)
+            hits.Add((new[] { singles[0] }, Single(singles[0], KindOf(singles[0]), source, text)));
+
+        // 跨规则冲突：任意两处命中给出的楼层集不同 → 空集合 + 双证据（复用既有冲突路径）
+        if (hits.Count > 1 && hits.Any(h => !h.Floors.SequenceEqual(hits[0].Floors)))
+        {
+            var all = hits.SelectMany(h => h.Floors).Distinct().ToList();
+            return (new StoreyParseResult(null, Array.Empty<int>(), FloorKind.Unknown,
+                $"[{source}] {text}（冲突层号: {string.Join("/", all)}）", 0, true), true);
+        }
+        if (hits.Count > 0) return (hits[0].Result, true);
 
         // 类型桶（无层号但类型可判定）
         foreach (var (key, kind) in KindBuckets)
