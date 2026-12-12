@@ -20,18 +20,26 @@ public class RoomArtifactsTests
             Value = "商铺", Height = 250, InsertPoint = new CSMath.XYZ(x, y, 0),
         }, "t1", "0dt", x, y, "S0", new[] { (x, y) });
 
+    /// <summary>把“商铺”加进词表的 skill 包：房名只来自词表（spec §7/D2），内置 13 词不含商铺。</summary>
+    private static SkillPackage ShopPkg() => new()
+    {
+        Manifest = new SkillManifest("t", "1.0.0", "", "", ""),
+        SourceDir = ".",
+        RoomNames = new[] { "商铺" },
+    };
+
     [Fact]
     public void Apply_PreservesConfirmationWhenHashUnchanged()
     {
         var o = new SemanticOverlay();
-        CommandRouter.ApplyRoomArtifacts(o, Rect(), new[] { Shop() }, null, "h1");
+        CommandRouter.ApplyRoomArtifacts(o, Rect(), new[] { Shop() }, new[] { ShopPkg() }, "h1");
         Assert.Single(o.RoomCandidates);
         Assert.Equal("h1", o.RoomSourceHash);
         var id = o.RoomCandidates[0].Id;
         o.UpsertRoomCandidate(o.RoomCandidates[0] with
         { Confirmed = true, ConfirmedBy = "Fake-msn", ConfirmedTs = DateTimeOffset.UnixEpoch });
 
-        CommandRouter.ApplyRoomArtifacts(o, Rect(), new[] { Shop() }, null, "h1");
+        CommandRouter.ApplyRoomArtifacts(o, Rect(), new[] { Shop() }, new[] { ShopPkg() }, "h1");
 
         var after = Assert.Single(o.RoomCandidates);
         Assert.Equal(id, after.Id);
@@ -43,7 +51,7 @@ public class RoomArtifactsTests
     public void Apply_NewShape_ResetsConfirmation()
     {
         var o = new SemanticOverlay();
-        CommandRouter.ApplyRoomArtifacts(o, Rect(), new[] { Shop() }, null, "h1");
+        CommandRouter.ApplyRoomArtifacts(o, Rect(), new[] { Shop() }, new[] { ShopPkg() }, "h1");
         o.UpsertRoomCandidate(o.RoomCandidates[0] with
         { Confirmed = true, ConfirmedBy = "Fake-msn", ConfirmedTs = DateTimeOffset.UnixEpoch });
 
@@ -51,7 +59,7 @@ public class RoomArtifactsTests
         bigger[0] = bigger[0] with { X2 = 9000 };
         bigger[1] = bigger[1] with { X1 = 9000, X2 = 9000 };
         bigger[2] = bigger[2] with { X1 = 9000 };
-        CommandRouter.ApplyRoomArtifacts(o, bigger, new[] { Shop() }, null, "h1");
+        CommandRouter.ApplyRoomArtifacts(o, bigger, new[] { Shop() }, new[] { ShopPkg() }, "h1");
 
         Assert.False(Assert.Single(o.RoomCandidates).Confirmed);
     }
@@ -62,11 +70,21 @@ public class RoomArtifactsTests
         var o = new SemanticOverlay();
         o.UpsertObstacle(new ObstacleItem("old", SemanticClass.Column, "x", new[] { 0d, 0, 1, 1 },
             null, ObstacleSource.Native, "S0", true));
-        CommandRouter.ApplyRoomArtifacts(o, Array.Empty<WallSegment>(), new[] { Shop() }, null, "h1");
+        CommandRouter.ApplyRoomArtifacts(o, Array.Empty<WallSegment>(), new[] { Shop() }, new[] { ShopPkg() }, "h1");
 
         var c = Assert.Single(o.RoomCandidates);
         Assert.True(c.Flags.HasFlag(RoomCandidateFlags.Assumed));
         Assert.Empty(o.Obstacles);          // 本轮无墙→无墙障碍；旧行不得残留
+    }
+
+    [Fact]
+    public void Apply_NameNotInLexicon_NoAnchor()
+    {
+        var o = new SemanticOverlay();
+        // 无 skill 包 → 词表只有内置 13 词，“商铺”未命中 → 不作锚点（spec §7/D2 严格白名单）。
+        CommandRouter.ApplyRoomArtifacts(o, Rect(), new[] { Shop() }, null, "h1");
+        Assert.Empty(o.RoomCandidates);
+        Assert.Equal("h1", o.RoomSourceHash);
     }
 
     [Fact]
@@ -94,7 +112,7 @@ public class RoomArtifactsTests
     public void MarkStale_HashChange_ClearsConfirmationsAndReturnsTrue()
     {
         var o = new SemanticOverlay();
-        CommandRouter.ApplyRoomArtifacts(o, Rect(), new[] { Shop() }, null, "h1");
+        CommandRouter.ApplyRoomArtifacts(o, Rect(), new[] { Shop() }, new[] { ShopPkg() }, "h1");
         o.UpsertRoomCandidate(o.RoomCandidates[0] with
         { Confirmed = true, ConfirmedBy = "Fake-msn", ConfirmedTs = DateTimeOffset.UnixEpoch });
 
@@ -111,7 +129,7 @@ public class RoomArtifactsTests
     public void MarkStale_SameHash_NoChange()
     {
         var o = new SemanticOverlay();
-        CommandRouter.ApplyRoomArtifacts(o, Rect(), new[] { Shop() }, null, "h1");
+        CommandRouter.ApplyRoomArtifacts(o, Rect(), new[] { Shop() }, new[] { ShopPkg() }, "h1");
         o.UpsertRoomCandidate(o.RoomCandidates[0] with
         { Confirmed = true, ConfirmedBy = "Fake-msn", ConfirmedTs = DateTimeOffset.UnixEpoch });
         Assert.False(CommandRouter.MarkStaleRooms(o, "h1"));

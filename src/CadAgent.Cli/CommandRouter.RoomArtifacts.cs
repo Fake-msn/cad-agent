@@ -25,9 +25,6 @@ namespace CadAgent.Cli;
 /// </summary>
 public static partial class CommandRouter
 {
-    /// <summary>房名文本的名字可信长度上限（字符）：更长的文本多为说明/图名整行，不是房间名。</summary>
-    private const int MaxRoomNameLength = 20;
-
     /// <summary>
     /// 由墙段+遍历实体+词表算出房间候选与障碍集并落 overlay。
     /// 确认保留：同 Id 且 PolygonHash 未变且 old.Confirmed → 继承 Confirmed/By/Ts；
@@ -40,14 +37,17 @@ public static partial class CommandRouter
         walls ??= Array.Empty<WallSegment>();
         walked ??= Array.Empty<WalkedEntity>();
 
-        // 锚点：文字实体的 trim 值 → 词表/名字可信判据。Reconstruct 内部按 Handle Ordinal 排序，结果确定。
+        // 锚点：文字实体的 trim 值必须命中房名词表（spec §7/D2：房名只来自 skill 词表——
+        // 内置默认 + rooms.yaml）；未命中一律不作锚点，说明文字/设备标注不得被当成房间名。
+        // Resolve 返回 Ordinal 的 HashSet，Contains 即 Ordinal 精确匹配。
+        // Reconstruct 内部按 Handle Ordinal 排序，结果确定。
         var lexicon = RoomNameLexicon.Resolve(packages);
         var anchors = new List<RoomAnchor>();
         foreach (var w in walked)
         {
             if (w.Entity is not TextEntity t) continue;
             string name = (t.Value ?? "").Trim();
-            if (!IsRoomName(name, lexicon)) continue;
+            if (name.Length == 0 || !lexicon.Contains(name)) continue;
             anchors.Add(RoomReconstructor.AnchorFromWalked(w, name));
         }
 
@@ -103,25 +103,5 @@ public static partial class CommandRouter
         }
         overlay.RoomSourceHash = drawingHash;
         return any;
-    }
-
-    /// <summary>
-    /// 文本是否可当房名：<b>词表命中</b>即收（内置 13 词 + 院标 rooms.yaml）；
-    /// 未命中但“像房名”也收——真实图纸的房名（商铺/楼梯间…）不一定在词表里，且调用方可能
-    /// 没传 skill 包；把疑似房名收成候选是 fail-closed 的（候选恒需人工确认才可被消费），
-    /// 漏收才是静默丢房间。
-    /// <para>
-    /// “像房名”＝非空、含至少一个文字字符（纯数字/符号的尺寸·标高·轴号剔除）、
-    /// 长度 ≤ <see cref="MaxRoomNameLength"/>（整行说明/图名剔除）。
-    /// </para>
-    /// </summary>
-    private static bool IsRoomName(string name, IReadOnlyCollection<string> lexicon)
-    {
-        if (name.Length == 0) return false;
-        if (lexicon.Contains(name)) return true;
-        if (name.Length > MaxRoomNameLength) return false;
-        foreach (char ch in name)
-            if (char.IsLetter(ch)) return true;   // CJK 亦为 Letter
-        return false;
     }
 }
