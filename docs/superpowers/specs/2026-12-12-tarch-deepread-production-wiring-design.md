@@ -299,4 +299,16 @@ stdout 加性键（无深读时恒 0/空，旧键逐字不变）：
 
 ## 15. 执行记录
 
-（实施过程中追加：实际命令、提交号、门禁计数、真机与标本逐图结果、未覆盖项与失败项；不删改上述设计决策。）
+**实施**：分支 `feat/cad-agent-tarch-deepread-production`（worktree `.worktrees/feat-tarch-deepread`，基点 `e6f0110` = spec+plan 提交），提交 `46b664d..82e9486` 共 27 个，SDD 子代理逐任务执行+逐任务双审查（spec+质量）+5 轮内修复波。任务拆分记录：Task 4→4a/4b1/4b2（R13/R13b），Task 7→7a/7b1/7b2（R13d）。
+
+**交付面**：Core 契约（`RoomModel`/`PolygonNormalizer`）+ overlay `RoomCandidates`/`Obstacles`/`RoomSourceHash` 三张加性表；`rooms.yaml` skill 词表 + `RoomNameLexicon`（RoomDetector 硬编码词表清除）；`WallGeometryBuilder` 三源收敛（6 分量 bbox 口径 R11、explode 按 TDbWall/墙层过滤 R12、0.5 mm 冲突阈）；`RoomReconstructor`（50 mm 焊接 noding、面遍历、嵌套取最小环、内接矩形 O(nx·ny) 直方图、弧墙剔除计数 R5/R14）；`ObstacleCollector`（墙厚实体化 R16、圆/弧 bbox、非几何实体剔除）；`DeepReadPolicy` 纯函数判定（R21 顺序绑死）；CLI 默认自动深读（`--no-deep`/`--auto-deep` 别名、前置检查含 AutoCAD 安装字体目录、census-failed 失败闭锁 R17、arcWallsExcluded 披露 R14/R19/R20）；`semantic rooms`/`confirm-room`（确认/驳回/stale 单一入口 `RoomConfirmationService.IsStale`、save-before-audit、驳回幂等）；View 房间候选面板+只读叠加（默认关、不参与命中/包围盒、损坏 overlay 不崩、拒绝即时反映到画布）。
+
+**门禁**：全 sln 两轮 `dotnet test CadAgent.sln` 均 **2985 通过 / 0 失败 / 35 跳过（3020）**，EXIT=0（日志 `outputs/gate/sln-gate1.log`、`sln-gate2.log`，相对路径）。跳过项：Acad 真机 12+RequiresAutoCAD 守卫、视觉 corpus 门控 3、View corpus 3、Cli 14 等环境守卫——skip≠pass，均有明文原因。
+
+**真机验收（未覆盖项）**：`AcadDeepReadRoomLiveTests` 2 用例已交付但**未执行**——需用户在场授权 AutoCAD 2014+T20 电气 V5.0（NETLOAD/许可，桥看门狗 ≥3600s），按 `docs/verification/tarch-deepread-protocol.md` 执行后回填本节。真实标本（elec-tdbe、16#1116_t3 对照）与 View 真机截图（`outputs/deepread-view/`）同理待取。
+
+**裁定**（详见台账 `.superpowers/sdd/2026-12-12-tarch-deepread-production-wiring/progress.md`）：R1–R22，关键项：R11 bbox 六分量、R12 消费侧过滤、R14/R19/R20 通道复用与披露、R15 障碍 bbox 四分量、R16 墙体实体化、R17 census-failed、R21 判定顺序绑死、R22 CLI 审计口径。
+
+**Deferred minors**（终审 triage，共 40+ 条，台账逐条）：无阻塞性；含协议文档 §4 reason 枚举与实际口径不一致（phantom reasons）、stdout 计数在 artifact 失败时可能与磁盘分歧、`Confirmed` 事件无生产订阅者等。
+
+**测试增量**：Core 292→309、Data 870→948、Cli 379→389（含 14 环境跳过）、View 723→728、Acad 171/12skip、Acceptance 194、PerfBaseline 90——总计 3020，两轮一致。
