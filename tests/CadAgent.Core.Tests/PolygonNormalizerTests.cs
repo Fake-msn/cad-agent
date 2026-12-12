@@ -26,8 +26,21 @@ public class PolygonNormalizerTests
     {
         var poly = new[] { 0d, 0, 1000.0000001, 0, 1000.0000002, 0, 1000d, 1000, 0, 1000 };
         var n = PolygonNormalizer.Normalize(poly);
-        Assert.Equal(8, n.Count);              // 三个近重复点收敛为一个
-        Assert.Equal(1000d, n[2]);             // 量化到 1e-6 网格
+        Assert.Equal(8, n.Count);                                      // 三个近重复点收敛为一个
+        Assert.True(SignedArea2(n) < 0, "归一后方向应为顺时针（有向面积为负）");  // spec §7
+    }
+
+    /// <summary>有向面积的两倍（Shoelace）：负值 = 顺时针，正值 = 逆时针。</summary>
+    private static double SignedArea2(IReadOnlyList<double> poly)
+    {
+        double s = 0;
+        int count = poly.Count / 2;
+        for (int i = 0; i < count; i++)
+        {
+            int j = (i + 1) % count;
+            s += poly[i * 2] * poly[j * 2 + 1] - poly[j * 2] * poly[i * 2 + 1];
+        }
+        return s;
     }
 
     [Fact]

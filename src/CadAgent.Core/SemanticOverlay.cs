@@ -86,14 +86,16 @@ public sealed class SemanticOverlay
     /// <summary>按 Id 幂等替换（确认/驳回/stale 都走这里，保证单行）。</summary>
     public void UpsertRoomCandidate(RoomCandidate c)
     {
-        int i = RoomCandidates.FindIndex(x => string.Equals(x.Id, c.Id, StringComparison.Ordinal));
+        // Id 比较 OrdinalIgnoreCase：Id 常由句柄/图面标签拼出，大小写不稳定，不同大小写仍是同一房间。
+        int i = RoomCandidates.FindIndex(x => string.Equals(x.Id, c.Id, StringComparison.OrdinalIgnoreCase));
         if (i >= 0) RoomCandidates[i] = c; else RoomCandidates.Add(c);
     }
 
     /// <summary>按 Handle 幂等替换（重扫整表刷新由调用方先 Clear 再逐条 Upsert）。</summary>
     public void UpsertObstacle(ObstacleItem o)
     {
-        int i = Obstacles.FindIndex(x => string.Equals(x.Handle, o.Handle, StringComparison.Ordinal));
+        // Handle 比较 OrdinalIgnoreCase：同上（M6 口径）——COM 原生句柄大写、遍历句柄可能小写。
+        int i = Obstacles.FindIndex(x => string.Equals(x.Handle, o.Handle, StringComparison.OrdinalIgnoreCase));
         if (i >= 0) Obstacles[i] = o; else Obstacles.Add(o);
     }
 

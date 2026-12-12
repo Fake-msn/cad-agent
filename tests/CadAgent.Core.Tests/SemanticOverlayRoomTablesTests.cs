@@ -64,6 +64,23 @@ public class SemanticOverlayRoomTablesTests : IDisposable
     }
 
     [Fact]
+    public void Upsert_HandleAndId_CaseInsensitive_Dedupes()
+    {
+        // 句柄/Id 是 hex 或句柄拼接标识，COM 原生大写 vs 遍历路径小写必须视为同一行（M6 口径）。
+        var o = new SemanticOverlay();
+        o.UpsertObstacle(new ObstacleItem("3F1", SemanticClass.Column, "柱", null,
+            null, ObstacleSource.Native, "S0", false));
+        o.UpsertObstacle(new ObstacleItem("3f1", SemanticClass.Column, "柱", new[] { 0d, 0, 600, 600 },
+            null, ObstacleSource.Native, "S0", true));
+        Assert.Single(o.Obstacles);
+
+        o.UpsertRoomCandidate(Cand("R1"));
+        o.UpsertRoomCandidate(Cand("r1", confirmed: true));
+        Assert.Single(o.RoomCandidates);
+        Assert.True(o.RoomCandidates[0].Confirmed);
+    }
+
+    [Fact]
     public void SaveLoad_RoundTrip_PreservesCandidatesAndObstacles()
     {
         Directory.CreateDirectory(_dir);
