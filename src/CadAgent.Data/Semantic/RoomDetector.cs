@@ -7,31 +7,31 @@ namespace CadAgent.Data.Semantic;
 public sealed record RoomInfo(string Name, double X, double Y, double Width, double Depth, bool Assumed);
 
 /// <summary>
-/// 房间识别（3d，启发式保守切片）：房名文本精确匹配模式列表→锚点；
+/// 房间识别（3d，启发式保守切片）：房名文本精确匹配词表→锚点；
 /// 区域=锚点 10m 半径内 Wall 类线（叠加层标注或图层约定）端点 bbox；
 /// 无墙体/退化 bbox→6m×6m 默认区域显式 Assumed=true（诚实标注，不假装精确）。
 /// Room 标注 GeometryInference 0.6——低于闸口 0.8，须人工 map 确认后放行语义操作。
 /// 精确房间多边形重建留后续（spec §12）。
+/// 词表来源＝ <see cref="RoomNameLexicon"/>（切片#2 T2；本类不得再持有自己的房名数组，
+/// 不传 roomNames 时用内置默认词表，旧调用逐字兼容）。
 /// </summary>
 public static class RoomDetector
 {
-    private static readonly string[] RoomNames =
-    {
-        "客厅", "卧室", "主卧", "次卧", "厨房", "卫生间", "餐厅",
-        "办公室", "会议室", "走廊", "阳台", "书房", "储物"
-    };
     private const double WallSearchRadius = 10000;
     private const double DefaultExtent = 6000;
 
-    public static IReadOnlyList<RoomInfo> Detect(DrawingSession session, SemanticOverlay? overlay)
-        => DetectWalked(BlockWalker.Walk(session.Doc, session.Sheets).ToList(), overlay);
+    public static IReadOnlyList<RoomInfo> Detect(DrawingSession session, SemanticOverlay? overlay,
+        IReadOnlyCollection<string>? roomNames = null)
+        => DetectWalked(BlockWalker.Walk(session.Doc, session.Sheets).ToList(), overlay, roomNames);
 
     /// <summary>
     /// 块遍历口径核心：墙线端点/房名锚点均用世界坐标；墙约定匹配用归一层名
     /// （bound xref "x$0$WALL"→WALL）；叠加层墙标注按 HandlePath（含嵌套后缀句柄）。
     /// </summary>
-    internal static IReadOnlyList<RoomInfo> DetectWalked(IReadOnlyList<WalkedEntity> walked, SemanticOverlay? overlay)
+    internal static IReadOnlyList<RoomInfo> DetectWalked(IReadOnlyList<WalkedEntity> walked,
+        SemanticOverlay? overlay, IReadOnlyCollection<string>? roomNames = null)
     {
+        var names = roomNames ?? RoomNameLexicon.Default;
         var wallHandles = overlay?.Annotations
             .Where(a => a.Class == SemanticClass.Wall)
             .Select(a => a.TargetHandle)
@@ -50,7 +50,7 @@ public static class RoomDetector
         {
             var t = (TextEntity)w.Entity;
             string name = (t.Value ?? "").Trim();
-            if (!RoomNames.Contains(name) || !seen.Add(name)) continue;
+            if (!names.Contains(name) || !seen.Add(name)) continue;
             var anchor = (w.WorldX, w.WorldY);
             var near = walls.Where(l =>
                 Distance(l.WorldPoints[0], anchor) <= WallSearchRadius ||
@@ -79,17 +79,20 @@ public static class RoomDetector
     }
 
     /// <summary>房名文本标 Room（GeometryInference 0.6）；已有 ≥0.6 的 Room 标注不降级不重复。</summary>
-    public static void AnnotateRooms(DrawingSession session, SemanticOverlay overlay)
-        => AnnotateRoomsWalked(BlockWalker.Walk(session.Doc, session.Sheets).ToList(), overlay);
+    public static void AnnotateRooms(DrawingSession session, SemanticOverlay overlay,
+        IReadOnlyCollection<string>? roomNames = null)
+        => AnnotateRoomsWalked(BlockWalker.Walk(session.Doc, session.Sheets).ToList(), overlay, roomNames);
 
     /// <summary>块遍历口径核心（扫描器复用同一次 Walk）；句柄=HandlePath（含嵌套后缀）。</summary>
-    internal static void AnnotateRoomsWalked(IReadOnlyList<WalkedEntity> walked, SemanticOverlay overlay)
+    internal static void AnnotateRoomsWalked(IReadOnlyList<WalkedEntity> walked, SemanticOverlay overlay,
+        IReadOnlyCollection<string>? roomNames = null)
     {
+        var names = roomNames ?? RoomNameLexicon.Default;
         foreach (var w in walked)
         {
             if (w.Entity is not TextEntity t) continue;
             string name = (t.Value ?? "").Trim();
-            if (!RoomNames.Contains(name)) continue;
+            if (!names.Contains(name)) continue;
             string handle = w.HandlePath;
             if (overlay.Annotations.Any(a => a.TargetHandle == handle
                     && a.Class == SemanticClass.Room && a.Confidence >= 0.6)) continue;
