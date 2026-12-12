@@ -84,7 +84,8 @@ public class SemanticScanVisionRelayTests : IDisposable
         var (code, stdout, stderr) = Run("semantic", "scan", "--drawing", _drawing);
 
         Assert.Equal(0, code);
-        Assert.Empty(stderr);
+        // T7b2 起默认自动深读在非 acad 运行时打一行降级指引——本用例只钉「未走 relay」。
+        Assert.Empty(SemanticScanStderr.WithoutDeepReadDegrade(stderr));
         // legacy stdout 四键（version/annotations/ambiguous/sheets）逐字契约（既有 SemanticCommandTests 钉住全文）
         Assert.Contains("\"version\"", stdout);
         Assert.Contains("\"annotations\"", stdout);

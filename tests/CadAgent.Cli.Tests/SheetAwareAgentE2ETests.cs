@@ -130,7 +130,8 @@ public class SheetAwareAgentE2ETests : IDisposable
         SetupProfile($$"""{"steps":[{"kind":"label-luminaires","params":{"prefix":"AL","block":"E","sheetId":"{{s2}}" } } ] }""");
         var (scanCode, _, scanErr) = Run("semantic", "scan", "--drawing", _drawing);
         Assert.Equal(0, scanCode);
-        Assert.Empty(scanErr);
+        // T7b2 起默认自动深读在非 acad 运行时打一行降级指引（spec §11），过滤后仍须无其他 stderr。
+        Assert.Empty(SemanticScanStderr.WithoutDeepReadDegrade(scanErr));
         // 前提钉住：Lighting 确认（NativeObject 0.95）stamp 在 S1，S2 无 Lighting
         var overlay = SemanticOverlay.Load(Path.Combine(_project, ".cadagent", "semantic.json"));
         var (s1, _) = SheetIds();
@@ -272,7 +273,8 @@ public class SheetAwareAgentE2ETests : IDisposable
         var (s1, s2) = SheetIds();
         var (code, stdout, stderr) = Run("semantic", "scan", "--drawing", _drawing);
         Assert.Equal(0, code);
-        Assert.Empty(stderr);
+        // T7b2 起默认自动深读在非 acad 运行时打一行降级指引（spec §11），过滤后仍须无其他 stderr。
+        Assert.Empty(SemanticScanStderr.WithoutDeepReadDegrade(stderr));
         using var json = JsonDocument.Parse(stdout);
         var sheets = json.RootElement.GetProperty("sheets").EnumerateArray().ToList();
         Assert.Equal(2, sheets.Count);

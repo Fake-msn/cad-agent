@@ -106,7 +106,8 @@ public class LightingGateTests : IDisposable
         Assert.Empty(vErr);
         var (sCode, _, sErr) = Run("semantic", "scan", "--drawing", _drawing, "--skill", _skillCopy);
         Assert.Equal(0, sCode);
-        Assert.Empty(sErr);
+        // T7b2 起默认自动深读在非 acad 运行时打一行降级指引（spec §11），过滤后仍须无其他 stderr。
+        Assert.Empty(SemanticScanStderr.WithoutDeepReadDegrade(sErr));
         var overlay = SemanticOverlay.Load(Path.Combine(_project, ".cadagent", "semantic.json"));
         Assert.Contains(overlay.Annotations, a => a.Class == SemanticClass.Lighting && a.Confidence >= 0.8);
     }
