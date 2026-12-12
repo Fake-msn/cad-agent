@@ -1,0 +1,195 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using CadAgent.Core;
+using CadAgent.Data;
+using CadAgent.Data.Semantic;
+
+namespace CadAgent.Cli;
+
+/// <summary>
+/// 切片#6：楼层归属编排（spec §8/§9）。解析是确定性规则，零 IO/COM；
+/// 人工确认在 StoreySourceHash 未变时跨重扫保留，变化即失效并记 storey-stale。
+/// </summary>
+public static partial class CommandRouter
+{
+    /// <summary>SHA-256 over 排序后的 `SheetId|Name|Number|TitleAttributes(k=v)` 串（口径逐字照 brief）。</summary>
+    internal static string ComputeStoreySourceHash(IReadOnlyList<SheetRecord> sheets)
+    {
+        var sb = new StringBuilder();
+        foreach (var s in sheets.OrderBy(s => s.SheetId, StringComparer.Ordinal))
+        {
+            sb.Append(s.SheetId).Append('|').Append(s.Name).Append('|').Append(s.Number ?? "").Append('|');
+            if (s.TitleAttributes is { Count: > 0 })
+                foreach (var kv in s.TitleAttributes.OrderBy(k => k.Key, StringComparer.Ordinal))
+                    sb.Append(kv.Key).Append('=').Append(kv.Value).Append(';');
+            sb.Append('\n');
+        }
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()))).ToLowerInvariant();
+    }
+
+    /// <summary>解析结果→记录：Provenance=GeometryInference（人工确认=HumanConfirmed，不新增枚举成员）。</summary>
+    internal static StoreyRecord ToRecord(string sheetId, StoreyParseResult r) =>
+        new(sheetId, r.FloorLabel, r.Floors, r.Kind, r.Evidence, r.Confidence,
+            Provenance.GeometryInference, r.RequiresConfirmation, false, null, null);
+
+    /// <summary>
+    /// 逐幅面解析楼层并落 overlay：StoreySourceHash 未变时保留人工确认；变化即失效并记 storey-stale。
+    /// 永不自动归属未确认解析（RequiresConfirmation 的行只是记录，不产生 Confirmed）。
+    /// 审计 payload 含 spec §9 的 {count,parsed,unresolved,pending} 与 brief 的 stale（加性，
+    /// 见报告：spec/brief 键名冲突取并集）。
+    /// </summary>
+    internal static void ApplyStoreys(SemanticOverlay overlay, IReadOnlyList<SheetRecord> sheets, string hash,
+        SqliteAuditStore audit, OperatorIdentity op, string session, string drawingPath, TextWriter stderr)
+    {
+        bool hashSame = string.Equals(overlay.StoreySourceHash ?? "", hash, StringComparison.Ordinal);
+        int parsed = 0, pending = 0, stale = 0;
+        foreach (var sheet in sheets.OrderBy(s => s.SheetId, StringComparer.Ordinal))
+        {
+            var existing = overlay.Storeys.FirstOrDefault(s => s.SheetId == sheet.SheetId);
+            if (existing is { Confirmed: true } && hashSame) { parsed++; continue; }   // 保留人工确认
+            if (existing is { Confirmed: true } && !hashSame)
+            {
+                stale++;
+                audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
+                    "semantic", "storey-stale", sheet.SheetId,
+                    JsonSerializer.Serialize(new { reason = "图名/标题栏属性变化", oldHash = overlay.StoreySourceHash, newHash = hash }),
+                    "", "", "", ""));
+                stderr.WriteLine($"楼层归属已失效（图名/标题栏变化）：{sheet.SheetId}，请重新 confirm-storey");
+            }
+            var rec = ToRecord(sheet.SheetId, StoreyParser.Parse(sheet));
+            overlay.UpsertStorey(rec);
+            if (rec.RequiresConfirmation) pending++; else parsed++;
+        }
+        overlay.StoreySourceHash = hash;
+        // unresolved=未解析出层号的行（Floors 空，含类型桶/冲突/未知）；stale=本轮被哈希变化作废的人工确认。
+        int unresolved = overlay.Storeys.Count(s => s.Floors.Count == 0);
+        audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
+            "semantic", "storey-parsed", drawingPath,
+            JsonSerializer.Serialize(new { count = overlay.Storeys.Count, parsed, pending, stale, unresolved }),
+            "", "", "", ""));
+    }
+
+    /// <summary>
+    /// semantic storeys：只读列表（--json 结构化）。overlay 损坏→intake-rejected 留痕 + exit 1
+    /// （镜像 <see cref="LoadOrReject"/>；成功路径不入审计）。
+    /// </summary>
+    private static int SemanticStoreys(string[] args, string agentDir, string session,
+        TextWriter stdout, TextWriter stderr)
+    {
+        string overlayPath = SemanticOverlayPath(agentDir);
+        SemanticOverlay? overlay;
+        try { overlay = SemanticOverlay.Load(overlayPath); }
+        catch (Exception ex)
+        {
+            using (var audit = OpenAudit(agentDir))
+            {
+                var op = Identity(agentDir).Current;
+                audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
+                    "semantic", "intake-rejected", overlayPath,
+                    JsonSerializer.Serialize(new { Error = ex.Message, File = overlayPath }), "", "", "", ""));
+            }
+            stderr.WriteLine(ex.Message);
+            return 1;
+        }
+
+        var rows = overlay.Storeys.OrderBy(s => s.SheetId, StringComparer.Ordinal).ToList();
+        if (args.Contains("--json"))
+        {
+            // SemanticJsonOpts：与 semantic 族 stdout 契约一致（camelCase + 中文证据字面输出）。
+            stdout.WriteLine(JsonSerializer.Serialize(new
+            {
+                storeys = rows.Select(s => new
+                {
+                    sheetId = s.SheetId, floorLabel = s.FloorLabel, floors = s.Floors, kind = s.Kind.ToString(),
+                    confidence = s.Confidence, evidence = s.Evidence,
+                    requiresConfirmation = s.RequiresConfirmation, confirmed = s.Confirmed,
+                    confirmedBy = s.ConfirmedBy,
+                }),
+                storeySourceHash = overlay.StoreySourceHash ?? "",
+            }, SemanticJsonOpts));
+            return 0;
+        }
+        if (rows.Count == 0) { stdout.WriteLine("无楼层归属（需先 semantic scan）"); return 0; }
+        foreach (var s in rows)
+            stdout.WriteLine($"{s.SheetId}\tfloors=[{string.Join(",", s.Floors)}]\t{s.Kind}\tconf={s.Confidence:F2}\t"
+                + $"{(s.Confirmed ? "已确认" : s.RequiresConfirmation ? "待确认" : "自动")}\t{s.Evidence}");
+        return 0;
+    }
+
+    /// <summary>
+    /// semantic confirm-storey：人工指派楼层（单值/区间/列表；多值=共享图纸，输出显式披露共享）。
+    /// 必须 --drawing（R2 显式前置检查：缺省时 stderr 明文含 --drawing 并说明必填，exit 1）。
+    /// StoreySourceHash 不匹配 → 拒绝 + storey-stale；未知 sheetId → exit 1。
+    /// 先落盘后审计（#2 save-before-audit 口径）。
+    /// </summary>
+    private static int SemanticConfirmStorey(string[] args, string agentDir, string session,
+        TextWriter stdout, TextWriter stderr)
+    {
+        // R2：--drawing 显式 precheck（不依赖 RequireOption 泛化文案；用法错误不留审计）。
+        string? drawingPath = GetOption(args, "--drawing");
+        if (drawingPath is null)
+        {
+            stderr.WriteLine("用法: confirm-storey 需 --drawing <绝对路径>（必填）");
+            return 1;
+        }
+        string sheetId = RequireOption(args, "--sheet");
+        string? floor = GetOption(args, "--floor");
+        string? floorsOpt = GetOption(args, "--floors");
+        if (floor is null && floorsOpt is null)
+        { stderr.WriteLine("用法: confirm-storey 需 --floor <label> 或 --floors <1-3|1~3|1,2,3>"); return 1; }
+
+        using var audit = OpenAudit(agentDir);
+        var op = Identity(agentDir).Current;
+        string overlayPath = SemanticOverlayPath(agentDir);
+        var overlay = LoadOrReject(() => SemanticOverlay.Load(overlayPath), overlayPath, session, audit, op, stderr);
+        if (overlay is null) return 1;
+
+        var drawing = LoadOrReject(() => DrawingSession.Load(drawingPath), drawingPath, session, audit, op, stderr);
+        if (drawing is null) return 1;
+        string hash = ComputeStoreySourceHash(drawing.Sheets);
+
+        if (!string.Equals(overlay.StoreySourceHash ?? "", hash, StringComparison.Ordinal))
+        {
+            audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
+                "semantic", "storey-stale", sheetId,
+                JsonSerializer.Serialize(new { reason = "StoreySourceHash 不匹配", overlayHash = overlay.StoreySourceHash, currentHash = hash }),
+                "", "", "", ""));
+            stderr.WriteLine($"楼层归属已过期（图名/标题栏已变化）：{sheetId}，请先 semantic scan 后重新确认");
+            return 1;
+        }
+
+        int idx = overlay.Storeys.FindIndex(s => string.Equals(s.SheetId, sheetId, StringComparison.Ordinal));
+        if (idx < 0) { stderr.WriteLine($"幅面不存在: {sheetId}"); return 1; }
+
+        IReadOnlyList<int> floors;
+        if (floor is not null)
+        {
+            if (!int.TryParse(floor, out int one)) { stderr.WriteLine($"无法解析楼层: {floor}"); return 1; }
+            floors = new[] { one };
+        }
+        else
+        {
+            floors = StoreyParser.ParseFloorList(floorsOpt!);
+            if (floors.Count == 0) { stderr.WriteLine($"无法解析楼层列表: {floorsOpt}"); return 1; }
+        }
+
+        var cur = overlay.Storeys[idx];
+        var updated = cur with
+        {
+            Floors = floors, FloorLabel = floors.Count == 1 ? floors[0].ToString() : null,
+            Kind = floors.Count == 1 ? (floors[0] < 0 ? FloorKind.Basement : floors[0] == 1 ? FloorKind.Ground : FloorKind.Upper) : cur.Kind,
+            // spec D6-2/§9：人工确认 = HumanConfirmed **1.0**（brief 草图漏置信度，以 spec 为准）。
+            RequiresConfirmation = false, Confirmed = true, ConfirmedBy = op.Account,
+            ConfirmedTs = DateTimeOffset.UtcNow, Provenance = Provenance.HumanConfirmed, Confidence = 1.0,
+        };
+        overlay.Storeys[idx] = updated;
+        overlay.Save(overlayPath);                                   // 先落盘后审计（#2 R22 口径）
+        audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
+            "semantic", "storey-confirmed", sheetId,
+            JsonSerializer.Serialize(new { floors, sheetId }), "", "", "", ""));
+        bool shared = floors.Count > 1;
+        stdout.WriteLine(JsonSerializer.Serialize(new { sheetId, floors, confirmed = true, shared }, SemanticJsonOpts));
+        return 0;
+    }
+}
