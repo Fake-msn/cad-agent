@@ -1,3 +1,4 @@
+using ACadSharp.Entities;
 using CadAgent.Core;
 using CadAgent.Core.Cad;
 
@@ -23,9 +24,24 @@ namespace CadAgent.Data.Semantic;
 /// <c>[minX,minY,minZ,maxX,maxY,maxZ]</c>，此处兼容 4/6 两种入参并统一转 4 分量。
 /// outline（遍历世界坐标点）保持原样，不做分量裁剪。
 /// </para>
+/// <para>
+/// R16：墙的障碍几何是**墙身**（中心线 ± TotalWidth/2 的 4 角矩形），不是零厚中心线；
+/// 厚度未知则 Bbox=null、GeometryAvailable=false，中心线仅作 Outline 证据。
+/// </para>
+/// <para>
+/// C1：遍历点列的口径**按实体种类**解释——Line/LwPolyline/Polyline2D/3D 是轮廓点列；
+/// Circle/Arc 是 <c>[圆心, (半径,0)]</c>，必须换算成整圆 bbox 而不是拍平成点列。
+/// I3：文字/标注/属性/点类实体不可能是“体”，图层关键词兜底时直接跳过。
+/// </para>
 /// </summary>
 public static class ObstacleCollector
 {
+    /// <summary>遍历实体的几何解读结果：bbox（4 分量）+ outline（拍平点列，可无）。</summary>
+    private readonly record struct WalkedGeometry(double[]? Bbox, IReadOnlyList<double>? Outline)
+    {
+        public static readonly WalkedGeometry None = new(null, null);
+    }
+
     /// <summary>障碍类别白名单（**不含** Annotation/Auxiliary/Lighting/Axis/Room/Unknown）。</summary>
     public static readonly IReadOnlyCollection<SemanticClass> ObstacleClasses = new[]
     {
@@ -68,11 +84,11 @@ public static class ObstacleCollector
         foreach (var w in walked) walkedByHandle.TryAdd(w.HandlePath, w);
 
         // 1) 墙：来自已收敛的 WallSegment（三源优先级已在 WallGeometryBuilder 决定，此处只搬运）。
+        // R16：墙的障碍几何是**墙身**，不是零厚中心线；厚度未知（TotalWidth<=0）时不得拿中心线
+        // 冒充 0 厚障碍——Bbox=null、GeometryAvailable=false，中心线只保留为证据（Outline）。
         foreach (var w in walls)
         {
-            var outline = new[] { w.X1, w.Y1, w.X2, w.Y2 };
-            Put(map, Make(w.Handle, SemanticClass.Wall, "Wall",
-                BboxOf(w.X1, w.Y1, w.X2, w.Y2), outline, ToSource(w.Source), w.SheetId));
+            Put(map, MakeWall(w));
         }
 
         // 2) 标注（人工确认/图层推断）：最低优先级——先入表，后续被高优先级覆盖。
@@ -82,29 +98,32 @@ public static class ObstacleCollector
         {
             var best = g.OrderByDescending(a => a.Confidence).First();
             walkedByHandle.TryGetValue(g.Key, out var w);
-            var outline = OutlineOf(w);
+            var geometry = GeometryOf(w);
             Put(map, Make(g.Key, best.Class, best.Class.ToString(),
-                BboxOfOutline(outline), outline, ObstacleSource.LayerConvention,
+                geometry.Bbox, geometry, ObstacleSource.LayerConvention,
                 best.SheetId ?? w?.SheetId));
         }
 
         // 2b) 无标注但图层约定/关键词命中（R2：真实层名多不在约定表内，靠关键词兜底）。
+        // I3：文字/标注/点这类**永远不可能是墙身/设备体**的实体在此跳过——否则
+        // A-WALL-DIM / A-WALL-TEXT 之类的标注层会被关键词兜底灌进一批不可测障碍。
         foreach (var w in walked)
         {
+            if (!CanBeBodyGeometry(w.Entity)) continue;
             var cls = ClassForLayerName(w.CanonicalLayer);
             if (!ObstacleClasses.Contains(cls)) continue;
-            var outline = OutlineOf(w);
+            var geometry = GeometryOf(w);
             Put(map, Make(w.HandlePath, cls, cls.ToString(),
-                BboxOfOutline(outline), outline, ObstacleSource.LayerConvention, w.SheetId));
+                geometry.Bbox, geometry, ObstacleSource.LayerConvention, w.SheetId));
         }
 
-        // 3) 炸开证据（Kind 沿用 RxClass；无 bbox 时退回遍历 outline 判可测性）。
+        // 3) 炸开证据（Kind 沿用 RxClass；无 bbox 时退回遍历几何判可测性）。
         foreach (var e in explode)
         {
             var cls = ClassOfExplode(e, overlay);
             if (!ObstacleClasses.Contains(cls)) continue;
             walkedByHandle.TryGetValue(e.Handle, out var w);
-            Put(map, Make(e.Handle, cls, e.RxClass, ToXYBbox(e.Bbox), OutlineOf(w),
+            Put(map, Make(e.Handle, cls, e.RxClass, ToXYBbox(e.Bbox), GeometryOf(w),
                 ObstacleSource.Explode, w?.SheetId));
         }
 
@@ -116,7 +135,7 @@ public static class ObstacleCollector
             if (!ObstacleClasses.Contains(cls)) continue;
             walkedByHandle.TryGetValue(n.Handle, out var w);
             string kind = string.IsNullOrWhiteSpace(n.ObjectName) ? cls.ToString() : n.ObjectName;
-            Put(map, Make(n.Handle, cls, kind, ToXYBbox(n.Bbox), OutlineOf(w),
+            Put(map, Make(n.Handle, cls, kind, ToXYBbox(n.Bbox), GeometryOf(w),
                 ObstacleSource.Native, w?.SheetId));
         }
 
@@ -131,16 +150,30 @@ public static class ObstacleCollector
     };
 
     /// <summary>
+    /// R16：墙的可测性只看**墙身** bbox——中心线 outline 只是证据，不得反推 bbox
+    /// （否则厚度未知的墙又会被当成 0 厚障碍，等于没修）。
+    /// </summary>
+    private static ObstacleItem MakeWall(WallSegment w)
+    {
+        var (bbox, outline) = WallBody(w);
+        bool available = HasSpan(bbox);
+        return new ObstacleItem(w.Handle, SemanticClass.Wall, "Wall",
+            available ? bbox : null, outline, ToSource(w.Source), w.SheetId, available);
+    }
+
+    /// <summary>
     /// 组装一项：可测性在此统一判定——不可测时 Bbox 一律置 null（不保留半截数值），
     /// 但仍产出 ObstacleItem（“存在但不可测”不得消失）。
     /// </summary>
     private static ObstacleItem Make(string handle, SemanticClass cls, string kind,
-        double[]? bbox, IReadOnlyList<double>? outline, ObstacleSource source, string? sheetId)
+        double[]? bbox, WalkedGeometry geometry, ObstacleSource source, string? sheetId)
     {
-        bool available = IsAvailable(bbox, outline);
+        // 生产者 bbox（native/explode）优先于遍历推导 bbox；两者皆无再看 outline 跨距。
+        var b = bbox ?? geometry.Bbox;
+        bool available = IsAvailable(b, geometry.Outline);
         return new ObstacleItem(handle, cls, kind,
-            available ? bbox ?? BboxOfOutline(outline) : null,
-            outline, source, sheetId, available);
+            available ? b ?? BboxOfOutline(geometry.Outline) : null,
+            geometry.Outline, source, sheetId, available);
     }
 
     /// <summary>
@@ -201,13 +234,81 @@ public static class ObstacleCollector
         return SemanticClass.Unknown;
     }
 
-    private static IReadOnlyList<double>? OutlineOf(WalkedEntity? w)
+    private static IReadOnlyList<double>? Flatten(WalkedEntity w)
     {
-        if (w is null || w.WorldPoints.Count < 2) return null;
+        if (w.WorldPoints.Count < 2) return null;
         var list = new List<double>(w.WorldPoints.Count * 2);
         foreach (var p in w.WorldPoints) { list.Add(p.X); list.Add(p.Y); }
         return list;
     }
+
+    /// <summary>遍历实体的障碍几何（C1）——按实体种类解释 <see cref="WalkedEntity.WorldPoints"/>。</summary>
+    private static WalkedGeometry GeometryOf(WalkedEntity? w)
+    {
+        if (w is null) return WalkedGeometry.None;
+        return w.Entity switch
+        {
+            // Arc : Circle，同一支即覆盖：圆弧按整圆取保守 bbox（不假装知道起止角），Outline 不给点列。
+            Circle => CircleGeometry(w),
+            // 直线/多段线：点列即真实轮廓，outline 拍平、bbox 取点列极值。
+            Line or LwPolyline or Polyline2D or Polyline3D => LineGeometry(w),
+            // 其他（Text/MText/Insert/Point/Dimension/Hatch…）：不给轮廓，也不猜 bbox。
+            _ => WalkedGeometry.None,
+        };
+    }
+
+    /// <summary>
+    /// Circle/Arc：<see cref="WalkedEntity.WorldPoints"/> 是 <c>[世界圆心, (世界半径, 0)]</c>
+    /// （<see cref="BlockWalker"/> convention，scale 已施加）——**不是**轮廓点列，
+    /// 直接拍平会得到 [cx,cy,r,0] 这种垃圾 bbox。
+    /// </summary>
+    private static WalkedGeometry CircleGeometry(WalkedEntity w)
+    {
+        if (w.WorldPoints.Count < 2) return WalkedGeometry.None;
+        var (cx, cy) = w.WorldPoints[0];
+        double r = w.WorldPoints[1].X;
+        if (!double.IsFinite(cx) || !double.IsFinite(cy) || !double.IsFinite(r) || r < 0)
+            return WalkedGeometry.None;
+        return new WalkedGeometry(new[] { cx - r, cy - r, cx + r, cy + r }, null);
+    }
+
+    private static WalkedGeometry LineGeometry(WalkedEntity w)
+    {
+        var outline = Flatten(w);
+        return new WalkedGeometry(BboxOfOutline(outline), outline);
+    }
+
+    /// <summary>
+    /// R16：墙的障碍几何＝墙身（中心线按半厚向两侧外扩成 4 角矩形，bbox 取其 AABB——
+    /// 轴对齐即 <c>[minX, y-w/2, maxX, y+w/2]</c>，斜墙取外接 AABB 即保守）。
+    /// 厚度未知（TotalWidth&lt;=0）或零长段 → Bbox=null（交由 GeometryAvailable=false 表达不可测），
+    /// 中心线仅作证据保留在 Outline，**不得**当作 0 厚障碍。
+    /// </summary>
+    private static (double[]? Bbox, IReadOnlyList<double>? Outline) WallBody(WallSegment w)
+    {
+        var centerline = new[] { w.X1, w.Y1, w.X2, w.Y2 };
+        double half = w.TotalWidth / 2;
+        double dx = w.X2 - w.X1, dy = w.Y2 - w.Y1;
+        double len = Math.Sqrt(dx * dx + dy * dy);
+        if (!(half > 0) || !(len > Degenerate) || !double.IsFinite(len))
+            return (null, centerline);
+        double nx = -dy / len * half, ny = dx / len * half;
+        var corners = new[]
+        {
+            w.X1 + nx, w.Y1 + ny,
+            w.X2 + nx, w.Y2 + ny,
+            w.X2 - nx, w.Y2 - ny,
+            w.X1 - nx, w.Y1 - ny,
+        };
+        return (BboxOfOutline(corners), corners);
+    }
+
+    /// <summary>
+    /// I3：能承载“体”（墙身/柱/门窗符号/设备）的实体种类白名单。文字、标注、属性、点
+    /// 永远不会是体——它们出现在 <c>A-WALL-DIM</c>/<c>A-WALL-TEXT</c> 这类层上时不得进障碍集。
+    /// </summary>
+    private static bool CanBeBodyGeometry(Entity e) =>
+        e is not (TextEntity or MText or Dimension or AttributeDefinition or AttributeEntity or Point);
 
     /// <summary>outline 点列 → 4 分量 bbox（点不足或分量非有限 → null）。</summary>
     private static double[]? BboxOfOutline(IReadOnlyList<double>? outline)
