@@ -36,8 +36,9 @@
    记账，save-before-audit）；人工确认在 `StoreySourceHash` 未变时保留，变化即失效（`storey-stale`）。
 2. `semantic storeys [--json]`
    —— 只读列表（见 §2 字段口径）。
-3. `semantic confirm-storey --drawing <dwg> --sheet <id> (--floor <N> | --floors <1-3|1~3|1,2,3>)`
-   —— 人工指派楼层（唯一确认入口）。三写法等价：`1-3` / `1~3` / `1,2,3` → 集合 [1,2,3]；
+3. `semantic confirm-storey --drawing <dwg> --sheet <id> (--floor <N> | --floors <写法见下>)`
+   —— 人工指派楼层（唯一确认入口）。`--floors` 可用写法（修后全通）：`1~3` / `1-3` / `2,4,6` /
+   `一~三` / 负区间 `-3~-1`（区间两端与列表各项阿拉伯/中文数字等价 → 对应集合）；
    多值=共享图纸，stdout JSON `shared:true` 显式披露。写 `HumanConfirmed` + `Confidence=1.0`
    + 审计 `storey-confirmed`；`StoreySourceHash` 不匹配 → 拒绝 + `storey-stale` + exit 1；
    未知 sheetId / 非法楼层 → exit 1；`--floor` 与 `--floors` 并给 → usage error。
@@ -130,8 +131,8 @@ mode=llm。**任何降级都是 facts 模式交付，不吞错、不假 llm。**
   `UnassignedSheets`，**绝不猜**；`elec-tdbe-01` 即此口径标本。纯 DXF 夹具 TEXT 不进图名、
   幅面名恒 `(单幅面)` 同理。
 - **`--floor` 形态限制**：只收**数值**（`--floor 3`）；`B1`/`屋面` 等非数值 label 不收（spec 文字
-  写 `<label>`，实现按数值裁定，见任务报告）。地下室用负数：`--floor -1`；多层负区间用波浪号
-  `--floors -3~-1`（连字符形态 `-3--1` 会被按 `-` 切开产生歧义，勿用）。
+  写 `<label>`，实现按数值裁定，见任务报告）。地下室用负数：`--floor -1`；多层负区间用
+  `--floors -3~-1`（负号保留，修后可用；可用写法全集见 §1 第 3 条）。
 - **哈希分隔符歧义**（R10①）：`StoreySourceHash` 公式以 `|` 分隔，图名/属性值含 `|` 有碰撞歧义；
   仅用于失效检测、非安全用途，已知限制不修。
 - **消失幅面残留行**（R10②）：重扫时若图纸删掉某幅面，其旧 StoreyRecord 不自动清理；不进事实

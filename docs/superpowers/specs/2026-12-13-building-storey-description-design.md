@@ -109,7 +109,7 @@ public sealed record ProjectAggregateEntry(
     IReadOnlyList<string> RoomCandidateIds, int ObstacleCount, string? StoreySourceHash);
 ```
 
-FactId 稳定性口径：`floor:<number|kind>`、`room:<candidateId>`、`sheet:<sheetId>`、`building:floors`、`evidence:<handle>`；同图重扫同值。
+FactId 稳定性口径：`floor:<number|kind>`、`room:<candidateId>`、`sheet:<sheetId>`、`building:floors`、`evidence:<handle>`（**本切片未启用**——证据已内联 `FloorFact.Evidence`，见 §14.4；后续切片如需逐证据引用再启用）；同图重扫同值。
 
 ## 7. 组件职责
 
@@ -222,7 +222,13 @@ building describe：Load overlay + DrawingSession(SheetRecords) + building.json
   Llm 33/0/0、TArchBridge 76/0/0、Report 31/0/0、PerfBaseline 90/0/0、**Core 322/0/0**（含
   `ProjectAggregateStoreTests` 新例）、Acceptance 194/0/0、Data 998/0/6、View 728/0/3、
   Cli 422/0/14、Adapters.Acad 171/0/12；**合计 3065 通过 / 0 失败 / 35 跳过**，两轮一致。
+- **门禁口径（终审修复波补披露）**：3065/0/35 为**上述 10 个测试项目合计**。全 sln 另含
+  Adapters.Zwcad.Tests——本机 ZWCAD 进程并发守卫 + live 用例需真机会话，其 9 失败属环境性、
+  本分支零触及、**不在口径内**；Adapters.Acad 并行跑另有 1 个抖动（EnsureAppTArch 重试类），
+  单跑 167/0/16 绿（与并行计数 171/0/12 同总例数 183，差异属环境门控跳过口径）。
 - **T7 收尾抽查**（Core.Tests）：322 通过 / 0 失败 / 0 跳过。
+- **终审修复波复跑**（本波，逐项目 `dotnet test`）：Data 1008/0/6（基线 998+新增 10）、
+  Cli 422/0/14（stale 次序例重写不增例）、Core 323/0/0（基线 322+新增 1）；三项目均 0 失败。
 - 35 跳过均为真机/语料门控用例（缺标本显式 Skipped，**skip≠pass**，逐条有原因）；真 LLM 不进门禁。
 
 ### 14.3 标本逐图结果
@@ -234,6 +240,9 @@ CI 主闸口口径：纯 DXF 夹具恒 1 幅面 `S0(单幅面)`（TEXT 不进图
 
 ### 14.4 残余边界与未覆盖项（如实，非缺陷即设计现状）
 
+- **`evidence:<handle>` FactId 本切片未启用**（§6 口径如实披露）：证据已内联 `FloorFact.Evidence`
+  （每条楼层事实自带证据文本），未生成独立 `evidence:<handle>` FactId、无逐证据引用回指；
+  后续切片如需散文逐证据引用再启用，本波不补实现。
 - **R10① 哈希分隔符歧义**：`StoreySourceHash` 公式以 `|` 分隔，图名/属性值含 `|` 理论可碰撞；
   仅用于确认失效检测、非安全用途，不修（协议 §5 已披露）。
 - **R10② 消失幅面残留行**：重扫删除幅面后旧 `StoreyRecord` 不自动清理；不进事实（组装按当前
@@ -241,11 +250,11 @@ CI 主闸口口径：纯 DXF 夹具恒 1 幅面 `S0(单幅面)`（TEXT 不进图
 - **R10③ `storeys --json` 字段口径**：无独立图名字段（图名内嵌 `evidence` 文本）；`count`=全量、
   `parsed`/`pending`/`stale`=本轮增量。已由 T7 协议 §2 如实披露收口。
 - **R11 `StoreyParser` 裸 TryParse**：`src/CadAgent.Data/Semantic/StoreyParser.cs` 两处
-  `int.TryParse`（约 145/156 行）未补 `InvariantCulture`，`--floors` 解析同受区域漂移影响——
-  搁置交终审修复波收口。
+  `int.TryParse` 未补 `InvariantCulture`——**已由终审修复波收口**（`NumberStyles.Integer` +
+  `InvariantCulture`，`--floors` 同径），不再随区域漂移。
 - **`--floor` 仅数值形态**：只收数值（`--floor 3`）；`B1`/`屋面` 等非数值 label 不收（§9 文字
   `<label>` 系笔误，实现按数值裁定）。地下负数 `--floor -1`；负区间用 `--floors -3~-1`
-  （连字符形态 `-3--1` 有切分歧义，勿用）。
+  （终审修复波起负号保留、可用；`-3--1` 符号重叠歧义仍不支持）。
 - **共享披露口径**：`SheetFact.PendingFloors` 双语义——`UnassignedSheets` 语境=待确认楼层集合、
   `SharedSheets` 语境=覆盖楼层集合（位置消歧，契约注释已钉）；共享幅面房间复制到各层并带
   `SharedAcross`；confirm 多值 stdout `shared:true` 显式披露。
