@@ -32,6 +32,11 @@ public sealed class SemanticOverlay
     public List<RoomCandidate> RoomCandidates { get; set; } = new();
     public List<ObstacleItem> Obstacles { get; set; } = new();
 
+    // 切片#6（spec §6）：楼层归属独立表 + 失效键（图名/标题栏属性内容哈希）。
+    // JSON 加性：旧 overlay 无此字段 → null → Load 归一为空 List；与 #2 的 RoomSourceHash 各管各的失效。
+    public List<StoreyRecord> Storeys { get; set; } = new();
+    public string? StoreySourceHash { get; set; }
+
     public int Version { get; set; }
 
     /// <summary>
@@ -53,6 +58,7 @@ public sealed class SemanticOverlay
         overlay.BlockDefTdb ??= new();
         overlay.RoomCandidates ??= new();
         overlay.Obstacles ??= new();
+        overlay.Storeys ??= new();
         return overlay;
     }
 
@@ -105,6 +111,13 @@ public sealed class SemanticOverlay
         // Handle 比较 OrdinalIgnoreCase：同上（M6 口径）——COM 原生句柄大写、遍历句柄可能小写。
         int i = Obstacles.FindIndex(x => string.Equals(x.Handle, o.Handle, StringComparison.OrdinalIgnoreCase));
         if (i >= 0) Obstacles[i] = o; else Obstacles.Add(o);
+    }
+
+    /// <summary>按 SheetId 幂等替换（人工确认/失效都走这里，保证单行）。</summary>
+    public void UpsertStorey(StoreyRecord s)
+    {
+        int i = Storeys.FindIndex(x => string.Equals(x.SheetId, s.SheetId, StringComparison.Ordinal));
+        if (i >= 0) Storeys[i] = s; else Storeys.Add(s);
     }
 
     public void ConfirmMapping(LayerMapping m)
