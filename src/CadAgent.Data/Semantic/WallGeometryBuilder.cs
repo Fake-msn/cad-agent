@@ -9,8 +9,9 @@ namespace CadAgent.Data.Semantic;
 /// <summary>
 /// 墙几何三源收敛（切片#2 spec §7）。优先级 ExplodeCenterline &gt; NativeParams &gt; LayerConvention：
 /// · Explode：CenterlineJson(kind=line) 直接给中心线与 width；
-/// · Native：TDbWall 的 bbox + LeftWidth/RightWidth/Height/IsArc 推导轴对齐中心线
-///   （bbox 长边为走向、短边为厚度；厚度取 Left+Right，只有单边时按对称墙取 2×该值——
+/// · Native：TDbWall 的 bbox + TotalWidth/LeftWidth/RightWidth/Height/IsArc 推导轴对齐中心线
+///   （bbox 生产者口径固定 <b>6 分量</b> <c>[minX,minY,minZ,maxX,maxY,maxZ]</c>，见 AcadRuntime.ReadBbox；
+///   长边为走向、短边为厚度；厚度取 TotalWidth 优先，其次 Left+Right，只有单边时按对称墙取 2×该值——
 ///   这是<b>显式口径</b>而非猜测，写在常量名与注释里，审计可追）；
 /// · LayerConvention：图层约定/人工确认的墙线，几何用遍历世界坐标点，厚度未知即 0、Height=null。
 /// 多源同时命中且厚度不一致 → 取高优先级值并置 SourceConflict=true（不静默择一）。
@@ -20,7 +21,15 @@ namespace CadAgent.Data.Semantic;
 /// </summary>
 public static class WallGeometryBuilder
 {
-    private const double WidthTolerance = 1e-6;
+    /// <summary>
+    /// 厚度不一致判据（mm）：与上游 <see cref="TarchDerive"/> 的 <c>WidthTol = 0.5</c>
+    /// （推导间距 vs TotalWidth 闸口）同口径。1e-6 的量级对工程数据是浮点噪声判据，
+    /// 会把 0.2mm 的读取/舍入差异误报成源冲突，故取 0.5mm——比它更大的偏差才披露。
+    /// </summary>
+    private const double WidthConflictTolerance = 0.5;
+
+    /// <summary>bbox 退化容差（mm）：长宽均小于该值即视为点状/不可推导。</summary>
+    private const double DegenerateTolerance = 1e-6;
 
     public static IReadOnlyList<WallSegment> Build(
         IReadOnlyList<WalkedEntity> walked,
@@ -59,6 +68,9 @@ public static class WallGeometryBuilder
 
         foreach (var e in explode)
         {
+            // I2：中心线 JSON 是**通用轴**（推导对任意 ≥2 平行线成立：风管/梁/填充/尺寸也能推出来），
+            // 必须按墙类过滤——否则平行线的风管、梁、尺寸线会以最高优先级冒充墙。
+            if (!IsWallExplode(e)) continue;
             if (string.IsNullOrWhiteSpace(e.CenterlineJson)) continue;
             if (!TryParseCenterline(e.CenterlineJson!, out double x1, out double y1,
                     out double x2, out double y2, out double width)) continue;
@@ -67,15 +79,19 @@ public static class WallGeometryBuilder
             Merge(byHandle, seg, preferNativeOverConvention: false);
         }
 
-        // native 的 Height/IsArc 补到更高优先级来源上（参数与几何分源时不丢参数）
+        // native 的 Height/IsArc 补到更高优先级来源上（参数与几何分源时不丢参数）。
+        // I1：用同一个 upd 变量串起两次补齐后**一次性**回写——分两次读 cur 会拿陈旧快照覆盖前一次补齐。
         foreach (var n in native)
         {
             if (!n.ReadOk || !IsWallClass(n)) continue;
             if (!byHandle.TryGetValue(n.Handle, out var cur)) continue;
-            if (cur.Height is null && TryDouble(n.Params, "Height", out double h))
-                byHandle[n.Handle] = cur with { Height = h };
-            if (!cur.IsArc && TryBool(n.Params, "IsArc", out bool arc))
-                byHandle[n.Handle] = cur with { IsArc = arc };
+            var upd = cur;
+            if (upd.Height is null && TryDouble(n.Params, "Height", out double h))
+                upd = upd with { Height = h };
+            // 只有解析为 true 才置位（"0"/缺失/不可解析都不覆盖既有 IsArc）
+            if (!upd.IsArc && TryBool(n.Params, "IsArc", out bool arc) && arc)
+                upd = upd with { IsArc = true };
+            byHandle[n.Handle] = upd;
         }
 
         return byHandle.Values
@@ -138,34 +154,63 @@ public static class WallGeometryBuilder
         || n.ObjectName.StartsWith("TDbWall", StringComparison.Ordinal)
         || IsWallLayer(n.Layer);
 
-    /// <summary>bbox 长边为走向、短边为厚度；厚度优先 Left+Right，只有单边按对称墙 2×。</summary>
+    /// <summary>
+    /// 墙类炸开证据判定：RxClass 以 <c>TDbWall</c> 开头（忽略大小写）或图层按
+    /// <see cref="IsWallLayer"/> 判为墙层。中心线 JSON 对任意平行线对都成立（风管/梁/填充/尺寸也能推），
+    /// 不过滤就会让非墙平行线以最高优先级冒充墙段。
+    /// </summary>
+    private static bool IsWallExplode(ExplodeEvidence e) =>
+        (e.RxClass?.StartsWith("TDbWall", StringComparison.OrdinalIgnoreCase) ?? false)
+        || IsWallLayer(e.Layer);
+
+    /// <summary>
+    /// bbox 长边为走向、短边为厚度。
+    /// bbox 生产者口径固定 6 分量 <c>[minX,minY,minZ,maxX,maxY,maxZ]</c>（AcadRuntime.ReadBbox →
+    /// ToVec3(min) ++ ToVec3(max)，切片A §3；TarchDerive.BboxClose 同口径），
+    /// 故 min=(b0,b1,b2)、max=(b3,b4,b5)——4 分量数组不是合法生产者输出，一律视为不可推导（不猜）。
+    /// 厚度见 <see cref="ReadTotalWidth"/>。
+    /// </summary>
     private static bool TryFromNative(NativeEntityParam n, out Entry seg)
     {
         seg = null!;
         var b = n.Bbox;
-        if (b is null || b.Length < 4) return false;
+        if (b is null || b.Length < 6) return false;
         if (!b.All(double.IsFinite)) return false;
-        double dx = b[2] - b[0], dy = b[3] - b[1];
-        if (Math.Abs(dx) < 1e-6 && Math.Abs(dy) < 1e-6) return false;   // 退化
+        double dx = b[3] - b[0], dy = b[4] - b[1];
+        if (Math.Abs(dx) < DegenerateTolerance && Math.Abs(dy) < DegenerateTolerance) return false;   // 退化
 
         bool horizontal = Math.Abs(dx) >= Math.Abs(dy);
-        double x1 = horizontal ? b[0] : (b[0] + b[2]) / 2;
-        double x2 = horizontal ? b[2] : (b[0] + b[2]) / 2;
-        double y1 = horizontal ? (b[1] + b[3]) / 2 : b[1];
-        double y2 = horizontal ? (b[1] + b[3]) / 2 : b[3];
+        double x1 = horizontal ? b[0] : (b[0] + b[3]) / 2;
+        double x2 = horizontal ? b[3] : (b[0] + b[3]) / 2;
+        double y1 = horizontal ? (b[1] + b[4]) / 2 : b[1];
+        double y2 = horizontal ? (b[1] + b[4]) / 2 : b[4];
 
-        double width = 0;
-        bool hasLeft = TryDouble(n.Params, "LeftWidth", out double left);
-        bool hasRight = TryDouble(n.Params, "RightWidth", out double right);
-        if (hasLeft && hasRight) width = left + right;
-        else if (hasLeft) width = left * 2;        // SymmetricWallAssumption（显式口径）
-        else if (hasRight) width = right * 2;
-
+        double width = ReadTotalWidth(n.Params);
         double? height = TryDouble(n.Params, "Height", out double h) ? h : null;
         bool isArc = TryBool(n.Params, "IsArc", out bool a) && a;
 
         seg = new Entry(n.Handle, null, x1, y1, x2, y2, width, height, isArc, WallSource.NativeParams);
         return true;
+    }
+
+    /// <summary>
+    /// 厚度口径（按可信度降序，第一条命中即用）：
+    /// 1. <c>TotalWidth</c> 参数——有限且 &gt; 0（天正墙体的权威总厚，与 TarchDerive 的中心线闸口同源）；
+    /// 2. <c>LeftWidth + RightWidth</c>（两侧都可读时的精确和）；
+    /// 3. 只有单边可读 → <c>2 ×</c> 该值——<b>SymmetricWallAssumption</b>：天正墙体单侧宽度即半厚，
+    ///    只有一边可读时按对称墙假设补齐（显式口径而非猜测，审计可追）。
+    /// 负数/非有限一律视为缺失（不参与计算，也不把毒值传给下一条兜底）；全缺 → 0（未知即 0，不用默认厚度冒充）。
+    /// </summary>
+    private static double ReadTotalWidth(IReadOnlyDictionary<string, string> p)
+    {
+        if (TryDouble(p, "TotalWidth", out double total) && total > 0) return total;
+
+        bool hasLeft = TryDouble(p, "LeftWidth", out double left) && left >= 0;
+        bool hasRight = TryDouble(p, "RightWidth", out double right) && right >= 0;
+        if (hasLeft && hasRight) return left + right;
+        if (hasLeft) return left * 2;      // SymmetricWallAssumption（显式口径）
+        if (hasRight) return right * 2;    // SymmetricWallAssumption（显式口径）
+        return 0;
     }
 
     private static void Merge(Dictionary<string, Entry> map, Entry incoming, bool preferNativeOverConvention)
@@ -179,7 +224,7 @@ public static class WallGeometryBuilder
         var other = replace ? cur : incoming;
 
         bool conflict = chosen.TotalWidth > 0 && other.TotalWidth > 0
-            && Math.Abs(chosen.TotalWidth - other.TotalWidth) > WidthTolerance;
+            && Math.Abs(chosen.TotalWidth - other.TotalWidth) > WidthConflictTolerance;
 
         map[incoming.Handle] = chosen with
         {

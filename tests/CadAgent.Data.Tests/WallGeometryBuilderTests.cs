@@ -5,13 +5,18 @@ using CadAgent.Data.Semantic;
 namespace CadAgent.Data.Tests;
 
 /// <summary>切片#2 T3：墙几何三源收敛——优先级 ExplodeCenterline &gt; NativeParams &gt; LayerConvention；
-/// 多源不一致置 SourceConflict；参数缺失如实置 null/0，不猜。</summary>
+/// 多源不一致置 SourceConflict；参数缺失如实置 null/0，不猜。
+/// bbox 口径固定 6 分量 [minX,minY,minZ,maxX,maxY,maxZ]（AcadRuntime.ReadBbox / 切片A spec）。</summary>
 public class WallGeometryBuilderTests
 {
     private const string CenterlineJson =
         "{\"kind\":\"line\",\"p1\":[0,0,0],\"p2\":[6000,0,0],\"width\":240}";
 
-    private static NativeEntityParam Native(string handle, double left, double right, double height, bool isArc = false)
+    /// <summary>默认 bbox：x∈[0,6000]、y∈[0,240] → 水平墙，中心线 y=120，厚度 240。</summary>
+    private static readonly double[] DefaultBbox = { 0d, 0, 0, 6000, 240, 0 };
+
+    private static NativeEntityParam Native(string handle, double left, double right, double height,
+        bool isArc = false, double[]? bbox = null)
         => new(handle, "TDbWall", SemanticClass.Wall,
             new Dictionary<string, string>
             {
@@ -20,10 +25,11 @@ public class WallGeometryBuilderTests
                 ["Height"] = height.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ["IsArc"] = isArc ? "1" : "0",
             },
-            new[] { 0d, 0, 6000, 240 }, DateTimeOffset.UnixEpoch, true, "A建筑-W墙体");
+            bbox ?? DefaultBbox, DateTimeOffset.UnixEpoch, true, "A建筑-W墙体");
 
-    private static ExplodeEvidence Explode(string handle, string? json) => new(
-        handle, "TDbWall", "ImpEntity", "A建筑-W墙体", new[] { 0d, 0, 6000, 240 },
+    private static ExplodeEvidence Explode(string handle, string? json, string rxClass = "TDbWall",
+        string? layer = "A建筑-W墙体") => new(
+        handle, rxClass, "ImpEntity", layer, DefaultBbox,
         true, 1, 0, Array.Empty<ExplodePrimitive>(), new Dictionary<string, string>(),
         json, DateTimeOffset.UnixEpoch);
 
@@ -42,6 +48,7 @@ public class WallGeometryBuilderTests
         Assert.Equal(3000, s.Height);
         Assert.False(s.IsArc);
         Assert.Equal(0, s.X1, 6); Assert.Equal(6000, s.X2, 6);
+        Assert.False(s.SourceConflict);        // 两侧都是 240：不是冲突
     }
 
     [Fact]
@@ -66,7 +73,7 @@ public class WallGeometryBuilderTests
     {
         var p = new NativeEntityParam("21E02", "TDbWall", SemanticClass.Wall,
             new Dictionary<string, string> { ["LeftWidth"] = "100", ["Height"] = "3000" },
-            new[] { 0d, 0, 6000, 200 }, DateTimeOffset.UnixEpoch, true, "A建筑-W墙体");
+            new[] { 0d, 0, 0, 6000, 200, 0 }, DateTimeOffset.UnixEpoch, true, "A建筑-W墙体");
 
         var s = Assert.Single(WallGeometryBuilder.Build(
             Array.Empty<WalkedEntity>(), new[] { p }, Array.Empty<ExplodeEvidence>(), new SemanticOverlay()));
@@ -75,10 +82,26 @@ public class WallGeometryBuilderTests
     }
 
     [Fact]
+    public void Build_NativeTotalWidthParam_TakesPrecedenceOverSides()
+    {
+        // TotalWidth=250 与 Left+Right=200 不一致 → 取权威总厚 250（不与单边相加）
+        var p = new NativeEntityParam("21E0A", "TDbWall", SemanticClass.Wall,
+            new Dictionary<string, string>
+            {
+                ["LeftWidth"] = "100", ["RightWidth"] = "100", ["TotalWidth"] = "250",
+            },
+            DefaultBbox, DateTimeOffset.UnixEpoch, true, "A建筑-W墙体");
+
+        var s = Assert.Single(WallGeometryBuilder.Build(
+            Array.Empty<WalkedEntity>(), new[] { p }, Array.Empty<ExplodeEvidence>(), new SemanticOverlay()));
+        Assert.Equal(250, s.TotalWidth, 6);
+    }
+
+    [Fact]
     public void Build_ReadNotOk_NativeIgnored_FallsBackToLayerConvention()
     {
         var bad = new NativeEntityParam("21E03", "TDbWall", SemanticClass.Wall,
-            new Dictionary<string, string>(), new[] { 0d, 0, 6000, 240 }, DateTimeOffset.UnixEpoch,
+            new Dictionary<string, string>(), DefaultBbox, DateTimeOffset.UnixEpoch,
             ReadOk: false, "A建筑-W墙体");
         var walked = new[] { Walked(LineOnWallLayer(), "21E03", "A建筑-W墙体") };
 
@@ -142,6 +165,106 @@ public class WallGeometryBuilderTests
         };
         Assert.Empty(WallGeometryBuilder.Build(
             walked, Array.Empty<NativeEntityParam>(), Array.Empty<ExplodeEvidence>(), new SemanticOverlay()));
+    }
+
+    // ---- I2：中心线是通用轴，非墙平行线（风管/梁/尺寸）不得冒充墙 ----
+
+    [Fact]
+    public void Build_NonWallExplodeEvidence_IsIgnored()
+    {
+        var duct = Explode("21E08", CenterlineJson, rxClass: "TDbDuct", layer: "A-风管");
+
+        Assert.Empty(WallGeometryBuilder.Build(
+            Array.Empty<WalkedEntity>(), Array.Empty<NativeEntityParam>(),
+            new[] { duct }, new SemanticOverlay()));
+    }
+
+    // ---- I5-1：同一句柄上 native 覆盖 convention ----
+
+    [Fact]
+    public void Build_NativeAndWalkedSameHandle_NativeOverridesConvention()
+    {
+        var walked = new[] { Walked(LineOnWallLayer(), "21E10", "A建筑-W墙体") };
+
+        var s = Assert.Single(WallGeometryBuilder.Build(
+            walked, new[] { Native("21E10", 120, 120, 3200) },
+            Array.Empty<ExplodeEvidence>(), new SemanticOverlay()));
+
+        Assert.Equal(WallSource.NativeParams, s.Source);
+        Assert.Equal(240, s.TotalWidth, 6);
+        Assert.Equal(3200, s.Height);
+        Assert.Equal(120, s.Y1, 6);            // 几何也来自 native bbox，而非遍历点 y=0
+        Assert.Equal(120, s.Y2, 6);
+    }
+
+    // ---- I5-2：句柄去重忽略大小写 ----
+
+    [Fact]
+    public void Build_HandlesDifferingOnlyInCase_DedupeToSingleSegment()
+    {
+        var walked = new[]
+        {
+            Walked(LineOnWallLayer(), "21e00", "A建筑-W墙体"),
+            Walked(LineOnWallLayer(), "21E00", "A建筑-W墙体"),
+        };
+
+        var s = Assert.Single(WallGeometryBuilder.Build(
+            walked, Array.Empty<NativeEntityParam>(), Array.Empty<ExplodeEvidence>(), new SemanticOverlay()));
+        Assert.Equal(WallSource.LayerConvention, s.Source);
+    }
+
+    // ---- I5-3：输出顺序确定（Ordinal） ----
+
+    [Fact]
+    public void Build_MultipleHandles_OrderedByOrdinal()
+    {
+        var walked = new[]
+        {
+            Walked(LineOnWallLayer(), "Z9", "A建筑-W墙体"),
+            Walked(LineOnWallLayer(), "A1", "A建筑-W墙体"),
+        };
+
+        var segs = WallGeometryBuilder.Build(
+            walked, Array.Empty<NativeEntityParam>(), Array.Empty<ExplodeEvidence>(), new SemanticOverlay());
+        Assert.Equal(new[] { "A1", "Z9" }, segs.Select(s => s.Handle).ToArray());
+    }
+
+    // ---- I5-4 / C1：bbox 不可读、退化、非有限、4 分量一律跳过且不抛 ----
+
+    [Fact]
+    public void Build_NativeBboxNullDegenerateNonFiniteOrFourComponent_IsSkipped()
+    {
+        var natives = new[]
+        {
+            // bbox 不可读（null）
+            new NativeEntityParam("21E11", "TDbWall", SemanticClass.Wall,
+                new Dictionary<string, string> { ["LeftWidth"] = "120", ["RightWidth"] = "120" },
+                null, DateTimeOffset.UnixEpoch, true, "A建筑-W墙体"),
+            Native("21E12", 120, 120, 3000, bbox: new[] { 0d, 0, 0, 0, 0, 0 }),           // 退化（点状）
+            Native("21E13", 120, 120, 3000, bbox: new[] { 0d, 0, 0, double.NaN, 240, 0 }),// 非有限
+            Native("21E14", 120, 120, 3000, bbox: new[] { 0d, 0, 6000, 240 }),            // 4 分量（非生产者口径）
+            Native("21E15", 120, 120, 3000, bbox: new[] { 0d, 0, 0, 6000, 240 }),         // 5 分量
+        };
+
+        var segs = WallGeometryBuilder.Build(
+            Array.Empty<WalkedEntity>(), natives, Array.Empty<ExplodeEvidence>(), new SemanticOverlay());
+        Assert.Empty(segs);
+    }
+
+    // ---- I5-5：只有炸开证据（无 native 行）→ 来源 Explode、Height 如实 null ----
+
+    [Fact]
+    public void Build_ExplodeOnly_NoNativeRow_KeepsHeightNullAndJsonWidth()
+    {
+        var s = Assert.Single(WallGeometryBuilder.Build(
+            Array.Empty<WalkedEntity>(), Array.Empty<NativeEntityParam>(),
+            new[] { Explode("21E16", CenterlineJson) }, new SemanticOverlay()));
+
+        Assert.Equal(WallSource.ExplodeCenterline, s.Source);
+        Assert.Null(s.Height);                 // 无 native 参数行：高度不猜
+        Assert.Equal(240, s.TotalWidth, 6);    // 厚度来自中心线 JSON
+        Assert.Equal(6000, s.X2, 6);
+        Assert.False(s.SourceConflict);
     }
 
     // ---- helpers ----
