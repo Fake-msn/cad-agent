@@ -4,6 +4,7 @@ using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using CadAgent.Core;
 using CadAgent.View.Rendering;
 using CadAgent.View.ViewModels;
 // Task 3：本文件同时使用 Avalonia.Media.RenderOptions（blit 插值）与配置记录 RenderOptions——
@@ -25,6 +26,9 @@ namespace CadAgent.View.Controls;
 /// HitTest（5px 容差换算世界单位）→Select。选中图元黄色 2px 高亮（文本黄色加粗）。
 /// T9 绘制预览：PendingPoint 十字标记 + 到光标的橡皮筋线（Line 工具第一击）。
 /// 天读证据：CanvasViewModel.ShowCenterlines 开时叠加青色虚线中心线（只读，不参与命中）。
+/// 切片#2 T9：ShowRooms/ShowObstacles 开时叠加房间（多边形+内接矩形；已确认绿/已驳回灰）与
+/// 障碍（按语义类着色；GeometryAvailable=false 红叉）；绘制顺序 [中心线, 房间, 障碍]，
+/// 均为恒定设备像素线宽、只读、不参与命中/选择/包围盒。
 /// 尺寸变化→Fit（重置 zoom/pan，T10 可升级为保持视图）。线宽恒定设备像素（CAD 习惯）。
 /// 文本按水平渲染（RotationDeg 暂不参与，与 VM 文本命中盒一致）；插入点视为基线左端。
 /// </summary>
@@ -52,8 +56,30 @@ public sealed class DrawingCanvas : Control
         DashStyle = new DashStyle(new double[] { 4, 2 }, 0)
     };
 
-    // 项3 T2：统一绘制器 + 画笔/文字缓存（帧内复用；Task 3 位图缓存层复用同一 Resolver）。
-    // 绘制器需注入 options → 构造体内赋值（字段初始化器先于 ctor 体，拿不到 _options）。
+    // 切片#2 T9：房间/障碍只读叠加画笔（恒定设备像素，与中心线同款——叠加数据无宽度语义）。
+    // 房间：多边形青色虚线、内接矩形青色点线；已确认整体绿、已驳回整体灰。
+    private static readonly Pen RoomPen = new(new SolidColorBrush(Color.FromRgb(0x00, 0xE5, 0xFF)), 2)
+    {
+        DashStyle = new DashStyle(new double[] { 4, 2 }, 0)
+    };
+    private static readonly Pen RoomRectPen = new(new SolidColorBrush(Color.FromRgb(0x00, 0xE5, 0xFF)), 1)
+    {
+        DashStyle = new DashStyle(new double[] { 1, 2 }, 0)
+    };
+    private static readonly Pen RoomConfirmedPen = new(new SolidColorBrush(Color.FromRgb(0x00, 0xC8, 0x53)), 2);
+    private static readonly Pen RoomRejectedPen = new(new SolidColorBrush(Color.FromRgb(0x80, 0x80, 0x80)), 1);
+
+    // 障碍按类别着色（Wall 灰 / Column 橙 / Door·Window 蓝 / Equipment·Device 紫 / 其余灰）。
+    private static readonly Pen ObstacleWallPen = new(new SolidColorBrush(Color.FromRgb(0x9E, 0x9E, 0x9E)), 1);
+    private static readonly Pen ObstacleColumnPen = new(new SolidColorBrush(Color.FromRgb(0xFF, 0x9F, 0x0A)), 2);
+    private static readonly Pen ObstacleOpeningPen = new(new SolidColorBrush(Color.FromRgb(0x40, 0x9E, 0xFF)), 1);
+    private static readonly Pen ObstacleEquipmentPen = new(new SolidColorBrush(Color.FromRgb(0xB3, 0x8B, 0xFF)), 1);
+    private static readonly Pen ObstacleOtherPen = new(new SolidColorBrush(Color.FromRgb(0x80, 0x80, 0x80)), 1);
+
+    // 「存在但不可测」（GeometryAvailable=false）红叉：反假绿关键口径（spec §11）。
+    private static readonly Pen ObstacleUnavailablePen = new(new SolidColorBrush(Color.FromRgb(0xFF, 0x45, 0x45)), 2);
+
+    // 项3 T2：统一绘制器 + 画笔/文字缓存（帧内复用；Task 3 位图缓存层复用同一 Resolver）。    // 绘制器需注入 options → 构造体内赋值（字段初始化器先于 ctor 体，拿不到 _options）。
     private readonly RenderItemDrawer _drawer;
     private readonly PenResolver _pens = new();
     private readonly TextCache _texts = new();
@@ -254,6 +280,12 @@ public sealed class DrawingCanvas : Control
                 context.DrawLine(CenterlinePen,
                     ScreenPoint(projection, (seg.X1, seg.Y1)), ScreenPoint(projection, (seg.X2, seg.Y2)));
 
+        // 切片#2 T9：房间/障碍只读叠加——绘制顺序固定 [中心线, 房间, 障碍]；没有句柄参与命中，
+        // 也不进包围盒（叠加不是图元，点不中、裁剪不变）。数据缺失只由面板给提示，画布不猜。
+        if (ViewModel.ShowRooms) DrawRoomOverlays(context, projection);
+        if (ViewModel.ShowObstacles) DrawObstacleOverlays(context, projection);
+        // #1 切片在此追加净距冲突叠加（数据源 ClearanceReport）
+
         // T9 绘制预览：待定锚点十字标记 + 到当前光标的橡皮筋线（只读叠加，不参与命中）。
         if (ViewModel.PendingPoint is (double px, double py))
         {
@@ -275,6 +307,133 @@ public sealed class DrawingCanvas : Control
         if (note == LastRenderNote) return;
         LastRenderNote = note;
         RenderNoteChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// 房间只读叠加（切片#2 T9）：多边形 + 内接矩形；已确认绿、已驳回灰、待确认青色
+    /// （多边形虚线 / 矩形点线）。无内接矩形（旋转/假定/未归属）只画多边形；
+    /// 空多边形（假定区域无几何）不画——面板给出状态文案，画布不臆造几何。
+    /// </summary>
+    private void DrawRoomOverlays(DrawingContext context, CanvasProjection projection)
+    {
+        foreach (RoomOverlay room in ViewModel.Rooms)
+        {
+            (Pen polyPen, Pen rectPen) = room.Confirmed
+                ? (RoomConfirmedPen, RoomConfirmedPen)
+                : room.Rejected
+                    ? (RoomRejectedPen, RoomRejectedPen)
+                    : (RoomPen, RoomRectPen);
+            DrawWorldRing(context, projection, room.Polygon, polyPen);
+            if (room.Rect is { } r)
+            {
+                double[] rect = { r.X, r.Y, r.X + r.Width, r.Y, r.X + r.Width, r.Y + r.Depth, r.X, r.Y + r.Depth };
+                DrawWorldRing(context, projection, rect, rectPen);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 障碍只读叠加（切片#2 T9）：先轮廓（有则画环）再 bbox 矩形，按语义类着色；
+    /// GeometryAvailable=false（「存在但不可测」）在中心画红叉——不得当作无障碍。
+    /// 既无轮廓也无 bbox 的不可测障碍没有可落点，只能由面板披露。
+    /// </summary>
+    private void DrawObstacleOverlays(DrawingContext context, CanvasProjection projection)
+    {
+        foreach (ObstacleOverlay obstacle in ViewModel.Obstacles)
+        {
+            Pen pen = ObstaclePen(obstacle.Class);
+            bool drew = false;
+            if (obstacle.Outline is { Count: >= 4 } outline)
+            {
+                DrawWorldRing(context, projection, outline, pen);
+                drew = true;
+            }
+            if (obstacle.Bbox is { Length: >= 4 } bbox)
+            {
+                double[] rect = { bbox[0], bbox[1], bbox[2], bbox[1], bbox[2], bbox[3], bbox[0], bbox[3] };
+                DrawWorldRing(context, projection, rect, pen);
+                drew = true;
+            }
+            if (!obstacle.GeometryAvailable && drew
+                && TryCenterOf(obstacle, out double cx, out double cy))
+                DrawUnavailableCross(context, projection, cx, cy);
+        }
+    }
+
+    private static Pen ObstaclePen(SemanticClass cls) => cls switch
+    {
+        SemanticClass.Wall => ObstacleWallPen,
+        SemanticClass.Column => ObstacleColumnPen,
+        SemanticClass.Door or SemanticClass.Window => ObstacleOpeningPen,
+        SemanticClass.Equipment or SemanticClass.Device => ObstacleEquipmentPen,
+        _ => ObstacleOtherPen,
+    };
+
+    /// <summary>不可测障碍的落点：bbox 中心优先，其次轮廓包围盒中心；无几何 → false。</summary>
+    private static bool TryCenterOf(ObstacleOverlay obstacle, out double x, out double y)
+    {
+        x = y = 0;
+        if (obstacle.Bbox is { Length: >= 4 } b)
+        {
+            x = (b[0] + b[2]) / 2;
+            y = (b[1] + b[3]) / 2;
+            return double.IsFinite(x) && double.IsFinite(y);
+        }
+        if (obstacle.Outline is { Count: >= 4 } outline)
+        {
+            double minX = double.PositiveInfinity, minY = double.PositiveInfinity;
+            double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
+            for (int i = 0; i + 1 < outline.Count; i += 2)
+            {
+                if (!double.IsFinite(outline[i]) || !double.IsFinite(outline[i + 1])) continue;
+                minX = Math.Min(minX, outline[i]);
+                minY = Math.Min(minY, outline[i + 1]);
+                maxX = Math.Max(maxX, outline[i]);
+                maxY = Math.Max(maxY, outline[i + 1]);
+            }
+            if (minX > maxX || minY > maxY) return false;
+            x = (minX + maxX) / 2;
+            y = (minY + maxY) / 2;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>红叉（恒定设备像素半臂长）：不可测但存在。</summary>
+    private static void DrawUnavailableCross(DrawingContext context, CanvasProjection projection, double worldX, double worldY)
+    {
+        const double half = 5;
+        Point c = ScreenPoint(projection, worldX, worldY);
+        context.DrawLine(ObstacleUnavailablePen, new Point(c.X - half, c.Y - half), new Point(c.X + half, c.Y + half));
+        context.DrawLine(ObstacleUnavailablePen, new Point(c.X - half, c.Y + half), new Point(c.X + half, c.Y - half));
+    }
+
+    /// <summary>
+    /// 世界坐标扁平数组 [x1,y1,…] 画闭合环：非有限坐标的段跳过（不画虚假连线）、不闭合
+    /// （避免跨越空洞的斜线）；不足两点不画。叠加数据来自 overlay，可能被手工编辑/旧版本写坏。
+    /// </summary>
+    private static void DrawWorldRing(DrawingContext context, CanvasProjection projection,
+        IReadOnlyList<double> coords, Pen pen)
+    {
+        int n = coords.Count / 2;
+        if (n < 2) return;
+        bool contiguous = true;
+        Point? first = null, prev = null;
+        for (int i = 0; i < n; i++)
+        {
+            double wx = coords[i * 2], wy = coords[i * 2 + 1];
+            if (!double.IsFinite(wx) || !double.IsFinite(wy))
+            {
+                contiguous = false; // 空洞：保留已画段，但不补闭合线
+                prev = null;
+                continue;
+            }
+            Point p = ScreenPoint(projection, wx, wy);
+            first ??= p;
+            if (prev is Point q) context.DrawLine(pen, q, p);
+            prev = p;
+        }
+        if (contiguous && first is Point a && prev is Point last) context.DrawLine(pen, last, a);
     }
 
     /// <summary>

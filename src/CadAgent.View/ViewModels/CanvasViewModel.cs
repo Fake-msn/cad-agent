@@ -1,3 +1,6 @@
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+using CadAgent.Core;
 using CadAgent.View.Rendering;
 
 namespace CadAgent.View.ViewModels;
@@ -31,6 +34,22 @@ public sealed class DiffOverlay
 public sealed record CenterlineSeg(string Handle, double X1, double Y1, double X2, double Y2);
 
 /// <summary>
+/// 房间只读叠加（切片#2 T9）：世界坐标多边形 [x1,y1,x2,y2,…]（首尾不重复）+ 内接轴对齐矩形
+/// （null=旋转/退化/无几何）。<see cref="Confirmed"/> 绿 / <see cref="Rejected"/> 灰 / 其余青色。
+/// 纯数据，不参与命中/选择/包围盒。
+/// </summary>
+public sealed record RoomOverlay(
+    string Id, string? Name, IReadOnlyList<double> Polygon, InscribeRect? Rect, bool Confirmed, bool Rejected);
+
+/// <summary>
+/// 障碍只读叠加（切片#2 T9）：语义类着色（Wall/Column/Door/Window/Equipment/Device），
+/// <see cref="GeometryAvailable"/>=false 表示「存在但不可测」——画布以红叉标记，消费方不得当无障碍。
+/// 纯数据，不参与命中/选择/包围盒。
+/// </summary>
+public sealed record ObstacleOverlay(
+    string Handle, SemanticClass Class, double[]? Bbox, IReadOnlyList<double>? Outline, bool GeometryAvailable);
+
+/// <summary>
 /// 选中目标来源投影（项2 Plan-3 T6）：真实实体句柄（块子图元不含子索引后缀）、
 /// 最内层块名/属性标签（非块内为 null）、所属空间与只读标志。纯数据可单测。
 /// </summary>
@@ -50,8 +69,12 @@ public sealed record SelectedSource(
 /// Insert 展开子图元为 "{insertHandle}:{childIndex}"），画布按句柄匹配高亮。
 /// 问题定位（T5）：SelectHandles 多句柄高亮 + CenterOn 居中（保持 Zoom）；
 /// Select（用户点击）清空定位高亮集。
+/// 天读证据：CanvasViewModel.ShowCenterlines 开时叠加青色虚线中心线（只读，不参与命中）。
+/// 切片#2 T9：房间/障碍只读叠加（默认关，同中心线口径：Set 替换 + 同值不重复通知 + 不参与
+/// 命中/选择/包围盒）；额外实现 <see cref="INotifyPropertyChanged"/> 仅供属性绑定通道，
+/// 重绘权威通道仍是 <see cref="RenderInvalidated"/>。
 /// </summary>
-public sealed class CanvasViewModel
+public sealed class CanvasViewModel : INotifyPropertyChanged
 {
     /// <summary>Fit 留白系数（brief：0.9）；快照投影（CanvasProjection.FitView）共用同一来源。</summary>
     internal const double FitMargin = 0.9;
@@ -65,6 +88,8 @@ public sealed class CanvasViewModel
     private double _offsetX, _offsetY;
     private readonly HashSet<string> _highlightedHandles = new(StringComparer.Ordinal);
     private bool _showCenterlines;
+    private bool _showRooms;
+    private bool _showObstacles;
 
     public CanvasViewModel(IReadOnlyList<RenderItem> items, RenderOptions? options = null)
     {
@@ -188,6 +213,67 @@ public sealed class CanvasViewModel
         Centerlines = segs ?? Array.Empty<CenterlineSeg>();
         RenderInvalidated?.Invoke();
     }
+
+    /// <summary>
+    /// 房间只读叠加（切片#2 T9）：SetRooms 替换并触发重绘；仅 <see cref="ShowRooms"/> 时绘制，
+    /// 不参与命中/选择/包围盒（反假绿：叠加不是图元，点不中、不扩张包围盒）。
+    /// </summary>
+    public IReadOnlyList<RoomOverlay> Rooms { get; private set; } = Array.Empty<RoomOverlay>();
+
+    /// <summary>是否绘制房间叠加（默认关）；变化触发一次重绘（同值不重复）。</summary>
+    public bool ShowRooms
+    {
+        get => _showRooms;
+        set
+        {
+            if (_showRooms == value) return;
+            _showRooms = value;
+            OnChanged();
+            RenderInvalidated?.Invoke();
+        }
+    }
+
+    /// <summary>替换房间叠加（只读预览数据），触发一次重绘。</summary>
+    public void SetRooms(IReadOnlyList<RoomOverlay> rooms)
+    {
+        Rooms = rooms ?? Array.Empty<RoomOverlay>();
+        OnChanged(nameof(Rooms));
+        RenderInvalidated?.Invoke();
+    }
+
+    /// <summary>
+    /// 障碍只读叠加（切片#2 T9）：SetObstacles 替换并触发重绘；仅 <see cref="ShowObstacles"/>
+    /// 时绘制，不参与命中/选择/包围盒。
+    /// </summary>
+    public IReadOnlyList<ObstacleOverlay> Obstacles { get; private set; } = Array.Empty<ObstacleOverlay>();
+
+    /// <summary>是否绘制障碍叠加（默认关）；变化触发一次重绘（同值不重复）。</summary>
+    public bool ShowObstacles
+    {
+        get => _showObstacles;
+        set
+        {
+            if (_showObstacles == value) return;
+            _showObstacles = value;
+            OnChanged();
+            RenderInvalidated?.Invoke();
+        }
+    }
+
+    /// <summary>替换障碍叠加（只读预览数据），触发一次重绘。</summary>
+    public void SetObstacles(IReadOnlyList<ObstacleOverlay> obstacles)
+    {
+        Obstacles = obstacles ?? Array.Empty<ObstacleOverlay>();
+        OnChanged(nameof(Obstacles));
+        RenderInvalidated?.Invoke();
+    }
+
+    /// <summary>属性绑定通道（Rooms/ShowRooms/Obstacles/ShowObstacles）；重绘权威通道仍是
+    /// <see cref="RenderInvalidated"/>（中心线先例不改）。</summary>
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    private void OnChanged([CallerMemberName] string? name = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 
     /// <summary>
     /// 按真实句柄定位（天读证据行点击）：命中图元含 Insert 展开子图元
@@ -319,6 +405,21 @@ public sealed class CanvasViewModel
         // WorldToScreen 逆变换：令 (cx,cy) 落在视口中心 (vpW/2, vpH/2)。
         Pan = (_viewportW / 2 - _offsetX - (cx - _minX) * s,
                _viewportH / 2 - _offsetY - (cy - _minY) * s);
+        RenderInvalidated?.Invoke();
+    }
+
+    /// <summary>
+    /// 视图居中到世界点（切片#2 T9：房间候选行定位——叠加数据不是图元，没有句柄可走
+    /// <see cref="SelectByHandle"/>）：保持当前 Zoom，仅调整 Pan；非有限点或未 Fit → 无操作。
+    /// 不做选择/高亮（叠加只读，不冒充图元选中）。
+    /// </summary>
+    public void CenterOnPoint(double worldX, double worldY)
+    {
+        if (!double.IsFinite(worldX) || !double.IsFinite(worldY)) return;
+        if (_viewportW <= 0 || _viewportH <= 0) return;
+        double s = Scale;
+        Pan = (_viewportW / 2 - _offsetX - (worldX - _minX) * s,
+               _viewportH / 2 - _offsetY - (worldY - _minY) * s);
         RenderInvalidated?.Invoke();
     }
 
