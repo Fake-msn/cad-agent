@@ -1,5 +1,7 @@
+using ACadSharp.Entities;
 using CadAgent.Core;
 using CadAgent.Data.Semantic;
+using CSMath;
 
 namespace CadAgent.Data.Tests;
 
@@ -150,5 +152,16 @@ public class BuildingFactsAssemblerTests
         Assert.Equal("floor:roof", floor.FactId);
         Assert.Null(floor.Number);
         Assert.Single(floor.Rooms);
+    }
+
+    [Fact]
+    public void DesignNoteScan_OverflowNumberString_SkipsEvidenceWithoutThrowing()
+    {
+        var r = DesignNoteFloorScanner.Scan(new[]
+        {
+            new WalkedEntity(new TextEntity { Value = "地上99999999999999999999层", Height = 250, InsertPoint = (XYZ)new XY(0, 0) },
+                "t-overflow", "0dt", 0, 0, "S0", new[] { (0d, 0d) }),
+        });
+        Assert.Empty(r);   // 解析失败→跳过该条证据（不猜、不崩）
     }
 }

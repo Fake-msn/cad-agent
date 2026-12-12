@@ -33,7 +33,8 @@ public static class BuildingFactsAssembler
 
             if (st is null || st.RequiresConfirmation)
             {
-                unassignedSheets.Add(sf with { PendingFloors = st?.Floors ?? Array.Empty<int>() });
+                // PendingFloors 双语义：UnassignedSheets 语境=待确认楼层集合，SharedSheets 语境=覆盖楼层集合。
+                unassignedSheets.Add(sf with { PendingFloors = st?.Floors.ToArray() ?? Array.Empty<int>() });
                 unassignedRooms.AddRange(rooms.Select(c => RoomFactOf(c, Array.Empty<int>())));
                 continue;
             }
@@ -61,8 +62,8 @@ public static class BuildingFactsAssembler
             foreach (int n in st.Floors)
             {
                 var fb = Get(floors, $"floor:{n}", n, n < 0 ? FloorKind.Basement : n == 1 ? FloorKind.Ground : FloorKind.Upper);
-                fb.SharedSheets.Add(sf with { PendingFloors = st.Floors });
-                fb.Rooms.AddRange(rooms.Select(c => RoomFactOf(c, st.Floors)));
+                fb.SharedSheets.Add(sf with { PendingFloors = st.Floors.ToArray() });
+                fb.Rooms.AddRange(rooms.Select(c => RoomFactOf(c, st.Floors.ToArray())));
                 fb.Evidence.Add(st.Evidence);
                 if (!independent.Contains(n)) shared.Add(n);
             }

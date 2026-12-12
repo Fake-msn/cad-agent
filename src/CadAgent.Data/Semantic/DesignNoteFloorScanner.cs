@@ -21,10 +21,18 @@ public static class DesignNoteFloorScanner
             if (text.Length == 0) continue;
             var a = AboveRx.Match(text); var b = BelowRx.Match(text);
             if (!a.Success && !b.Success) continue;
-            result.Add(new FloorEvidence(
-                a.Success ? int.Parse(a.Groups["n"].Value) : null,
-                b.Success ? int.Parse(b.Groups["n"].Value) : null,
-                text, w.HandlePath, Confidence));
+            int? above = null, below = null;
+            if (a.Success)
+            {
+                if (!int.TryParse(a.Groups["n"].Value, out int av)) continue;   // 超长数字串解析失败→跳过该条证据（不猜、不崩）
+                above = av;
+            }
+            if (b.Success)
+            {
+                if (!int.TryParse(b.Groups["n"].Value, out int bv)) continue;
+                below = bv;
+            }
+            result.Add(new FloorEvidence(above, below, text, w.HandlePath, Confidence));
         }
         return result.OrderBy(e => e.Handle, StringComparer.Ordinal).ToList();
     }
