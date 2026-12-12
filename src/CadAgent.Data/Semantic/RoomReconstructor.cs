@@ -23,6 +23,19 @@ public static class RoomReconstructor
     /// <summary>内接矩形离散化网格步长（mm）。</summary>
     public const double GridStep = 100;
 
+    /// <summary>节点焊接容差（mm）：端点欧氏距离 ≤ 该值即归为同一节点（接缝 ≤50mm 视为闭合）。</summary>
+    public const double NodeTolerance = 50;
+
+    /// <summary>轴对齐角度容差（°）：与 X 或 Y 夹角不超过该值即视为轴对齐。</summary>
+    public const double AxisAlignToleranceDeg = 1.0;
+
+    private const double DegToRad = Math.PI / 180.0;
+
+    /// <summary>闭合环：归一后的世界坐标多边形 + 哈希 + 面积 + 证据句柄 + 轴对齐/墙参数/冲突标志。</summary>
+    internal sealed record RingPolygon(
+        IReadOnlyList<double> Polygon, string PolygonHash, double AreaM2,
+        IReadOnlyList<string> Evidence, bool AxisAligned, bool HasWidth, bool SourceConflict);
+
     /// <summary>边界判定容差（mm）：落在该距离内的点视为在边上/顶点上（内含）。</summary>
     private const double BoundaryTolerance = 1e-9;
 
@@ -139,6 +152,218 @@ public static class RoomReconstructor
 
         if (bestArea <= 0) return null;
         return new InscribeRect(bestX, bestY, bestW * GridStep, bestH * GridStep);
+    }
+
+    /// <summary>
+    /// 墙段 → noding（50mm 焊接，非网格取整）→ 平面图半边面遍历 → 有界闭合环（顺时针）。顺序确定。
+    /// <para>
+    /// 焊接：端点按 (X,Y) 字典序处理，逐个并入「代表点距其 ≤ <see cref="NodeTolerance"/> 的第一个已建簇」，
+    /// 否则新建簇（代表点 = 簇内字典序最前点，量化 1e-6）。聚合判定按 3×3 邻域桶索引，与朴素全表扫描等价，
+    /// 结果只依赖点集而非输入顺序；>50mm 的缺口不会跨簇合并。
+    /// </para>
+    /// <para>
+    /// 面遍历：无向边先去重（双面墙），每条有向半边最多用一次；到达节点后按「焊接节点坐标」算出的出边角度
+    /// 排序（逆时针环），取 twin 的<b>后继</b>——等价于「自入射线顺时针方向最近的那条出边」（标准 next-clockwise 面游走）。
+    /// 该规则下每个有界面按顺时针收敛（有向面积为负，与 spec 的「墙面内侧」口径一致），外轮廓为逆时针；
+    /// 只保留有界面，零面积/退化环丢弃。
+    /// </para>
+    /// </summary>
+    internal static IReadOnlyList<RingPolygon> ExtractRings(IReadOnlyList<WallSegment> walls)
+    {
+        if (walls is null || walls.Count == 0) return Array.Empty<RingPolygon>();
+
+        var (nodes, clusterOf) = WeldNodes(walls);
+
+        // 无向边去重：同一对节点只保留一条边，但合并全部来源墙（证据/标志按并集口径）。
+        var edgeWalls = new Dictionary<(int A, int B), List<WallSegment>>();
+        for (int i = 0; i < walls.Count; i++)
+        {
+            int a = clusterOf[2 * i], b = clusterOf[2 * i + 1];
+            if (a < 0 || b < 0 || a == b) continue;   // 非有限端点或两端同簇（已被焊接吸收）
+            var key = a < b ? (a, b) : (b, a);
+            if (!edgeWalls.TryGetValue(key, out var list)) edgeWalls[key] = list = new List<WallSegment>();
+            list.Add(walls[i]);
+        }
+        if (edgeWalls.Count == 0) return Array.Empty<RingPolygon>();
+
+        var keys = edgeWalls.Keys.ToList();
+        keys.Sort((p, q) => p.A != q.A ? p.A.CompareTo(q.A) : p.B.CompareTo(q.B));   // 边序确定
+
+        int edgeCount = keys.Count;
+        var eA = new int[edgeCount];
+        var eB = new int[edgeCount];
+        for (int e = 0; e < edgeCount; e++) { eA[e] = keys[e].A; eB[e] = keys[e].B; }
+
+        // 出边角度表：半边 2e = a→b，2e+1 = b→a；角度用焊接节点坐标（R5）。
+        var outs = new List<(double Angle, int Half)>[nodes.Count];
+        for (int n = 0; n < nodes.Count; n++) outs[n] = new List<(double Angle, int Half)>();
+        var posOf = new int[edgeCount * 2];
+        for (int e = 0; e < edgeCount; e++)
+        {
+            AddOutgoing(outs[eA[e]], nodes, eA[e], eB[e], 2 * e);
+            AddOutgoing(outs[eB[e]], nodes, eB[e], eA[e], 2 * e + 1);
+        }
+        for (int n = 0; n < nodes.Count; n++)
+        {
+            outs[n].Sort((p, q) => p.Angle != q.Angle ? p.Angle.CompareTo(q.Angle) : p.Half.CompareTo(q.Half));
+            for (int k = 0; k < outs[n].Count; k++) posOf[outs[n][k].Half] = k;
+        }
+
+        int FromOf(int h) => (h & 1) == 0 ? eA[h >> 1] : eB[h >> 1];
+        int ToOf(int h) => (h & 1) == 0 ? eB[h >> 1] : eA[h >> 1];
+        int NextHalf(int h)
+        {
+            var list = outs[ToOf(h)];
+            int idx = posOf[h ^ 1];                        // twin 在到点出边环中的位置
+            return list[(idx + 1) % list.Count].Half;      // twin 角度环后继 = 顺时针最近出边
+        }
+
+        var used = new bool[edgeCount * 2];
+        var byHash = new Dictionary<string, RingPolygon>(StringComparer.Ordinal);
+        var loopHalfs = new List<int>();
+
+        for (int h0 = 0; h0 < used.Length; h0++)
+        {
+            if (used[h0]) continue;
+
+            loopHalfs.Clear();
+            int h = h0;
+            while (!used[h])
+            {
+                used[h] = true;
+                loopHalfs.Add(h);
+                h = NextHalf(h);
+                if (h == h0) break;
+            }
+            if (h != h0 || loopHalfs.Count < 3) continue;   // 未闭合或退化（悬边往返）
+
+            var poly = new List<double>(loopHalfs.Count * 2);
+            foreach (int hh in loopHalfs)
+            {
+                int n = FromOf(hh);
+                poly.Add(nodes[n].X); poly.Add(nodes[n].Y);
+            }
+
+            double signed = SignedArea(poly);
+            if (signed >= -DegenerateArea) continue;   // 只保留顺时针（有界面）
+
+            IReadOnlyList<double> normalized;
+            try { normalized = PolygonNormalizer.Normalize(poly); }
+            catch (ArgumentException) { continue; }    // 量化后退化
+
+            string hash = PolygonNormalizer.Hash(normalized);
+            if (byHash.ContainsKey(hash)) continue;    // 同环去重
+
+            var loopWalls = new List<WallSegment>();
+            foreach (int hh in loopHalfs)
+                foreach (var w in edgeWalls[keys[hh >> 1]])
+                    if (!loopWalls.Contains(w)) loopWalls.Add(w);
+
+            byHash[hash] = BuildRing(normalized, hash, Math.Abs(signed) / 1e6, loopWalls);
+        }
+
+        var result = byHash.Values.ToList();
+        result.Sort((x, y) => string.CompareOrdinal(x.PolygonHash, y.PolygonHash));
+        return result;
+    }
+
+    /// <summary>环记录装配：轴对齐/墙参数/冲突标志与去重排序后的证据句柄。</summary>
+    private static RingPolygon BuildRing(
+        IReadOnlyList<double> polygon, string hash, double areaM2, List<WallSegment> walls)
+    {
+        bool axisAligned = true, hasWidth = true, conflict = false;
+        var handles = new List<string>();
+        foreach (var w in walls)
+        {
+            axisAligned &= IsAxisAligned(w);
+            hasWidth &= w.TotalWidth > 0 && w.Source != WallSource.LayerConvention;
+            conflict |= w.SourceConflict;
+            if (w.Handle is not null && !handles.Contains(w.Handle)) handles.Add(w.Handle);
+        }
+        handles.Sort(StringComparer.Ordinal);
+        return new RingPolygon(polygon, hash, areaM2, handles, axisAligned, hasWidth, conflict);
+    }
+
+    /// <summary>墙方向与 X/Y 夹角是否都在 <see cref="AxisAlignToleranceDeg"/> 内（零长墙视为对齐）。</summary>
+    private static bool IsAxisAligned(WallSegment w)
+    {
+        double dx = Math.Abs(w.X2 - w.X1), dy = Math.Abs(w.Y2 - w.Y1);
+        if (dx <= BoundaryTolerance && dy <= BoundaryTolerance) return true;
+        double fromX = Math.Atan2(dy, dx) / DegToRad;          // [0,90]
+        return fromX <= AxisAlignToleranceDeg || 90.0 - fromX <= AxisAlignToleranceDeg;
+    }
+
+    /// <summary>把一条有向半边按角度（焊接节点坐标，[0,2π)）登记到起点的出边环。</summary>
+    private static void AddOutgoing(
+        List<(double Angle, int Half)> bucket, List<(double X, double Y)> nodes, int from, int to, int half)
+    {
+        double dx = nodes[to].X - nodes[from].X, dy = nodes[to].Y - nodes[from].Y;
+        double angle = Math.Atan2(dy, dx);
+        if (angle < 0) angle += 2 * Math.PI;
+        bucket.Add((angle, half));
+    }
+
+    /// <summary>
+    /// 端点焊接：按 (X,Y) 字典序逐个并入代表点距离 ≤ <see cref="NodeTolerance"/> 的最早簇，否则新建。
+    /// 返回节点坐标（代表点，量化 1e-6）与每个端点所属簇（-1 = 非有限坐标，后续丢弃）。
+    /// </summary>
+    private static (List<(double X, double Y)> Nodes, int[] ClusterOf) WeldNodes(IReadOnlyList<WallSegment> walls)
+    {
+        int count = walls.Count * 2;
+        var raw = new (double X, double Y)[count];
+        for (int i = 0; i < walls.Count; i++)
+        {
+            raw[2 * i] = (walls[i].X1, walls[i].Y1);
+            raw[2 * i + 1] = (walls[i].X2, walls[i].Y2);
+        }
+
+        var order = new int[count];
+        for (int i = 0; i < count; i++) order[i] = i;
+        Array.Sort(order, (p, q) =>
+        {
+            int c = raw[p].X.CompareTo(raw[q].X);
+            if (c != 0) return c;
+            c = raw[p].Y.CompareTo(raw[q].Y);
+            return c != 0 ? c : p.CompareTo(q);
+        });
+
+        var nodes = new List<(double X, double Y)>();
+        var clusterOf = new int[count];
+        var buckets = new Dictionary<(long Cx, long Cy), List<int>>();
+        double tol2 = NodeTolerance * NodeTolerance;
+
+        foreach (int p in order)
+        {
+            var (x, y) = raw[p];
+            if (!double.IsFinite(x) || !double.IsFinite(y)) { clusterOf[p] = -1; continue; }
+
+            long cx = (long)Math.Floor(x / NodeTolerance), cy = (long)Math.Floor(y / NodeTolerance);
+            int best = -1;
+            for (long dx = -1; dx <= 1; dx++)
+            {
+                for (long dy = -1; dy <= 1; dy++)
+                {
+                    if (!buckets.TryGetValue((cx + dx, cy + dy), out var ids)) continue;
+                    foreach (int id in ids)
+                    {
+                        if (best >= 0 && id >= best) continue;          // 只认创建更早的簇
+                        double ddx = nodes[id].X - x, ddy = nodes[id].Y - y;
+                        if (ddx * ddx + ddy * ddy <= tol2) best = id;
+                    }
+                }
+            }
+
+            if (best < 0)
+            {
+                best = nodes.Count;
+                nodes.Add((Math.Round(x, 6), Math.Round(y, 6)));       // 代表点量化 1e-6
+                if (!buckets.TryGetValue((cx, cy), out var list)) buckets[(cx, cy)] = list = new List<int>();
+                list.Add(best);
+            }
+            clusterOf[p] = best;
+        }
+
+        return (nodes, clusterOf);
     }
 
     /// <summary>点是否落在闭合线段上（含端点），容差 <see cref="BoundaryTolerance"/>。</summary>
