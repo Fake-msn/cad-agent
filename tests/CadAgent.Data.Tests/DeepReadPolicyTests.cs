@@ -43,6 +43,8 @@ public class DeepReadPolicyTests
     public void Decide_RuntimeNotAcad_SkipsWithEnvGuidance()
     {
         var d = DeepReadPolicy.Decide(Ok(runtimeIsAcad: false));
+        Assert.False(d.RunNative);
+        Assert.False(d.RunExplode);
         Assert.Equal("runtime-not-acad", d.SkipReason);
         Assert.Contains("CADAGENT_RUNTIME=acad", d.Guidance);
     }
@@ -51,6 +53,8 @@ public class DeepReadPolicyTests
     public void Decide_ForeignInstance_SkipsAndForbidsKill()
     {
         var d = DeepReadPolicy.Decide(Ok(foreign: true));
+        Assert.False(d.RunNative);
+        Assert.False(d.RunExplode);
         Assert.Equal("foreign-instance", d.SkipReason);
         Assert.Contains("关闭", d.Guidance);
         Assert.DoesNotContain("taskkill", d.Guidance, StringComparison.OrdinalIgnoreCase);
@@ -60,6 +64,8 @@ public class DeepReadPolicyTests
     public void Decide_FontMissing_SkipsBothWithHumanChoiceGuidance()
     {
         var d = DeepReadPolicy.Decide(Ok(fonts: false, fontHint: "缺 tarch_elec.shx"));
+        Assert.False(d.RunNative);
+        Assert.False(d.RunExplode);
         Assert.Equal("font-missing", d.SkipReason);
         Assert.Contains("tarch_elec.shx", d.Guidance);
         Assert.Contains("由人工决定", d.Guidance);
