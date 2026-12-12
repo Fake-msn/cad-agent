@@ -102,8 +102,7 @@ rooms=<候选数> assumed=<有房名无环> rotated=<非轴对齐，InscribeRect
 obstacles=<障碍数> unavailable=<GeometryAvailable=false 不可测数>
   ——不可测障碍**按障碍处理，不得当作无障碍**（反假绿关键口径）
 degraded=<deepRead.reason：ok / opted-out / census-zero / runtime-not-acad /
-  foreign-instance / font-missing / bridge-unavailable / census-failed / com-busy-timeout /
-  empty-read / netload-timeout> guidance=<降级指引原文>
+  foreign-instance / font-missing / bridge-unavailable / census-failed / explicit-flag> guidance=<降级指引原文>
 （人工项：字体决定=<忽略/替换>；门禁交互=<NETLOAD 加载 / HASP>；备注=<观察与异常>）
 ```
 
@@ -123,7 +122,7 @@ degraded=<deepRead.reason：ok / opted-out / census-zero / runtime-not-acad /
 | 候选 `PolygonHash` 集合 | `semantic rooms --json` 的 `polygonHash` | 顶点序归一（确定性），跨机应一致；比较**集合**而非逐个 Id（Id 由句柄/图面标签拼出，随标本版本可变） |
 | 逐图记录 | §4 模板行 | native/explode/rooms/obstacles 计数与降级原因 |
 
-哈希抖动对策（spec §14）：`PolygonHash` 经顶点序归一（起点句柄 + 顺时针）并有可复现单测钉住；
+哈希抖动对策（spec §14）：`PolygonHash` 经顶点序归一（字典序起点（X 再 Y）+ 顺时针）并有可复现单测钉住；
 若两侧集合不一致，先核对标本 SHA 与 skill 版本，再以逐图记录定位差异来源，**不得**靠重跑刷同。
 
 ## 6. 诚实边界

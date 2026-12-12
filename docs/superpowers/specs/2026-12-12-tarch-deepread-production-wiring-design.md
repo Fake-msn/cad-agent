@@ -58,7 +58,7 @@
 1. 深读不改变准入等级；只允许对“读参完整且重读一致”的实体松绑。
 2. 房间候选置信度**上限 0.75**，低于闸口 0.8 → 必须人工确认才能布灯。“必须人工确认”是结构性保证，不靠文档约定。
 3. 自动裁定只允许发生在隔离验收副本；生产的人工确认、责任绑定、权限模型不变。
-4. 不传新参数/不深读时，既有命令的 stdout、审计、退出码逐字不变（加性原则）。
+4. 不传新参数/不深读时，旧键/既有审计 kind/退出码逐字不变；加性键恒在（同切片B blockDefTdb 先例）。
 5. 房间候选与障碍集是 **overlay-only**：不写图纸、不进 `DrawingHash`；确认动作写审计并递增 overlay 版本。
 6. 只支持轴对齐房间；旋转或无闭合墙线 → 显式标注并拒绝自动布灯，不近似、不猜。
 7. 真实图纸、标本、overlay、`audit.db`、报告不入 git、不上传。
@@ -94,7 +94,7 @@ public sealed record InscribeRect(double X, double Y, double Width, double Depth
 public enum RoomCandidateFlags
 {
     None = 0,
-    Assumed = 1,          // 有房名无闭合墙环：禁止自动布灯
+    Assumed = 1,          // 有房名但无可用几何（无闭合墙环，或闭合环内接矩形退化/超限）：禁止自动布灯
     Rotated = 2,          // 非轴对齐：InscribeRect = null
     Unassigned = 4,       // 房名落点不在任何环内：只列证据不归属
     SourceConflict = 8,   // 墙几何三源冲突，已按优先级取一并披露
@@ -125,7 +125,7 @@ public sealed record ClearanceRule(
 
 约束：
 - **不扩 `SemanticClass` 枚举**（JSON 字符串枚举兼容风险）；家具走 `Equipment`/`Device` + skill 别名。
-- `Polygon` 为世界坐标，闭合环，顶点序确定性（按起点句柄 + 顺时针归一），保证 `PolygonHash` 可复现。
+- `Polygon` 为世界坐标，闭合环，顶点序确定性（起点取字典序最小顶点（X 再 Y）+ 顺时针归一，句柄无关），保证 `PolygonHash` 可复现。
 - `ObstacleItem.GeometryAvailable=false` 表示“存在但不可测”，#1 必须按障碍处理，不得当作空。
 - overlay 两张表 JSON 加性：旧文件加载为空列表；`Provenance` 只在枚举尾部追加（本切片复用既有 `NativeParameter`/`NativeExplode`/`GeometryInference`/`HumanConfirmed`，不新增成员）。
 
@@ -145,19 +145,20 @@ public sealed record ClearanceRule(
 输入：`WallSegments`、房名锚点（房名词表来自 skill，内置默认词表兼容）、幅面登记。
 步骤：中心线 noding → 闭合环提取 → 房名锚点归属（点在环内）→ 多边形面积 → 最大内接轴对齐矩形 → 轴对齐判定。
 输出：`IReadOnlyList<RoomCandidate>`。
-置信度：闭合环 + 房名 + 墙参数三证齐全 = 0.75；缺墙参数 = 0.6；只有房名无闭合环 = `Assumed` 0.4（禁止自动布灯）。**任何情况都 < 0.8**。
+置信度：闭合环 + 房名 + 墙参数三证齐全 = 0.75；缺墙参数 = 0.6；只有房名无闭合环 = `Assumed` 0.4（禁止自动布灯）；轴对齐闭合环内接矩形退化/超限（内核返回 null）→ 追加 `Assumed` 披露「不可自动放置」（置信度仍按环证据取值，R23）。**任何情况都 < 0.8**。
 
 确定性口径（全部可配，默认值写死在 spec 以便复现）：
 - noding 容差默认 **50 mm**（与墙厚无关，只用于端点吸附）。
 - 轴对齐判定：环内所有墙段方向与 X/Y 轴夹角 ≤ **1°** 才算轴对齐，否则置 `Rotated` 且 `InscribeRect=null`。
 - 最大内接轴对齐矩形：按 **100 mm** 网格离散化搜索，取面积最大者；面积并列时取 `X` 最小、再取 `Y` 最小 → 唯一解。
 - 房名锚点落在多个嵌套环内 → 取**面积最小**的环（最内层房间）。
-- `AreaMismatch` 触发阈值：与图面标注面积偏差 > **20%**（无标注面积则不触发）。
-- `PolygonHash` = 顶点按 1e-6 量化后归一（起点取句柄序最小顶点、方向统一顺时针）再 SHA-256；同图同参数必得同值。
+- `AreaMismatch` 触发阈值：与图面标注面积偏差 > **20%**（无标注面积则不触发）。纯函数已实现并有测试；但图面标注面积提取（→ `RoomLabelArea`）属 #6/图签表格提取范围，本切片不接线——生产路径暂不会触发该 flag（R26）。
+- `PolygonHash` = 顶点按 1e-6 量化后归一（起点取字典序最小顶点（X 再 Y）、方向统一顺时针）再 SHA-256；同图同参数必得同值。
 
 **`ObstacleCollector`（纯函数）**
 输入：overlay 分类标注、深读参数、炸开证据、图层约定、块指纹类别。
 输出：`IReadOnlyList<ObstacleItem>`，含 `GeometryAvailable` 与来源标注。
+注（R25）：`ObstacleSource.BlockFingerprint` 来源**暂缓接线**——本切片无生产者；指纹分类事实经 overlay 标注进入障碍集（`Source=LayerConvention`）。如 #1 需要指纹 provenance 再接线。
 
 **确认闭环**
 `semantic confirm-room --id` 写 `Confirmed=true` + `ConfirmedBy` + `ConfirmedTs`，并追加审计 `room-confirmed`（含 `PolygonHash`、`InscribeRect`、`SheetId`）；`--reject` 写 `room-rejected`，被拒候选不得被后续自动流程复活。重扫/重深读后若 `PolygonHash` 或所属图纸哈希变化 → 该确认失效为 stale，`layout-lighting`（#1）拒绝执行并提示重新确认。
@@ -293,7 +294,7 @@ stdout 加性键（无深读时恒 0/空，旧键逐字不变）：
 | 真实图纸墙线不闭合（门窗洞口断线） | noding 容差可配 + 不闭合即不出候选（诚实），不用 buffer 强行闭合成假房间 |
 | 房名词表覆盖不足 | 词表 skill 化 + 内置默认；未命中只影响候选数量，不影响已确认房间 |
 | 深读授权门禁卡住无人值守流程 | 看门狗 ≥3600 s + 一次性指引 + 超时降级为只读 Yellow，不假装成功 |
-| 房间多边形顶点序不稳定导致 `PolygonHash` 抖动 | 顶点序归一（起点句柄 + 顺时针）+ 哈希可复现单测钉住 |
+| 房间多边形顶点序不稳定导致 `PolygonHash` 抖动 | 顶点序归一（字典序起点（X 再 Y）+ 顺时针，句柄无关）+ 哈希可复现单测钉住 |
 | 内接矩形算法在非凸房间给出反直觉结果 | 只用于布灯参考，`AreaMismatch`/`Flags` 披露；人工确认是最终关口 |
 | 障碍集过大导致全部点位被跳过 | 逐点报告 kept/nudged/skipped 与原因，不自动放宽阈值 |
 
@@ -310,5 +311,7 @@ stdout 加性键（无深读时恒 0/空，旧键逐字不变）：
 **裁定**（详见台账 `.superpowers/sdd/2026-12-12-tarch-deepread-production-wiring/progress.md`）：R1–R22，关键项：R11 bbox 六分量、R12 消费侧过滤、R14/R19/R20 通道复用与披露、R15 障碍 bbox 四分量、R16 墙体实体化、R17 census-failed、R21 判定顺序绑死、R22 CLI 审计口径。
 
 **Deferred minors**（终审 triage，共 40+ 条，台账逐条）：无阻塞性；含协议文档 §4 reason 枚举与实际口径不一致（phantom reasons）、stdout 计数在 artifact 失败时可能与磁盘分歧、`Confirmed` 事件无生产订阅者等。
+
+**终审收口（docs-only，R23–R26）**：R23 `Assumed` 语义修正——有房名但无可用几何（无闭合墙环，**或**闭合环内接矩形退化/超限），两者均禁止自动布灯；本节 §6/§7 为契约口径，`RoomModel.cs` 行内注释不动（行内漂移以 spec 为准）。R24 多边形起点改「字典序最小顶点（X 再 Y）」（句柄无关，实现既定口径；§6 约束、§7 确定性口径、§14 风险表同步）。R25 `ObstacleSource.BlockFingerprint` 暂缓接线——指纹分类事实经 overlay 标注（`Source=LayerConvention`）进入障碍集（§7 ObstacleCollector 注）。R26 `AreaMismatch` 纯函数已实现并有测试，labelAreas 提取属 #6/图签表格提取范围，本切片不接线，生产路径暂不触发该 flag。协议文档 §4 `degraded=` 枚举同步为实际 `deepRead.reason` 集（ok / opted-out / census-zero / runtime-not-acad / foreign-instance / font-missing / bridge-unavailable / census-failed / explicit-flag；通道级时延/空读/网载超时留在 §2/§11 各自章节）。
 
 **测试增量**：Core 292→309、Data 870→948、Cli 379→389（含 14 环境跳过）、View 723→728、Acad 171/12skip、Acceptance 194、PerfBaseline 90——总计 3020，两轮一致。
