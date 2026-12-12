@@ -27,6 +27,11 @@ public sealed class SemanticOverlay
     // JSON 加性：旧 overlay 无此字段→null→Load 归一为空 List；重扫整表替换（TarchDerive.Enrich）。
     public List<BlockDefTdbEntry> BlockDefTdb { get; set; } = new();
 
+    // 切片#2（spec §6）：房间候选与障碍集两张独立表——overlay-only，不写图纸、不进 DrawingHash。
+    // JSON 加性：旧 overlay 无此字段 → null → Load 归一为空 List（消费端免判空）。
+    public List<RoomCandidate> RoomCandidates { get; set; } = new();
+    public List<ObstacleItem> Obstacles { get; set; } = new();
+
     public int Version { get; set; }
 
     public static SemanticOverlay Load(string path)
@@ -38,6 +43,8 @@ public sealed class SemanticOverlay
         overlay.NativeEntities ??= new();
         overlay.ExplodeEvidence ??= new();
         overlay.BlockDefTdb ??= new();
+        overlay.RoomCandidates ??= new();
+        overlay.Obstacles ??= new();
         return overlay;
     }
 
@@ -74,6 +81,20 @@ public sealed class SemanticOverlay
     {
         int i = ExplodeEvidence.FindIndex(x => string.Equals(x.Handle, e.Handle, StringComparison.OrdinalIgnoreCase));
         if (i >= 0) ExplodeEvidence[i] = e; else ExplodeEvidence.Add(e);
+    }
+
+    /// <summary>按 Id 幂等替换（确认/驳回/stale 都走这里，保证单行）。</summary>
+    public void UpsertRoomCandidate(RoomCandidate c)
+    {
+        int i = RoomCandidates.FindIndex(x => string.Equals(x.Id, c.Id, StringComparison.Ordinal));
+        if (i >= 0) RoomCandidates[i] = c; else RoomCandidates.Add(c);
+    }
+
+    /// <summary>按 Handle 幂等替换（重扫整表刷新由调用方先 Clear 再逐条 Upsert）。</summary>
+    public void UpsertObstacle(ObstacleItem o)
+    {
+        int i = Obstacles.FindIndex(x => string.Equals(x.Handle, o.Handle, StringComparison.Ordinal));
+        if (i >= 0) Obstacles[i] = o; else Obstacles.Add(o);
     }
 
     public void ConfirmMapping(LayerMapping m)

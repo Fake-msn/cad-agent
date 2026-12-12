@@ -1,0 +1,54 @@
+using CadAgent.Core;
+
+namespace CadAgent.Core.Tests;
+
+/// <summary>切片#2 T1：多边形归一——量化 1e-6、去连续重复点、起点取字典序最小、方向统一顺时针；
+/// 哈希对顶点循环移位与反向遍历不变（同图同值），对 1e-6 以上变化敏感。</summary>
+public class PolygonNormalizerTests
+{
+    private static double[] Sq(double x0, double y0, double s) =>
+        new[] { x0, y0, x0 + s, y0, x0 + s, y0 + s, x0, y0 + s };
+
+    [Fact]
+    public void Hash_RotatedAndReversedSamePolygon_IsEqual()
+    {
+        var a = PolygonNormalizer.Hash(Sq(0, 0, 1000));
+        // 循环移位：从第二个顶点起，末尾补回第一个点
+        var shifted = new[] { 1000d, 0, 1000, 1000, 0, 1000, 0, 0 };
+        // 反向遍历（逆时针 → 归一后应翻回顺时针）
+        var reversed = new[] { 0d, 0, 0, 1000, 1000, 1000, 1000, 0 };
+        Assert.Equal(a, PolygonNormalizer.Hash(shifted));
+        Assert.Equal(a, PolygonNormalizer.Hash(reversed));
+    }
+
+    [Fact]
+    public void Normalize_QuantizesBelowOneMicronAndDropsConsecutiveDuplicates()
+    {
+        var poly = new[] { 0d, 0, 1000.0000001, 0, 1000.0000002, 0, 1000d, 1000, 0, 1000 };
+        var n = PolygonNormalizer.Normalize(poly);
+        Assert.Equal(8, n.Count);              // 三个近重复点收敛为一个
+        Assert.Equal(1000d, n[2]);             // 量化到 1e-6 网格
+    }
+
+    [Fact]
+    public void Hash_ChangeBeyondQuantum_Changes()
+    {
+        Assert.NotEqual(PolygonNormalizer.Hash(Sq(0, 0, 1000)),
+                        PolygonNormalizer.Hash(Sq(0, 0, 1000.001)));
+    }
+
+    [Fact]
+    public void Normalize_DegeneratePolygon_Throws()
+    {
+        Assert.Throws<ArgumentException>(() => PolygonNormalizer.Normalize(new[] { 0d, 0 }));
+        Assert.Throws<ArgumentException>(() => PolygonNormalizer.Normalize(new[] { 0d, 0, 0, 1e-9 }));
+        Assert.Throws<ArgumentException>(() => PolygonNormalizer.Normalize(new double[] { }));
+    }
+
+    [Fact]
+    public void Normalize_NonFinite_Throws()
+    {
+        Assert.Throws<ArgumentException>(() =>
+            PolygonNormalizer.Normalize(new[] { 0d, 0, double.NaN, 0, 10d, 10, 0, 10 }));
+    }
+}
