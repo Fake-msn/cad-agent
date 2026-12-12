@@ -11,6 +11,7 @@ public class DeepReadPreflightTests : IDisposable
     private readonly Func<IEnumerable<string>> _origInstalledFontDirs = DeepReadPreflight.InstalledFontDirs;
     private readonly string? _origRuntime = Environment.GetEnvironmentVariable("CADAGENT_RUNTIME");
     private readonly string? _origFonts = Environment.GetEnvironmentVariable("CADAGENT_FONT_PATHS");
+    private readonly string? _origSkipFont = Environment.GetEnvironmentVariable("CADAGENT_SKIP_FONT_PREFLIGHT");
 
     public DeepReadPreflightTests() => Directory.CreateDirectory(_dir);
     public void Dispose()
@@ -19,6 +20,7 @@ public class DeepReadPreflightTests : IDisposable
         DeepReadPreflight.InstalledFontDirs = _origInstalledFontDirs;
         Environment.SetEnvironmentVariable("CADAGENT_RUNTIME", _origRuntime);
         Environment.SetEnvironmentVariable("CADAGENT_FONT_PATHS", _origFonts);
+        Environment.SetEnvironmentVariable("CADAGENT_SKIP_FONT_PREFLIGHT", _origSkipFont);
         try { Directory.Delete(_dir, true); } catch { }
     }
 
@@ -117,6 +119,56 @@ public class DeepReadPreflightTests : IDisposable
         var r = DeepReadPreflight.CheckFonts(DrawingWithFont("installed.shx"));
         Assert.True(r.Ok);
         Assert.Null(r.MissingHint);
+    }
+
+    [Fact]
+    public void CheckFonts_ExtensionLessStyleName_FindsShxOnDisk()
+    {
+        // 真机验收诊断（2026-12-12）：AutoCAD 样式字体名**不带扩展名**（TXT/SIMPLEX/GBENOR…），
+        // 磁盘文件是 TXT.shx 等——只试原样必误判缺失（deepRead.reason=font-missing 假阳性）。
+        string fonts = Path.Combine(_dir, "fonts");
+        Directory.CreateDirectory(fonts);
+        File.WriteAllText(Path.Combine(fonts, "TXT.shx"), "x");
+        Environment.SetEnvironmentVariable("CADAGENT_FONT_PATHS", fonts);
+        DeepReadPreflight.InstalledFontDirs = () => Array.Empty<string>();
+        var r = DeepReadPreflight.CheckFonts(DrawingWithFont("TXT"));
+        Assert.True(r.Ok);
+        Assert.Null(r.MissingHint);
+    }
+
+    [Fact]
+    public void CheckFonts_ExtensionLessName_InInstalledAcadFonts_IsOk()
+    {
+        // INSTALLDIR seam 注入：安装目录 Fonts 含 SIMPLEX.shx，样式名 SIMPLEX（无扩展名，
+        // 按扩展名变体补 .shx 命中）→ Ok。真机上 SIMPLEX.shx 不存在（只有 SIMPLEX8），
+        // 该图属于「仍缺失需人工决定」的情形，这里只钉住命中路径本身。
+        string installed = Path.Combine(_dir, "acad-fonts");
+        Directory.CreateDirectory(installed);
+        File.WriteAllText(Path.Combine(installed, "SIMPLEX.shx"), "x");
+        DeepReadPreflight.InstalledFontDirs = () => new[] { installed };
+        Environment.SetEnvironmentVariable("CADAGENT_FONT_PATHS", null);
+        var r = DeepReadPreflight.CheckFonts(DrawingWithFont("SIMPLEX"));
+        Assert.True(r.Ok);
+        Assert.Null(r.MissingHint);
+    }
+
+    [Fact]
+    public void CheckFonts_SkipPreflightOverride_OkButHintKept()
+    {
+        // 人工「忽略」开关（协议 §1）：CADAGENT_SKIP_FONT_PREFLIGHT=1 = 记录在案的「忽略」
+        // 决定——门放行（Ok=true），缺失清单仍随 MissingHint 披露（决定被披露，绝不静默）。
+        Environment.SetEnvironmentVariable("CADAGENT_SKIP_FONT_PREFLIGHT", "1");
+        Environment.SetEnvironmentVariable("CADAGENT_FONT_PATHS", null);
+        DeepReadPreflight.InstalledFontDirs = () => Array.Empty<string>();
+        var r = DeepReadPreflight.CheckFonts(DrawingWithFont("genuinely-absent.shx"));
+        Assert.True(r.Ok);
+        Assert.NotNull(r.MissingHint);
+        Assert.Contains("genuinely-absent.shx", r.MissingHint!);
+        // 开关语义：未设时同名照常判缺失（开关不是永真放行）。
+        Environment.SetEnvironmentVariable("CADAGENT_SKIP_FONT_PREFLIGHT", null);
+        var strict = DeepReadPreflight.CheckFonts(DrawingWithFont("genuinely-absent.shx"));
+        Assert.False(strict.Ok);
+        Assert.Contains("genuinely-absent.shx", strict.MissingHint!);
     }
 
     [Fact]

@@ -23,9 +23,13 @@
       `TRUSTEDPATHS`），**绝不为信任判定启动实例**（旧 COM 实读会 /p 拉起整实例并留孤儿）。
       守卫/CLI 不自动改注册表；配置步骤见 §2。
 - [ ] 字体预检（**缺 SHX 时的人工决定项**）：图纸 TextStyle 的 Filename/BigFontFilename 在
-      图纸目录 / Windows Fonts / 已装 AutoCAD 的 `Fonts` / `CADAGENT_FONT_PATHS`（分号分隔）
-      可得。缺失 → `deepRead.reason=font-missing`，**深读整体关停**——由人工决定
+      图纸目录 / Windows Fonts / 已装 AutoCAD 的 `<INSTALLDIR>\Fonts`（注册表 INSTALLDIR，
+      R19.1 实测 `HKCU\…\ACAD-<id>\Install`）/ `CADAGENT_FONT_PATHS`（分号分隔）可得；
+      AutoCAD 样式字体名**不带扩展名**，探测按 `.shx/.SHX/.ttf` 变体补齐。
+      缺失 → `deepRead.reason=font-missing`，**深读整体关停**——由人工决定
       「忽略缺失 SHX」或指定替换字体后重扫，**不代点**模态框。
+      人工设 `CADAGENT_SKIP_FONT_PREFLIGHT=1` = 记录在案的「忽略」决定，缺失清单仍入证据
+      （Ok=true 但 `MissingHint` 照常携带缺失清单，随 `deepRead` 下行披露，绝不静默）。
 - [ ] 无外来 CAD 实例：`tasklist` 无 `acad`。外来实例 → `foreign-instance` 拒绝启动
       （**不得 kill 他人会话**），且残留实例可能挂着启动期模态框，须人工关闭后重跑。
 - [ ] 所有路径**绝对化**：`--drawing`、`--project`、`CADAGENT_BRIDGE_DLL`、`--skill`、
