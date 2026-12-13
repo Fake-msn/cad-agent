@@ -82,4 +82,24 @@ public class ManualDocSegmenterTests
         Assert.Contains("<!-- page: 99 -->", e.Text);        // 注释逐字留在正文
         Assert.Contains("补充一句。", e.Text);
     }
+
+    /// <summary>
+    /// 防御门控补测（163df94 声称未配）：page 号超 long（20 位 9）不抛（int.TryParse 门控）——
+    /// 页码留空（null），指令行逐字留正文（与 page-99 同口径），正文照常入 Text。
+    /// </summary>
+    [Fact]
+    public void Segment_PageCommentOverflowLong_DoesNotThrow_BodyIntact()
+    {
+        const string md = @"
+## 3.2 灯具布置
+
+<!-- page: 99999999999999999999 -->
+
+灯具宜按房间均匀布置。
+";
+        var e = ManualDocSegmenter.Segment(md, Source).Entries.Single();
+        Assert.Null(e.PageText);
+        Assert.Contains("<!-- page: 99999999999999999999 -->", e.Text);
+        Assert.Contains("灯具宜按房间均匀布置。", e.Text);
+    }
 }

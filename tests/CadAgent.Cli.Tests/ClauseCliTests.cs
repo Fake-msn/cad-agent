@@ -2,6 +2,7 @@ using System.Text.Json;
 using CadAgent.Cli;
 using CadAgent.Core;          // SqliteAuditStore/AuditRecord 在 CadAgent.Core（brief 仅列 Core.Audit，编译不过——补 using）
 using CadAgent.Core.Audit;
+using CadAgent.Data.Clauses;
 
 namespace CadAgent.Cli.Tests;
 
@@ -156,8 +157,9 @@ public class ClauseCliTests : IDisposable
         // 字面替换不命中——补打转义形态（语义不变：篡改已存 Text 使其不再逐字回指）。
         string esc = JsonSerializer.Serialize("图线宽度应根据图纸类型选用").Trim('"');
         File.WriteAllText(path, File.ReadAllText(path).Replace(esc, "篡改后的文本"));
-        var (code, _, _) = Run("clause", "verify", "MinerU_建筑电气制图标准#3.1.1");
+        var (code, _, err) = Run("clause", "verify", "MinerU_建筑电气制图标准#3.1.1");
         Assert.Equal(1, code);
+        Assert.Contains("逐字", err);      // 回指失败字样：Text 未在源文件逐字出现
     }
 
     [Fact]
@@ -210,5 +212,87 @@ public class ClauseCliTests : IDisposable
         Assert.Equal(Count(outDef), Count(out0));     // 0=不限
         Assert.True(Count(out0) > 1);                 // 夹具至少命中 verified+raw 两条
         Assert.Equal(1, Count(out1));
+    }
+
+    // ===== 合并前补强（limit 钉死 / CLI 表层分支）=====
+
+    /// <summary>
+    /// limit 语义钉死：程序生成 25 行 extraction md（3.1.1~3.1.25，摘录各异同含「公共」）——
+    /// `--limit 0` 命中 25（不限）、缺省命中 20（默认上限 20）、`--limit 21` 命中 21。
+    /// 0 若被改作默认 20、或默认被改宽/改窄，三断言必红。
+    /// </summary>
+    [Fact]
+    public void Search_LimitSemantics_ZeroUnlimited_Default20_ExplicitExact()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append("## 3. 规则条文清单\n\n");
+        sb.Append("| # | 条文 | 情态 | 逐字摘录（节选） | 机器可检解释 | 状态 |\n");
+        sb.Append("|---|---|---|---|---|---|\n");
+        for (int i = 1; i <= 25; i++)
+            sb.Append($"| A{i} | 3.1.{i} | 应 | \"公共基准条文摘录第{i}条内容各不相同。\" | 解释 | TEXT |\n");
+        File.WriteAllText(Path.Combine(_std, "extraction-limit.md"), sb.ToString());
+        Run("clause", "index");
+        int Count(string s) => s.Split("\"id\":").Length - 1;
+        var (c0, out0, _) = Run("clause", "search", "公共", "--limit", "0", "--json");
+        var (c1, outDef, _) = Run("clause", "search", "公共", "--json");
+        var (c2, out21, _) = Run("clause", "search", "公共", "--limit", "21", "--json");
+        Assert.Equal(0, c0);
+        Assert.Equal(0, c1);
+        Assert.Equal(0, c2);
+        Assert.Equal(25, Count(out0));    // 0=不限（25 行全出）
+        Assert.Equal(20, Count(outDef));  // 缺省默认 20
+        Assert.Equal(21, Count(out21));   // 显式上限逐字生效
+    }
+
+    /// <summary>表层分支：--layer 非法值是用法错误（stderr + exit 1，先于索引加载）。</summary>
+    [Fact]
+    public void Search_InvalidLayer_ExitsOneWithUsage()
+    {
+        var (code, _, err) = Run("clause", "search", "线宽", "--layer", "bogus");
+        Assert.Equal(1, code);
+        Assert.Contains("--layer", err);
+    }
+
+    /// <summary>表层分支：--limit 非整数是用法错误（stderr + exit 1，先于索引加载）。</summary>
+    [Fact]
+    public void Search_NonIntegerLimit_ExitsOneWithUsage()
+    {
+        var (code, _, err) = Run("clause", "search", "线宽", "--limit", "abc");
+        Assert.Equal(1, code);
+        Assert.Contains("--limit", err);
+    }
+
+    /// <summary>表层分支：show 遇两条同 Id（手写 index）→ 歧义标注（多条/引用将被拒载），exit 0。</summary>
+    [Fact]
+    public void Show_TwoEntriesSameId_PrintsAmbiguityWarning()
+    {
+        var hashes = ClauseIndexBuilder.HashSources(_std, Path.Combine(_agent, "clauses-src"));
+        ClauseRecord Mk(string text) => new("STD#3.1.1", "STD", null, "pending-original", "3.1.1", "图线",
+            text, null, null, ClauseLayer.Verified, "source-text", 7, 4,
+            "standards-src/extraction-electrical.md", ClauseFlags.Duplicate);
+        ClauseIndexStore.Save(ClauseIndexStore.PathFor(_agent),
+            new ClauseIndex(new[] { Mk("第一条文本。"), Mk("第二条文本。") }, hashes, Array.Empty<string>()));
+        var (code, stdout, _) = Run("clause", "show", "STD#3.1.1");
+        Assert.Equal(0, code);
+        Assert.Contains("多条", stdout);
+        Assert.Contains("歧义", stdout);
+    }
+
+    /// <summary>表层分支：无 --standards 时 ResolveStandardsDir 从 CWD 向上查找 standards-src（嵌套目录命中）。</summary>
+    [Fact]
+    public void Index_WithoutStandardsOption_ResolvesStandardsDirWalkingUp()
+    {
+        string nested = Path.Combine(_root, "a", "b", "c");
+        Directory.CreateDirectory(nested);
+        string cwd = Directory.GetCurrentDirectory();
+        try
+        {
+            Directory.SetCurrentDirectory(nested);     // 潜 3 层 → 向上命中 _root/standards-src（夹具已写源）
+            var so = new StringWriter(); var se = new StringWriter();
+            int code = CommandRouter.Run(new[] { "clause", "index", "--project", _proj }, so, se);
+            Assert.Equal(0, code);
+            Assert.True(File.Exists(Path.Combine(_agent, "clause-index.json")));
+        }
+        finally { Directory.SetCurrentDirectory(cwd); }
     }
 }

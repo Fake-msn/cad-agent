@@ -1,6 +1,7 @@
 using CadAgent.Cli;
 using CadAgent.Core;          // SqliteAuditStore/AuditEntry 在 CadAgent.Core（brief 仅列 Core.Audit，编译不过——补 using，T7 同先例）
 using CadAgent.Core.Audit;
+using CadAgent.Data.Clauses;
 
 namespace CadAgent.Cli.Tests;
 
@@ -56,7 +57,7 @@ public class ClauseBindingTests : IDisposable
         try { Directory.Delete(_root, true); } catch { }
     }
 
-    private void WriteRule(string id, string? clauseRef)
+    private void WriteRule(string id, string? clauseRef, string legacyExcerpt = "图线宽度应根据图纸类型选用")
     {
         string refLine = clauseRef is null ? "" : $"clauseRef: {clauseRef}\n";
         // check.type 用仓库真实检查器 kind（brief R2 约定：text-values 不存在于 src/CadAgent.Data/Checks/，
@@ -66,7 +67,7 @@ id: {id}
 source:
   standard: GB/T 50786-2012
   clause: {(clauseRef is null ? "1.0.1" : clauseRef.Split('#')[1])}
-  excerpt: {(clauseRef is null ? "图线宽度应根据图纸类型选用" : "")}
+  excerpt: {(clauseRef is null ? legacyExcerpt : "")}
   verification: pending-original
 force: recommended
 severity: low
@@ -191,5 +192,34 @@ check:
         Run("clause", "index");
         var (code, _, err) = Run("clause", "verify", "--rule", "r-legacy-crlf", "--skill", _pkg);
         Assert.True(code == 0, err);
+    }
+
+    /// <summary>合并前补强 ②-1：legacy 手写摘录未在任何已核验条目 Text 中逐字出现 → exit 1 且 stderr 含「逐字」。</summary>
+    [Fact]
+    public void VerifyRule_LegacyExcerptNotInAnyVerifiedText_ExitsOneWithVerbatimHint()
+    {
+        WriteRule("r-legacy-miss", null, "该摘录句未在任何已核验条款中出现。");
+        Run("clause", "index");
+        var (code, _, err) = Run("clause", "verify", "--rule", "r-legacy-miss", "--skill", _pkg);
+        Assert.Equal(1, code);
+        Assert.Contains("逐字", err);
+    }
+
+    /// <summary>
+    /// 合并前补强 ②-2：ClauseRef 命中条目但条目 Text 为空（手写 index JSON 构造，经真实
+    /// ClauseIndexStore.Save/Current 哈希门）→ 绑定后 Excerpt 为空 → exit 1 且 stderr 含「Excerpt 为空」。
+    /// </summary>
+    [Fact]
+    public void VerifyRule_ClauseRefEntryWithEmptyText_ExitsOneWithEmptyExcerpt()
+    {
+        var hashes = ClauseIndexBuilder.HashSources(_std, Path.Combine(_agent, "clauses-src"));
+        var emptyText = new ClauseRecord("MinerU_建筑电气制图标准#3.1.1", "MinerU_建筑电气制图标准", null,
+            "pending-original", "3.1.1", "图线", "", null, null,
+            ClauseLayer.Verified, "source-text", 7, 4, "standards-src/extraction-electrical.md", ClauseFlags.None);
+        ClauseIndexStore.Save(ClauseIndexStore.PathFor(_agent),
+            new ClauseIndex(new[] { emptyText }, hashes, Array.Empty<string>()));
+        var (code, _, err) = Run("clause", "verify", "--rule", "r-verified", "--skill", _pkg);
+        Assert.Equal(1, code);
+        Assert.Contains("Excerpt 为空", err);
     }
 }

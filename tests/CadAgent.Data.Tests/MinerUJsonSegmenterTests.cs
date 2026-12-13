@@ -88,4 +88,29 @@ public class MinerUJsonSegmenterTests
         Assert.DoesNotContain(r.Entries, x => x.Clause == "4.2.8");
         Assert.Contains(r.Skipped, s => s.Contains("4.2.8"));
     }
+
+    /// <summary>
+    /// 防御门控补测（163df94 声称未配）：para_blocks 的 type/content 非字符串（123/456）不抛，
+    /// 异常块不参与切分也不泄漏文本，其余块照常切分。
+    /// </summary>
+    [Fact]
+    public void Segment_NonStringTypeAndContent_DoesNotThrow_OtherBlocksStillSegmented()
+    {
+        const string json = @"{
+          ""pdf_info"": [
+            { ""page_idx"": 6, ""para_blocks"": [
+                { ""type"": 123, ""lines"": [ { ""spans"": [ { ""content"": ""噪声块文本"" } ] } ] },
+                { ""type"": ""title"", ""lines"": [ { ""spans"": [ { ""content"": ""3.1 图线"" } ] } ] },
+                { ""type"": ""text"",  ""lines"": [ { ""spans"": [ { ""content"": 456 } ] } ] },
+                { ""type"": ""text"",  ""lines"": [ { ""spans"": [ { ""content"": ""图线宽度应根据图纸类型选用"" } ] } ] }
+            ] }
+          ]
+        }";
+        var r = MinerUJsonSegmenter.Segment(json, Source);
+        var e = Assert.Single(r.Entries);
+        Assert.Equal("3.1", e.Clause);
+        Assert.Equal("图线", e.Title);
+        Assert.Equal("图线宽度应根据图纸类型选用", e.Text);   // 456 非字符串 span 不入正文
+        Assert.DoesNotContain(r.Entries, x => x.Text.Contains("噪声块文本"));
+    }
 }
