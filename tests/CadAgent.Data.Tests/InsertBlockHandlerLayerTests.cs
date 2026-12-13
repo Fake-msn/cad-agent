@@ -17,11 +17,12 @@ public class InsertBlockHandlerLayerTests
     public void Apply_WithLayerParam_SetsInsertLayer()
     {
         var (session, block) = NewSessionWithBlock();
-        string json = JsonSerializer.Serialize(new { block, x = 100, y = 200, layer = "0" });
+        // 非默认层名才有判别力：layer 参数被忽略时 insert.Layer 会是默认 "0" → 本例必红。
+        string json = JsonSerializer.Serialize(new { block, x = 100, y = 200, layer = "LIGHT" });
         var result = new InsertBlockHandler().Apply(session, JsonDocument.Parse(json).RootElement);
         Assert.True(result.Ok);
         var insert = session.Doc.Entities.OfType<Insert>().Single();
-        Assert.Equal("0", insert.Layer.Name);
+        Assert.Equal("LIGHT", insert.Layer.Name);
     }
 
     [Fact]
