@@ -54,10 +54,12 @@ public static partial class CommandRouter
             }
             thumbnail = File.ReadAllBytes(pngOpt);
         }
-        var ruleSet = LoadRuleSet(args, stderr);
+        var allowances = new List<ClauseAllowance>();
+        var ruleSet = LoadRuleSet(args, stderr, agentDir, allowances);
 
         using var audit = OpenAudit(agentDir);
         var op = Identity(agentDir).Current;
+        AppendAllowanceAudits(audit, op, session, allowances);
         var drawing = LoadOrReject(() => LoadWithCensus(drawingPath, agentDir), drawingPath,
             session, audit, op, stderr, source: "report");
         if (drawing is null) return 1;
