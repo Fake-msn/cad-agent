@@ -8,8 +8,9 @@ namespace CadAgent.Cli;
 
 /// <summary>
 /// 切片#1：布灯提案编排（spec §5）。propose 确定性生成提案（先落盘后审计）；
-/// proposals 只读；confirm/write 见后续任务。规则来源：agentDir/rules（--rules 覆盖）+
-/// 内置净距种子（诚实标注 project-local）。
+/// proposals 只读；confirm 确认/驳回/幂等/Mandatory 拒确认/Stale（Ruling R20）；
+/// write 见后续任务。规则来源：agentDir/rules（--rules 覆盖）+ 内置净距种子
+/// （诚实标注 project-local）。
 /// </summary>
 public static partial class CommandRouter
 {
@@ -21,20 +22,21 @@ public static partial class CommandRouter
     {
         if (positional.Length < 2)
         {
-            stderr.WriteLine("lighting 需要子命令: propose|proposals");
+            stderr.WriteLine("lighting 需要子命令: propose|proposals|confirm");
             return 1;
         }
         return positional[1] switch
         {
             "propose" => LightingPropose(args, agentDir, session, stdout, stderr),
             "proposals" => LightingProposals(args, agentDir, session, stdout, stderr),
+            "confirm" => LightingConfirm(args, agentDir, session, stdout, stderr),
             _ => UnknownLightingSubcommand(positional[1], stderr),
         };
     }
 
     private static int UnknownLightingSubcommand(string sub, TextWriter stderr)
     {
-        stderr.WriteLine($"未知 lighting 子命令: {sub}（可用: propose|proposals）");
+        stderr.WriteLine($"未知 lighting 子命令: {sub}（可用: propose|proposals|confirm）");
         return 1;
     }
 
@@ -176,6 +178,128 @@ public static partial class CommandRouter
         foreach (var p in rows.OrderBy(p => p.RoomId, StringComparer.Ordinal))
             stdout.WriteLine($"{p.RoomId}\t{p.Status}\tpoints={p.Points.Count}\tnudges={p.Nudges.Count}\t"
                 + $"violations={p.Violations.Count}\t{p.RuleRef}");
+        return 0;
+    }
+
+    /// <summary>
+    /// 房间级确认/驳回（spec §7 D1-4/D1-6）：--room 必填；幂等（同结果 exit 0 不重复记账）；
+    /// Stale（源哈希不符→标 Stale+审计+exit 1 提示重新 propose）→ 防御（overlay 房间已非
+    /// Confirmed/已 Rejected→拒绝）→ Mandatory 未解冲突拒确认（exit 1 列规则 Id+实际/要求）。
+    /// 一切状态变更先落盘后审计（save-before-audit）。
+    /// </summary>
+    private static int LightingConfirm(string[] args, string agentDir, string session,
+        TextWriter stdout, TextWriter stderr)
+    {
+        string? roomId = GetOption(args, "--room");
+        if (roomId is null)
+        {
+            stderr.WriteLine("用法: lighting confirm 需 --room <房间Id>（必填）");
+            return 1;
+        }
+        bool reject = args.Contains("--reject");
+        string? reason = GetOption(args, "--reason");
+
+        using var audit = OpenAudit(agentDir);
+        var op = Identity(agentDir).Current;
+        string overlayPath = SemanticOverlayPath(agentDir);
+        var overlay = LoadOrReject(() => SemanticOverlay.Load(overlayPath), overlayPath, session, audit, op, stderr);
+        if (overlay is null) return 1;
+
+        string proposalPath = LightingProposalPath(agentDir);
+        List<LightingProposal> rows;
+        try { rows = LightingProposalStore.Load(proposalPath); }
+        catch (Exception ex)
+        {
+            audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
+                "lighting", "intake-rejected", proposalPath,
+                JsonSerializer.Serialize(new { Error = ex.Message, File = proposalPath }), "", "", "", ""));
+            stderr.WriteLine(ex.Message);
+            return 1;
+        }
+        if (rows.Count == 0) { stderr.WriteLine("无布灯提案（需先 lighting propose）"); return 2; }
+
+        int idx = rows.FindIndex(p => string.Equals(p.RoomId, roomId, StringComparison.OrdinalIgnoreCase));
+        if (idx < 0) { stderr.WriteLine($"提案不存在: {roomId}"); return 1; }
+        var cur = rows[idx];
+
+        var room = overlay.RoomCandidates.FirstOrDefault(
+            r => string.Equals(r.Id, cur.RoomId, StringComparison.OrdinalIgnoreCase));
+        if (room is null) { stderr.WriteLine($"房间不存在于 overlay: {cur.RoomId}"); return 1; }
+        var obstacles = overlay.Obstacles
+            .Where(o => room.SheetId is null || o.SheetId is null ||
+                        string.Equals(o.SheetId, room.SheetId, StringComparison.Ordinal))
+            .ToList();
+        string currentHash = LightingProposalStore.ComputeSourceHash(room, obstacles);
+        if (!string.Equals(currentHash, cur.SourceHash, StringComparison.Ordinal))
+        {
+            rows[idx] = cur with { Status = ProposalStatus.Stale };
+            LightingProposalStore.Save(proposalPath, rows);
+            audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
+                "lighting", "lighting-stale", cur.RoomId,
+                JsonSerializer.Serialize(new { reason = "房间/障碍源哈希变化", proposalHash = cur.SourceHash, currentHash }),
+                "", "", "", ""));
+            stderr.WriteLine($"提案已过期（房间或障碍已变化）：{cur.RoomId}，请重新 lighting propose");
+            return 1;
+        }
+
+        if (reject)
+        {
+            if (cur.Status == ProposalStatus.Rejected && string.Equals(cur.RejectReason, reason ?? "", StringComparison.Ordinal))
+            {
+                stdout.WriteLine(JsonSerializer.Serialize(new { roomId = cur.RoomId, status = "Rejected", idempotent = true }, SemanticJsonOpts));
+                return 0;                                   // 幂等：不重复记账
+            }
+            rows[idx] = cur with { Status = ProposalStatus.Rejected, RejectReason = reason ?? "" };
+            LightingProposalStore.Save(proposalPath, rows);
+            audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
+                "lighting", "lighting-rejected", cur.RoomId,
+                JsonSerializer.Serialize(new { reason = reason ?? "" }), "", "", "", ""));
+            stdout.WriteLine(JsonSerializer.Serialize(new { roomId = cur.RoomId, status = "Rejected" }, SemanticJsonOpts));
+            return 0;
+        }
+
+        // 追加防御（主控指针，关闭 Task 7 审查 low；Stale 之后、Mandatory 之前）：
+        // overlay 房间确认被清/已驳回（如重扫后确认被清）→ 拒绝确认，状态不变、不记账。
+        if (!room.Confirmed || room.Rejected)
+        {
+            stderr.WriteLine($"房间当前未确认/已驳回，不可确认: {cur.RoomId}");
+            return 1;
+        }
+
+        if (cur.Status == ProposalStatus.Confirmed)
+        {
+            stdout.WriteLine(JsonSerializer.Serialize(new { roomId = cur.RoomId, status = "Confirmed", idempotent = true }, SemanticJsonOpts));
+            return 0;                                       // 幂等：不重复记账
+        }
+
+        string rulesDir = GetOption(args, "--rules") ?? Path.Combine(agentDir, "rules");
+        var mandatory = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in ClearanceRuleLoader.LoadBuiltin())
+            if (r.Force == RuleForce.Mandatory && r.Id is not null) mandatory.Add(r.Id);
+        if (Directory.Exists(rulesDir))
+            foreach (var r in ClearanceRuleLoader.LoadDirectory(rulesDir))
+                if (r.Force == RuleForce.Mandatory && r.Id is not null) mandatory.Add(r.Id);
+
+        var blocking = cur.Violations.Where(v => mandatory.Contains(v.RuleId)).ToList();
+        if (blocking.Count > 0)
+        {
+            foreach (var v in blocking)
+                stderr.WriteLine($"存在未解强制净距冲突（规则 {v.RuleId}，实际 {v.Actual:F0} < 要求 {v.Required:F0}），不可确认");
+            return 1;
+        }
+
+        rows[idx] = cur with
+        {
+            Status = ProposalStatus.Confirmed,
+            ConfirmedBy = op.Account,
+            ConfirmedTs = DateTimeOffset.UtcNow,
+        };
+        LightingProposalStore.Save(proposalPath, rows);      // 先落盘后审计
+        audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
+            "lighting", "lighting-confirmed", cur.RoomId,
+            JsonSerializer.Serialize(new { points = cur.Points.Count, nudges = cur.Nudges.Count, violations = cur.Violations.Count }),
+            "", "", "", ""));
+        stdout.WriteLine(JsonSerializer.Serialize(new { roomId = cur.RoomId, status = "Confirmed" }, SemanticJsonOpts));
         return 0;
     }
 }
