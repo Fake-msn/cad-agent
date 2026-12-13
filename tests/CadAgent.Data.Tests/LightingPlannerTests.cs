@@ -103,6 +103,19 @@ public class LightingPlannerTests
     }
 
     [Fact]
+    public void Plan_MultipleNarrowRules_SkipsWithReason()
+    {
+        var r = LightingPlanner.Plan(Room(), Array.Empty<ObstacleItem>(),
+            new[]
+            {
+                Grid(spacing: 2500, rooms: new[] { "商铺" }),
+                Grid(spacing: 4000, rooms: new[] { "商铺" }),
+            }, Array.Empty<ClearanceRule>(), "hash-1", 0);
+        Assert.Null(r.Proposal);
+        Assert.Contains("并列", r.SkipReason!);
+    }
+
+    [Fact]
     public void Plan_ScopeRoomsRuleBeatsWildcard()
     {
         var r = LightingPlanner.Plan(Room(), Array.Empty<ObstacleItem>(),

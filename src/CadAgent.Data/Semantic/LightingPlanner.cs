@@ -40,7 +40,7 @@ public static class LightingPlanner
 
         bool sizeKnown = blockHalfSize > 0;
         var unmeasurable = obstacles.Where(o => !o.GeometryAvailable || o.Bbox is null || o.Bbox.Length < 6)
-            .Select(o => o.Handle).OrderBy(h => h, StringComparer.Ordinal).ToList();
+            .Select(o => o.Handle).Distinct().OrderBy(h => h, StringComparer.Ordinal).ToList();
 
         var points = new List<LuminairePoint>();
         var nudges = new List<NudgeAudit>();
