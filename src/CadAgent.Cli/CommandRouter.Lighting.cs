@@ -81,7 +81,7 @@ public static partial class CommandRouter
             .ToList();
         if (roomFilter is not null && rooms.Count == 0)
         {
-            stderr.WriteLine($"房间不存在或未确认: {roomFilter}");
+            stderr.WriteLine($"房间不存在: {roomFilter}（--room 未在 overlay 中找到该 Id）");
             return 1;
         }
 
