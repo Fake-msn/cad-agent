@@ -4,12 +4,21 @@ using CadAgent.Data.Handlers;
 
 namespace CadAgent.Data.Tests;
 
-public class InsertBlockHandlerLayerTests
+public class InsertBlockHandlerLayerTests : IDisposable
 {
-    private static (CadAgent.Data.DrawingSession Session, string BlockName) NewSessionWithBlock()
+    private readonly List<string> _paths = new();
+
+    public void Dispose()
+    {
+        foreach (var p in _paths)
+            try { File.Delete(p); } catch { }
+    }
+
+    private (CadAgent.Data.DrawingSession Session, string BlockName) NewSessionWithBlock()
     {
         string path = Path.Combine(Path.GetTempPath(), "insert-layer-" + Guid.NewGuid().ToString("N") + ".dxf");
         File.WriteAllText(path, "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nLAMP\n70\n0\n10\n0\n20\n0\n30\n0\n3\nLAMP\n1\n\n0\nENDBLK\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n");
+        _paths.Add(path);
         return (CadAgent.Data.DrawingSession.Load(path), "LAMP");
     }
 
