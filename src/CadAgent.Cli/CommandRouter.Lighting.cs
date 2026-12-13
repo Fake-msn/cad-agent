@@ -249,6 +249,14 @@ public static partial class CommandRouter
             return 1;
         }
 
+        // Ruling R31②：Rejected 不可复活（对齐 #2 confirm-room 第二闸先例）——非 --reject 路径
+        // 在 Stale/Mandatory 判定之前直接拒绝：exit 1、状态不变、不记账。
+        if (!reject && cur.Status == ProposalStatus.Rejected)
+        {
+            stderr.WriteLine("提案已驳回，不可确认；请重新 lighting propose");
+            return 1;
+        }
+
         var room = overlay.RoomCandidates.FirstOrDefault(
             r => string.Equals(r.Id, cur.RoomId, StringComparison.OrdinalIgnoreCase));
         if (room is null) { stderr.WriteLine($"房间不存在于 overlay: {cur.RoomId}"); return 1; }

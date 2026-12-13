@@ -212,4 +212,33 @@ check:
         Assert.Equal(ProposalStatus.Proposed, Rows().Single().Status);
         Assert.DoesNotContain("lighting-confirmed", Kinds());
     }
+
+    // Ruling R31②：Rejected 不可复活（对齐 #2 confirm-room 第二闸先例）——非 --reject confirm 直接
+    // exit 1，状态仍 Rejected、不记账。
+    [Fact]
+    public void Confirm_RejectedProposal_RefusesConfirmKeepsRejectedAndSkipsAudit()
+    {
+        Run("lighting", "propose");
+        Run("lighting", "confirm", "--room", "room-1", "--reject", "--reason", "间距过大");
+        int before = Kinds().Count(k => k == "lighting-confirmed");
+        var (code, _, err) = Run("lighting", "confirm", "--room", "room-1");
+        Assert.Equal(1, code);
+        Assert.Contains("驳回", err);
+        Assert.Equal(ProposalStatus.Rejected, Rows().Single().Status);
+        Assert.Equal(before, Kinds().Count(k => k == "lighting-confirmed"));   // 不记账
+    }
+
+    // Ruling R31② 的救济路径：驳回后按 stderr 指引重新 lighting propose → 状态回 Proposed、可确认。
+    [Fact]
+    public void Confirm_RejectedThenRepropose_CanConfirmAgain()
+    {
+        Run("lighting", "propose");
+        Run("lighting", "confirm", "--room", "room-1", "--reject", "--reason", "间距过大");
+        Assert.Equal(0, Run("lighting", "propose").Code);
+        Assert.Equal(ProposalStatus.Proposed, Rows().Single().Status);
+        var (code, _, _) = Run("lighting", "confirm", "--room", "room-1");
+        Assert.Equal(0, code);
+        Assert.Equal(ProposalStatus.Confirmed, Rows().Single().Status);
+        Assert.Contains("lighting-confirmed", Kinds());
+    }
 }

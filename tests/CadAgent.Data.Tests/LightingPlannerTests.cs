@@ -15,12 +15,12 @@ public class LightingPlannerTests
             rejected);
 
     private static GridRule Grid(double spacing = 3000, string block = "LAMP",
-        IReadOnlyList<string>? rooms = null) =>
+        IReadOnlyList<string>? rooms = null, double? maxSpacing = null) =>
         new(new Rule("grid-default",
                 new RuleSource("project-local", "slice-1-default", "测试网格", "pending-original"),
                 "", RuleForce.Recommended, RuleSeverity.Low, new RuleScope(), new CheckSpec("lighting-grid", new()),
                 ""),
-            spacing, block, "0", spacing / 2, null, rooms ?? Array.Empty<string>());
+            spacing, block, "0", spacing / 2, maxSpacing, rooms ?? Array.Empty<string>());
 
     private static readonly ClearanceRule Wall300 =
         new(SemanticClass.Wall, "*", 300, "project-local", "slice-1-default", RuleForce.Recommended,
@@ -166,5 +166,73 @@ public class LightingPlannerTests
             new[] { Grid() }, Array.Empty<ClearanceRule>(), "hash-1", -1);
         Assert.Null(r.Proposal);
         Assert.Contains("halfSize", r.SkipReason!);
+    }
+
+    // Ruling R29（major）：halfSize>0 链路——SizeKnown=true 且无中心距披露（与 halfSize=0 例双向齐）。
+    [Fact]
+    public void Plan_HalfSizePositive_MarksSizeKnownWithoutCenterDisclosure()
+    {
+        var r = LightingPlanner.Plan(Room(), Array.Empty<ObstacleItem>(),
+            new[] { Grid() }, new[] { Wall300 }, "hash-1", 50);
+        Assert.NotNull(r.Proposal);
+        var p = r.Proposal!;
+        Assert.NotEmpty(p.Points);
+        Assert.All(p.Points, pt => Assert.True(pt.SizeKnown));
+        Assert.DoesNotContain("净距按灯具中心计算", p.RuleRef);
+    }
+
+    // Ruling R30：间距超上限仅校核披露——RuleRef 含「超上限 3600」且点位与不带上限时完全相同（不改点位）。
+    [Fact]
+    public void Plan_SpacingOverMaxSpacing_DisclosesWithoutChangingPoints()
+    {
+        var withMax = LightingPlanner.Plan(Room(), Array.Empty<ObstacleItem>(),
+            new[] { Grid(spacing: 4000, maxSpacing: 3600) }, Array.Empty<ClearanceRule>(), "hash-1", 0);
+        var withoutMax = LightingPlanner.Plan(Room(), Array.Empty<ObstacleItem>(),
+            new[] { Grid(spacing: 4000) }, Array.Empty<ClearanceRule>(), "hash-1", 0);
+        Assert.NotNull(withMax.Proposal);
+        Assert.NotNull(withoutMax.Proposal);
+        Assert.Contains("超上限 3600", withMax.Proposal!.RuleRef);
+        Assert.DoesNotContain("超上限", withoutMax.Proposal!.RuleRef);
+        Assert.Equal(withoutMax.Proposal.Points.Count, withMax.Proposal.Points.Count);
+        Assert.Equal(withoutMax.Proposal.Points, withMax.Proposal.Points);   // 点位逐点相同（不改点位、不跳过）
+        Assert.Equal(withoutMax.Proposal.Grid, withMax.Proposal.Grid);
+    }
+
+    // Ruling R30（下界）：SpacingMm ≤ MaxSpacingMm → 无「超上限」披露。
+    [Fact]
+    public void Plan_SpacingWithinMaxSpacing_NoOverMaxDisclosure()
+    {
+        var r = LightingPlanner.Plan(Room(), Array.Empty<ObstacleItem>(),
+            new[] { Grid(spacing: 3000, maxSpacing: 3600) }, Array.Empty<ClearanceRule>(), "hash-1", 0);
+        Assert.NotNull(r.Proposal);
+        Assert.DoesNotContain("超上限", r.Proposal!.RuleRef);
+    }
+
+    // Ruling R31①（spec §7）：单点——spacing=6000（edge=3000，px=3000<6000 → 1 列）。
+    [Fact]
+    public void Plan_SpacingEqualsRoomWidth_ProducesSinglePointAtCenter()
+    {
+        var r = LightingPlanner.Plan(Room(), Array.Empty<ObstacleItem>(),
+            new[] { Grid(spacing: 6000) }, Array.Empty<ClearanceRule>(), "hash-1", 0);
+        Assert.NotNull(r.Proposal);
+        var p = r.Proposal!;
+        Assert.Equal(1, p.Grid.Cols);
+        Assert.Equal(1, p.Grid.Rows);
+        Assert.Single(p.Points);
+        Assert.Equal(3000, p.Points[0].X);
+        Assert.Equal(3000, p.Points[0].Y);
+    }
+
+    // Ruling R31①（spec §7）：整除——spacing=2000（edge=1000，px=1000/3000/5000<6000 → 3 列）。
+    [Fact]
+    public void Plan_SpacingDividesRoomExactly_ProducesThreeByThreeGrid()
+    {
+        var r = LightingPlanner.Plan(Room(), Array.Empty<ObstacleItem>(),
+            new[] { Grid(spacing: 2000) }, Array.Empty<ClearanceRule>(), "hash-1", 0);
+        Assert.NotNull(r.Proposal);
+        var p = r.Proposal!;
+        Assert.Equal(3, p.Grid.Cols);
+        Assert.Equal(3, p.Grid.Rows);
+        Assert.Equal(9, p.Points.Count);
     }
 }

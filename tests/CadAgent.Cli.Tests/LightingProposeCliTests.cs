@@ -225,4 +225,43 @@ check:
         Assert.Contains("保留既有提案", stdout);
         Assert.Equal(proposedBefore, Kinds().Count(k => k == "lighting-proposed"));   // 无新增账
     }
+
+    // Ruling R29（major）：--half-size>0 链路——落盘提案 SizeKnown=true 且无中心距披露串。
+    [Fact]
+    public void Propose_HalfSizePositive_WritesSizeKnownWithoutCenterDisclosure()
+    {
+        var (code, _, _) = Run("lighting", "propose", "--half-size", "50");
+        Assert.Equal(0, code);
+        string path = Path.Combine(_agentDir, "lighting-proposals.json");
+        Assert.True(File.Exists(path));
+        var rows = JsonSerializer.Deserialize<List<LightingProposal>>(File.ReadAllText(path))!;
+        Assert.Single(rows);
+        Assert.NotEmpty(rows[0].Points);
+        Assert.All(rows[0].Points, pt => Assert.True(pt.SizeKnown));
+        Assert.DoesNotContain("净距按灯具中心计算", rows[0].RuleRef);
+    }
+
+    // Ruling R31④（spec 明列 minor）：非法规则 YAML → exit 1 + stderr「规则加载失败」（实现已有分支，纯补测）。
+    [Fact]
+    public void Propose_InvalidRuleYaml_ExitsOneWithRuleLoadFailure()
+    {
+        File.WriteAllText(Path.Combine(_agentDir, "rules", "grid.yaml"), @"
+id:
+source:
+  standard: project-local
+  clause: slice-1-default
+  excerpt: 非法规则夹具（id 空）
+  verification: pending-original
+force: recommended
+severity: low
+check:
+  type: lighting-grid
+  params:
+    spacingMm: 3000
+    block: LAMP
+");
+        var (code, _, err) = Run("lighting", "propose");
+        Assert.Equal(1, code);
+        Assert.Contains("规则加载失败", err);
+    }
 }

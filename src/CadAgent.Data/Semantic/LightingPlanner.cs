@@ -62,6 +62,9 @@ public static class LightingPlanner
 
         string ruleRef = grid.Base.Id;
         if (!sizeKnown) ruleRef += "；净距按灯具中心计算（块几何不可得）";
+        // Ruling R30：间距超上限仅校核披露——不改点位、不跳过（spec「仅校核披露」）。
+        if (grid.MaxSpacingMm is double mx && grid.SpacingMm > mx)
+            ruleRef += $"；间距 {grid.SpacingMm:F0} 超上限 {mx:F0}（仅披露，不改点位）";
         var proposal = new LightingProposal(room.Id, room.SheetId ?? "",
             new GridSpec(rows, cols, grid.SpacingMm, rect.X + grid.EdgeOffsetMm, rect.Y + grid.EdgeOffsetMm),
             points, ruleRef, remaining, nudges, ProposalStatus.Proposed, sourceHash,
