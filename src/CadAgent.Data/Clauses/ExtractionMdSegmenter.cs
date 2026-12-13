@@ -28,7 +28,7 @@ public static class ExtractionMdSegmenter
         // —— 第一遍：身份段 ——
         string standardKey = Path.GetFileNameWithoutExtension(sourceFile);
         string? standard = null;
-        bool sourceHasStdNo = false, external = false;
+        bool sourceHasStdNo = false, external = false, keyFromRow = false;
         for (int i = 0; i < lines.Length; i++)
         {
             if (!lines[i].StartsWith("## ", StringComparison.Ordinal)) continue;
@@ -42,7 +42,10 @@ public static class ExtractionMdSegmenter
                 {
                     var m = SourceJsonRx.Match(cells[1]);
                     if (m.Success)
+                    {
                         standardKey = StampRx.Replace(Path.GetFileNameWithoutExtension(m.Groups["name"].Value), "");
+                        keyFromRow = true;
+                    }
                 }
                 else if (cells[0].Contains("标准号", StringComparison.Ordinal))
                 {
@@ -58,6 +61,14 @@ public static class ExtractionMdSegmenter
                     if (m.Success) { standard ??= m.Value; external = true; }
                 }
             }
+        }
+        // 真实语料的「源文件」多在前言 bullet 而非表格行：表格行优先，否则全文首个 MinerU_*.json 兜底
+        // （文档序首个命中=本标准的源；补记段引用其他标准的 MinerU 文件在后）。
+        if (!keyFromRow)
+        {
+            var fm = SourceJsonRx.Match(markdown);
+            if (fm.Success)
+                standardKey = StampRx.Replace(Path.GetFileNameWithoutExtension(fm.Groups["name"].Value), "");
         }
         string stdVerification = sourceHasStdNo ? "source-text" : external ? "external-corroborated" : "pending-original";
         var identityFlag = sourceHasStdNo ? ClauseFlags.None : ClauseFlags.IdentityPending;

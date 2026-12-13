@@ -116,4 +116,26 @@ public class ExtractionMdSegmenterTests
         Assert.DoesNotContain(r.Entries, e => e.Text.Contains("正文p4") && e.Clause == "3.1");
         Assert.All(r.Entries, e => Assert.NotEqual("3.1", e.Clause));   // §2 骨架行不进条目
     }
+
+    // 真实语料「源文件」多在前言 bullet（非表格行）：表格行缺失时全文首个 MinerU_*.json 兜底，
+    // 保证已核验层与原始层同一 StandardKey 空间。
+    [Fact]
+    public void Segment_SourceFileInBullet_FallsBackToFirstMinerUStem()
+    {
+        const string bulletMd = @"
+# 《建筑电气制图标准》制图规则清单
+
+- 源文件：`standards-src/MinerU_建筑电气制图标准__20261120133023.json`（MinerU 转换，76 页）
+
+## 3. 规则条文清单
+
+| # | 条文 | 情态 | 逐字摘录（节选） | 机器可检解释 | 状态 |
+|---|---|---|---|---|---|
+| A1 | 3.1.1（JSON页7） | 应 | ""图线宽度应根据图纸类型选用"" | 基准线宽 | TEXT |
+";
+        var r = ExtractionMdSegmenter.Segment(bulletMd, "standards-src/extraction-electrical.md");
+        var e = r.Entries.Single(x => x.Clause == "3.1.1");
+        Assert.Equal("MinerU_建筑电气制图标准", e.StandardKey);
+        Assert.Equal("MinerU_建筑电气制图标准#3.1.1", e.Id);
+    }
 }
