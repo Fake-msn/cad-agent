@@ -9,7 +9,8 @@ namespace CadAgent.Cli;
 /// <summary>
 /// 切片#1：布灯提案编排（spec §5）。propose 确定性生成提案（先落盘后审计）；
 /// proposals 只读；confirm 确认/驳回/幂等/Mandatory 拒确认/Stale（Ruling R20）；
-/// write 见后续任务。规则来源：agentDir/rules（--rules 覆盖）+ 内置净距种子
+/// write 写图（Ruling R20）：计划生成→复用 run 引擎→返回 0 才转 Written+审计。
+/// 规则来源：agentDir/rules（--rules 覆盖）+ 内置净距种子
 /// （诚实标注 project-local）。
 /// </summary>
 public static partial class CommandRouter
@@ -22,7 +23,7 @@ public static partial class CommandRouter
     {
         if (positional.Length < 2)
         {
-            stderr.WriteLine("lighting 需要子命令: propose|proposals|confirm");
+            stderr.WriteLine("lighting 需要子命令: propose|proposals|confirm|write");
             return 1;
         }
         return positional[1] switch
@@ -30,13 +31,14 @@ public static partial class CommandRouter
             "propose" => LightingPropose(args, agentDir, session, stdout, stderr),
             "proposals" => LightingProposals(args, agentDir, session, stdout, stderr),
             "confirm" => LightingConfirm(args, agentDir, session, stdout, stderr),
+            "write" => LightingWrite(args, agentDir, session, stdout, stderr),
             _ => UnknownLightingSubcommand(positional[1], stderr),
         };
     }
 
     private static int UnknownLightingSubcommand(string sub, TextWriter stderr)
     {
-        stderr.WriteLine($"未知 lighting 子命令: {sub}（可用: propose|proposals|confirm）");
+        stderr.WriteLine($"未知 lighting 子命令: {sub}（可用: propose|proposals|confirm|write）");
         return 1;
     }
 
@@ -308,6 +310,110 @@ public static partial class CommandRouter
             JsonSerializer.Serialize(new { points = cur.Points.Count, nudges = cur.Nudges.Count, violations = cur.Violations.Count }),
             "", "", "", ""));
         stdout.WriteLine(JsonSerializer.Serialize(new { roomId = cur.RoomId, status = "Confirmed" }, SemanticJsonOpts));
+        return 0;
+    }
+
+    /// <summary>
+    /// 写图（spec §7 D1-5，切片#1 T9）：--drawing 必填（缺→exit 1）；无 Confirmed 提案→exit 2；
+    /// Stale（overlay 源哈希不符）→标 Stale+Save+lighting-stale+exit 1 不写图；块预检（块不存在→
+    /// stderr 含块名+exit 1，提案保持 Confirmed、不写图不记账）；通过后生成计划 JSON（每点一条
+    /// insert-block，params {block,x,y,layer}，点按 Y 再 X 排序）写 agentDir/lighting-write.plan.json
+    /// →复用 RunPlan（闸口/快照/审计/回滚全链路）→ 返回 0 才把 Confirmed 转 Written+Save+
+    /// lighting-written（先落盘后审计）；非 0 原样返回、状态不变（二次 write 无 Confirmed→exit 2）。
+    /// </summary>
+    private static int LightingWrite(string[] args, string agentDir, string session,
+        TextWriter stdout, TextWriter stderr)
+    {
+        string? drawingPath = GetOption(args, "--drawing");
+        if (drawingPath is null)
+        {
+            stderr.WriteLine("用法: lighting write 需 --drawing <绝对路径>（必填）");
+            return 1;
+        }
+
+        using var audit = OpenAudit(agentDir);
+        var op = Identity(agentDir).Current;
+        string overlayPath = SemanticOverlayPath(agentDir);
+        var overlay = LoadOrReject(() => SemanticOverlay.Load(overlayPath), overlayPath, session, audit, op, stderr);
+        if (overlay is null) return 1;
+
+        string proposalPath = LightingProposalPath(agentDir);
+        List<LightingProposal> rows;
+        try { rows = LightingProposalStore.Load(proposalPath); }
+        catch (Exception ex)
+        {
+            audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
+                "lighting", "intake-rejected", proposalPath,
+                JsonSerializer.Serialize(new { Error = ex.Message, File = proposalPath }), "", "", "", ""));
+            stderr.WriteLine(ex.Message);
+            return 1;
+        }
+
+        var targets = rows.Where(p => p.Status == ProposalStatus.Confirmed)
+            .OrderBy(p => p.RoomId, StringComparer.Ordinal).ToList();
+        if (targets.Count == 0) { stderr.WriteLine("无已确认提案（需先 lighting confirm）"); return 2; }
+
+        // stale 判据：房间/障碍源哈希变化即拒写（不猜、不写过期提案）
+        foreach (var p in targets)
+        {
+            var room = overlay.RoomCandidates.FirstOrDefault(
+                r => string.Equals(r.Id, p.RoomId, StringComparison.OrdinalIgnoreCase));
+            if (room is null) { stderr.WriteLine($"房间不存在于 overlay: {p.RoomId}"); return 1; }
+            var obstacles = overlay.Obstacles
+                .Where(o => room.SheetId is null || o.SheetId is null ||
+                            string.Equals(o.SheetId, room.SheetId, StringComparison.Ordinal)).ToList();
+            string current = LightingProposalStore.ComputeSourceHash(room, obstacles);
+            if (!string.Equals(current, p.SourceHash, StringComparison.Ordinal))
+            {
+                int si = rows.FindIndex(x => string.Equals(x.RoomId, p.RoomId, StringComparison.OrdinalIgnoreCase));
+                rows[si] = p with { Status = ProposalStatus.Stale };
+                LightingProposalStore.Save(proposalPath, rows);
+                audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
+                    "lighting", "lighting-stale", p.RoomId,
+                    JsonSerializer.Serialize(new { reason = "房间/障碍源哈希变化", proposalHash = p.SourceHash, currentHash = current }),
+                    "", "", "", ""));
+                stderr.WriteLine($"提案已过期：{p.RoomId}，请重新 lighting propose 后确认");
+                return 1;
+            }
+        }
+
+        // 块预检：块不存在即拒（不写图、不记账、提案保持 Confirmed）
+        DrawingSession drawing;
+        try { drawing = DrawingSession.Load(drawingPath); }
+        catch (Exception ex) { stderr.WriteLine($"图纸加载失败: {ex.Message}"); return 1; }
+        foreach (string block in targets.SelectMany(t => t.Points.Select(pt => pt.Block)).Distinct(StringComparer.Ordinal))
+        {
+            if (!drawing.Doc.BlockRecords.TryGetValue(block, out _))
+            {
+                stderr.WriteLine($"块不存在: {block}（不造块；请先在图纸中定义灯具块）");
+                return 1;
+            }
+        }
+
+        var steps = new List<object>();
+        foreach (var p in targets)
+            foreach (var pt in p.Points.OrderBy(pt => pt.Y).ThenBy(pt => pt.X))
+                steps.Add(new { kind = "insert-block", @params = new { block = pt.Block, x = pt.X, y = pt.Y, layer = pt.Layer } });
+        string planJson = JsonSerializer.Serialize(new { planId = "lighting-write", steps });
+        string planPath = Path.Combine(agentDir, "lighting-write.plan.json");
+        File.WriteAllText(planPath, planJson);
+
+        int rc = RunPlan(args, planPath, drawingPath, agentDir, session, stdout, stderr);
+        if (rc != 0) return rc;                       // 引擎拒绝/失败：提案状态不变、不记成功账
+
+        for (int i = 0; i < rows.Count; i++)
+            if (rows[i].Status == ProposalStatus.Confirmed) rows[i] = rows[i] with { Status = ProposalStatus.Written };
+        LightingProposalStore.Save(proposalPath, rows);     // 先落盘后审计
+        audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
+            "lighting", "lighting-written", proposalPath,
+            JsonSerializer.Serialize(new { rooms = targets.Select(t => t.RoomId), points = targets.Sum(t => t.Points.Count) }),
+            "", "", "", ""));
+        stdout.WriteLine(JsonSerializer.Serialize(new
+        {
+            written = targets.Count,
+            points = targets.Sum(t => t.Points.Count),
+            rooms = targets.Select(t => t.RoomId),
+        }, SemanticJsonOpts));
         return 0;
     }
 }

@@ -7,7 +7,8 @@ namespace CadAgent.Data.Handlers;
 
 /// <summary>
 /// insert-block（2b-ii-b Task 9，第六处理器）：引用图纸内既有 BlockRecord 创建 Insert。
-/// params {block, x, y, scale?, rotation?, space?, layout?}——scale 默认 1（三轴同值）、rotation 默认 0（弧度）。
+/// params {block, x, y, layer?, scale?, rotation?, space?, layout?}——scale 默认 1（三轴同值）、
+/// rotation 默认 0（弧度）；layer 可选（切片#1 T9）：给出即 ResolveLayer 设层，缺省行为不变。
 /// 项2 Plan-2 T5：space:"paper"+layout → 写入该布局纸面关联块（与 add-line/add-text 同一集合解析）；
 /// 默认模型不变。此 kind 的 block 就是被插入的块名（非 Plan-3 块定义定位），故不套 RejectBlockParam。
 /// 块不存在→失败结果（跨文档符号导入留计划 3）。几何级处理器——不实现 ISemanticAware
@@ -40,6 +41,11 @@ public sealed class InsertBlockHandler : IStepHandler
             ZScale = scale,
             Rotation = rotation
         };
+        if (p.TryGetProperty("layer", out var layerEl) && layerEl.ValueKind == JsonValueKind.String)
+        {
+            var layer = HandlerHelpers.ResolveLayer(s, layerEl.GetString()!);
+            if (layer is not null) insert.Layer = layer;
+        }
         target!.Add(insert);
         return new StepResult(true, "", insert.Handle.ToString());
     }
