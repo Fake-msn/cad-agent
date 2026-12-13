@@ -75,6 +75,7 @@ public static partial class CommandRouter
                     : positional.Length > 1 && positional[1] == "describe"
                         ? BuildingDescribe(args, RequireOption(args, "--drawing"), agentDir, session, stdout, stderr)
                         : UnknownBuildingSubcommand(positional.Length > 1 ? positional[1] : "", stderr);
+                case "lighting": return Lighting(args, positional, agentDir, session, stdout, stderr);
                 case "check": return Check(args, RequireOption(args, "--drawing"), agentDir, session, stdout, stderr);
                 case "rule": return Rule(args, positional, agentDir, session, stdout, stderr);
                 case "skill": return Skill(args, positional, agentDir, session, stdout, stderr);
