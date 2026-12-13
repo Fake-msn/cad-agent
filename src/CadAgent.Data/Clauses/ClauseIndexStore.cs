@@ -17,7 +17,8 @@ public static class ClauseIndexStore
 
     public static void Save(string path, ClauseIndex index)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        string? dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);   // 裸文件名/根路径不抛
         string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {

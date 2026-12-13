@@ -1,4 +1,3 @@
-using System.Text.Json;
 using CadAgent.Core;
 using CadAgent.Data.Clauses;
 
@@ -160,5 +159,24 @@ public class ClauseIndexStoreTests : IDisposable
         var dup = idx.Entries.Where(e => e.Clause == "3.1.1" && e.Layer == ClauseLayer.Verified).ToList();
         Assert.Equal(2, dup.Count);
         Assert.All(dup, e => Assert.True(e.Flags.HasFlag(ClauseFlags.Duplicate)));
+    }
+
+    [Fact]
+    public void Current_BothSourcesMissing_ReturnsError()
+    {
+        var load = ClauseIndexStore.Current(_agent,
+            Path.Combine(_root, "nope-repo"), Path.Combine(_root, "nope-proj"));
+        Assert.Null(load.Index);
+        Assert.Contains("条文源", load.Error!);
+    }
+
+    [Fact]
+    public void Current_SourceAddedAfterBuild_ReturnsStaleError()
+    {
+        ClauseIndexStore.Save(ClauseIndexStore.PathFor(_agent), ClauseIndexBuilder.Build(_repo, _proj));
+        File.WriteAllText(Path.Combine(_proj, "补充说明.md"), "## 4.1 新增\n\n<!-- page: 3 -->\n\n新增章节正文。\n");
+        var load = ClauseIndexStore.Current(_agent, _repo, _proj);
+        Assert.Null(load.Index);
+        Assert.Contains("过期", load.Error!);          // 源增删→哈希数量不等亦 stale
     }
 }
