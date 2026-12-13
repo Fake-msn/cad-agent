@@ -35,7 +35,9 @@ public sealed record Rule(
     RuleSeverity Severity,
     RuleScope Scope,
     CheckSpec Check,
-    string Suggestion);
+    string Suggestion,
+    // 切片#7 加性尾参：条款引用（"{StandardKey}#{Clause}"）；非空时 Excerpt 由索引运行时填充。
+    string? ClauseRef = null);
 
 /// <summary>规则 YAML 非法（结构缺失、字段为空、枚举越界等）。</summary>
 public sealed class InvalidRuleException : Exception
