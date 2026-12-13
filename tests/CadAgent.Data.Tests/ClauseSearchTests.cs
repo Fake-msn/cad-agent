@@ -94,4 +94,14 @@ public class ClauseSearchTests
         Assert.Single(ClauseSearch.Search(idx, "灯具", limit: 1));
         Assert.Equal(3, ClauseSearch.Search(idx, "灯具", limit: 0).Count);
     }
+
+    // 回归锁：完全相同的记录（重复内容，如拆块双收录）不得抛异常，检索照常返回全部命中。
+    [Fact]
+    public void Search_IdenticalDuplicateRecords_DoesNotThrowAndReturnsBoth()
+    {
+        var rec = Rec("STD#1.1", "1.1", "灯具宜均匀布置");
+        var idx = Index(rec, rec);
+        var hits = ClauseSearch.Search(idx, "灯具");
+        Assert.Equal(2, hits.Count);
+    }
 }

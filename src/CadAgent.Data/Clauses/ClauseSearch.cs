@@ -29,19 +29,21 @@ public static class ClauseSearch
             .ToList();
         if (docs.Count == 0) return Array.Empty<ClauseHit>();
 
-        var docTokens = docs.ToDictionary(d => d, d => Tokenize(DocText(d)).ToList());
-        double avgDl = docTokens.Values.Average(t => (double)t.Count);
+        // 索引数组而非按记录字典：完全相同的 ClauseRecord（重复内容）不得抛异常
+        var docTokens = docs.Select(d => Tokenize(DocText(d)).ToList()).ToList();
+        double avgDl = docTokens.Count == 0 ? 0 : docTokens.Average(t => (double)t.Count);
         if (avgDl <= 0) return Array.Empty<ClauseHit>();     // 全空文档：无可检索内容（防除零）
         int n = docs.Count;
         var df = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var tokens in docTokens.Values)
+        foreach (var tokens in docTokens)
             foreach (var t in tokens.Distinct(StringComparer.Ordinal))
                 df[t] = df.GetValueOrDefault(t) + 1;
 
         var hits = new List<ClauseHit>();
-        foreach (var doc in docs)
+        for (int di = 0; di < docs.Count; di++)
         {
-            var tokens = docTokens[doc];
+            var doc = docs[di];
+            var tokens = docTokens[di];
             var tf = new Dictionary<string, int>(StringComparer.Ordinal);
             foreach (var t in tokens) tf[t] = tf.GetValueOrDefault(t) + 1;
             double score = 0;
