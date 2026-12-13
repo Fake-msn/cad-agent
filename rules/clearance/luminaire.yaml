@@ -1,0 +1,18 @@
+# 切片#1 内置种子：工程默认几何净距，非规范条文；数值待院标/规范确认后替换。
+id: clearance-luminaire-neighbor
+source:
+  standard: project-local
+  clause: slice-1-default
+  excerpt: 切片#1 默认几何净距，非规范条文
+  verification: pending-original
+modal: 宜
+force: recommended
+severity: medium
+check:
+  type: clearance
+  params:
+    minMm: 600
+    targets:
+      - Lighting
+    kind: "*"
+suggestion: 相邻灯具间距不足时按确定性微调算法挪位；数值待院标确认后替换
