@@ -53,7 +53,10 @@ public sealed record ObstacleItem(
     double[]? Bbox, IReadOnlyList<double>? Outline,
     ObstacleSource Source, string? SheetId, bool GeometryAvailable);
 
-/// <summary>净距规则（院标 skill 提供；#1 消费。无配置 → 内置默认并标 rule-source=builtin-default）。</summary>
+/// <summary>净距规则（院标 skill 提供；#1 消费。无配置 → 内置默认并标 rule-source=builtin-default）。
+/// 切片#1 加性尾参：Id/Excerpt/Verification/Severity/Scope（Rule YAML 映射，旧 6 参构造逐字兼容）。</summary>
 public sealed record ClearanceRule(
     SemanticClass Class, string Kind, double MinDistanceMm,
-    string Standard, string Clause, RuleForce Force);
+    string Standard, string Clause, RuleForce Force,
+    string? Id = null, string? Excerpt = null, string? Verification = null,
+    RuleSeverity Severity = RuleSeverity.Medium, RuleScope? Scope = null);

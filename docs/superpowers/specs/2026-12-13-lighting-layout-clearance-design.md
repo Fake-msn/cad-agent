@@ -51,7 +51,7 @@ public sealed record LightingProposal(string RoomId, string SheetId, GridSpec Gr
     ProposalStatus Status, string SourceHash);
 ```
 
-排布规则 YAML（`rules/lighting-grid.yaml`，走既有 RuleLoader 口径）：`Check.Type=="lighting-grid"`，Params：`spacingMm`（必填>0）、`block`（必填，灯具块名）、`layer`（可选，默认 0）、`edgeOffsetMm`（可选，默认 spacing/2）、`maxSpacingMm`（可选覆盖约束）、`scopeRooms`（可选房间名列表，缺省=全部房间）。scope 匹配口径固定为：Discipline/DrawingType 走 `RuleScope` 现有字段，房间名走 `Params.scopeRooms`（不做其他猜测式匹配）。
+排布规则 YAML（`rules/lighting-grid.yaml`，走既有 RuleLoader 口径）：`Check.Type=="lighting-grid"`，Params：`spacingMm`（必填>0）、`block`（必填，灯具块名）、`layer`（可选，默认 0）、`edgeOffsetMm`（可选，默认 spacing/2）、`maxSpacingMm`（可选上限：实际间距超限仅披露、不改点位）、`scopeRooms`（可选房间名列表，缺省=全部房间）。scope 匹配口径固定为：#1 仅 `Params.scopeRooms` 参与房间匹配（不做其他猜测式匹配）；RuleScope 的 Discipline/DrawingType 字段预留未启用（需绑定幅面时再启用）。
 
 净距种子规则（`rules/clearance-seed.yaml`）：`Check.Type=="clearance"`，Params：`minMm`（必填>0）、`targets`（SemanticClass 列表，必填非空）。每条 source.Standard 固定写 `project-local`、Clause 写 `slice-1-default`、Excerpt 写明「切片#1 默认几何净距，非规范条文」、Verification=`pending-original`。种子内容三条定稿（均为 100mm 整数倍便于微调网格对齐，**待用户/院标确认后替换**）：灯具↔障碍物 minMm=300、灯具↔墙（Wall）minMm=300、灯具↔邻灯 minMm=600。
 
@@ -73,9 +73,9 @@ public sealed record LightingProposal(string RoomId, string SheetId, GridSpec Gr
 
 ## 5. CLI 语义与退出码
 
-- `lighting propose --drawing <abs> --project <dir> [--rules <dir>] [--room <id>]`：对该幅面全部已确认房间（或 --room 指定）出提案；无确认房间/无匹配规则→逐房间披露跳过原因，exit 0（有提案）/2（无任何提案）。
+- `lighting propose --project <dir> [--rules <dir>] [--room <id>] [--half-size <mm>]`：实现口径**无 `--drawing`**——读 overlay（`semantic.json`）对**整项目**全部候选房间出提案（不做 Confirmed/Rejected 预过滤，缺输入由 LightingPlanner 逐房披露 `skip\t<id>\t<reason>`，未确认/已驳回/Assumed/旋转无内接矩形/无匹配或并列排布规则）；`--room <id>` 为**合并语义**——仅该房间出新提案，与既有 `lighting-proposals.json` 合并（同 RoomId 覆盖、其余保留；既有文件损坏按未录入合并并记 `intake-rejected`+stderr 披露）；退出码 0（有新提案）/2（无任何新提案，**不落盘不清空既有**，stdout 披露「无新提案，保留既有提案文件」）/1（失败：房间 Id 不存在、规则非法、落盘失败）；先落盘后审计（`lighting-proposed`，失败不记账）。
 - `lighting proposals [--json]`：列出提案（状态/点数/微调数/未解冲突数）。
-- `lighting confirm --room <id> [--reject] [--project]`：房间级确认/驳回，幂等（重复同结果不重复记账）；带 Mandatory 未解冲突→拒绝确认（exit 1+说明，D1-6）。
+- `lighting confirm --room <id> [--reject] [--project]`：房间级确认/驳回，幂等（重复同结果不重复记账）；带 Mandatory 未解冲突→拒绝确认（exit 1+说明，D1-6）；已驳回提案不可复活（非 `--reject` 的 confirm→exit 1，须重新 propose；对齐 #2 confirm-room 第二闸先例）。
 - `lighting write --drawing <abs> --project`：仅写 Confirmed 提案；缺块→exit 1 如实报错不造块；写图产物落盘后记 lighting-written。
 - Stale：房间/障碍源哈希与提案 SourceHash 不符→提案标 Stale+记 lighting-stale，须重新 propose；write 拒绝 Stale。
 - 退出码沿用 0/1/2（2=无提案/无已确认提案）。
@@ -121,3 +121,29 @@ public sealed record LightingProposal(string RoomId, string SheetId, GridSpec Gr
 - InscribeRect 保守区域对 L 形房间覆盖率低：提案点数偏少属诚实行为，不假装覆盖全房间。
 - 灯具占位 bbox 依赖块定义质量；SizeKnown=false 时净距校核有盲区（已披露）。
 - 种子规则数值为工程默认值，非规范条文，须经用户/院标确认后替换。
+
+## 10. 实施回填（2026-12-13 实测）
+
+**提交链**（feat/lighting-clearance，base 803703b）：T1 `07339b7`；T2 `078f9db`+`d2efc3a`；T3 `a23b8ee`；T4 `f552d9b`；T5 `e24e2f4`+`a51097f`；T6 `9f02fc0`；T7 `03b5a45`+`a87175a`；T8 `25e2148`+`0d9f362`；T9 `f8089fa`+`929d381`+`75aa991`；T10 协议 `f1399ca` + 本回填提交。
+
+**门禁（两轮，2026-12-13 实跑）**：
+- 第一轮（全量含 Zwcad）：10 个测试项目 3157 通过 / 0 失败 / 39 跳过——Llm 33、TArchBridge 76、Report 31、PerfBaseline 90、Core 345、Acceptance 194、Data 1041(跳 6)、Adapters.Acad 167(跳 16)、View 728(跳 3)、Cli 452(跳 14)；Adapters.Zwcad 9 例（2 通过 / 7 失败）为**环境性**（live 真机会话，本机无 ZWCAD 交互会话），按 #6 §14.2 口径不计回归。
+- 第二轮（确定性复核，排除 Zwcad live 套件）：3148 / 0 失败 / 39 跳过；过滤器连带排除 Core 1 例 + Cli 8 例名字含 Zwcad 的非 live 单测，已用无过滤单跑补齐（Core 345/0/0、Cli 452/0/14）→ 两轮非环境项目逐项一致。
+- 变异自查 6/6 必红：方向序打乱(2 例)、步长 200(4 例)、半径上限放宽(1 例)、删 Mandatory 拦截(1 例)、并列取第一条(2 例)、审计先于落盘(1 例)；全部已还原、工作树净。
+
+**实现现状（相对本 spec 的偏差，均已裁定）**：
+1. `ClearanceRule`＝既有 record（RoomModel.cs，#2 预留）加性尾参 Id/Excerpt/Verification/Severity/Scope，未新建 §3 的 Rule 包装类型；语义由 Class/Kind/MinDistanceMm/Standard/Clause/Force+尾参承接。
+2. 种子规则拆 `rules/clearance/` 三文件（RuleLoader 单文档约束）并以 EmbeddedResource 内置（`LoadBuiltin()`）；obstacle 种子 suggestion 已改中性措辞。
+3. 灯具占位＝显式 `--half-size <mm>`（缺省 0 → 全点 SizeKnown=false、RuleRef 披露「净距按灯具中心计算」）；块定义 bbox 自动提取**未实现**（§4 该条降级为显式输入口径）。
+4. 写图复用既有 `run` 引擎（RunPlan：闸口/快照/审计/回滚全链路），`insert-block` 加可选 `layer` 参数（缺省行为不变）。
+5. 仓库级 `rules/lighting-grid.yaml` **未建**——排布规则为项目级输入（`agentDir/rules`，block 名项目特定），缺规则=缺输入不提案；§3 该文件条目属偏差。
+6. propose 未传 `--room` 时未确认/已驳回房间由 LightingPlanner 逐房披露跳过原因（brief 预过滤与其自身测试矛盾，已裁）。
+7. `lighting propose` **无 `--drawing`**，读 overlay 对整项目出提案（非按幅面裁剪）；RuleScope 的 Discipline/DrawingType 两字段 **#1 不参与房间匹配**——仅 `params.scopeRooms` 参与（Ruling R24）。理由：房间/障碍皆 overlay 常驻（不随幅面裁剪）、多幅面=同一 DWG layout（无按幅面分规则的真实需求）、YAGNI 不加无用旗标；待需要绑定幅面时再启用 RuleScope 两字段。
+
+**残余边界（§9 之外新增）**：
+- 双 `SqliteAuditStore` 实例同写 audit.db（LightingWrite 与 RunPlan 各自 open）：WAL 下实测绿，低危；后续改为传实例复用。
+- `confirm` 对规则目录损坏 YAML 走顶层兜底 exit 1（配置错误不留审计，与既有惯例一致）。
+- 计划文件写入未局部 catch（顶层兜底，状态安全）。
+- 真机协议未执行（`docs/verification/lighting-protocol.md` §2 逐图记录表为空属诚实状态）；种子数值 300/300/600mm 仍为工程默认值待院标确认。
+
+**未执行项**：L 形/异形分区排布、灯具自动选型、照度计算、View 交互布灯（§8 非目标，维持留后续）。
