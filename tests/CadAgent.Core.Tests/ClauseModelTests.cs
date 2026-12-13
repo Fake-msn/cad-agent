@@ -98,4 +98,43 @@ check:
 ");
         Assert.Null(legacy.ClauseRef);
     }
+
+    [Fact]
+    public void RuleLoader_ClauseRefWithOmittedExcerpt_LoadsWithEmptyExcerpt()
+    {
+        var r = RuleLoader.LoadYaml(@"
+id: r-ref-noexcerpt
+source:
+  standard: GB/T 50786-2012
+  clause: 3.1.1
+  verification: pending-original
+force: recommended
+severity: low
+check:
+  type: clearance
+  params: {}
+clauseRef: MinerU_建筑电气制图标准#3.1.1
+");
+        Assert.Equal("MinerU_建筑电气制图标准#3.1.1", r.ClauseRef);
+        Assert.Equal("", r.Source.Excerpt);           // 摘录由索引运行时填充（非 null，防 NRE）
+    }
+
+    [Fact]
+    public void RuleLoader_EmptyExcerptWithoutClauseRef_StillRejected()
+    {
+        var ex = Assert.Throws<InvalidRuleException>(() => RuleLoader.LoadYaml(@"
+id: r-legacy-empty
+source:
+  standard: S
+  clause: C
+  excerpt: """"
+  verification: pending-original
+force: recommended
+severity: low
+check:
+  type: t
+  params: {}
+"));
+        Assert.Contains("source.excerpt", ex.Message);   // legacy 严格性不放宽
+    }
 }

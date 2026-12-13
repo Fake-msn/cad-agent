@@ -82,7 +82,7 @@ public static class RuleLoader
 
         return new Rule(
             dto.Id!,
-            new RuleSource(src.Standard!, src.Clause!, src.Excerpt!, src.Verification!),
+            new RuleSource(src.Standard!, src.Clause!, src.Excerpt ?? "", src.Verification!),
             dto.Modal ?? "",
             force,
             severity,
