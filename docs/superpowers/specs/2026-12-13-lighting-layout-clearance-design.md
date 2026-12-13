@@ -1,0 +1,123 @@
+# 半自动布灯+净距（切片 #1）设计
+
+状态：已确认（§1 架构 / §2 组件与错误处理 / §3 测试与验收，2026-12-13 用户逐节拍板）。
+范围：CAD 施工图智能体终端——规则驱动的房间布灯提案、净距校核、确定性微调、人工确认后写图。
+上游依赖：#2（墙几何/障碍物 ObstacleItem、RoomReconstructor、审计纪律）已合并 main ea0ce42；#6（楼层归属+房间清单 RoomCandidate/StoreyRecord）已合并 c7f1d2b。本切片不动二者冻结契约。
+
+## 0. 背景与目标
+
+2026-12-10 布灯演示暴露缺口：`layout-lighting` 只是参数化网格，房间矩形/间距/灯具块全靠人手填，对障碍物与净距无意识。#1 的目标：以已确认房间（#6 RoomCandidate）+ 障碍物（#2 ObstacleCollector）为输入，规则驱动生成布灯提案，净距校核+确定性微调，人工确认后写图。总纲不变：过程可审计、确定性引擎执行、人工确认关键节点。
+
+## 1. 已锁定决策
+
+| 编号 | 决策 | 来源 |
+|---|---|---|
+| D1-1 | 自动化边界＝规则驱动+写图前人工确认：引擎自动选排布规则→算点位→净距校核→确定性微调；每房间出提案（点位集+规则引用+微调审计）；人工闸口在「方案确认后才写图」 | 用户 2026-12-13 拍板 |
+| D1-2 | 排布算法＝网格+自动行列：规则给间距/覆盖约束，引擎自动求行×列，在内接矩形（InscribeRect）上网格化；非矩形房间用内接矩形保守区域+障碍物净距；L 形分区等异形排布留后续 | 用户拍板 |
+| D1-3 | 净距规则库＝ClearanceRuleLoader + 诚实标注种子规则：加载器对齐既有 Rule schema（Source/Force/Scope/Verification 全保留）；内置少量几何净距种子规则，如实标 source=project-local（切片#1 默认值，非规范条文）、Verification=pending-original；真实条文由用户后续 YAML 补入 | 用户拍板 |
+| D1-4 | 确认粒度=房间级（复用 confirm-room 的确认/驳回/幂等模式），支持 --room 批量；写图=复用现有 Insert(block)（块须已存在，缺块如实报错不造块） | 用户拍板 |
+| D1-5 | 净距冲突处置＝自动微调点位，且必须确定性：步长 100mm、方向序 +X→−X→+Y→−Y、半径上限 spacing/2、取首个合规解、逐点入审计 | 用户早前拍板（2026-12-12 前后），本切片沿用 |
+| D1-6 | 规则效力分级对齐 Rule.Force 三分：Mandatory→拦截（不可确认带 Mandatory 冲突的提案）、Recommended→建议不自动执行、Informational→仅展示；每条规则必带 Source 引用，解读与原文分离 | 用户硬要求（2026-11-20），本切片沿用 |
+
+## 2. 不变量
+
+1. **确定性**：同输入同输出；流水线无 LLM、无时钟、无随机（临时文件名 GUID 除外）。
+2. **不猜**：缺排布规则、缺几何、缺块定义、解析不出→不提案或不写+如实披露原因，不造参数、不默认放行。
+3. **微调算法不可漂移**：方向序、步长、半径上限、首个合规解四要素由测试钉死；穷尽无解→保留原位+Violation 如实标记，不得扩大半径、不得静默挪出规则。
+4. **写图前人工确认是唯一写入口**：未确认/已驳回/Stale 提案不写图；write 只消费 Confirmed 提案。
+5. **先落盘后审计**（#2 纪律）：proposal/写图产物落盘成功后才记审计；失败不记成功账。
+6. **规则诚实性**：种子规则不得冒充规范条文；source/Verification 如实标注；用户 YAML 条文原样保留 Standard/Clause/Excerpt。
+7. **加性契约**：不改 RoomCandidate/ObstacleItem/Rule/RuleLoader 既有语义；新类型独立成文件。
+8. **冲突不掩盖**：微调后仍冲突的点保留在提案中带 Violation，由人裁定；不硬塞、不删除。
+
+## 3. 数据模型
+
+```csharp
+// src/CadAgent.Core/Rules/ClearanceRule.cs（包在既有 Rule 外的校验视图）
+public sealed record ClearanceRule(Rule Base, double MinMm, IReadOnlySet<SemanticClass> Targets);
+
+// src/CadAgent.Core/Lighting/LightingModel.cs
+public sealed record GridSpec(int Rows, int Cols, double Spacing, double StartX, double StartY);
+public sealed record LuminairePoint(double X, double Y, string Block, string Layer,
+    bool Nudged, bool SizeKnown);
+public sealed record NudgeAudit(double FromX, double FromY, double ToX, double ToY,
+    int StepIndex, string Direction, string Reason);
+public sealed record ClearanceViolation(string RuleId, double X1, double Y1, double X2, double Y2,
+    double Actual, double Required, SemanticClass TargetKind);
+public enum ProposalStatus { Proposed, Confirmed, Rejected, Stale, Written }
+public sealed record LightingProposal(string RoomId, string SheetId, GridSpec Grid,
+    IReadOnlyList<LuminairePoint> Points, string RuleRef,
+    IReadOnlyList<ClearanceViolation> Violations, IReadOnlyList<NudgeAudit> Nudges,
+    ProposalStatus Status, string SourceHash);
+```
+
+排布规则 YAML（`rules/lighting-grid.yaml`，走既有 RuleLoader 口径）：`Check.Type=="lighting-grid"`，Params：`spacingMm`（必填>0）、`block`（必填，灯具块名）、`layer`（可选，默认 0）、`edgeOffsetMm`（可选，默认 spacing/2）、`maxSpacingMm`（可选覆盖约束）、`scopeRooms`（可选房间名列表，缺省=全部房间）。scope 匹配口径固定为：Discipline/DrawingType 走 `RuleScope` 现有字段，房间名走 `Params.scopeRooms`（不做其他猜测式匹配）。
+
+净距种子规则（`rules/clearance-seed.yaml`）：`Check.Type=="clearance"`，Params：`minMm`（必填>0）、`targets`（SemanticClass 列表，必填非空）。每条 source.Standard 固定写 `project-local`、Clause 写 `slice-1-default`、Excerpt 写明「切片#1 默认几何净距，非规范条文」、Verification=`pending-original`。种子内容三条定稿（均为 100mm 整数倍便于微调网格对齐，**待用户/院标确认后替换**）：灯具↔障碍物 minMm=300、灯具↔墙（Wall）minMm=300、灯具↔邻灯 minMm=600。
+
+## 4. 组件与接口
+
+| 组件 | 文件 | 职责/接口 |
+|---|---|---|
+| ClearanceRuleLoader | src/CadAgent.Core/Rules/ClearanceRuleLoader.cs | `Load(path) → IReadOnlyList<ClearanceRule>`；复用 RuleLoader 的 YAML/InvalidRuleException 口径，只额外校验 Check.Type=="clearance" 参数（MinMm>0、Targets 非空⊆SemanticClass） |
+| LightingPlanner | src/CadAgent.Data/Semantic/LightingPlanner.cs | `Plan(RoomCandidate, IReadOnlyList<ObstacleItem>, GridRule, IReadOnlyList<ClearanceRule>) → LightingProposal`；行列公式与现 layout-lighting 逐字一致：px 从 (rectX+edgeOffsetMm) 起步、步长 spacing、不越界计 cols，py 同理计 rows（edgeOffsetMm 缺省=spacing/2）；maxSpacingMm 仅作校核（实际间距超限→披露，不改点位） |
+| ClearanceChecker | src/CadAgent.Data/Semantic/ClearanceChecker.cs | 点↔障碍/墙/邻灯距离（ObstacleItem.Bbox/Outline 如实取，几何不可用→该对跳过并披露）；同点多规则命中取最严（Required 最大；Mandatory 冲突使提案不可确认） |
+| NudgeSolver | src/CadAgent.Data/Semantic/NudgeSolver.cs | D1-5 确定性算法逐点解算 →（微调后点, NudgeAudit?）；候选枚举序固定为**步长主序、方向次序**：(100mm,+X)→(100,−X)→(100,+Y)→(100,−Y)→(200,+X)→…→(radiusCap,+Y)→(radiusCap,−Y)，radiusCap=spacing/2（向下取 100mm 整数倍），取首个全体合规解；穷尽→原位+未解标记 |
+| 提案存储 | src/CadAgent.Core/Lighting/LightingProposalStore.cs | proposal.json 原子写（tmp+Move，GUID 后缀防并发互踩）；损坏→视为未录入；SourceHash（房间+障碍源）变化→Stale |
+| CLI | src/CadAgent.Cli/CommandRouter.Lighting.cs | propose/proposals/confirm/write；save-before-audit；审计 kind：lighting-proposed/lighting-confirmed/lighting-rejected/lighting-stale/lighting-written |
+| 规则文件 | rules/lighting-grid.yaml、rules/clearance-seed.yaml | 随仓库；注释注明默认值非规范条文 |
+
+**流水线**（全确定性）：输入（已确认 RoomCandidate+幅面 ObstacleItem 集+GridRule+ClearanceRule 集）→ Planner 求行×列并网格布点 → Checker 逐点校核 → NudgeSolver 对冲突点微调并复检 → Proposal 落盘+审计 → 人工 confirm/reject → write 仅对 Confirmed 执行 Insert(block)。
+
+**灯具占位口径**：优先取块定义 bbox（块存在时）；块不存在→GridRule 参数 fallback；两路取不到→LuminairePoint.SizeKnown=false，净距校核对灯具自身尺寸相关规则跳过并逐点披露。
+
+## 5. CLI 语义与退出码
+
+- `lighting propose --drawing <abs> --project <dir> [--rules <dir>] [--room <id>]`：对该幅面全部已确认房间（或 --room 指定）出提案；无确认房间/无匹配规则→逐房间披露跳过原因，exit 0（有提案）/2（无任何提案）。
+- `lighting proposals [--json]`：列出提案（状态/点数/微调数/未解冲突数）。
+- `lighting confirm --room <id> [--reject] [--project]`：房间级确认/驳回，幂等（重复同结果不重复记账）；带 Mandatory 未解冲突→拒绝确认（exit 1+说明，D1-6）。
+- `lighting write --drawing <abs> --project`：仅写 Confirmed 提案；缺块→exit 1 如实报错不造块；写图产物落盘后记 lighting-written。
+- Stale：房间/障碍源哈希与提案 SourceHash 不符→提案标 Stale+记 lighting-stale，须重新 propose；write 拒绝 Stale。
+- 退出码沿用 0/1/2（2=无提案/无已确认提案）。
+
+## 6. 错误处理与降级
+
+| 情形 | 行为 |
+|---|---|
+| 房间未确认/已驳回/内接矩形退化 | 跳过该房间+披露原因，不硬造 |
+| 排布规则无匹配 | 不提案（缺规则是缺输入）；披露缺哪类 scope |
+| 多条规则匹配并列 | 取 scope 最窄；仍并列→不提案+披露 |
+| 灯具块不存在 | propose 照常（点位不依赖块）；write exit 1 |
+| 几何不可用（SizeKnown=false） | 该校核对跳过+逐点披露 |
+| 微调穷尽无解 | 原位+Violation 保留，不扩大半径 |
+| proposal.json 损坏 | 视为未录入+审计披露，不崩不猜 |
+| 审计 | 先落盘后记账；失败不记成功账 |
+
+## 7. 测试与验收
+
+单元测试（TDD 先红后绿）：
+- ClearanceRuleLoaderTests：合法往返（Source/Force/Scope/Verification 保留）、非法参数拒绝（MinMm≤0、未知 targets、Type 不符）、种子 YAML 可加载。
+- LightingPlannerTests：行×列边界（整除/余数缩进/单点/spacing>房间）、起点步长与 layout-lighting 一致、无匹配不提案、并列 scope 不提案。
+- ClearanceCheckerTests：距离真值、几何不可用跳过+披露、多规则取最严、Mandatory 冲突标记不可确认。
+- NudgeSolverTests（判别力重点）：方向序、100mm 整数倍步长、半径上限 spacing/2、首个合规解、穷尽原位+Violation、同输入两次逐字节同输出。
+- LightingProposalStoreTests：原子写、损坏视为未录入、SourceHash Stale 判定。
+- LightingCliTests：propose→proposals→confirm（含驳回/幂等/Mandatory 拒确认/Stale）→write 全链路；缺块 write exit 1；save-before-audit 次序判别。
+
+验收：
+- 全量门禁两轮（10+ 项目 0 失败）。
+- 真机协议 `docs/verification/lighting-protocol.md`：真实语料已确认房间跑 propose→confirm→write，逐图记录提案点数/微调数/未解冲突数、审计链、未提案房间清单；报告不含绝对路径/机名/用户名。
+- 变异心算自查：打乱方向序/改 200mm 步长/放宽半径上限→对应测试必红。
+
+## 8. 非目标（留后续切片）
+
+- L 形/异形房间自动分区排布（依赖 #6 多边形质量，置信上限 0.75）。
+- 灯具自动选型（房间类型→灯具库）。
+- View 交互式布灯（点选/拖拽）。
+- 照度/功率密度计算（需光源参数库，不在本切片）。
+- 真实国标净距条文录入（由用户/院标 YAML 补入，本切片只交加载器与诚实种子）。
+
+## 9. 初始残余边界（实施后如实回填验证结果）
+
+- InscribeRect 保守区域对 L 形房间覆盖率低：提案点数偏少属诚实行为，不假装覆盖全房间。
+- 灯具占位 bbox 依赖块定义质量；SizeKnown=false 时净距校核有盲区（已披露）。
+- 种子规则数值为工程默认值，非规范条文，须经用户/院标确认后替换。
