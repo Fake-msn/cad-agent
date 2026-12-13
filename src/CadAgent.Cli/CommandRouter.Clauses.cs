@@ -192,7 +192,8 @@ public static partial class CommandRouter
                 SkillSet set;
                 try { set = LoadRuleSet(args, stderr, agentDir, allowances); }
                 catch (InvalidOperationException ex) { stderr.WriteLine(ex.Message); return 1; }
-                rule = set.AllRules.First(r => string.Equals(r.Id, ruleId, StringComparison.Ordinal));
+                rule = set.AllRules.FirstOrDefault(r => string.Equals(r.Id, ruleId, StringComparison.Ordinal))
+                       ?? throw new InvalidOperationException($"规则不存在: {ruleId}");
             }
 
             var ruleFailures = new List<string>();

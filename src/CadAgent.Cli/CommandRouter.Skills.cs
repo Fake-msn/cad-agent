@@ -389,7 +389,11 @@ public static partial class CommandRouter
         if (!anyRef) return SkillSet.Compose(builtin, packages);          // legacy 零成本
 
         if (agentDir is null)
-            throw new InvalidOperationException("含 clauseRef 的规则需要 --project（agentDir）以加载条款索引");
+            throw new InvalidOperationException(
+                "含 clauseRef 的规则需要在支持条款绑定的入口（check / run / report / clause verify --rule）配合 --project 使用；当前命令未接入 agentDir，暂不可用 clauseRef 规则");
+        if (args.Contains("--allow-unverified") && allowances is null)
+            throw new InvalidOperationException(
+                "--allow-unverified 放行必须在支持审计的入口使用（check / run / report / clause verify --rule）；当前命令不支持放行（放行必记 clause-unverified-allowed）");
         string? std = ResolveStandardsDir(args);
         if (std is null)
             throw new InvalidOperationException("含 clauseRef 的规则需要 standards-src（可用 --standards 指定）");
