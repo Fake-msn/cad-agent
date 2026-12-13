@@ -164,4 +164,37 @@ public class BuildingFactsAssemblerTests
         });
         Assert.Empty(r);   // 解析失败→跳过该条证据（不猜、不崩）
     }
+
+    /// <summary>major②（不变量：共享图纸每层显式披露）：共享 SheetFact（PendingFloors=覆盖集合）与
+    /// RoomFact.SharedAcross 的披露行逐字钉住；一屏多层共享时逐层各披露一次。
+    /// 变异心算：删/改 RenderFacts 的「共享平面」行、「共享自…层图纸」行或逐层披露——本例必红。</summary>
+    [Fact]
+    public void RenderFacts_SharedSheetAndSharedRooms_DisclosesEachFloorExplicitly()
+    {
+        var sharedSheet = new SheetFact("sheet:S1", "S1", "1~3层平面图", null, "1:100", "电气", new[] { 1, 2, 3 });
+        var sharedRoom = new RoomFact("room:room-b", "room-b", "商铺", 30.0, "已确认", new[] { 1, 2, 3 });
+        var floors = new[] { 1, 2, 3 }
+            .Select(n => new FloorFact($"floor:{n}", n, n.ToString(),
+                n == 1 ? FloorKind.Ground : FloorKind.Upper,
+                Array.Empty<SheetFact>(), new[] { sharedSheet }, new[] { sharedRoom }, Array.Empty<string>()))
+            .ToList();
+        var facts = new BuildingFacts(floors, Array.Empty<SheetFact>(), Array.Empty<RoomFact>(),
+            new Reconciliation(null, null, Array.Empty<int>(), new[] { 1, 2, 3 }, Array.Empty<int>(), Array.Empty<int>()),
+            Array.Empty<FloorEvidence>(), false);
+
+        string md = BuildingDescriptionService.RenderFacts(facts, "d.dwg");
+
+        // 披露行逐字对照 BuildingDescriptionService.RenderFacts 实际渲染措辞（措辞漂移即红）。
+        string sheetLine = "- 共享平面：1~3层平面图（覆盖 1/2/3 层）[fact:sheet:S1]";
+        string roomLine = $"- 房间：商铺 {30.0:F2} m²（已确认，共享自 1/2/3 层图纸）[fact:room:room-b]";
+        Assert.Equal(3, Occurrences(md, sheetLine));                  // 逐层披露，每层各一次
+        Assert.Equal(3, Occurrences(md, roomLine));                   // SharedAcross 披露同理
+        Assert.Contains("### 1 层 [fact:floor:1]", md);               // 三层各自立目（逐层语境）
+        Assert.Contains("### 2 层 [fact:floor:2]", md);
+        Assert.Contains("### 3 层 [fact:floor:3]", md);
+        Assert.Contains("- 共享平面覆盖：1,2,3 [fact:building:floors]", md);   // 对账行同披露共享覆盖
+    }
+
+    private static int Occurrences(string md, string line) =>
+        md.Split(new[] { line }, StringSplitOptions.None).Length - 1;
 }

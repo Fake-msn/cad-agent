@@ -94,7 +94,6 @@ EOF
         var sheets = new[] { Sheet("S0", "三层平面图") };
         string hash = CommandRouter.ComputeStoreySourceHash(sheets);
         var overlay = new SemanticOverlay();
-        string auditPath = Path.Combine(_dir, "a1.db");
 
         var summary = CommandRouter.ApplyStoreys(overlay, sheets, hash);
 
@@ -107,7 +106,8 @@ EOF
         Assert.Equal(hash, overlay.StoreySourceHash);
         // R1 save-before-audit：storey-parsed 记账移出 ApplyStoreys（scan 在 Save 成功后写），
         // 解析层不得记账；汇总返回值即记账载荷。
-        Assert.DoesNotContain(Kinds(auditPath), k => k == "storey-parsed");
+        //（原 DoesNotContain(storey-parsed) 断言打在从未写入的 a1.db 上恒真，属假判别已删；
+        //  真正承担「先落盘后审计」次序判别的是 Scan_OverlaySaveFails_NoStoreyParsedAudit。）
         Assert.Equal(1, summary.Count);
         Assert.Equal(1, summary.Parsed);
         Assert.Equal(0, summary.Pending);
@@ -164,7 +164,9 @@ EOF
         Assert.False(st.Confirmed);                      // 失效 → 回到解析态
         // D 次序断言：stale 记账与 storey-parsed 同为 Save 成功后写（镜像 R9）——
         // ApplyStoreys 阶段不得留痕；Save 失败则失效不留痕（不做 HumanConfirmed 固化的假账）。
-        Assert.DoesNotContain(Kinds(auditPath), k => k == "storey-stale");
+        //（原 DoesNotContain(storey-stale) 断言打在 AppendStaleAudits 之前的空 a4.db 上恒真，
+        //  属假判别已删；次序判别由 Scan_OverlaySaveFails_NoStoreyParsedAudit 承担，
+        //  本例只承担 Save 成功后镜像记账的正判别（下方 Contains）。）
         Assert.Equal(1, summary.Stale);
         Assert.Equal(new[] { "S0" }, summary.StaleSheetIds);
 
@@ -251,10 +253,25 @@ EOF
         Assert.Equal(0, code);
         using var doc = JsonDocument.Parse(stdout);
         var arr = doc.RootElement.GetProperty("storeys");
-        Assert.True(arr.GetArrayLength() >= 1);
-        Assert.True(arr[0].TryGetProperty("requiresConfirmation", out _));
-        Assert.True(arr[0].TryGetProperty("confirmed", out _));
-        Assert.True(arr[0].TryGetProperty("floors", out _));
+        Assert.Equal(2, arr.GetArrayLength());                       // 两幅面逐条列出（不再只验 >=1）
+        // 具体值与夹具逐字一致（顺序按 SheetId 序：S0 已确认，S1 未确认）——键存在性不再冒充判别。
+        var s0 = arr[0];
+        Assert.Equal("S0", s0.GetProperty("sheetId").GetString());
+        Assert.Equal("3", s0.GetProperty("floorLabel").GetString());
+        Assert.Equal(new[] { 3 }, s0.GetProperty("floors").EnumerateArray().Select(e => e.GetInt32()).ToArray());
+        Assert.Equal("Upper", s0.GetProperty("kind").GetString());
+        Assert.Equal(1.0, s0.GetProperty("confidence").GetDouble(), 2);   // HumanConfirmed 1.0
+        Assert.True(s0.GetProperty("confirmed").GetBoolean());
+        Assert.False(s0.GetProperty("requiresConfirmation").GetBoolean()); // Rec 夹具口径：requires=false
+        Assert.Equal("alice", s0.GetProperty("confirmedBy").GetString());
+        var s1 = arr[1];
+        Assert.Equal("S1", s1.GetProperty("sheetId").GetString());
+        Assert.Null(s1.GetProperty("floorLabel").GetString());            // 多值共享无单一 label
+        Assert.Equal(new[] { 1, 2, 3 }, s1.GetProperty("floors").EnumerateArray().Select(e => e.GetInt32()).ToArray());
+        Assert.False(s1.GetProperty("confirmed").GetBoolean());
+        Assert.False(s1.GetProperty("requiresConfirmation").GetBoolean()); // Rec 夹具口径：requires=false
+        Assert.Null(s1.GetProperty("confirmedBy").GetString());
+        Assert.Equal(CurrentHash(), doc.RootElement.GetProperty("storeySourceHash").GetString());
     }
 
     [Fact]

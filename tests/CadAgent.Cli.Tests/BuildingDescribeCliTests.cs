@@ -24,6 +24,7 @@ public class BuildingDescribeCliTests : IDisposable
     public void Dispose()
     {
         CommandRouter.LlmClientFactory = _origFactory;
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();   // 临时库删除前清连接池（隔离收口）
         try { Directory.Delete(_dir, true); } catch { }
     }
 
@@ -56,7 +57,9 @@ public class BuildingDescribeCliTests : IDisposable
     public void Describe_NoProviderConfigured_DegradesWithNoProvider()
     {
         Run("semantic", "scan", "--drawing", _dwg);
-        var (code, stdout, _) = Run("building", "describe", "--drawing", _dwg);
+        // 隔离收口：--out 指向本类 GUID 临时目录（原缺省落测试进程 CWD 的 outputs/ 不清理），随 Dispose 一并删除。
+        string outMd = Path.Combine(_dir, "no-provider.md");
+        var (code, stdout, _) = Run("building", "describe", "--drawing", _dwg, "--out", outMd);
         Assert.Equal(0, code);
         Assert.Contains("no-provider", stdout);
     }
@@ -67,7 +70,9 @@ public class BuildingDescribeCliTests : IDisposable
         Run("semantic", "scan", "--drawing", _dwg);
         // 写入一个 CloudAllowed 的活动 profile（无 key 也能判定出境闸）
         WriteProfile(name: "cloud", endpoint: "https://api.example.com/v1", policy: DataPolicy.CloudAllowed);
-        var (code, stdout, _) = Run("building", "describe", "--drawing", _dwg);
+        // 隔离收口：--out 指向本类 GUID 临时目录（原缺省落测试进程 CWD 的 outputs/ 不清理），随 Dispose 一并删除。
+        string outMd = Path.Combine(_dir, "egress-not-confirmed.md");
+        var (code, stdout, _) = Run("building", "describe", "--drawing", _dwg, "--out", outMd);
         Assert.Equal(0, code);
         Assert.Contains("egress-not-confirmed", stdout);
     }
@@ -109,7 +114,7 @@ public class BuildingDescribeCliTests : IDisposable
         File.WriteAllText(Path.Combine(_dir, ".cadagent", "semantic.json"), "{ broken");
         var (code, _, _) = Run("building", "describe", "--drawing", _dwg, "--no-llm");
         Assert.Equal(1, code);
-        var audit = new CadAgent.Core.SqliteAuditStore(Path.Combine(_dir, ".cadagent", "audit.db"));
+        using var audit = new CadAgent.Core.SqliteAuditStore(Path.Combine(_dir, ".cadagent", "audit.db"));
         Assert.Contains(audit.ReadAll().Select(r => r.Entry.Kind), k => k == "intake-rejected");
     }
 
@@ -123,8 +128,42 @@ public class BuildingDescribeCliTests : IDisposable
         string path = Path.Combine(_dir, ".cadagent", "building.json");
         Assert.True(File.Exists(path));
         Assert.Contains("\"Above\":3", File.ReadAllText(path));
-        var audit = new CadAgent.Core.SqliteAuditStore(Path.Combine(_dir, ".cadagent", "audit.db"));
+        using var audit = new CadAgent.Core.SqliteAuditStore(Path.Combine(_dir, ".cadagent", "audit.db"));
         Assert.Contains(audit.ReadAll().Select(r => r.Entry.Kind), k => k == "building-floors-confirmed");
+    }
+
+    /// <summary>major①（spec §10）：building.json 损坏→审计 building-facts-failed + 视为未录入，不崩不猜。
+    /// 变异心算：删 LoadBuildingRecord 的 catch→异常穿到 describe 外层 catch（exit 1、无输出）——
+    /// 本例 exit 0 / stderr 逐字 / 权威层数披露三处必红；catch 静默吞掉（不记审计不报错）——
+    /// stderr 与 building-facts-failed 断言必红。</summary>
+    [Fact]
+    public void Describe_CorruptBuildingJson_TreatedAsUnrecordedWithBuildingFactsFailedAudit()
+    {
+        Run("semantic", "scan", "--drawing", _dwg);
+        Run("building", "confirm-floors", "--floors", "3");           // 先有合法录入，再损坏
+        string bpath = Path.Combine(_dir, ".cadagent", "building.json");
+        File.WriteAllText(bpath, "{\"Above\":3,");                    // 截断 JSON（损坏夹具）
+        string outMd = Path.Combine(_dir, "corrupt-building.md");
+
+        var (code, _, err) = Run("building", "describe", "--drawing", _dwg, "--out", outMd, "--no-llm");
+
+        Assert.Equal(0, code);                                        // 不崩：按未录入降级继续描述
+        Assert.Contains("building.json 损坏", err);                    // 如实报错（静默吞掉即红）
+        Assert.Contains("按未录入处理", err);
+        string md = File.ReadAllText(outMd);
+        Assert.Contains("权威层数：未提供", md);                       // 行为等同未录入：无权威层数、绝不猜
+        using (var audit = new SqliteAuditStore(Path.Combine(_dir, ".cadagent", "audit.db")))
+            Assert.Contains(audit.ReadAll(), r => r.Entry.Kind == "building-facts-failed"
+                && r.Entry.Target.EndsWith("building.json", StringComparison.Ordinal));   // 钉损坏分支（非 describe 外层）
+
+        // 视为未录入的另一半口径：可重新录入——损坏文件不挡 confirm-floors，重写后权威层数恢复披露
+        var (reCode, _, _) = Run("building", "confirm-floors", "--floors", "2");
+        Assert.Equal(0, reCode);
+        Assert.Contains("\"Above\":2", File.ReadAllText(bpath));
+        string outMd2 = Path.Combine(_dir, "building-recovered.md");
+        var (code2, _, _) = Run("building", "describe", "--drawing", _dwg, "--out", outMd2, "--no-llm");
+        Assert.Equal(0, code2);
+        Assert.Contains("地上 2", File.ReadAllText(outMd2));
     }
 
     [Fact]
@@ -206,7 +245,7 @@ public class BuildingDescribeCliTests : IDisposable
         Assert.Equal(1, fake.Calls);
         Assert.Contains("LLM 改写", File.ReadAllText(outMd));
         // 既有调用方语义：flag 即确认通道 → cloud-consent.json 持久化 + egress-consent 留痕
-        var audit = new SqliteAuditStore(Path.Combine(_dir, ".cadagent", "audit.db"));
+        using var audit = new SqliteAuditStore(Path.Combine(_dir, ".cadagent", "audit.db"));
         Assert.Contains(audit.ReadAll().Select(r => r.Entry.Kind), k => k == "egress-consent");
     }
 
