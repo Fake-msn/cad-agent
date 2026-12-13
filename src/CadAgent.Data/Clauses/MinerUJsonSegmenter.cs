@@ -48,7 +48,8 @@ public static class MinerUJsonSegmenter
             if (!page.TryGetProperty("para_blocks", out var blocks)) continue;
             foreach (var block in blocks.EnumerateArray())
             {
-                string type = block.TryGetProperty("type", out var t) ? t.GetString() ?? "" : "";
+                string type = block.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String
+                    ? t.GetString() ?? "" : "";
                 string text = BlockText(block);
                 if (type == "title")
                 {
@@ -81,7 +82,8 @@ public static class MinerUJsonSegmenter
         {
             if (!line.TryGetProperty("spans", out var spans)) continue;
             foreach (var span in spans.EnumerateArray())
-                if (span.TryGetProperty("content", out var c) && c.GetString() is { Length: > 0 } s)
+                if (span.TryGetProperty("content", out var c) && c.ValueKind == JsonValueKind.String
+                    && c.GetString() is { Length: > 0 } s)
                     parts.Add(s);
         }
         return string.Concat(parts);       // 块内逐字拼接（不插分隔符）

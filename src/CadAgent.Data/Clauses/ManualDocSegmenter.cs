@@ -56,7 +56,7 @@ public static class ManualDocSegmenter
             if (buffer.All(l => l.Trim().Length == 0))
             {
                 var pm = PageRx.Match(raw.Trim());
-                if (pm.Success) { page = int.Parse(pm.Groups["n"].Value); continue; }
+                if (pm.Success && int.TryParse(pm.Groups["n"].Value, out int pn)) { page = pn; continue; }
             }
             buffer.Add(raw);
         }

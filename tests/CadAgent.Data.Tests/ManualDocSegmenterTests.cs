@@ -61,4 +61,25 @@ public class ManualDocSegmenterTests
         Assert.Null(e.PageText);
         Assert.Equal("本说明适用于本项目施工图设计。", e.Text);
     }
+
+    // 门控补测：正文已出现后的 page 注释不再解析（不改页码）且逐字留在 Text。
+    [Fact]
+    public void Segment_PageCommentAfterBody_NotParsedAndStaysInText()
+    {
+        const string md = @"
+## 3.2 灯具布置
+
+<!-- page: 12 -->
+
+灯具宜按房间均匀布置。
+
+<!-- page: 99 -->
+
+补充一句。
+";
+        var e = ManualDocSegmenter.Segment(md, "clauses-src/设计说明.md").Entries.Single();
+        Assert.Equal(12, e.PageText);                       // 99 不生效
+        Assert.Contains("<!-- page: 99 -->", e.Text);        // 注释逐字留在正文
+        Assert.Contains("补充一句。", e.Text);
+    }
 }
