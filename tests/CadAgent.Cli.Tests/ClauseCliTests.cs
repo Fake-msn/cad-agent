@@ -1,0 +1,170 @@
+using System.Text.Json;
+using CadAgent.Cli;
+using CadAgent.Core;          // SqliteAuditStore/AuditRecord 在 CadAgent.Core（brief 仅列 Core.Audit，编译不过——补 using）
+using CadAgent.Core.Audit;
+
+namespace CadAgent.Cli.Tests;
+
+/// <summary>切片#7 T7：clause index/search/show/verify。--standards 显式指源目录（不依赖 CWD）。</summary>
+public class ClauseCliTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "clause-cli-" + Guid.NewGuid().ToString("N"));
+    private readonly string _proj, _agent, _std;
+
+    private const string ExtractionMd = @"
+## 1. 标准身份
+
+| 项 | 值 | 依据 |
+|---|---|---|
+| 源文件 | `standards-src/MinerU_建筑电气制图标准__20261120133023.json` | 源文件名 |
+| 标准号/年份 | **转换件内不存在** ⚠ | checks.txt |
+
+## 3. 规则条文清单
+
+| # | 条文 | 情态 | 逐字摘录（节选） | 机器可检解释 | 状态 |
+|---|---|---|---|---|---|
+| A1 | 3.1.1（JSON页7/正文p4） | 应 | ""图线宽度应根据图纸类型选用"" | 基准线宽 | TEXT |
+";
+
+    private const string MinerUJson = @"{ ""pdf_info"": [ { ""page_idx"": 6, ""para_blocks"": [
+        { ""type"": ""title"", ""lines"": [ { ""spans"": [ { ""content"": ""3.1 图线"" } ] } ] },
+        { ""type"": ""text"",  ""lines"": [ { ""spans"": [ { ""content"": ""图线宽度应根据图纸类型选用"" } ] } ] } ] } ] }";
+
+    public ClauseCliTests()
+    {
+        _proj = Path.Combine(_root, "proj");
+        _agent = Path.Combine(_proj, ".cadagent");
+        _std = Path.Combine(_root, "standards-src");
+        Directory.CreateDirectory(_agent);
+        Directory.CreateDirectory(_std);
+        File.WriteAllText(Path.Combine(_std, "extraction-electrical.md"), ExtractionMd);
+        File.WriteAllText(Path.Combine(_std, "MinerU_建筑电气制图标准__20261120133023.json"), MinerUJson);
+    }
+
+    public void Dispose()
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        try { Directory.Delete(_root, true); } catch { }
+    }
+
+    private (int Code, string Out, string Err) Run(params string[] args)
+    {
+        var so = new StringWriter(); var se = new StringWriter();
+        int code = CommandRouter.Run(args.Append("--project").Append(_proj).Append("--standards").Append(_std).ToArray(), so, se);
+        return (code, so.ToString(), se.ToString());
+    }
+
+    private List<string> Kinds() =>
+        new SqliteAuditStore(Path.Combine(_agent, "audit.db")).ReadAll().Select(r => r.Entry.Kind).ToList();
+
+    [Fact]
+    public void Index_BuildsIndexAndAuditsAfterSave()
+    {
+        var (code, stdout, _) = Run("clause", "index");
+        Assert.Equal(0, code);
+        Assert.True(File.Exists(Path.Combine(_agent, "clause-index.json")));
+        Assert.Contains("clause-index-built", Kinds());
+        Assert.Contains("entries", stdout);
+    }
+
+    [Fact]
+    public void Index_NoSources_ExitsOneWithoutWritingIndex()
+    {
+        var so = new StringWriter(); var se = new StringWriter();
+        int code = CommandRouter.Run(new[] { "clause", "index", "--project", _proj, "--standards",
+            Path.Combine(_root, "nope") }, so, se);
+        Assert.Equal(1, code);
+        Assert.False(File.Exists(Path.Combine(_agent, "clause-index.json")));
+        Assert.DoesNotContain("clause-index-built", Kinds());
+    }
+
+    [Fact]
+    public void Search_WithoutIndex_ExitsOneWithGuidance()
+    {
+        var (code, _, err) = Run("clause", "search", "线宽");
+        Assert.Equal(1, code);
+        Assert.Contains("未建", err);
+    }
+
+    [Fact]
+    public void Search_ByKeyword_ReturnsHit_JsonCarriesVerbatimText()
+    {
+        Run("clause", "index");
+        var (code, stdout, _) = Run("clause", "search", "线宽", "--json");
+        Assert.Equal(0, code);
+        Assert.Contains("MinerU_建筑电气制图标准#3.1.1", stdout);
+        Assert.Contains("图线宽度应根据图纸类型选用", stdout);
+    }
+
+    [Fact]
+    public void Search_NoHits_ExitsTwo()
+    {
+        Run("clause", "index");
+        var (code, _, _) = Run("clause", "search", "防雷接地");
+        Assert.Equal(2, code);
+    }
+
+    [Fact]
+    public void Search_LayerFilter_RawOnly()
+    {
+        Run("clause", "index");
+        var (code, stdout, _) = Run("clause", "search", "图线", "--layer", "raw", "--json");
+        Assert.Equal(0, code);
+        Assert.Contains("\"layer\":\"Raw\"", stdout.Replace(" ", ""));
+        Assert.DoesNotContain("\"layer\":\"Verified\"", stdout.Replace(" ", ""));
+    }
+
+    [Fact]
+    public void Search_StaleIndex_ExitsOneWithRebuildHint()
+    {
+        Run("clause", "index");
+        File.AppendAllText(Path.Combine(_std, "extraction-electrical.md"), "\n（源已变）\n");
+        var (code, _, err) = Run("clause", "search", "线宽");
+        Assert.Equal(1, code);
+        Assert.Contains("过期", err);
+    }
+
+    [Fact]
+    public void Show_KnownId_PrintsVerbatimText_UnknownExitsOne()
+    {
+        Run("clause", "index");
+        var (code, stdout, _) = Run("clause", "show", "MinerU_建筑电气制图标准#3.1.1");
+        Assert.Equal(0, code);
+        Assert.Contains("图线宽度应根据图纸类型选用", stdout);
+        var (code2, _, err2) = Run("clause", "show", "STD#9.9.9");
+        Assert.Equal(1, code2);
+        Assert.Contains("不存在", err2);
+    }
+
+    [Fact]
+    public void Verify_VerifiedEntry_PassesAndAudits()
+    {
+        Run("clause", "index");
+        var (code, stdout, _) = Run("clause", "verify", "MinerU_建筑电气制图标准#3.1.1");
+        Assert.Equal(0, code);
+        Assert.Contains("clause-verified", Kinds());
+        Assert.Contains("通过", stdout);
+    }
+
+    [Fact]
+    public void Verify_TamperedText_FailsExitOne()
+    {
+        Run("clause", "index");
+        string path = Path.Combine(_agent, "clause-index.json");
+        File.WriteAllText(path, File.ReadAllText(path).Replace("图线宽度应根据图纸类型选用", "篡改后的文本"));
+        // brief 逐字行在上。但 ClauseIndexStore.Save 用默认 JsonSerializer（非 ASCII 转义为 \uXXXX），
+        // 字面替换不命中——补打转义形态（语义不变：篡改已存 Text 使其不再逐字回指）。
+        string esc = JsonSerializer.Serialize("图线宽度应根据图纸类型选用").Trim('"');
+        File.WriteAllText(path, File.ReadAllText(path).Replace(esc, "篡改后的文本"));
+        var (code, _, _) = Run("clause", "verify", "MinerU_建筑电气制图标准#3.1.1");
+        Assert.Equal(1, code);
+    }
+
+    [Fact]
+    public void UnknownSubcommand_ExitsOne()
+    {
+        var (code, _, err) = Run("clause", "nope");
+        Assert.Equal(1, code);
+        Assert.Contains("nope", err);
+    }
+}
