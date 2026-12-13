@@ -87,10 +87,7 @@ public static partial class CommandRouter
     {
         string? std = ResolveStandardsDir(args);
         if (std is null)
-        {
-            stderr.WriteLine("未找到 standards-src（可用 --standards <dir> 指定）");
-            return new ClauseIndexLoad(null, "未找到 standards-src");
-        }
+            return new ClauseIndexLoad(null, "未找到 standards-src（可用 --standards <dir> 指定）");   // 只返回不写 stderr：调用方统一输出一次
         return ClauseIndexStore.Current(agentDir, std, ProjectClausesDir(agentDir));
     }
 
@@ -102,15 +99,14 @@ public static partial class CommandRouter
         if (load.Index is null) { stderr.WriteLine(load.Error!); return 1; }
 
         string layerOpt = GetOption(args, "--layer") ?? "all";
+        if (layerOpt is not ("verified" or "raw" or "all"))
+        { stderr.WriteLine($"--layer 取值非法: {layerOpt}（verified|raw|all）"); return 1; }
         ClauseLayer? layer = layerOpt switch
         {
             "verified" => ClauseLayer.Verified,
             "raw" => ClauseLayer.Raw,
-            "all" => null,
             _ => null,
         };
-        if (layerOpt is not ("verified" or "raw" or "all"))
-        { stderr.WriteLine($"--layer 取值非法: {layerOpt}（verified|raw|all）"); return 1; }
         int limit = 20;
         if (GetOption(args, "--limit") is { Length: > 0 } lim && !int.TryParse(lim, out limit))
         { stderr.WriteLine($"--limit 不是整数: {lim}"); return 1; }
