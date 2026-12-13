@@ -51,7 +51,7 @@ public sealed record LightingProposal(string RoomId, string SheetId, GridSpec Gr
     ProposalStatus Status, string SourceHash);
 ```
 
-排布规则 YAML（`rules/lighting-grid.yaml`，走既有 RuleLoader 口径）：`Check.Type=="lighting-grid"`，Params：`spacingMm`（必填>0）、`block`（必填，灯具块名）、`layer`（可选，默认 0）、`edgeOffsetMm`（可选，默认 spacing/2）、`maxSpacingMm`（可选覆盖约束）、`scopeRooms`（可选房间名列表，缺省=全部房间）。scope 匹配口径固定为：#1 仅 `Params.scopeRooms` 参与房间匹配（不做其他猜测式匹配）；RuleScope 的 Discipline/DrawingType 字段预留未启用（需绑定幅面时再启用）。
+排布规则 YAML（`rules/lighting-grid.yaml`，走既有 RuleLoader 口径）：`Check.Type=="lighting-grid"`，Params：`spacingMm`（必填>0）、`block`（必填，灯具块名）、`layer`（可选，默认 0）、`edgeOffsetMm`（可选，默认 spacing/2）、`maxSpacingMm`（可选上限：实际间距超限仅披露、不改点位）、`scopeRooms`（可选房间名列表，缺省=全部房间）。scope 匹配口径固定为：#1 仅 `Params.scopeRooms` 参与房间匹配（不做其他猜测式匹配）；RuleScope 的 Discipline/DrawingType 字段预留未启用（需绑定幅面时再启用）。
 
 净距种子规则（`rules/clearance-seed.yaml`）：`Check.Type=="clearance"`，Params：`minMm`（必填>0）、`targets`（SemanticClass 列表，必填非空）。每条 source.Standard 固定写 `project-local`、Clause 写 `slice-1-default`、Excerpt 写明「切片#1 默认几何净距，非规范条文」、Verification=`pending-original`。种子内容三条定稿（均为 100mm 整数倍便于微调网格对齐，**待用户/院标确认后替换**）：灯具↔障碍物 minMm=300、灯具↔墙（Wall）minMm=300、灯具↔邻灯 minMm=600。
 
@@ -75,7 +75,7 @@ public sealed record LightingProposal(string RoomId, string SheetId, GridSpec Gr
 
 - `lighting propose --project <dir> [--rules <dir>] [--room <id>] [--half-size <mm>]`：实现口径**无 `--drawing`**——读 overlay（`semantic.json`）对**整项目**全部候选房间出提案（不做 Confirmed/Rejected 预过滤，缺输入由 LightingPlanner 逐房披露 `skip\t<id>\t<reason>`，未确认/已驳回/Assumed/旋转无内接矩形/无匹配或并列排布规则）；`--room <id>` 为**合并语义**——仅该房间出新提案，与既有 `lighting-proposals.json` 合并（同 RoomId 覆盖、其余保留；既有文件损坏按未录入合并并记 `intake-rejected`+stderr 披露）；退出码 0（有新提案）/2（无任何新提案，**不落盘不清空既有**，stdout 披露「无新提案，保留既有提案文件」）/1（失败：房间 Id 不存在、规则非法、落盘失败）；先落盘后审计（`lighting-proposed`，失败不记账）。
 - `lighting proposals [--json]`：列出提案（状态/点数/微调数/未解冲突数）。
-- `lighting confirm --room <id> [--reject] [--project]`：房间级确认/驳回，幂等（重复同结果不重复记账）；带 Mandatory 未解冲突→拒绝确认（exit 1+说明，D1-6）。
+- `lighting confirm --room <id> [--reject] [--project]`：房间级确认/驳回，幂等（重复同结果不重复记账）；带 Mandatory 未解冲突→拒绝确认（exit 1+说明，D1-6）；已驳回提案不可复活（非 `--reject` 的 confirm→exit 1，须重新 propose；对齐 #2 confirm-room 第二闸先例）。
 - `lighting write --drawing <abs> --project`：仅写 Confirmed 提案；缺块→exit 1 如实报错不造块；写图产物落盘后记 lighting-written。
 - Stale：房间/障碍源哈希与提案 SourceHash 不符→提案标 Stale+记 lighting-stale，须重新 propose；write 拒绝 Stale。
 - 退出码沿用 0/1/2（2=无提案/无已确认提案）。

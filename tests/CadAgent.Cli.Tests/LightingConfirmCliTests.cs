@@ -224,6 +224,7 @@ check:
         var (code, _, err) = Run("lighting", "confirm", "--room", "room-1");
         Assert.Equal(1, code);
         Assert.Contains("驳回", err);
+        Assert.Contains("propose", err);   // 引导重新 propose（不可复活）
         Assert.Equal(ProposalStatus.Rejected, Rows().Single().Status);
         Assert.Equal(before, Kinds().Count(k => k == "lighting-confirmed"));   // 不记账
     }

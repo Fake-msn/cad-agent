@@ -202,8 +202,9 @@ public static partial class CommandRouter
 
     /// <summary>
     /// 房间级确认/驳回（spec §7 D1-4/D1-6）：--room 必填；幂等（同结果 exit 0 不重复记账）；
-    /// Stale（源哈希不符→标 Stale+审计+exit 1 提示重新 propose）→ Written 终态拒确认/驳回
-    /// （Ruling R26，状态不变不记账）→ 防御（overlay 房间已非 Confirmed/已 Rejected→拒绝）→
+    /// 守卫链（按代码序）：Written 终态拒确认/驳回（Ruling R26，状态不变不记账）→
+    /// 防御（overlay 房间已非 Confirmed/已 Rejected→拒绝）→ 提案已 Rejected 不可复活
+    /// （Ruling R31②，须重新 propose）→ Stale（源哈希不符→标 Stale+审计+exit 1 提示重新 propose）→
     /// Mandatory 未解冲突拒确认（exit 1 列规则 Id+实际/要求）。
     /// 一切状态变更先落盘后审计（save-before-audit）。
     /// </summary>

@@ -74,7 +74,9 @@ DrawingType 字段预留未启用（需绑定幅面时再启用）；
    unmeasurableObstacles`。提案文件损坏 → `intake-rejected` + exit 1（视为未录入）。
 5. `cadagent lighting confirm --project <project> --room <room-id>`
    —— 驳回：`--reject --reason "..."`。幂等（同结果重复执行 exit 0 不重复记账）。
-   源哈希变化 → 标 Stale + `lighting-stale` + exit 1，须重新 propose；overlay 房间已非
+   提案已 Rejected 时非 `--reject` 的 confirm → exit 1（否决不可复活，须重新
+   `lighting propose`，状态不变不记账）。源哈希变化 → 标 Stale + `lighting-stale` + exit 1，
+   须重新 propose；overlay 房间已非
    Confirmed/已 Rejected → 拒绝（exit 1，状态不变）；带 **force=mandatory** 规则的未解
    冲突 → 拒确认（stderr 列规则 Id+实际/要求，exit 1）。成功路径先落盘后审计
    （`lighting-confirmed` / `lighting-rejected`）。无任何提案 → exit 2。
@@ -127,6 +129,8 @@ commit、图纸 SHA-256、提案 `sourceHash`、规则文件内容哈希、`--ha
 - 双 `SqliteAuditStore` 实例同写 `audit.db`（propose/confirm/write 各自 open）：WAL 下
   实测绿，低危；后续改为传实例复用（已知残余，不修于本切片）。
 - 种子净距数值为工程默认值（300/300/600mm），非规范条文，须经用户/院标确认后替换。
+- 已驳回提案不可复活：须重新 `lighting propose`；Rejected 提案不再参与 Stale 判定（终态优先）。
+- `maxSpacingMm` 为校核上限：实际间距超限仅在 `RuleRef` 追加披露，不改点位、不跳过。
 
 ## 5. 真机留证
 

@@ -191,11 +191,23 @@ public class LightingPlannerTests
             new[] { Grid(spacing: 4000) }, Array.Empty<ClearanceRule>(), "hash-1", 0);
         Assert.NotNull(withMax.Proposal);
         Assert.NotNull(withoutMax.Proposal);
-        Assert.Contains("超上限 3600", withMax.Proposal!.RuleRef);
-        Assert.DoesNotContain("超上限", withoutMax.Proposal!.RuleRef);
+        // 钉整串与顺序（sizeKnown 披露串在前、超上限串在后），防后缀互换/数字漂移仍绿。
+        Assert.Equal("grid-default；净距按灯具中心计算（块几何不可得）；间距 4000 超上限 3600（仅披露，不改点位）",
+            withMax.Proposal!.RuleRef);
+        Assert.Equal("grid-default；净距按灯具中心计算（块几何不可得）", withoutMax.Proposal!.RuleRef);
         Assert.Equal(withoutMax.Proposal.Points.Count, withMax.Proposal.Points.Count);
         Assert.Equal(withoutMax.Proposal.Points, withMax.Proposal.Points);   // 点位逐点相同（不改点位、不跳过）
         Assert.Equal(withoutMax.Proposal.Grid, withMax.Proposal.Grid);
+    }
+
+    // R30 边界：实际间距恰等于上限（3600==3600）→ 严格 > 不触发披露。
+    [Fact]
+    public void Plan_SpacingEqualToMaxSpacing_NoOverMaxDisclosure()
+    {
+        var r = LightingPlanner.Plan(Room(), Array.Empty<ObstacleItem>(),
+            new[] { Grid(spacing: 3600, maxSpacing: 3600) }, Array.Empty<ClearanceRule>(), "hash-1", 0);
+        Assert.NotNull(r.Proposal);
+        Assert.DoesNotContain("超上限", r.Proposal!.RuleRef);
     }
 
     // Ruling R30（下界）：SpacingMm ≤ MaxSpacingMm → 无「超上限」披露。
