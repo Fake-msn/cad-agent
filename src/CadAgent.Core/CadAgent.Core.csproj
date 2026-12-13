@@ -22,4 +22,10 @@
     <PackageReference Include="YamlDotNet" Version="16.2.1" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\rules\clearance\wall.yaml" LogicalName="cadagent.clearance.wall.yaml" />
+    <EmbeddedResource Include="..\..\rules\clearance\obstacle.yaml" LogicalName="cadagent.clearance.obstacle.yaml" />
+    <EmbeddedResource Include="..\..\rules\clearance\luminaire.yaml" LogicalName="cadagent.clearance.luminaire.yaml" />
+  </ItemGroup>
+
 </Project>
