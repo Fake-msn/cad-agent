@@ -128,4 +128,14 @@ public class ClauseResolverTests
         Assert.Contains("索引", withRef.Error!);
         Assert.Null(ClauseResolver.Resolve(MakeRule(clauseRef: null), null, false).Error);
     }
+
+    // 索引条目 Standard 为 null 时绑定后保留 YAML 值（Verified 层身份字段回退路径）。
+    [Fact]
+    public void Resolve_VerifiedEntryWithNullStandard_KeepsYamlStandard()
+    {
+        var r = ClauseResolver.Resolve(MakeRule(), Index(Verified(standard: null)), false);
+        Assert.Null(r.Error);
+        Assert.Equal("GB/T 50786-2012", r.Resolved.Source.Standard);   // YAML 值保留
+        Assert.Equal("source-text", r.Resolved.Source.Verification);
+    }
 }

@@ -22,7 +22,7 @@ public static class ClauseResolver
         if (matches.Count == 0)
             return new ClauseResolution(rule, $"条款未找到: {rule.ClauseRef}（可用 clause search 检索）", null);
         if (matches.Count > 1 || matches.Any(e => e.Flags.HasFlag(ClauseFlags.Duplicate)))
-            return new ClauseResolution(rule, $"条款引用歧义（多条同 Id）: {rule.ClauseRef}，须补 extraction 或指定序号", null);
+            return new ClauseResolution(rule, $"条款引用歧义（多条同 Id 或 Duplicate 标志）: {rule.ClauseRef}，须补 extraction 或指定序号", null);
 
         var entry = matches[0];
         var src = rule.Source;
