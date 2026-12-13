@@ -70,6 +70,11 @@ public static partial class CommandRouter
                     : AuditVerify(args, agentDir, stdout, stderr);
                 case "roles": return RolesShow(agentDir, stdout);
                 case "semantic": return Semantic(args, positional, agentDir, session, stdout, stderr);
+                case "building": return positional.Length > 1 && positional[1] == "confirm-floors"
+                    ? BuildingConfirmFloors(args, agentDir, session, stdout, stderr)
+                    : positional.Length > 1 && positional[1] == "describe"
+                        ? BuildingDescribe(args, RequireOption(args, "--drawing"), agentDir, session, stdout, stderr)
+                        : UnknownBuildingSubcommand(positional.Length > 1 ? positional[1] : "", stderr);
                 case "check": return Check(args, RequireOption(args, "--drawing"), agentDir, session, stdout, stderr);
                 case "rule": return Rule(args, positional, agentDir, session, stdout, stderr);
                 case "skill": return Skill(args, positional, agentDir, session, stdout, stderr);
@@ -598,7 +603,7 @@ public static partial class CommandRouter
     {
         if (positional.Length < 2)
         {
-            stderr.WriteLine("semantic 需要子命令: scan|show|map|map-block|promote|rooms|confirm-room");
+            stderr.WriteLine("semantic 需要子命令: scan|show|map|map-block|promote|rooms|confirm-room|storeys|confirm-storey");
             return 1;
         }
         return positional[1] switch
@@ -612,13 +617,17 @@ public static partial class CommandRouter
             // 切片#2 T8（spec §9/§11）：房间候选列表与人工确认——同一入口 RoomConfirmationService。
             "rooms" => SemanticRooms(args, agentDir, session, stdout, stderr),
             "confirm-room" => SemanticConfirmRoom(args, RequireOption(args, "--drawing"), agentDir, session, stdout, stderr),
+            // 切片#6 T5（spec §8/§9）：楼层列表与人工确认——confirm-storey 是本切片唯一楼层写入口；
+            // R2：缺 --drawing 由 SemanticConfirmStorey 显式 precheck（不走 RequireOption 泛化文案）。
+            "storeys" => SemanticStoreys(args, agentDir, session, stdout, stderr),
+            "confirm-storey" => SemanticConfirmStorey(args, agentDir, session, stdout, stderr),
             _ => UnknownSemanticSubcommand(positional[1], stderr)
         };
     }
 
     private static int UnknownSemanticSubcommand(string sub, TextWriter stderr)
     {
-        stderr.WriteLine($"未知 semantic 子命令: {sub}（可用: scan|show|map|map-block|promote|rooms|confirm-room）");
+        stderr.WriteLine($"未知 semantic 子命令: {sub}（可用: scan|show|map|map-block|promote|rooms|confirm-room|storeys|confirm-storey）");
         return 1;
     }
 
@@ -708,7 +717,32 @@ public static partial class CommandRouter
         if (existing is null) return 1;
         var result = SemanticScanner.Scan(drawing, existing, ruleSet.MergedAliases,
             symbolPackages: packages, minBlockInstances: minBlockInstances);
-        result.Overlay.Save(overlayPath);
+        // 切片#6 T5：楼层归属（确定性解析，零 COM）；人工确认在 StoreySourceHash 未变时保留。
+        // 接线位置裁定（覆盖 brief 草图的"深读产物块之后+独立 Save"）：并入本轮既有 Save——
+        // 每 scan 多一次 Save 会推高 overlay.Version，破坏 SemanticE2ETests 钉死的
+        // version 值（scan=1/map=2/rescan=3，"Save 每次+1"），与"旧 stdout 键逐字不变"冲突。
+        // R1 save-before-audit：ApplyStoreys 只返回解析汇总，storey-parsed 在 Save 成功后记账
+        //（#2 先落盘后审计口径）；Save 失败不记账 + 如实报错 exit 1。
+        // D：storey-stale 记账同移至 Save 成功后（AppendStaleAudits）——Save 失败失效不留痕。
+        var storey = ApplyStoreys(result.Overlay, drawing.Sheets, ComputeStoreySourceHash(drawing.Sheets));
+        try
+        {
+            result.Overlay.Save(overlayPath);
+        }
+        catch (Exception ex)
+        {
+            stderr.WriteLine($"overlay 落盘失败: {ex.Message}（storey-parsed 未记账）");
+            return 1;
+        }
+        AppendStaleAudits(storey, audit, op, session, stderr);
+        audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
+            "semantic", "storey-parsed", drawingPath,
+            JsonSerializer.Serialize(new
+            {
+                count = storey.Count, parsed = storey.Parsed,
+                pending = storey.Pending, stale = storey.Stale, unresolved = storey.Unresolved
+            }),
+            "", "", "", ""));
         // 扫描不改图纸：前后哈希一致（沿用 intake 的诚实留痕）。
         string hash = drawing.ComputeHash();
         // 切片#2 T7b2（spec §7/§11；R17/R19/R20）：默认自动深读。判定必须在 Scan + 首次

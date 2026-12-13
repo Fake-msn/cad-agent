@@ -109,7 +109,7 @@ public sealed record ProjectAggregateEntry(
     IReadOnlyList<string> RoomCandidateIds, int ObstacleCount, string? StoreySourceHash);
 ```
 
-FactId 稳定性口径：`floor:<number|kind>`、`room:<candidateId>`、`sheet:<sheetId>`、`building:floors`、`evidence:<handle>`；同图重扫同值。
+FactId 稳定性口径：`floor:<number|kind>`、`room:<candidateId>`、`sheet:<sheetId>`、`building:floors`、`evidence:<handle>`（**本切片未启用**——证据已内联 `FloorFact.Evidence`，见 §14.4；后续切片如需逐证据引用再启用）；同图重扫同值。
 
 ## 7. 组件职责
 
@@ -201,3 +201,63 @@ building describe：Load overlay + DrawingSession(SheetRecords) + building.json
 ## 14. 执行记录
 
 （实施过程中追加：实际命令、提交号、门禁计数、标本逐图结果、未覆盖项与失败项；不删改上述设计决策。）
+
+### 14.1 实现现状（2026-12-13，SDD 切片#6 T1–T7）
+
+- **T1** `acf73aa`：`StoreyModel` 契约（`StoreyRecord`/`BuildingFacts`/`ProjectAggregate` 等）+ overlay 第四加性表 `Storeys`/`StoreySourceHash`/`UpsertStorey`。
+- **T2** `1fd5c42→f3a9b1e→605c527`：`StoreyParser`（单层 0.95 自动 / 区间·列表 0.5 待确认集合 / 中文数字 / 类型桶 / 冲突即空集合+双证据不猜；修复轮两次：冲突漏检→掩去不全回归）。
+- **T3** `fef8106→d9e5c18`：`DesignNoteFloorScanner`（0.5 只披露）+ `BuildingFactsAssembler`（归集 / 共享幅面房间复制+`SharedAcross`·`SharedSheets` / 未归属 `UnassignedSheets`+`PendingFloors` / `Rejected` 排除 / 对账三态差额不拦截 / FactId 稳定）。
+- **T4** `2ae44c4→8730bfe`：`BuildingDescriptionService`（事实模板逐条 `[fact:…]` / LLM 改写+事实校验降级三态）；修复轮剥 `CitationRx` 引用段后再抽数字，防 FactId 内数字误拒。
+- **T5** `45f526b→adc8d90`：`semantic scan` 自动楼层解析接线（save-before-audit）+ `semantic storeys`/`confirm-storey --floor|--floors`（三写法等价、多值=共享显式披露、`StoreySourceHash` 失效→`storey-stale`）。
+- **T6** `1012448→8d7534d`：`building.json`（损坏→审计+视为未录入）、`building confirm-floors`、`building describe`（降级+出境闸复用 `EgressPolicy` 三态）。
+- **T7**（本提交）：`ProjectAggregateStore`（仅 schema 预留：`Load`/`Save` 原子 tmp+Move，损坏→不崩视为未录入，**无跑批命令**）+ `docs/verification/storey-description-protocol.md` 真机验收协议（前置/命令清单/逐图模板/跨机比较字段/降级 reason 五值/诚实边界/真 LLM 留证）+ 本节回填。
+
+实际命令（全程无 AutoCAD/COM）：`dotnet test CadAgent.sln --nologo -v q`（门禁）、
+`dotnet test tests/CadAgent.Core.Tests/CadAgent.Core.Tests.csproj --nologo -v q`（T7 抽查）。
+
+### 14.2 验证数字（门禁，2026-12-13）
+
+- **轮 1**（T7 前一实现代理）：11 测试项目，0 失败。
+- **轮 2 + 轮 3**（主控连跑两遍 `dotnet test CadAgent.sln --no-build`，验确定性）：10 项目全绿——
+  Llm 33/0/0、TArchBridge 76/0/0、Report 31/0/0、PerfBaseline 90/0/0、**Core 322/0/0**（含
+  `ProjectAggregateStoreTests` 新例）、Acceptance 194/0/0、Data 998/0/6、View 728/0/3、
+  Cli 422/0/14、Adapters.Acad 171/0/12；**合计 3065 通过 / 0 失败 / 35 跳过**，两轮一致。
+- **门禁口径（终审修复波补披露）**：3065/0/35 为**上述 10 个测试项目合计**。全 sln 另含
+  Adapters.Zwcad.Tests——本机 ZWCAD 进程并发守卫 + live 用例需真机会话，其 9 失败属环境性、
+  本分支零触及、**不在口径内**；Adapters.Acad 并行跑另有 1 个抖动（EnsureAppTArch 重试类），
+  单跑 167/0/16 绿（与并行计数 171/0/12 同总例数 183，差异属环境门控跳过口径）。
+- **T7 收尾抽查**（Core.Tests）：322 通过 / 0 失败 / 0 跳过。
+- **终审修复波复跑**（本波，逐项目 `dotnet test`）：Data 1008/0/6（基线 998+新增 10）、
+  Cli 422/0/14（stale 次序例重写不增例）、Core 323/0/0（基线 322+新增 1）；三项目均 0 失败。
+- 35 跳过均为真机/语料门控用例（缺标本显式 Skipped，**skip≠pass**，逐条有原因）；真 LLM 不进门禁。
+
+### 14.3 标本逐图结果
+
+**未执行**——`16#1116_t3_export`（3 幅面 16-E01/E02/E03）与 `elec-tdbe-01`（无层号幅面）为用户本机
+文件，本仓库不携带；真机逐图验收待持有标本的验证者按协议文档 §3 模板执行后回填此处。合成夹具
+CI 主闸口口径：纯 DXF 夹具恒 1 幅面 `S0(单幅面)`（TEXT 不进图名），无事实/exit-2/图名类测试均按
+此适配。真 LLM 留证（协议 §6 手动一次）亦待验证者执行，不入门禁。
+
+### 14.4 残余边界与未覆盖项（如实，非缺陷即设计现状）
+
+- **`evidence:<handle>` FactId 本切片未启用**（§6 口径如实披露）：证据已内联 `FloorFact.Evidence`
+  （每条楼层事实自带证据文本），未生成独立 `evidence:<handle>` FactId、无逐证据引用回指；
+  后续切片如需散文逐证据引用再启用，本波不补实现。
+- **R10① 哈希分隔符歧义**：`StoreySourceHash` 公式以 `|` 分隔，图名/属性值含 `|` 理论可碰撞；
+  仅用于确认失效检测、非安全用途，不修（协议 §5 已披露）。
+- **R10② 消失幅面残留行**：重扫删除幅面后旧 `StoreyRecord` 不自动清理；不进事实（组装按当前
+  sheets 联查），但 `storeys` 列表可能残留幽灵行（协议 §5 已披露）。
+- **R10③ `storeys --json` 字段口径**：无独立图名字段（图名内嵌 `evidence` 文本）；`count`=全量、
+  `parsed`/`pending`/`stale`=本轮增量。已由 T7 协议 §2 如实披露收口。
+- **R11 `StoreyParser` 裸 TryParse**：`src/CadAgent.Data/Semantic/StoreyParser.cs` 两处
+  `int.TryParse` 未补 `InvariantCulture`——**已由终审修复波收口**（`NumberStyles.Integer` +
+  `InvariantCulture`，`--floors` 同径），不再随区域漂移。
+- **`--floor` 仅数值形态**：只收数值（`--floor 3`）；`B1`/`屋面` 等非数值 label 不收（§9 文字
+  `<label>` 系笔误，实现按数值裁定）。地下负数 `--floor -1`；负区间用 `--floors -3~-1`
+  （终审修复波起负号保留、可用；`-3--1` 符号重叠歧义仍不支持）。
+- **共享披露口径**：`SheetFact.PendingFloors` 双语义——`UnassignedSheets` 语境=待确认楼层集合、
+  `SharedSheets` 语境=覆盖楼层集合（位置消歧，契约注释已钉）；共享幅面房间复制到各层并带
+  `SharedAcross`；confirm 多值 stdout `shared:true` 显式披露。
+- **其余**：默认 outPath 相对 CWD（留证请显式 `--out`）；设计说明层数证据进 facts 不渲染正文；
+  LLM 真实输出质量（主观）不测；`ACAD_TABLE` 不支持；跨 DWG 聚合仅 schema 无跑批（D6-1）。
+- **失败项**：无（三轮门禁 0 失败）。
