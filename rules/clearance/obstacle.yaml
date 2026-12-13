@@ -19,4 +19,4 @@ check:
       - Door
       - Window
     kind: "*"
-suggestion: 灯具距墙不足时按确定性微调算法挪位；数值待院标确认后替换
+suggestion: 灯具与障碍物净距不足时按确定性微调算法挪位；数值待院标确认后替换
