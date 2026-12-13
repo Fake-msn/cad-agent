@@ -2,6 +2,7 @@ using System.Text.Json;
 using CadAgent.Core;
 using CadAgent.Core.Cad;
 using CadAgent.Data;
+using CadAgent.Data.Clauses;
 using CadAgent.Data.Rules;
 using CadAgent.Data.Semantic;
 using CadAgent.Report;
@@ -109,8 +110,7 @@ public static partial class CommandRouter
             Signoffs = ReportSignoffReader.Load(Path.Combine(agentDir, "signoffs.json")),
             Audit = auditSummary,
             ThumbnailPng = thumbnail,
-            RuleVerifications = ruleSet.AllRules.ToDictionary(
-                r => r.Id, r => r.Source.Verification, StringComparer.Ordinal)
+            RuleVerifications = BuildRuleVerifications(ruleSet.AllRules, args, agentDir)
         };
 
         ReviewReportResult result;
@@ -159,5 +159,28 @@ public static partial class CommandRouter
             auditChainOk = result.AuditChainOk
         }, SemanticJsonOpts));
         return 0;
+    }
+
+    /// <summary>
+    /// 终审修复波 R4：RuleVerifications 填表（报告「核对方式」列）。含 ClauseRef 的规则经
+    /// ClauseIndexStore.Current 查绑定条目，用 BuildVerificationAnnotation 追加身份态+Flags
+    /// 注解；legacy 规则文本逐字不变；索引不可用/条目缺失由注解器如实标注「标志未核」。
+    /// 无任何 ClauseRef 时不触索引（legacy 零成本）。
+    /// </summary>
+    internal static IReadOnlyDictionary<string, string> BuildRuleVerifications(
+        IReadOnlyList<Rule> rules, string[] args, string agentDir)
+    {
+        ClauseIndexLoad load = rules.Any(r => r.ClauseRef is not null)
+            ? ClauseIndexStore.Current(agentDir, ResolveStandardsDir(args) ?? "",
+                Path.Combine(agentDir, "clauses-src"))
+            : new ClauseIndexLoad(null, null);
+        return rules.ToDictionary(
+            r => r.Id,
+            r => ClauseVerificationAnnotation.BuildVerificationAnnotation(
+                r,
+                load.Index?.Entries.FirstOrDefault(e =>
+                    string.Equals(e.Id, r.ClauseRef, StringComparison.Ordinal)),
+                load.Index is not null),
+            StringComparer.Ordinal);
     }
 }

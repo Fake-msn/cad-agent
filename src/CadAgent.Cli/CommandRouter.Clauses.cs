@@ -96,9 +96,7 @@ public static partial class CommandRouter
         TextWriter stdout, TextWriter stderr)
     {
         if (positional.Length < 3) { stderr.WriteLine("用法: clause search <query> [--standard <key>] [--layer verified|raw|all] [--limit N] [--json]"); return 1; }
-        var load = LoadClauseIndex(args, agentDir, stderr);
-        if (load.Index is null) { stderr.WriteLine(load.Error!); return 1; }
-
+        // 用法参数校验先于索引加载（R6：负 limit 是用法错误，不与"索引未建"混淆）
         string layerOpt = GetOption(args, "--layer") ?? "all";
         if (layerOpt is not ("verified" or "raw" or "all"))
         { stderr.WriteLine($"--layer 取值非法: {layerOpt}（verified|raw|all）"); return 1; }
@@ -111,6 +109,10 @@ public static partial class CommandRouter
         int limit = 20;
         if (GetOption(args, "--limit") is { Length: > 0 } lim && !int.TryParse(lim, out limit))
         { stderr.WriteLine($"--limit 不是整数: {lim}"); return 1; }
+        if (limit < 0) { stderr.WriteLine($"--limit 不允许负值: {limit}（0=不限）"); return 1; }
+
+        var load = LoadClauseIndex(args, agentDir, stderr);
+        if (load.Index is null) { stderr.WriteLine(load.Error!); return 1; }
 
         var hits = ClauseSearch.Search(load.Index, positional[2], GetOption(args, "--standard"), layer, limit);
         if (hits.Count == 0) { stdout.WriteLine("无命中"); return 2; }
@@ -209,7 +211,8 @@ public static partial class CommandRouter
                     stdout.WriteLine($"（无索引可用，跳过逐字回指：{idxLoad.Error}）");
                 else if (rule.Source.Excerpt.Length > 0 &&
                     !idxLoad.Index.Entries.Any(e => e.Layer == ClauseLayer.Verified &&
-                        e.Text.Contains(rule.Source.Excerpt, StringComparison.Ordinal)))
+                        NormalizeNewlines(e.Text).Contains(
+                            NormalizeNewlines(rule.Source.Excerpt), StringComparison.Ordinal)))
                     ruleFailures.Add($"{rule.Id}: 手写摘录未在任何已核验条款 Text 中逐字出现");
             }
             else
@@ -256,7 +259,8 @@ public static partial class CommandRouter
                     ? Path.Combine(ProjectClausesDir(agentDir), Path.GetFileName(e.SourceFile))
                     : Path.Combine(std, Path.GetFileName(e.SourceFile));
                 if (!File.Exists(file)) failures.Add($"{e.Id}: 源文件缺失 {e.SourceFile}");
-                else if (!File.ReadAllText(file).Contains(e.Text, StringComparison.Ordinal))
+                else if (!NormalizeNewlines(File.ReadAllText(file))
+                             .Contains(NormalizeNewlines(e.Text), StringComparison.Ordinal))
                     failures.Add($"{e.Id}: Text 未在源文件逐字出现");
             }
             else stdout.WriteLine($"原始层不做逐字回指（块拼接）：{e.Id}");
@@ -272,6 +276,13 @@ public static partial class CommandRouter
         foreach (var f in failures) stderr.WriteLine(f);
         return 1;
     }
+
+    /// <summary>
+    /// 终审修复波 R5：回指比对前双侧换行归一（CRLF/旧 Mac CR → LF）。切分器 Text 以 \n 连接，
+    /// CRLF 源多行正文不得因行尾差异恒误报「Text 未在源文件逐字出现」。
+    /// </summary>
+    private static string NormalizeNewlines(string s) =>
+        s.Replace("\r\n", "\n").Replace("\r", "\n");
 
     /// <summary>
     /// 切片#7 T8：未核验放行记账（D7-5）——逐条 ClauseAllowance 写 clause-unverified-allowed

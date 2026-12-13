@@ -8,7 +8,7 @@
 
 ## 1. 命令清单
 1. `cadagent clause index --project <project> [--standards <dir>]` —— 建索引（落 `<project>/.cadagent/clause-index.json`，先落盘后审计 `clause-index-built`；stdout 披露 entries/verified/raw/skipped/sources 与 `skip` 行）。
-2. `cadagent clause search <query> --project <project> [--standard <key>] [--layer verified|raw|all] [--limit N] [--json]` —— 纯检索（无命中 exit 2；索引未建/损坏/过期 exit 1 并提示重建）。
+2. `cadagent clause search <query> --project <project> [--standard <key>] [--layer verified|raw|all] [--limit N] [--json]` —— 纯检索（`--limit 0` 表示不限；无命中 exit 2；索引未建/损坏/过期 exit 1 并提示重建）。
 3. `cadagent clause show <clauseId> --project <project>` —— 单条详情（Text/Interpretation/Flags/页码/来源/核验态；歧义 Id 显式标注）。
 4. `cadagent clause verify <clauseId> --project <project>` —— 机器核验（Id 自洽、Text 非空、已核验层 Text 须在源文件逐字出现）记 `clause-verified`。
 5. `cadagent clause verify --rule <ruleId> --project <project> [--skill <dir>] [--allow-unverified]` —— 规则形态核验（绑定后 Source 实际值；legacy 规则核对手写摘录是否在已核验条款中逐字出现）。

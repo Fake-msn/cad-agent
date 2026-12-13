@@ -167,4 +167,48 @@ public class ClauseCliTests : IDisposable
         Assert.Equal(1, code);
         Assert.Contains("nope", err);
     }
+
+    // ===== 终审修复波 R5/R6 =====
+
+    /// <summary>
+    /// R5：CRLF 源多行正文回指不得误报——说明书 md 用 CRLF 行尾（2 行正文），建索引后
+    /// `clause verify <id>` 须 exit 0（修复前 Text 以 \n 连接、源文以 \r\n 存在，恒误报）。
+    /// </summary>
+    [Fact]
+    public void Verify_CrlfSourceMultilineText_Passes()
+    {
+        Directory.CreateDirectory(Path.Combine(_agent, "clauses-src"));
+        File.WriteAllText(Path.Combine(_agent, "clauses-src", "manual.md"),
+            "## 1.0 说明\r\n\r\n第一行正文。\r\n第二行正文。\r\n");
+        Run("clause", "index");
+        var (code, _, err) = Run("clause", "verify", "manual#1.0");
+        Assert.True(code == 0, err);
+    }
+
+    /// <summary>R6：--limit 负值是用法错误（stderr + exit 1）；0=不限是既定语义。</summary>
+    [Fact]
+    public void Search_NegativeLimit_ExitsOne()
+    {
+        Run("clause", "index");
+        var (code, _, err) = Run("clause", "search", "图线", "--limit", "-1");
+        Assert.Equal(1, code);
+        Assert.Contains("0=不限", err);
+    }
+
+    /// <summary>R6：--limit 0 表示不限（命中数与默认上限一致，且大于显式小上限）。</summary>
+    [Fact]
+    public void Search_ZeroLimit_MeansUnlimited()
+    {
+        Run("clause", "index");
+        var (code, out0, _) = Run("clause", "search", "图线", "--limit", "0", "--json");
+        Assert.Equal(0, code);
+        var (code2, outDef, _) = Run("clause", "search", "图线", "--json");
+        Assert.Equal(0, code2);
+        var (code3, out1, _) = Run("clause", "search", "图线", "--limit", "1", "--json");
+        Assert.Equal(0, code3);
+        int Count(string s) => s.Split("\"id\":").Length - 1;
+        Assert.Equal(Count(outDef), Count(out0));     // 0=不限
+        Assert.True(Count(out0) > 1);                 // 夹具至少命中 verified+raw 两条
+        Assert.Equal(1, Count(out1));
+    }
 }

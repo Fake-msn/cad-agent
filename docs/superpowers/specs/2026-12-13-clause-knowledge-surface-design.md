@@ -193,6 +193,7 @@ public sealed record ClauseIndex(
   5. ClauseResolver：Standard-null 守卫＝放行路径必要条件（YAML 自述值保留、`pending-original` 诚实标注）；歧义措辞「多条同 Id 或 Duplicate 标志」。
   6. CLI：JSON 默认 `\uXXXX` 转义（逐字回指不受影响）；`clause verify --rule` 用「目标规则判定先行」（brief 代码与测试 4 数学互斥）；夹具 check.type=`lineweight-group`（brief 的 text-values 不存在）。
   7. 未接线调用点披露：view 校验 / semantic scan / rule adjudicate 未接入 agentDir 绑定——含 ClauseRef 的规则在这些命令上硬拒（拒绝放行，fail-closed 安全）；`--allow-unverified` 仅 check / run / report / `clause verify --rule` 可用且必记 `clause-unverified-allowed`。后续接线留后续。
+  8. 终审修复波 R4（已实现）：审图报告 `RuleVerifications`（核对方式列）对含 ClauseRef 的规则追加索引身份态+Flags 注解（`source-text｜身份: external-corroborated｜[Truncated][IdentityPending]` 形态，`ClauseVerificationAnnotation.BuildVerificationAnnotation`，`src/CadAgent.Data/Clauses/`；填表于 `CommandRouter.Report.BuildRuleVerifications`）；索引不可用/条目缺失如实标注「标志未核」；Raw 条目基准恒 `pending-original`；legacy 规则文本逐字不变。View 侧填表未接线（见上条 7），不随本波变更。
 
 - 残余边界（与 §9 合并核对）：标准号身份阻塞（转换件无标准号，`external-corroborated`/`pending-original` 不得当已核验）；已核验层覆盖窄（仅检查相关摘录）；说明书人工锚点；BM25 同义召回有限（嵌入留后续）；Duplicate 需人工补 extraction 或指定序号。
 - 未执行项：真语料协议未在本切片执行（`docs/verification/clause-protocol.md` §2 核对表为空属诚实状态）。

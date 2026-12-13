@@ -163,4 +163,33 @@ check:
         Assert.Equal(1, code);
         Assert.Contains("r-raw", err);
     }
+
+    /// <summary>
+    /// 终审修复波 R5：legacy 摘录回指同样双侧换行归一——说明书源 CRLF 两行正文（Text 以 \n 连接），
+    /// 手写摘录携带 \r\n（Windows 侧 YAML 双引号转义）不得误报「未逐字出现」。
+    /// </summary>
+    [Fact]
+    public void VerifyRule_LegacyExcerptWithCrlfNewlines_MatchesNormalizedText()
+    {
+        Directory.CreateDirectory(Path.Combine(_agent, "clauses-src"));
+        File.WriteAllText(Path.Combine(_agent, "clauses-src", "manual.md"),
+            "## 1.0 说明\r\n\r\nline1\r\nline2\r\n");
+        // YAML 双引号标量 \r\n 转义 → Source.Excerpt 携带 CRLF（与索引 Text 的 \n 异形同义）
+        File.WriteAllText(Path.Combine(_pkg, "rules", "r-legacy-crlf.yaml"), @"
+id: r-legacy-crlf
+source:
+  standard: GB/T 50786-2012
+  clause: 1.0.1
+  excerpt: ""line1\r\nline2""
+  verification: pending-original
+force: recommended
+severity: low
+check:
+  type: lineweight-group
+  params: {}
+");
+        Run("clause", "index");
+        var (code, _, err) = Run("clause", "verify", "--rule", "r-legacy-crlf", "--skill", _pkg);
+        Assert.True(code == 0, err);
+    }
 }
