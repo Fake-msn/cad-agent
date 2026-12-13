@@ -274,11 +274,19 @@ public static partial class CommandRouter
 
         string rulesDir = GetOption(args, "--rules") ?? Path.Combine(agentDir, "rules");
         var mandatory = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var r in ClearanceRuleLoader.LoadBuiltin())
-            if (r.Force == RuleForce.Mandatory && r.Id is not null) mandatory.Add(r.Id);
-        if (Directory.Exists(rulesDir))
-            foreach (var r in ClearanceRuleLoader.LoadDirectory(rulesDir))
+        try
+        {
+            foreach (var r in ClearanceRuleLoader.LoadBuiltin())
                 if (r.Force == RuleForce.Mandatory && r.Id is not null) mandatory.Add(r.Id);
+            if (Directory.Exists(rulesDir))
+                foreach (var r in ClearanceRuleLoader.LoadDirectory(rulesDir))
+                    if (r.Force == RuleForce.Mandatory && r.Id is not null) mandatory.Add(r.Id);
+        }
+        catch (InvalidRuleException ex)
+        {
+            stderr.WriteLine($"规则加载失败: {ex.Message}");   // 与 propose 侧同文案（nit：配置错误不留审计）
+            return 1;
+        }
 
         var blocking = cur.Violations.Where(v => mandatory.Contains(v.RuleId)).ToList();
         if (blocking.Count > 0)

@@ -123,6 +123,19 @@ check:
     }
 
     [Fact]
+    public void Reject_Twice_IsIdempotentAndDoesNotDoubleAudit()
+    {
+        Run("lighting", "propose");
+        Run("lighting", "confirm", "--room", "room-1", "--reject", "--reason", "间距过大");
+        int before = Kinds().Count(k => k == "lighting-rejected");
+        var (code, stdout, _) = Run("lighting", "confirm", "--room", "room-1", "--reject", "--reason", "间距过大");
+        Assert.Equal(0, code);
+        Assert.Contains("idempotent", stdout);
+        Assert.Equal(before, Kinds().Count(k => k == "lighting-rejected"));
+        Assert.Equal(ProposalStatus.Rejected, Rows().Single().Status);
+    }
+
+    [Fact]
     public void Confirm_MandatoryUnresolvedViolation_RefusesWithRuleId()
     {
         File.WriteAllText(Path.Combine(_agentDir, "rules", "mandatory.yaml"), @"
