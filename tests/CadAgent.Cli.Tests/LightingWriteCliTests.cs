@@ -137,4 +137,40 @@ check:
         var session = CadAgent.Data.DrawingSession.Load(_dwg);
         Assert.Equal(4, session.Doc.Entities.OfType<Insert>().Count());
     }
+
+    // Ruling R26：Written 终态不可被 confirm 降级重写。
+    [Fact]
+    public void Confirm_AfterWritten_RefusesDowngradeWithoutReaudit()
+    {
+        ProposeAndConfirm();
+        Assert.Equal(0, Run("lighting", "write", "--drawing", _dwg).Code);
+        int confirmedBefore = Kinds().Count(k => k == "lighting-confirmed");
+        Assert.Equal(1, confirmedBefore);
+
+        var (code, _, err) = Run("lighting", "confirm", "--room", "room-1");
+        Assert.Equal(1, code);
+        Assert.Contains("Written", err);
+        Assert.Equal(ProposalStatus.Written, Rows().Single().Status);          // 状态不变
+        Assert.Equal(confirmedBefore, Kinds().Count(k => k == "lighting-confirmed"));  // 不记账
+        var session = CadAgent.Data.DrawingSession.Load(_dwg);
+        Assert.Equal(4, session.Doc.Entities.OfType<Insert>().Count());        // 图未再动
+    }
+
+    // Ruling R27：overlay 房间确认被清（PolygonHash 未变、非 Stale）→ write 拒写。
+    [Fact]
+    public void Write_RoomConfirmationCleared_RefusesWithoutWriting()
+    {
+        ProposeAndConfirm();
+        var overlay = SemanticOverlay.Load(Path.Combine(_agentDir, "semantic.json"));
+        overlay.UpsertRoomCandidate(overlay.RoomCandidates[0] with { Confirmed = false });
+        overlay.Save(Path.Combine(_agentDir, "semantic.json"));
+
+        var (code, _, err) = Run("lighting", "write", "--drawing", _dwg);
+        Assert.Equal(1, code);
+        Assert.Contains("未确认", err);
+        Assert.DoesNotContain("lighting-written", Kinds());                     // 不记 lighting-written
+        Assert.Equal(ProposalStatus.Confirmed, Rows().Single().Status);         // 提案仍 Confirmed
+        var session = CadAgent.Data.DrawingSession.Load(_dwg);
+        Assert.Empty(session.Doc.Entities.OfType<Insert>());                   // 图中 Insert=0
+    }
 }

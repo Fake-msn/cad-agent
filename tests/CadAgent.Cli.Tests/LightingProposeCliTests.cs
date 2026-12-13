@@ -191,4 +191,38 @@ check:
         Assert.Contains("落盘失败", err);
         Assert.DoesNotContain("lighting-proposed", Kinds());
     }
+
+    // Ruling R28⑤：--room 合并对损坏提案文件不静默——intake-rejected + stderr 披露，按未录入继续。
+    [Fact]
+    public void Propose_RoomFilter_CorruptProposalFile_ReportsIntakeRejectedAndContinues()
+    {
+        string path = Path.Combine(_agentDir, "lighting-proposals.json");
+        File.WriteAllText(path, "{ not json");
+        var (code, _, err) = Run("lighting", "propose", "--room", "room-1");
+        Assert.Equal(0, code);
+        Assert.Contains("损坏", err);
+        Assert.Contains("intake-rejected", Kinds());
+        var rows = JsonSerializer.Deserialize<List<LightingProposal>>(File.ReadAllText(path))!;
+        Assert.Single(rows);                        // 新提案已落盘（损坏文件被正常覆盖）
+        Assert.Equal("room-1", rows[0].RoomId);
+        Assert.Equal(ProposalStatus.Proposed, rows[0].Status);
+    }
+
+    // Ruling R28⑥：全量零提案不清空既有——不 Save、不记 lighting-proposed，只披露。
+    [Fact]
+    public void Propose_ZeroFresh_KeepsExistingProposalFileAndSkipsAudit()
+    {
+        Assert.Equal(0, Run("lighting", "propose").Code);
+        string path = Path.Combine(_agentDir, "lighting-proposals.json");
+        string before = File.ReadAllText(path);
+        Assert.NotEmpty(before);
+        int proposedBefore = Kinds().Count(k => k == "lighting-proposed");
+
+        File.Delete(Path.Combine(_agentDir, "rules", "grid.yaml"));           // 缺排布规则 → 零提案
+        var (code, stdout, _) = Run("lighting", "propose");
+        Assert.Equal(2, code);
+        Assert.Equal(before, File.ReadAllText(path));                         // 既有提案原样保留
+        Assert.Contains("保留既有提案", stdout);
+        Assert.Equal(proposedBefore, Kinds().Count(k => k == "lighting-proposed"));   // 无新增账
+    }
 }

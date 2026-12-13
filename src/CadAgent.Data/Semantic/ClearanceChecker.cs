@@ -5,7 +5,9 @@ namespace CadAgent.Data.Semantic;
 /// <summary>
 /// 切片#1：净距校核（纯函数）。gap = 距离 − 灯具半边长 halfSize；gap &lt; 规则 MinDistanceMm 即违规。
 /// 点↔障碍/墙：点到 ObstacleItem.Bbox（6 分量 [minX,minY,minZ,maxX,maxY,maxZ]）的最近距离；
-/// 点↔邻灯：中心距 − 2×halfSize（Class==Lighting 的规则）。同一目标多规则命中只报 Required 最大者。
+/// 点↔邻灯：中心距 − 2×halfSize（Class==Lighting 的规则）。同一目标多规则被违反时：
+/// 存在 Force=Mandatory 的被违反规则 → 必选其中最严者（Ruling R25，防最严 Recommended
+/// 掩盖 Mandatory）；否则才选整体最严（MinDistanceMm 最大）。
 /// GeometryAvailable=false 的障碍不参与测量（存在但不可测，由调用方记入 UnmeasurableObstacles 披露，
 /// 不得当作无障碍）。规则匹配：rule.Class==目标类别 且 (rule.Kind=="*" 或 OrdinalIgnoreCase 相等)。
 /// </summary>
@@ -44,7 +46,14 @@ public static class ClearanceChecker
             if (!string.Equals(r.Kind, "*", StringComparison.Ordinal) &&
                 !string.Equals(r.Kind, kind, StringComparison.OrdinalIgnoreCase)) continue;
             if (gap >= r.MinDistanceMm) continue;
-            if (strictest is null || r.MinDistanceMm > strictest.MinDistanceMm) strictest = r;
+            // Ruling R25：被违反的 Mandatory 规则优先于任何非 Mandatory；同 mandatory 性
+            // （同为 Mandatory 或同为非 Mandatory）时才比 MinDistanceMm 取更严者。
+            if (strictest is null) { strictest = r; continue; }
+            bool rMandatory = r.Force == RuleForce.Mandatory;
+            bool sMandatory = strictest.Force == RuleForce.Mandatory;
+            if ((rMandatory && !sMandatory) ||
+                (rMandatory == sMandatory && r.MinDistanceMm > strictest.MinDistanceMm))
+                strictest = r;
         }
         if (strictest is null) return;
         into.Add(new ClearanceViolation(strictest.Id ?? strictest.Class.ToString(), x1, y1, x2, y2,

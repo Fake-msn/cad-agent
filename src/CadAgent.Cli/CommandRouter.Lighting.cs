@@ -104,29 +104,46 @@ public static partial class CommandRouter
         }
 
         string proposalPath = LightingProposalPath(agentDir);
-        var merged = new List<LightingProposal>();
-        if (roomFilter is not null)
+        if (fresh.Count > 0)
         {
-            try { merged.AddRange(LightingProposalStore.Load(proposalPath)); } catch { /* 损坏由 proposals 暴露；此处按空合并 */ }
-            merged.RemoveAll(p => fresh.Any(f => string.Equals(f.RoomId, p.RoomId, StringComparison.OrdinalIgnoreCase)));
-        }
-        merged.AddRange(fresh);
-        merged = merged.OrderBy(p => p.RoomId, StringComparer.Ordinal).ToList();
+            var merged = new List<LightingProposal>();
+            if (roomFilter is not null)
+            {
+                try { merged.AddRange(LightingProposalStore.Load(proposalPath)); }
+                catch (Exception ex)
+                {
+                    // Ruling R28⑤：--room 合并对损坏提案文件不静默——记 intake-rejected +
+                    // stderr 披露，按未录入继续合并（既有损坏由 proposals 子命令暴露）。
+                    audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
+                        "lighting", "intake-rejected", proposalPath,
+                        JsonSerializer.Serialize(new { Error = ex.Message, File = proposalPath }), "", "", "", ""));
+                    stderr.WriteLine($"既有提案文件损坏，按未录入合并: {ex.Message}");
+                }
+                merged.RemoveAll(p => fresh.Any(f => string.Equals(f.RoomId, p.RoomId, StringComparison.OrdinalIgnoreCase)));
+            }
+            merged.AddRange(fresh);
+            merged = merged.OrderBy(p => p.RoomId, StringComparer.Ordinal).ToList();
 
-        try
-        {
-            LightingProposalStore.Save(proposalPath, merged);        // 先落盘后审计：失败不记账
+            try
+            {
+                LightingProposalStore.Save(proposalPath, merged);        // 先落盘后审计：失败不记账
+            }
+            catch (Exception ex)
+            {
+                stderr.WriteLine($"提案落盘失败: {ex.Message}");
+                return 1;
+            }
+            audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
+                "lighting", "lighting-proposed", proposalPath,
+                JsonSerializer.Serialize(new { count = rooms.Count, proposed = fresh.Count, skipped = skips.Count }),
+                "", "", "", ""));
         }
-        catch (Exception ex)
-        {
-            stderr.WriteLine($"提案落盘失败: {ex.Message}");
-            return 1;
-        }
-        audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
-            "lighting", "lighting-proposed", proposalPath,
-            JsonSerializer.Serialize(new { count = rooms.Count, proposed = fresh.Count, skipped = skips.Count }),
-            "", "", "", ""));
         foreach (var s in skips) stdout.WriteLine($"skip\t{s}");
+        if (fresh.Count == 0)
+        {
+            // Ruling R28⑥：全量零提案不清空既有——不 Save、不记 lighting-proposed，只披露。
+            stdout.WriteLine("无新提案，保留既有提案文件");
+        }
         stdout.WriteLine(JsonSerializer.Serialize(new
         {
             proposed = fresh.Count,
@@ -185,8 +202,9 @@ public static partial class CommandRouter
 
     /// <summary>
     /// 房间级确认/驳回（spec §7 D1-4/D1-6）：--room 必填；幂等（同结果 exit 0 不重复记账）；
-    /// Stale（源哈希不符→标 Stale+审计+exit 1 提示重新 propose）→ 防御（overlay 房间已非
-    /// Confirmed/已 Rejected→拒绝）→ Mandatory 未解冲突拒确认（exit 1 列规则 Id+实际/要求）。
+    /// Stale（源哈希不符→标 Stale+审计+exit 1 提示重新 propose）→ Written 终态拒确认/驳回
+    /// （Ruling R26，状态不变不记账）→ 防御（overlay 房间已非 Confirmed/已 Rejected→拒绝）→
+    /// Mandatory 未解冲突拒确认（exit 1 列规则 Id+实际/要求）。
     /// 一切状态变更先落盘后审计（save-before-audit）。
     /// </summary>
     private static int LightingConfirm(string[] args, string agentDir, string session,
@@ -223,6 +241,13 @@ public static partial class CommandRouter
         int idx = rows.FindIndex(p => string.Equals(p.RoomId, roomId, StringComparison.OrdinalIgnoreCase));
         if (idx < 0) { stderr.WriteLine($"提案不存在: {roomId}"); return 1; }
         var cur = rows[idx];
+
+        // Ruling R26：Written 是终态——不得被 confirm/reject 降级重写（状态不变、不记账）。
+        if (cur.Status == ProposalStatus.Written)
+        {
+            stderr.WriteLine("提案已写图（Written），不可再确认/驳回");
+            return 1;
+        }
 
         var room = overlay.RoomCandidates.FirstOrDefault(
             r => string.Equals(r.Id, cur.RoomId, StringComparison.OrdinalIgnoreCase));
@@ -315,7 +340,9 @@ public static partial class CommandRouter
 
     /// <summary>
     /// 写图（spec §7 D1-5，切片#1 T9）：--drawing 必填（缺→exit 1）；无 Confirmed 提案→exit 2；
-    /// Stale（overlay 源哈希不符）→标 Stale+Save+lighting-stale+exit 1 不写图；块预检（块不存在→
+    /// Stale（overlay 源哈希不符）→标 Stale+Save+lighting-stale+exit 1 不写图；overlay 房间
+    /// 已非 Confirmed/已 Rejected → exit 1 拒写（不写图不记 lighting-written、状态不变，
+    /// Ruling R27）；块预检（块不存在→
     /// stderr 含块名+exit 1，提案保持 Confirmed、不写图不记账）；通过后生成计划 JSON（每点一条
     /// insert-block，params {block,x,y,layer}，点按 Y 再 X 排序）写 agentDir/lighting-write.plan.json
     /// →复用 RunPlan（闸口/快照/审计/回滚全链路）→ 返回 0 才把 Confirmed 转 Written+Save+
@@ -359,6 +386,13 @@ public static partial class CommandRouter
             var room = overlay.RoomCandidates.FirstOrDefault(
                 r => string.Equals(r.Id, p.RoomId, StringComparison.OrdinalIgnoreCase));
             if (room is null) { stderr.WriteLine($"房间不存在于 overlay: {p.RoomId}"); return 1; }
+            // Ruling R27：写图复用 confirm 的房间确认判据——重扫后确认被清/已驳回 → 拒写
+            // （不写图、不记 lighting-written、提案状态不变）。
+            if (!room.Confirmed || room.Rejected)
+            {
+                stderr.WriteLine($"房间当前未确认/已驳回，不可写图: {p.RoomId}");
+                return 1;
+            }
             var obstacles = overlay.Obstacles
                 .Where(o => room.SheetId is null || o.SheetId is null ||
                             string.Equals(o.SheetId, room.SheetId, StringComparison.Ordinal)).ToList();

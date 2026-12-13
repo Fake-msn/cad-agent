@@ -49,8 +49,9 @@ check:
 
 要点：`check.type` 必须是 `lighting-grid`；`spacingMm`>0、`block` 必填、`layer` 缺省 `0`、
 `edgeOffsetMm` 缺省 spacing/2、`maxSpacingMm` 可选（仅校核披露，不改点位）、
-`scopeRooms` 可选（房间名列表，缺省=全部房间）。scope 匹配固定口径：Discipline/
-DrawingType 走 `RuleScope` 现有字段，房间名走 `params.scopeRooms`，不做其他猜测式匹配；
+`scopeRooms` 可选（房间名列表，缺省=全部房间）。scope 匹配固定口径：#1 仅
+`params.scopeRooms` 参与房间匹配，不做其他猜测式匹配；RuleScope 的 Discipline/
+DrawingType 字段预留未启用（需绑定幅面时再启用）；
 多条匹配并列（同窄度）→ 不提案+披露。
 
 ## 1. 命令清单（全链路，按序执行）
