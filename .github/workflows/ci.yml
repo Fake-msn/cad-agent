@@ -23,6 +23,7 @@ jobs:
       - name: test
         # 排除口径由本仓库口径校准实测冻结（见 docs/verification/acceptance-3-protocol.md「CI 等价口径」）：
         #   - FullyQualifiedName!~Zwcad：Zwcad live 用例需真机会话，环境性
-        #   - FullyQualifiedName!~RulePackageDataTests：RulePackageDataTests 比对 standards-src/extraction-*.md 语料，无语料时 DirectoryNotFoundException（真实语料不在 git），环境性
+        #   - FullyQualifiedName!=CadAgent.Data.Tests.RulePackageDataTests.ElectricalPackage_Excerpts_Verbatim_FromExtraction：需 standards-src extraction 语料（不在 git），缺则 DirectoryNotFoundException
+        #   - FullyQualifiedName!=CadAgent.Data.Tests.RulePackageDataTests.ModelPackage_Loads_OneRule_FileNaming_ExcerptVerbatim：需 standards-src extraction 语料（不在 git），缺则 DirectoryNotFoundException
         # 真实语料/图纸不在 git，CI 不跑 corpus/green；口径内失败必红，不得用 filter 掩盖。
-        run: dotnet test CadAgent.sln --no-build --nologo -v q --filter "FullyQualifiedName!~Zwcad&FullyQualifiedName!~RulePackageDataTests"
+        run: dotnet test CadAgent.sln --no-build --nologo -v q --filter "FullyQualifiedName!~Zwcad&FullyQualifiedName!=CadAgent.Data.Tests.RulePackageDataTests.ElectricalPackage_Excerpts_Verbatim_FromExtraction&FullyQualifiedName!=CadAgent.Data.Tests.RulePackageDataTests.ModelPackage_Loads_OneRule_FileNaming_ExcerptVerbatim"
