@@ -116,7 +116,7 @@ internal static class SmokeLightingChain
 
     private static int CountInserts(string path)
     {
-        // 读回写图后的 DXF 数 Insert（照仓库既有 ACadSharp 读法：DxfReader/LoadDxf 二选一，以实际 API 为准）
+        // 写回读回数 Insert：写图点位数断言（==4）的判别来源，防"命令退出 0 但没写图"假绿。
         using var reader = new DxfReader(path);
         return reader.Read().Entities.OfType<Insert>().Count();
     }
