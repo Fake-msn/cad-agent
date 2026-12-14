@@ -92,4 +92,4 @@
 - 三 profile：见协议 §2（未执行项如实）。
 - 两新链：见协议 §3（含变异自证）。
 - 残余边界（与 §7 合并核对）：CI 与本机覆盖差仅为实测环境性项；corpus/green 不可在 CI 复现；两新链为 smoke 级合成夹具；RulePackageDataTests 类内 4 方法照常入 CI（裁定见协议 §1）；LastJson 共享 helper 重复（nit）；真机协议批量执行未做。
-- 未执行项：真机协议批量执行；CI 首次实跑（待首个 PR）。
+- 未执行项：真机协议批量执行；acceptance.yml 手动触发（workflow_dispatch 需工作流在默认分支，合并进 main 后执行 `gh workflow run acceptance.yml` 并回填协议 §4）。CI 首次实跑已完成：2026-12-14 PR#48 首跑 pass（run 49373399163）。

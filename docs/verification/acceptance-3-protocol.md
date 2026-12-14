@@ -53,8 +53,8 @@ corpus/green 后续执行用法（供用户补跑；不造 manifest、不伪造�
 
 - 真机协议批量执行（#6/#1/#7 逐图记录表）不在本切片。
 - corpus/green 以本机实跑为准；CI 无语料，不等价（见 §1）。
-- CI 首次实跑结论：待首个 PR 触发。
-- acceptance.yml 手动触发结论：待手动触发。
+- CI 首次实跑结论：**已通过**（2026-12-14，PR#48 首跑，run 49373399163，windows-latest build-and-test pass，3m38s；无 AutoCAD 环境未暴露差异，未追加排除——口径校准站住）。
+- acceptance.yml 手动触发结论：**合并进 main 后触发**（workflow_dispatch 需工作流文件在默认分支：合并前 `gh workflow run acceptance.yml` 实证 404；触发命令 `gh workflow run acceptance.yml`，结果回填本格）。
 
 ## 5. 脱敏校验（交付物口径）
 
