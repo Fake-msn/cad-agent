@@ -70,7 +70,9 @@ internal static class SmokeLightingChain
     /// 断言仍为 JSON 取值比较（防缩进/子串匹配的假绿）。</summary>
     private static JsonElement LastJson(CliResult r)
     {
-        string stdout = r.Stdout;
+        // propose 可能在 JSON 之后/之前输出 skip 行（非 JSON 行不参与回溯，防全解析失败误导报错）。
+        string stdout = string.Join('\n', r.Stdout.Split('\n')
+            .Where(l => !l.StartsWith("skip\t", StringComparison.Ordinal)));
         for (int i = stdout.LastIndexOf('{'); i >= 0; i = i > 0 ? stdout.LastIndexOf('{', i - 1) : -1)
         {
             try

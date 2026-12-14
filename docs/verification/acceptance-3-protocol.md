@@ -31,7 +31,7 @@ dotnet run --project tools/CadAgent.Acceptance -- run --profile smoke --out outp
 
 | profile | 执行 | passed | failed | skipped | 报告位置 | 备注 |
 |---|---|---|---|---|---|---|
-| smoke | 是 | 14 | 0 | 0 | outputs/acceptance-3/smoke | 含两新链 |
+| smoke | 是 | 15 | 0 | 0 | outputs/acceptance-3/smoke | 含两新链 + 合并前补强负路径 clause-verify-tampered（2026-12-15 复跑 15/0/0，smoke-premerge） |
 | corpus | 否 | - | - | - | outputs/acceptance-3/corpus | 未执行（缺 manifest/语料根） |
 | green | 否 | - | - | - | outputs/acceptance-3/green | 未执行（缺 scenario/真机会话） |
 
@@ -48,6 +48,7 @@ corpus/green 后续执行用法（供用户补跑；不造 manifest、不伪造�
 |---|---|---|---|
 | 布灯 | lighting-propose / lighting-confirm / lighting-write | Passed / Passed / Passed | 夹具块名 LAMPX→lighting-write Failed（块预检）（已实测） |
 | 条款 | clause-index / clause-search / clause-verify | Passed / Passed / Passed | 改已建 clause-index.json 摘录→clause-verify Failed（「Text 未在源文件逐字出现」）（已实测） |
+| 条款（负路径常驻） | clause-verify-tampered | Passed | R7 索引侧变异固化为常驻 case：篡改已建索引摘录后 verify 必须拒绝，反相包装判别（错误放行→Failed）；与 #7 Verify_TamperedText_FailsExitOne 同机制（合并前测试补强，2026-12-15） |
 
 ## 4. 未执行项与边界
 
