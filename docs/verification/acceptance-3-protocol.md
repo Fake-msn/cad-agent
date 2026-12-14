@@ -4,6 +4,7 @@
 
 - CI 运行环境：windows-latest，无真实语料（standards-src 不在 git）。
 - 冻结 filter（方法级，最小排除）：`FullyQualifiedName!~Zwcad&FullyQualifiedName!=CadAgent.Data.Tests.RulePackageDataTests.ElectricalPackage_Excerpts_Verbatim_FromExtraction&FullyQualifiedName!=CadAgent.Data.Tests.RulePackageDataTests.ModelPackage_Loads_OneRule_FileNaming_ExcerptVerbatim`
+- filter 单一真相为 `.github/ci-test-filter.txt`（ci/acceptance 两 workflow 共用）
 - 排除清单（逐条：用例 / 实测失败首行原因 / 为何环境性）：
   | 排除项 | 实测失败原因 | 判定 |
   |---|---|---|
