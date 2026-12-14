@@ -47,7 +47,7 @@ public class DxfRoundTripCorpusTests
         table.AppendLine("独立语义签名：不调用 ComputeHash/ProjectEntity；公共字段 + 类型专属几何/文本/属性，G12（12 位有效数字，约 1e-12 相对精度）规范化；角度按 DXF 存储语义以 2π 取模，作为跨周期写出的预防性容差（本批实测漂移为 1-ULP）。");
         table.AppendLine("所有 double 数值字段以 G12 序列化，且 |value|<1e-12 的近零噪声归零；G12 吸收其余 1-ULP 文本漂移。钉测证明 1-ULP 噪声不改签名、约 2e-9 相对几何变化必改签名，实体数与投影哈希仍严格相等。");
         table.AppendLine("Hatch 边界样条 XY/结点/有理权重覆盖；非有理样条的 Z（权重而非高程）与派生 Weights 归一，避免写出默认权重 1 被误判为几何变化。");
-        table.AppendLine("未覆盖：OCS 法向/厚度、线型名称、文字样式/对齐模式/宽度因子、折线 ConstantWidth/曲线切线、Hatch 图案/关联边界句柄、表格/布局元数据；顶层 Ellipse/Spline/Dimension/Leader/RasterImage 五类已单列专属字段入签名与哈希（切片 #4），其余未单列类型（如 Point/Solid/3DFace）仅公共字段入签名与哈希。");
+        table.AppendLine("未覆盖：OCS 法向/厚度（Ellipse 除外——已单列 normal/thickness 入签名）、线型名称、文字样式/对齐模式/宽度因子、折线 ConstantWidth/曲线切线、Hatch 图案/关联边界句柄、表格/布局元数据；顶层 Ellipse/Spline/Dimension/Leader/RasterImage 五类已单列专属字段入签名与哈希（切片 #4），其余未单列类型（如 Point/Solid/3DFace）仅公共字段入签名与哈希。");
         table.AppendLine();
         table.AppendLine("| 图纸 | 实体数 before | 实体数 after | 计数 | 投影哈希 | 语义签名 | 丢失 | 新增 | 类型直方图Δ | 值漂移行数 | 首值漂移 |");
         table.AppendLine("|---|---|---|---|---|---|---|---|---|---|---|");
@@ -379,6 +379,64 @@ public class DxfRoundTripCorpusTests
         Assert.NotEqual(baseline, SemanticSignature(session));
     }
 
+    /// <summary>切片 #4 Task 3：整圆弧 end=0 与 end=2π 在签名腿必须不同（取模不再吞差异）。</summary>
+    [Fact]
+    public void SemanticSignature_FullCircleArc_DistinguishesEndZeroFromTwoPi()
+    {
+        string pathZero = DxfFixture.CreateTempDxf(doc =>
+            doc.Entities.Add(new ACadSharp.Entities.Arc { Center = new(0, 0, 0), Radius = 5, StartAngle = 0, EndAngle = 0 }));
+        string pathFull = DxfFixture.CreateTempDxf(doc =>
+            doc.Entities.Add(new ACadSharp.Entities.Arc { Center = new(0, 0, 0), Radius = 5, StartAngle = 0, EndAngle = 2 * Math.PI }));
+        try
+        {
+            string zeroSig = SemanticSignature(DrawingSession.Load(pathZero));
+            string fullSig = SemanticSignature(DrawingSession.Load(pathFull));
+            Assert.NotEqual(zeroSig, fullSig);
+        }
+        finally
+        {
+            foreach (string p in new[] { pathZero, pathFull })
+            {
+                File.Delete(p);
+                File.Delete(p + ".working.dxf");
+            }
+        }
+    }
+
+    /// <summary>切片 #4 Task 3：整圆标记对 DXF 往返不变（13 组实测形态；写出器归一化口径）。</summary>
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(0, 2 * Math.PI)]
+    [InlineData(0, 2 * Math.PI - 1e-9)]
+    [InlineData(0, 2 * Math.PI + 0.1)]
+    [InlineData(0, 4 * Math.PI)]
+    [InlineData(Math.PI, 3 * Math.PI)]
+    [InlineData(1.0, 1.0 + 2 * Math.PI)]
+    [InlineData(-Math.PI, Math.PI)]
+    [InlineData(-0.5, 0.5)]
+    [InlineData(0.2, 1.3)]
+    [InlineData(2 * Math.PI, 4 * Math.PI)]
+    [InlineData(2 * Math.PI, 2 * Math.PI)]
+    [InlineData(0, 6.5)]
+    public void SemanticSignature_ArcAngleForms_AreRoundTripInvariant(double start, double end)
+    {
+        string path = DxfFixture.CreateTempDxf(doc =>
+            doc.Entities.Add(new ACadSharp.Entities.Arc { Center = new(3, 4, 0), Radius = 2, StartAngle = start, EndAngle = end }));
+        try
+        {
+            var session = DrawingSession.Load(path);
+            string before = SemanticSignature(session);
+            session.SaveWorking();
+            session.Reload();
+            Assert.Equal(before, SemanticSignature(session));
+        }
+        finally
+        {
+            File.Delete(path);
+            File.Delete(path + ".working.dxf");
+        }
+    }
+
     [Fact]
     public void Diff_ReaderReturnsFalse_ClassifiesMissingNotWriterDropped()
     {
@@ -529,7 +587,7 @@ public class DxfRoundTripCorpusTests
                 sb.Append($";start={Point(line.StartPoint)};end={Point(line.EndPoint)}");
                 break;
             case ACadSharp.Entities.Arc arc:
-                sb.Append($";center={Point(arc.Center)};radius={Num(arc.Radius)};startAngle={Angle(arc.StartAngle)};endAngle={Angle(arc.EndAngle)}");
+                sb.Append($";center={Point(arc.Center)};radius={Num(arc.Radius)};startAngle={Angle(arc.StartAngle)};endAngle={Angle(arc.EndAngle)};fullCircle={ArcIsFullCircle(arc)}");
                 break;
             case ACadSharp.Entities.Circle circle:
                 sb.Append($";center={Point(circle.Center)};radius={Num(circle.Radius)}");
@@ -662,6 +720,25 @@ public class DxfRoundTripCorpusTests
         return Math.Abs(normalized) < 1e-12 || Math.Abs(normalized - Tau) < 1e-12
             ? "0"
             : normalized.ToString("G12", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>整圆弧判定（切片 #4）：按 DxfWriter 的角度归一口径先折算两端（负角 +2π；
+    /// &gt;2π 减 2π 倍数；恰 2π 原样保留），再判 |end-start| ≈ 2π。该口径经 13 组形态实测
+    /// 对 DXF 往返不变（0/2π 与 2π/0 判整圆；π/3π、1/1+2π、-π/π 判非整圆且往返后结论一致）。</summary>
+    private static bool ArcIsFullCircle(ACadSharp.Entities.Arc arc)
+    {
+        const double Tau = 2 * Math.PI;
+        double start = NormalizeLikeWriter(arc.StartAngle);
+        double end = NormalizeLikeWriter(arc.EndAngle);
+        return Math.Abs(Math.Abs(end - start) - Tau) < 1e-9;
+    }
+
+    private static double NormalizeLikeWriter(double angle)
+    {
+        const double Tau = 2 * Math.PI;
+        if (angle < 0) angle += Tau;
+        while (angle > Tau) angle -= Tau;
+        return angle;
     }
 
 
