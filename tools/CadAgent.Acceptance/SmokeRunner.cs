@@ -112,6 +112,7 @@ public static class SmokeRunner
                         : new CliResult(1, string.Empty, "source bytes changed after synthetic closure");
                 });
             SmokeLightingChain.Run(cases, tempRoot, projectDir);
+            SmokeClauseChain.Run(cases, tempRoot, projectDir);
         }
         catch (Exception ex)
         {
