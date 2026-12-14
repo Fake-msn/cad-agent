@@ -26,3 +26,32 @@ dotnet run --project tools/CadAgent.Acceptance -- run --profile smoke --out outp
 ```
 
 （与 ci.yml/acceptance.yml 同口径；报告落 outputs/ 不入 git。）
+
+## 2. 三 profile 跑批记录（Task 5 实测，2026-12-14）
+
+| profile | 执行 | passed | failed | skipped | 报告位置 | 备注 |
+|---|---|---|---|---|---|---|
+| smoke | 是 | 14 | 0 | 0 | outputs/acceptance-3/smoke | 含两新链 |
+| corpus | 否 | - | - | - | outputs/acceptance-3/corpus | 未执行（缺 manifest/语料根） |
+| green | 否 | - | - | - | outputs/acceptance-3/green | 未执行（缺 scenario/真机会话） |
+
+失败用例清单（如有，逐条 id + reason 摘要）：无
+
+corpus/green 后续执行用法（供用户补跑；不造 manifest、不伪造通过）：
+
+- 建清单：`manifest create --root <dir> --out <json> --corpus-id <id>`；校验：`manifest verify --manifest <json> --root <dir>`；跑批：`run --profile corpus --manifest <json> --root <dir> --out outputs/acceptance-3/corpus`
+- green：`run --profile green --scenario <json> --specimen-root <dir> --work-root <dir> --out outputs/acceptance-3/green`（需真机会话；未授权/无会话则跳过记录，不得 kill 他方 CAD 会话）
+
+## 3. 两新链结果
+
+| 链 | 用例 | 状态 | 变异自证 |
+|---|---|---|---|
+| 布灯 | lighting-propose / lighting-confirm / lighting-write | Passed / Passed / Passed | 夹具块名 LAMPX→lighting-write Failed（块预检）（已实测） |
+| 条款 | clause-index / clause-search / clause-verify | Passed / Passed / Passed | 改已建 clause-index.json 摘录→clause-verify Failed（「Text 未在源文件逐字出现」）（已实测） |
+
+## 4. 未执行项与边界
+
+- 真机协议批量执行（#6/#1/#7 逐图记录表）不在本切片。
+- corpus/green 以本机实跑为准；CI 无语料，不等价（见 §1）。
+- CI 首次实跑结论：待首个 PR 触发。
+- acceptance.yml 手动触发结论：待手动触发。

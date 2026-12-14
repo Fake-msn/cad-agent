@@ -84,3 +84,12 @@
 - CI 与本机门禁的覆盖差（被排除的环境性用例清单）以口径校准实测为准。
 - corpus/green 结果不可在 CI 复现，属预期。
 - 两新链为 smoke 级（合成夹具），不等价真机验收。
+
+## 10. 实施回填（2026-12-14 实测）
+
+- 提交链：T1 3dcc6e4+8d57ac2、T2 41aa95b、T3 a982a36+0b46bfe、T4 164dd88 + 本回填提交。
+- CI 口径：冻结 filter 与排除清单见 docs/verification/acceptance-3-protocol.md §1（无语料态实跑 3263 通过/0 失败；有语料态复跑 3263 通过/0 失败）。
+- 三 profile：见协议 §2（未执行项如实）。
+- 两新链：见协议 §3（含变异自证）。
+- 残余边界（与 §7 合并核对）：CI 与本机覆盖差仅为实测环境性项；corpus/green 不可在 CI 复现；两新链为 smoke 级合成夹具；RulePackageDataTests 类内 4 方法照常入 CI（裁定见协议 §1）；LastJson 共享 helper 重复（nit）；真机协议批量执行未做。
+- 未执行项：真机协议批量执行；CI 首次实跑（待首个 PR）。
