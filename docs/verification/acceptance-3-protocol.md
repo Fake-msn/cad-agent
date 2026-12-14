@@ -55,11 +55,12 @@ corpus/green 后续执行用法（供用户补跑；不造 manifest、不伪造�
 - 真机协议批量执行（#6/#1/#7 逐图记录表）不在本切片。
 - corpus/green 以本机实跑为准；CI 无语料，不等价（见 §1）。
 - CI 首次实跑结论：**已通过**（2026-12-14，PR#48 首跑，run 49373399163，windows-latest build-and-test pass，3m38s；无 AutoCAD 环境未暴露差异，未追加排除——口径校准站住）。
-- acceptance.yml 手动触发结论：**合并进 main 后触发**（workflow_dispatch 需工作流文件在默认分支：合并前 `gh workflow run acceptance.yml` 实证 404；触发命令 `gh workflow run acceptance.yml`，结果回填本格）。
+- acceptance.yml 手动触发结论：**已通过**（2026-12-15，合并进 main 后 `gh workflow run acceptance.yml`，run 49384911906，smoke job 3m39s pass；artifact `acceptance-smoke-report` 可下载，下载实测 15/15 case Passed（含两新链+负路径，CI 无语料态）且 report.json/md 脱敏两查 paths-ok+hostname-ok。合并前实证 workflow_dispatch 404 的前置问题已随合并消除）。
 
 ## 5. 脱敏校验（交付物口径）
 
 - 检查对象：本协议文档、spec 回填、`outputs/acceptance-3/**/report.json|report.md` 等**交付物**。
 - 检查口径（稳健，任意盘符，勿只查单个盘符字母）：`grep -rlE '[A-Za-z]:[\\/]' <对象>` 与机名 `$(hostname)` 两查，命中即不通过。
 - 实测（2026-12-14）：交付物 paths-ok + hostname-ok。
+- 实测（2026-12-15）：acceptance.yml artifact（report.json/md）两查 paths-ok + hostname-ok。
 - 边界：`outputs/acceptance-3/r1/run*.log` 为 Task 1 口径校准的**原始跑批日志**（本地证据件、非交付物、不入 git），按其性质含本机临时路径——不适用交付物脱敏检查，仅作证据留存。
