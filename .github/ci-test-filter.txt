@@ -1,0 +1,1 @@
+FullyQualifiedName!~Zwcad&FullyQualifiedName!=CadAgent.Data.Tests.RulePackageDataTests.ElectricalPackage_Excerpts_Verbatim_FromExtraction&FullyQualifiedName!=CadAgent.Data.Tests.RulePackageDataTests.ModelPackage_Loads_OneRule_FileNaming_ExcerptVerbatim

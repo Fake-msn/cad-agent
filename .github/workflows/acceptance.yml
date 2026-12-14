@@ -1,0 +1,34 @@
+name: acceptance
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.x'
+      - name: restore
+        run: dotnet restore CadAgent.sln
+      - name: build
+        run: dotnet build CadAgent.sln --no-restore -v q --nologo
+      - name: test
+        shell: pwsh
+        run: |
+          $filter = (Get-Content .github/ci-test-filter.txt -Raw).Trim()
+          dotnet test CadAgent.sln --no-build --nologo -v q --filter $filter
+      - name: acceptance smoke
+        # 只跑仓库内合成夹具口径；corpus/green 需真实语料/真机会话，不在 CI 执行（语料不上传原则）。
+        run: dotnet run --project tools/CadAgent.Acceptance -- run --profile smoke --out artifacts/acceptance-smoke
+      - name: upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: acceptance-smoke-report
+          path: artifacts/acceptance-smoke/
