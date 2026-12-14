@@ -60,7 +60,9 @@ public static class RuleLoader
         var src = dto.Source ?? throw new InvalidRuleException("source is required (standard/clause/excerpt/verification)");
         Require(src.Standard, "source.standard");
         Require(src.Clause, "source.clause");
-        Require(src.Excerpt, "source.excerpt");
+        // 切片#7 D7-3：ClauseRef 非空时 Excerpt 由索引运行时填充，YAML 摘录可空（legacy 无 ClauseRef 仍必填）。
+        if (string.IsNullOrWhiteSpace(dto.ClauseRef))
+            Require(src.Excerpt, "source.excerpt");
         Require(src.Verification, "source.verification");
         if (!LegalVerifications.Contains(src.Verification!))
             throw new InvalidRuleException(
@@ -80,13 +82,14 @@ public static class RuleLoader
 
         return new Rule(
             dto.Id!,
-            new RuleSource(src.Standard!, src.Clause!, src.Excerpt!, src.Verification!),
+            new RuleSource(src.Standard!, src.Clause!, src.Excerpt ?? "", src.Verification!),
             dto.Modal ?? "",
             force,
             severity,
             scope,
             new CheckSpec(check.Type!, check.Params ?? new Dictionary<string, object>()),
-            dto.Suggestion ?? "");
+            dto.Suggestion ?? "",
+            dto.ClauseRef);
     }
 
     private static void Require(string? value, string field)
@@ -114,6 +117,7 @@ public static class RuleLoader
         public ScopeDto? Scope { get; set; }
         public CheckDto? Check { get; set; }
         public string? Suggestion { get; set; }
+        public string? ClauseRef { get; set; }
     }
 
     private sealed class SourceDto

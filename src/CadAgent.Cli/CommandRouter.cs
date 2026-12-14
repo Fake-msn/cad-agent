@@ -75,6 +75,7 @@ public static partial class CommandRouter
                     : positional.Length > 1 && positional[1] == "describe"
                         ? BuildingDescribe(args, RequireOption(args, "--drawing"), agentDir, session, stdout, stderr)
                         : UnknownBuildingSubcommand(positional.Length > 1 ? positional[1] : "", stderr);
+                case "clause": return Clause(args, positional, agentDir, session, stdout, stderr);
                 case "lighting": return Lighting(args, positional, agentDir, session, stdout, stderr);
                 case "check": return Check(args, RequireOption(args, "--drawing"), agentDir, session, stdout, stderr);
                 case "rule": return Rule(args, positional, agentDir, session, stdout, stderr);
@@ -224,11 +225,13 @@ public static partial class CommandRouter
     private static int RunPlan(string[] args, string planPath, string drawingPath, string agentDir,
         string session, TextWriter stdout, TextWriter stderr)
     {
-        var ruleSet = LoadRuleSet(args, stderr);
+        var allowances = new List<ClauseAllowance>();
+        var ruleSet = LoadRuleSet(args, stderr, agentDir, allowances);
         bool skillLoaded = GetOptionValues(args, "--skill").Count > 0;
         var plan = StepPlanParser.Parse(File.ReadAllText(planPath));
         using var audit = OpenAudit(agentDir);
         var op = Identity(agentDir).Current;
+        AppendAllowanceAudits(audit, op, session, allowances);
         DrawingSession drawing;
         GateReport report;
         try
@@ -1426,9 +1429,11 @@ public static partial class CommandRouter
     private static int Check(string[] args, string drawingPath, string agentDir, string session,
         TextWriter stdout, TextWriter stderr)
     {
-        var ruleSet = LoadRuleSet(args, stderr);
+        var allowances = new List<ClauseAllowance>();
+        var ruleSet = LoadRuleSet(args, stderr, agentDir, allowances);
         using var audit = OpenAudit(agentDir);
         var op = Identity(agentDir).Current;
+        AppendAllowanceAudits(audit, op, session, allowances);
         // T5 顺手修②：裸 Load → LoadWithCensus——只读审查路径享受 persisted census
         // 直载（sidecar 有效时不重读源，与 run/rollback 等价一致性）；check 只读不改图，
         // Yellow 不拦只读审查（built-in 无 mandatory → exit 0 行为保持）。

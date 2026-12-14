@@ -42,7 +42,12 @@ public sealed record ReviewReportInput
     /// <summary>缩略图 PNG（调用方渲染）；null=不嵌入。</summary>
     public byte[]? ThumbnailPng { get; init; }
 
-    /// <summary>规则 Id → 出处核验方式（source-text / external-corroborated / pending-original）。</summary>
+    /// <summary>
+    /// 规则 Id → 出处核对方式（source-text / external-corroborated / pending-original）。
+    /// 含 ClauseRef 的规则由填表处追加索引身份态与 Flags 注解（R4，如
+    /// `source-text｜身份: external-corroborated｜[Truncated][IdentityPending]`）；
+    /// legacy 规则为纯核验方式原文。值仅作展示投影，不回写 RuleSource（冻结面）。
+    /// </summary>
     public IReadOnlyDictionary<string, string> RuleVerifications { get; init; } =
         new Dictionary<string, string>();
 }

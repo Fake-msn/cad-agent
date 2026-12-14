@@ -146,3 +146,54 @@ public sealed record ClauseIndex(
 - 已核验层覆盖窄（仅检查相关摘录），未摘录条款只能命中原始层（不可引用）。
 - 说明书锚点依赖人工标注；BM25 对同义表述召回有限（嵌入留后续）。
 - Duplicate 需人工补 extraction 或指定序号。
+
+## 10. 实施回填（2026-12-14 实测）
+
+- 提交链（`git log --oneline ab7420b..HEAD` 实取）：
+  - T1 `447c99b` feat(core): 条款记录模型与 Rule.ClauseRef 加性尾参 + `d7fef13` fix(core): ClauseRef 空摘录防 NRE 与两例补测
+  - T2 `541aa11` feat(clauses): 已核验层切分（extraction 表格→条款记录） + `01b9c00` fix(clauses): 源文件 bullet 形态 StandardKey 兜底（真实语料 3/4 覆盖）
+  - T3 `0852ce0` feat(clauses): 原始层与说明书层切分 + `163df94` fix(clauses): 切分器防御门控（非字符串类型/溢出）与页码门控补测
+  - T4 `98dd311` feat(clauses): 索引构建与存取（源哈希 stale/原子写/确定性排序） + `38b2f3c` fix(clauses): 索引存取防御守卫与源缺失/增删补测
+  - T5 `abc5cfb` feat(clauses): BM25 纯检索（确定性排序/逐字透传） + `0545f83` fix(clauses): 检索索引数组化（完全相同记录不抛）与回归锁
+  - T6 `5b03988` feat(clauses): 规则条款绑定（填充/拒载/放行/歧义与不一致 fail-closed） + `77096c7` fix(clauses): 绑定歧义措辞与 Standard 回退补测
+  - T7 `91f7453` feat(cli): clause index/search/show/verify + `fa7b047` fix(cli): clause 源缺失报错去双写与 layer 映射死支路清理
+  - T8 `092ed69` feat(cli): 规则消费入口条款绑定与未核验放行审计 + `17fe8bd` fix(cli): 绑定入口文案与放行守卫、规则查找防英文序列异常
+  - 本回填提交：`docs: 条款知识面真语料协议与 spec 实施回填`（自指哈希不入自身文本，落库后见 `git log -1`）
+
+- 门禁（两轮全量实跑：`dotnet build CadAgent.sln -v q --nologo` 两轮 0 错误；`dotnet test CadAgent.sln --no-build --nologo -v q --filter "FullyQualifiedName!~Zwcad"`，分项目 通过/失败/跳过）：
+
+  | 项目 | 第一轮 | 第二轮 |
+  |---|---|---|
+  | Core | 351/0/0 | 351/0/0 |
+  | Data | 1101/0/6 | 1101/0/6 |
+  | Cli | 471/0/14 | 471/0/14 |
+  | View | 728/0/3 | 728/0/3 |
+  | Adapters.Acad | 167/0/16 | 167/0/16 |
+  | Acceptance | 194/0/0 | 194/0/0 |
+  | PerfBaseline | 90/0/0 | 90/0/0 |
+  | TArchBridge | 76/0/0 | 76/0/0 |
+  | Llm | 33/0/0 | 33/0/0 |
+  | Report | 31/0/0 | 31/0/0 |
+
+  合计 3242 通过 / 0 失败 / 39 跳过 / 3681 总计；两轮逐项目数字一致（仅时长差异）。Adapters.Zwcad（live）被 `!~Zwcad` 滤除，环境性按 #6 §14.2 口径记录，不计回归。
+
+- 变异自查（六条逐条：临时改坏→对应用例必红→`git checkout` 还原；还原后 `git status` 干净，无假绿、无补强提交）：
+  1. ExtractionMdSegmenter 解释列拼进 Text → `Segment_TextIsVerbatimQuoteAndNeverContainsInterpretation` 红。
+  2. ClauseResolver 去掉 Raw 分支判断（原始层当已核验填充） → `Resolve_RawOnly_DefaultRejects` 与 `Resolve_RawOnly_AllowUnverified_FillsPendingOriginalWithAllowance` 双红。
+  3. ClauseSearch 去掉 `ThenBy(Id)` 次级键 → `Search_TieScore_OrdersByIdOrdinal` 红。
+  4. ClauseIndexStore.Current 去掉 stale 哈希比对 → `Current_SourceChanged_ReturnsStaleError` 与 CLI `Search_StaleIndex_ExitsOneWithRebuildHint` 双红。
+  5. ClauseResolver 去掉 Duplicate/多条拒载 → `Resolve_Duplicate_Rejects` 与 `Resolve_DuplicateFlagOnSingleEntry_Rejects` 双红。
+  6. ClauseResolver 在未放行路径填充 `pending-original` → `Resolve_RawOnly_DefaultRejects` 红（放行路径用例不受此变异影响保持绿，两用例数学互斥符合预期）。
+
+- 实现现状（与本 spec 的偏差，逐条如实）：
+  1. RuleLoader：ClauseRef 非空豁免 excerpt 必填（D7-3 必要适配，legacy 逐字不变）；ClauseRef 空摘录防 NRE（`?? ""`）。
+  2. ExtractionMdSegmenter：StandardKey 取「源文件」表格行优先、全文首个 `MinerU_*.json` 兜底（真实语料 3/4 源文件在前言 bullet）；`款1–5` 折叠 `-1` 丢区间（brief 正则逐字）；摘录 `[^"]*` 遇内层半角引号截断。
+  3. MinerUJsonSegmenter：table 块无 lines 键容错（真实 72 个）；非字符串 type/content 门控。
+  4. ClauseSearch：分词 CJK 二元组 IsCjk 先判（brief 旧序致中文零 token 的真 bug 已修）；`Match.End()`→`Index+Length`；索引数组化（完全相同记录不抛）；avgDl 防御三元不可达、Match 前向扫描最坏 O(n²)（条款级文本可接受）。
+  5. ClauseResolver：Standard-null 守卫＝放行路径必要条件（YAML 自述值保留、`pending-original` 诚实标注）；歧义措辞「多条同 Id 或 Duplicate 标志」。
+  6. CLI：JSON 默认 `\uXXXX` 转义（逐字回指不受影响）；`clause verify --rule` 用「目标规则判定先行」（brief 代码与测试 4 数学互斥）；夹具 check.type=`lineweight-group`（brief 的 text-values 不存在）。
+  7. 未接线调用点披露：view 校验 / semantic scan / rule adjudicate 未接入 agentDir 绑定——含 ClauseRef 的规则在这些命令上硬拒（拒绝放行，fail-closed 安全）；`--allow-unverified` 仅 check / run / report / `clause verify --rule` 可用且必记 `clause-unverified-allowed`。后续接线留后续。
+  8. 终审修复波 R4（已实现）：审图报告 `RuleVerifications`（核对方式列）对含 ClauseRef 的规则追加索引身份态+Flags 注解（`source-text｜身份: external-corroborated｜[Truncated][IdentityPending]` 形态，`ClauseVerificationAnnotation.BuildVerificationAnnotation`，`src/CadAgent.Data/Clauses/`；填表于 `CommandRouter.Report.BuildRuleVerifications`）；索引不可用/条目缺失如实标注「标志未核」；Raw 条目基准恒 `pending-original`；legacy 规则文本逐字不变。View 侧填表未接线（见上条 7），不随本波变更。
+
+- 残余边界（与 §9 合并核对）：标准号身份阻塞（转换件无标准号，`external-corroborated`/`pending-original` 不得当已核验）；已核验层覆盖窄（仅检查相关摘录）；说明书人工锚点；BM25 同义召回有限（嵌入留后续）；Duplicate 需人工补 extraction 或指定序号。
+- 未执行项：真语料协议未在本切片执行（`docs/verification/clause-protocol.md` §2 核对表为空属诚实状态）。
