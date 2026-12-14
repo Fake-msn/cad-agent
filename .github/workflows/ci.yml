@@ -1,0 +1,28 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.x'
+      - name: restore
+        run: dotnet restore CadAgent.sln
+      - name: build
+        run: dotnet build CadAgent.sln --no-restore -v q --nologo
+      - name: test
+        # 排除口径由本仓库口径校准实测冻结（见 docs/verification/acceptance-3-protocol.md「CI 等价口径」）：
+        #   - FullyQualifiedName!~Zwcad：Zwcad live 用例需真机会话，环境性
+        #   - FullyQualifiedName!~RulePackageDataTests：RulePackageDataTests 比对 standards-src/extraction-*.md 语料，无语料时 DirectoryNotFoundException（真实语料不在 git），环境性
+        # 真实语料/图纸不在 git，CI 不跑 corpus/green；口径内失败必红，不得用 filter 掩盖。
+        run: dotnet test CadAgent.sln --no-build --nologo -v q --filter "FullyQualifiedName!~Zwcad&FullyQualifiedName!~RulePackageDataTests"
