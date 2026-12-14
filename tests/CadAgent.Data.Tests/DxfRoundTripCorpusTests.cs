@@ -403,6 +403,38 @@ public class DxfRoundTripCorpusTests
         }
     }
 
+    /// <summary>切片 #4 Task 4（D4-3 合成兜底，证据等级=SyntheticFile）：
+    /// 顶层 Spline 有理权重（非全 1）经 DxfWriter 落盘 → DxfReader 读回后签名全等；
+    /// 权重变异必改签名。语料若含有理样条，由 SaveWorking_Reload_* 语料用例覆盖真实往返。</summary>
+    [Fact]
+    public void SemanticSignature_RationalSpline_FileRoundTrip_PreservesWeights()
+    {
+        var spline = new ACadSharp.Entities.Spline { Degree = 3, Flags = ACadSharp.Entities.SplineFlags.Rational };
+        spline.ControlPoints.AddRange(new[] { new CSMath.XYZ(0, 0, 0), new CSMath.XYZ(10, 0, 0), new CSMath.XYZ(10, 10, 0), new CSMath.XYZ(0, 10, 0) });
+        spline.Knots.AddRange(new[] { 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0 });
+        spline.Weights.AddRange(new[] { 1.0, 0.75, 1.5, 1.0 });
+        string path = DxfFixture.CreateTempDxf(doc => doc.Entities.Add(spline));
+        try
+        {
+            var session = DrawingSession.Load(path);
+            string before = SemanticSignature(session);
+            session.SaveWorking();
+            session.Reload();
+            var reread = Assert.Single(session.Doc.Entities.OfType<ACadSharp.Entities.Spline>());
+            Assert.Equal(new[] { 1.0, 0.75, 1.5, 1.0 }, reread.Weights);
+            Assert.Equal(before, SemanticSignature(session));
+
+            string baseline = SemanticSignature(session);
+            reread.Weights[1] = 0.5;
+            Assert.NotEqual(baseline, SemanticSignature(session));
+        }
+        finally
+        {
+            File.Delete(path);
+            File.Delete(path + ".working.dxf");
+        }
+    }
+
     /// <summary>切片 #4 Task 3：整圆标记对 DXF 往返不变（13 组实测形态；写出器归一化口径）。</summary>
     [Theory]
     [InlineData(0, 0)]
