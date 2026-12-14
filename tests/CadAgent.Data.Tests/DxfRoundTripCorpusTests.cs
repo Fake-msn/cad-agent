@@ -47,7 +47,7 @@ public class DxfRoundTripCorpusTests
         table.AppendLine("独立语义签名：不调用 ComputeHash/ProjectEntity；公共字段 + 类型专属几何/文本/属性，G12（12 位有效数字，约 1e-12 相对精度）规范化；角度按 DXF 存储语义以 2π 取模，作为跨周期写出的预防性容差（本批实测漂移为 1-ULP）。");
         table.AppendLine("所有 double 数值字段以 G12 序列化，且 |value|<1e-12 的近零噪声归零；G12 吸收其余 1-ULP 文本漂移。钉测证明 1-ULP 噪声不改签名、约 2e-9 相对几何变化必改签名，实体数与投影哈希仍严格相等。");
         table.AppendLine("Hatch 边界样条 XY/结点/有理权重覆盖；非有理样条的 Z（权重而非高程）与派生 Weights 归一，避免写出默认权重 1 被误判为几何变化。");
-        table.AppendLine("未覆盖：OCS 法向/厚度、线型名称、文字样式/对齐模式/宽度因子、折线 ConstantWidth/曲线切线、Hatch 图案/关联边界句柄、表格/布局元数据；顶层 Ellipse/Spline/Dimension/Leader/Image 等未单列类型仅公共字段入签名与哈希。");
+        table.AppendLine("未覆盖：OCS 法向/厚度、线型名称、文字样式/对齐模式/宽度因子、折线 ConstantWidth/曲线切线、Hatch 图案/关联边界句柄、表格/布局元数据；顶层 Ellipse/Spline/Dimension/Leader/RasterImage 五类已单列专属字段入签名与哈希（切片 #4），其余未单列类型（如 Point/Solid/3DFace）仅公共字段入签名与哈希。");
         table.AppendLine();
         table.AppendLine("| 图纸 | 实体数 before | 实体数 after | 计数 | 投影哈希 | 语义签名 | 丢失 | 新增 | 类型直方图Δ | 值漂移行数 | 首值漂移 |");
         table.AppendLine("|---|---|---|---|---|---|---|---|---|---|---|");
@@ -200,6 +200,58 @@ public class DxfRoundTripCorpusTests
             File.Delete(path);
             File.Delete(path + ".working.dxf");
         }
+    }
+
+    /// <summary>切片 #4 Task 2：五类实体（Ellipse/Spline/Dimension/Leader/RasterImage）签名专属字段非空判别。
+    /// 与哈希投影同字段口径；不可投影字段（Flags1/ClipMode）不入签名。</summary>
+    [Fact]
+    public void SemanticSignature_FiveTypes_CoversTypeSpecificFields()
+    {
+        var ellipse = new ACadSharp.Entities.Ellipse
+        {
+            Center = new(10, 20, 0), MajorAxisEndPoint = new(5, 0, 0), RadiusRatio = 0.5,
+            StartParameter = 0.25, EndParameter = 2.75,
+        };
+        var spline = new ACadSharp.Entities.Spline { Degree = 3, Flags = ACadSharp.Entities.SplineFlags.Rational };
+        spline.ControlPoints.AddRange(new[] { new CSMath.XYZ(0, 0, 0), new CSMath.XYZ(10, 0, 0), new CSMath.XYZ(10, 10, 0), new CSMath.XYZ(0, 10, 0) });
+        spline.Knots.AddRange(new[] { 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0 });
+        spline.Weights.AddRange(new[] { 1.0, 0.75, 1.5, 1.0 });
+        var dimension = new ACadSharp.Entities.DimensionLinear
+        {
+            DefinitionPoint = new CSMath.XYZ(10, 2, 0), InsertionPoint = new CSMath.XYZ(5, 5, 0),
+            Text = "%%c10", TextRotation = 0.5, TextMiddlePoint = new CSMath.XYZ(5, 6, 0),
+        };
+        var leader = new ACadSharp.Entities.Leader
+        {
+            ArrowHeadEnabled = true, PathType = ACadSharp.Entities.LeaderPathType.StraightLineSegments,
+            TextHeight = 2.5, TextWidth = 10,
+        };
+        leader.Vertices.AddRange(new[] { new CSMath.XYZ(0, 0, 0), new CSMath.XYZ(10, 10, 0), new CSMath.XYZ(20, 10, 0) });
+        var definition = new ACadSharp.Objects.ImageDefinition("probe.png");
+        var image = new ACadSharp.Entities.RasterImage(definition)
+        {
+            InsertPoint = new CSMath.XYZ(1, 2, 0), UVector = new CSMath.XYZ(3, 0, 0), VVector = new CSMath.XYZ(0, 2, 0),
+            Size = new CSMath.XY(640, 480), Flags = ACadSharp.Entities.ImageDisplayFlags.ShowImage,
+        };
+        var doc = new ACadSharp.CadDocument();
+        doc.ImageDefinitions.Add(definition);
+        doc.Entities.Add(ellipse); doc.Entities.Add(spline); doc.Entities.Add(dimension);
+        doc.Entities.Add(leader); doc.Entities.Add(image);
+        var session = new DrawingSession("mem", doc);
+
+        string baseline = SemanticSignature(session);
+        void Changed(Action mutate, string field)
+        {
+            mutate();
+            Assert.False(baseline == SemanticSignature(session), $"语义签名必须覆盖 {field}");
+            baseline = SemanticSignature(session);
+        }
+
+        Changed(() => ellipse.RadiusRatio = 0.25, "Ellipse radiusRatio");
+        Changed(() => spline.Weights[1] = 0.5, "Spline weight");
+        Changed(() => dimension.Text = "%%c12", "Dimension text");
+        Changed(() => leader.TextWidth = 12, "Leader textWidth");
+        Changed(() => image.Brightness = 51, "RasterImage brightness");
     }
 
     [Fact]
@@ -552,6 +604,38 @@ public class DxfRoundTripCorpusTests
                         }
                     }
                 }
+                break;
+            // 切片 #4：五类专属签名（G12 容差口径不变；不可投影字段不入签名）。
+            case ACadSharp.Entities.Ellipse ellipse:
+                sb.Append($";center={Point(ellipse.Center)};major={Point(ellipse.MajorAxisEndPoint)};radiusRatio={Num(ellipse.RadiusRatio)};" +
+                    $"startParameter={Angle(ellipse.StartParameter)};endParameter={Angle(ellipse.EndParameter)};fullEllipse={ellipse.IsFullEllipse};" +
+                    $"normal={Point(ellipse.Normal)};thickness={Num(ellipse.Thickness)}");
+                break;
+            case ACadSharp.Entities.Spline spline:
+                sb.Append($";degree={spline.Degree};flags={(int)spline.Flags};closed={spline.IsClosed};periodic={spline.IsPeriodic}");
+                foreach (var cp in spline.ControlPoints) sb.Append($";cp={Point(cp)}");
+                foreach (var fp in spline.FitPoints) sb.Append($";fp={Point(fp)}");
+                foreach (double knot in spline.Knots) sb.Append($";knot={Num(knot)}");
+                foreach (double weight in spline.Weights) sb.Append($";weight={Num(weight)}");
+                break;
+            case ACadSharp.Entities.Dimension dimension:
+                // 剔字段（切片 #4 语料实测）：Text 空串/Null 区分往返不保真（写盘丢空组 1→读回 null），
+                // 与哈希投影同口径归一（插值时空串≡null 坍缩）；非空文本内容仍全覆盖（钉测不放宽）。
+                sb.Append($";definition={Point(dimension.DefinitionPoint)};insertion={Point(dimension.InsertionPoint)};" +
+                    $"text={Field(string.IsNullOrEmpty(dimension.Text) ? null : dimension.Text)};textMiddle={Point(dimension.TextMiddlePoint)};textRotation={Angle(dimension.TextRotation)};" +
+                    $"style={Field(dimension.Style?.Name)};flags={(int)dimension.Flags};version={dimension.Version}");
+                break;
+            case ACadSharp.Entities.Leader leader:
+                sb.Append($";pathType={leader.PathType};creationType={leader.CreationType};arrowHead={leader.ArrowHeadEnabled};" +
+                    $"hookDirection={leader.HookLineDirection};hasHookline={leader.HasHookline};" +
+                    $"textHeight={Num(leader.TextHeight)};textWidth={Num(leader.TextWidth)}");
+                foreach (var v in leader.Vertices) sb.Append($";vertex={Point(v)}");
+                break;
+            case ACadSharp.Entities.RasterImage image:
+                sb.Append($";insert={Point(image.InsertPoint)};u={Point(image.UVector)};v={Point(image.VVector)};size={PointXY(image.Size)};" +
+                    $"flags={(int)image.Flags};showImage={image.ShowImage};brightness={image.Brightness};" +
+                    $"contrast={image.Contrast};fade={image.Fade};file={Field(image.Definition?.FileName)}");
+                foreach (var v in image.ClipBoundaryVertices) sb.Append($";clip={PointXY(v)}");
                 break;
             case ACadSharp.Entities.UnknownEntity unknown:
                 sb.Append($";object={Field(unknown.ObjectName)};class={Field(unknown.DxfClass?.CppClassName)}");
