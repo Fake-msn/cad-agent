@@ -55,3 +55,10 @@ corpus/green 后续执行用法（供用户补跑；不造 manifest、不伪造�
 - corpus/green 以本机实跑为准；CI 无语料，不等价（见 §1）。
 - CI 首次实跑结论：待首个 PR 触发。
 - acceptance.yml 手动触发结论：待手动触发。
+
+## 5. 脱敏校验（交付物口径）
+
+- 检查对象：本协议文档、spec 回填、`outputs/acceptance-3/**/report.json|report.md` 等**交付物**。
+- 检查口径（稳健，任意盘符，勿只查 C:\D:\）：`grep -rlE '[A-Za-z]:[\\/]' <对象>` 与机名 `$(hostname)` 两查，命中即不通过。
+- 实测（2026-12-14）：交付物 paths-ok + hostname-ok。
+- 边界：`outputs/acceptance-3/r1/run*.log` 为 Task 1 口径校准的**原始跑批日志**（本地证据件、非交付物、不入 git），按其性质含本机临时路径——不适用交付物脱敏检查，仅作证据留存。
