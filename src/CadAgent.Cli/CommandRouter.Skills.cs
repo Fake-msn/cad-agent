@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using CadAgent.Core;
 using CadAgent.Data;
+using CadAgent.Data.Clauses;
 using CadAgent.Data.Handlers;
 using CadAgent.Data.Rules;
 using CadAgent.Data.Semantic;
@@ -366,16 +367,61 @@ public static partial class CommandRouter
     }
 
     /// <summary>
-    /// 规则集装配（2b-ii-a T6）：builtin + --skill 包（可重复，显式目录路径，按出现序）
-    /// →SkillSet.Compose。adjudicate 孤儿校验消费 ContainsRule；T7 check/scan --skill
-    /// 接线复用同一加载路径（check 消费 AllRules/RulePackVersion，scan 消费 MergedAliases）。
+    /// 规则集装配（2b-ii-a T6；切片#7 T8 增条款绑定）：builtin + --skill 包（可重复，显式目录
+    /// 路径，按出现序）。无任何规则含 ClauseRef → 直接 Compose（legacy 零成本）；含 →
+    /// ResolveStandardsDir + ClauseIndexStore.Current（Error→InvalidOperationException，
+    /// 由 Run 兜底 stderr + exit 1，不记账）→ 逐规则 ClauseResolver.Resolve（--allow-unverified
+    /// 决定放行；Error→抛含规则 Id；放行 Allowance 收集进 allowances 由调用方记账）→
+    /// 重建 SkillPackage（sealed class，对象初始化器重建而非 with）后 Compose。
+    /// adjudicate 孤儿校验消费 ContainsRule；T7 check/scan --skill 接线复用同一加载路径
+    /// （check 消费 AllRules/RulePackVersion，scan 消费 MergedAliases）。
     /// skill 目录非法/规则 Id 冲突→异常由 Run 兜底 stderr + exit 1
     /// （用法错误不审计——与 adjudicate 互斥校验先例一致，校验先于任何副作用）。
     /// </summary>
-    private static SkillSet LoadRuleSet(string[] args, TextWriter? stderr = null)
+    private static SkillSet LoadRuleSet(string[] args, TextWriter? stderr = null,
+        string? agentDir = null, List<ClauseAllowance>? allowances = null)
     {
         var packages = GetOptionValues(args, "--skill", stderr).Select(SkillLoader.LoadDirectory).ToList();
-        return SkillSet.Compose(BuiltinRules.Load(), packages);
+        var builtin = BuiltinRules.Load();
+
+        bool anyRef = builtin.Any(r => r.ClauseRef is not null) ||
+                      packages.Any(p => p.Rules.Any(r => r.ClauseRef is not null));
+        if (!anyRef) return SkillSet.Compose(builtin, packages);          // legacy 零成本
+
+        if (agentDir is null)
+            throw new InvalidOperationException(
+                "含 clauseRef 的规则需要在支持条款绑定的入口（check / run / report / clause verify --rule）配合 --project 使用；当前命令未接入 agentDir，暂不可用 clauseRef 规则");
+        if (args.Contains("--allow-unverified") && allowances is null)
+            throw new InvalidOperationException(
+                "--allow-unverified 放行必须在支持审计的入口使用（check / run / report / clause verify --rule）；当前命令不支持放行（放行必记 clause-unverified-allowed）");
+        string? std = ResolveStandardsDir(args);
+        if (std is null)
+            throw new InvalidOperationException("含 clauseRef 的规则需要 standards-src（可用 --standards 指定）");
+        var load = ClauseIndexStore.Current(agentDir, std, Path.Combine(agentDir, "clauses-src"));
+        if (load.Index is null) throw new InvalidOperationException(load.Error!);
+
+        bool allowUnverified = args.Contains("--allow-unverified");
+        Rule Bind(Rule r)
+        {
+            var res = ClauseResolver.Resolve(r, load.Index, allowUnverified);
+            if (res.Error is not null)
+                throw new InvalidOperationException($"规则 {r.Id} 条款绑定失败: {res.Error}");
+            if (res.Allowance is not null) allowances?.Add(res.Allowance);
+            return res.Resolved;
+        }
+
+        var boundBuiltin = builtin.Select(Bind).ToList();
+        var boundPackages = packages.Select(p => new SkillPackage
+        {
+            Manifest = p.Manifest,
+            Rules = p.Rules.Select(Bind).ToList(),
+            Aliases = p.Aliases,
+            Steps = p.Steps,
+            Symbols = p.Symbols,
+            RoomNames = p.RoomNames,
+            SourceDir = p.SourceDir,
+        }).ToList();
+        return SkillSet.Compose(boundBuiltin, boundPackages);
     }
 
     /// <summary>
