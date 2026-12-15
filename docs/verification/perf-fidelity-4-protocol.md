@@ -59,7 +59,7 @@
 ## 4. 脱敏与未执行项
 
 - 交付物两查（任意盘符 + 机名）：`paths-ok` + `hostname-ok`（grep 无命中；对最终提交版协议与 spec 复查，命令与输出见 task-7 报告）。
-- 门禁口径差异（如实记录）：本 worktree 门禁 **3301 通过/0 失败/32 跳过**，主检出基线 3287/0/17——+15 跳过（Cli 13、Data 2）经审查逐个定性为**环境门控**（非失败、**非本切片覆盖回退**）：worktree 仅复制 standards-src 与 corpus，`outputs/tarch-t3|tarch-elec|tarch-native*|api-probe|view-closure` 等真实标本只在主检出，缺件时 SkippableFact 显式 Skip。15 个=RealT3SpecimenTests 2、RealElecT3SpecimenTests 3、UnparsedGateCliTests 7（含 4 行 Theory）、RealVisionScanE2ETests 1、SheetTilerTests 1、RealBlockFingerprintTests 1（逐名清单见 task-7-report.md 修复轮附录）；15 个所在测试文件零改动，算术闭合 3304+29=3333（3304=主检出 3287 通过+17 跳过全量；+29 新用例=3333=worktree 3301 通过+32 跳过全量）。合并结果门禁以主检出为准（预期 3316 通过/0 失败/17 跳过，待主控在 main 实跑核对）。
+- 门禁口径差异（如实记录）：本 worktree 门禁 **3301 通过/0 失败/32 跳过**，主检出基线 3287/0/17——+15 跳过（Cli 13、Data 2）经审查逐个定性为**环境门控**（非失败、**非本切片覆盖回退**）：worktree 仅复制 standards-src 与 corpus，`outputs/tarch-t3|tarch-elec|tarch-native*|api-probe|view-closure` 等真实标本只在主检出，缺件时 SkippableFact 显式 Skip。15 个=RealT3SpecimenTests 2、RealElecT3SpecimenTests 3、UnparsedGateCliTests 7（含 4 行 Theory）、RealVisionScanE2ETests 1、SheetTilerTests 1、RealBlockFingerprintTests 1（逐名清单见 task-7-report.md 修复轮附录）；15 个所在测试文件零改动，算术闭合 3304+29=3333（3304=主检出 3287 通过+17 跳过全量；+29 新用例=3333=worktree 3301 通过+32 跳过全量）。合并结果门禁以主检出为准（实测核对完成：**3451 通过 / 0 失败 / 17 跳过**，2026-12-15，PR#49 squash 9a99d06 合并后主检出全量实跑；= 3287 基线 + 164 新用例〔含合并前 ISTQB 补强的逐字段变异矩阵等〕，跳过 17 恰回基线——worktree 的 15 个环境门控跳过在主检出真实标本在位时全部执行通过，环境门控定性获实证）。
 - 未执行（均留档）：
   - **千万级图验证**：未执行（样本止于 95.8 万图元档）。
   - **属性级丢失 writer/reader 判定**：未执行（现口径为句柄/实体级定型：「丢失」=before 有 after 无，写出件类型限定配对判 writer/reader；属性粒度未判）。
