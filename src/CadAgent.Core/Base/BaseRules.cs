@@ -32,7 +32,7 @@ public static class BaseRuleLoader
     {
         public int Version { get; set; }
         public string? DefaultAction { get; set; }
-        public List<RuleDto>? Rules { get; set; }
+        public List<RuleDto?>? Rules { get; set; }
     }
 
     private sealed class RuleDto
@@ -50,11 +50,16 @@ public static class BaseRuleLoader
         if (dto.DefaultAction is not null && !string.Equals(dto.DefaultAction, "gray", StringComparison.OrdinalIgnoreCase))
             throw new InvalidRuleException($"defaultAction 只支持 gray（实际 '{dto.DefaultAction}'）");
         var rules = new List<BaseLayerRule>();
-        foreach (var r in dto.Rules ?? new List<RuleDto>())
+        foreach (var r in dto.Rules ?? new List<RuleDto?>())
         {
+            if (r is null)
+                throw new InvalidRuleException("rules[] 项不可为 null");
             if (string.IsNullOrWhiteSpace(r.Pattern))
                 throw new InvalidRuleException("rules[].pattern 不能为空");
-            if (!Enum.TryParse<BaseAction>(r.Action, ignoreCase: true, out var act))
+            // TryParse 会把数字/逗号列表解析为数值（"3"→3 越界；"gray, hide"→0|1=1 恰好是 Hide）——
+            // IsDefined 否决越界值，名字回环再否决非字面名（逗号列表/数字串），只接受 gray/hide/drop。
+            if (!Enum.TryParse<BaseAction>(r.Action, ignoreCase: true, out var act) || !Enum.IsDefined(act)
+                || !string.Equals(act.ToString(), r.Action, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidRuleException($"rules[].action 非法 '{r.Action}'（只支持 gray/hide/drop）");
             bool isGlob = r.Pattern.Contains('*') || r.Pattern.Contains('?');
             rules.Add(new BaseLayerRule(r.Pattern!, act, isGlob));

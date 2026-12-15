@@ -41,6 +41,12 @@ public class BaseRulesTests
     [InlineData("bad yaml: [unclosed")]
     [InlineData("version: 1\ndefaultAction: gray\nrules:\n  - pattern: \"\"\n    action: gray\n")]
     [InlineData("version: 1\ndefaultAction: gray\nrules:\n  - pattern: \"A-*\"\n    action: vanish\n")]
+    // 修复轮 1（Important-2）：TryParse 会把数字/逗号列表解析为数值（"3"→3 越界；
+    // "gray, hide"→0|1=1 恰好落在 Hide 上，IsDefined 单独否决不掉）——两者必须与非法名一样抛。
+    [InlineData("version: 1\ndefaultAction: gray\nrules:\n  - pattern: \"A-*\"\n    action: 3\n")]
+    [InlineData("version: 1\ndefaultAction: gray\nrules:\n  - pattern: \"A-*\"\n    action: \"gray, hide\"\n")]
+    // 修复轮 1（Important-3）：rules[] 空项经 YamlDotNet 得 null 元素，不得 NRE 穿透 fail-safe。
+    [InlineData("version: 1\ndefaultAction: gray\nrules:\n  -\n")]
     public void LoadYaml_Invalid_ThrowsInvalidRuleException_WithLineWhenAvailable(string yaml)
     {
         Assert.Throws<InvalidRuleException>(() => BaseRuleLoader.LoadYaml(yaml));
@@ -65,6 +71,18 @@ public class BaseRulesTests
     }
 
     [Fact]
+    public void TryLoadOrFallback_NullRuleItem_ReturnsFalseWithWarning_NotNre()
+    {
+        // 修复轮 1（Important-3）：rules:\n  -（空项）→ null 元素；必须走 InvalidRuleException
+        // 被 fail-safe 捕获（false+警告），不得以 NullReferenceException 穿透「不抛」契约。
+        bool ok = BaseRuleLoader.TryLoadYamlOrFallback("version: 1\ndefaultAction: gray\nrules:\n  -\n",
+            out var set, out var warnings);
+        Assert.False(ok);
+        Assert.Empty(set.Rules);
+        Assert.Contains(warnings, w => w.Contains("rules[] 项不可为 null"));
+    }
+
+    [Fact]
     public void ThreeLayerPriority_ExplicitOverProjectOverBuiltin()
     {
         // 高优先级集合在前；Decide 取首个命中
@@ -75,5 +93,105 @@ public class BaseRulesTests
         Assert.Equal(BaseAction.Drop, BaseRuleMatcher.Decide(merged, "A-WALL").Action);
         var noExplicit = BaseRuleSet.Merge(new[] { project, builtin });
         Assert.Equal(BaseAction.Gray, BaseRuleMatcher.Decide(noExplicit, "A-WALL").Action);
+    }
+
+    // —— BaseRuleSources.Load 三层文件 fail-safe 分支（修复轮 1：Important-1）——
+    // 临时目录用 Guid 命名 + finally 清理；好/坏 YAML 均落盘为真实文件。
+
+    private const string SrcExplicitYaml = "version: 1\ndefaultAction: gray\nrules:\n  - pattern: \"A-WALL\"\n    action: hide\n";
+    private const string SrcProjectYaml = "version: 1\ndefaultAction: gray\nrules:\n  - pattern: \"A-WALL\"\n    action: drop\n  - pattern: \"A-PROJ\"\n    action: drop\n";
+    private const string SrcBadYaml = "version: 1\ndefaultAction: gray\nrules:\n  - pattern: \"\"\n    action: gray\n";
+
+    private static string NewTempDir()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"baserules-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    [Fact]
+    public void Load_ExplicitRulesMissing_ThrowsInvalidRuleException_WithPath()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string missing = Path.Combine(dir, "no-such-rules.yaml");
+            var ex = Assert.Throws<InvalidRuleException>(() => BaseRuleSources.Load(dir, missing, new List<string>()));
+            Assert.Contains("--rules 文件不存在", ex.Message);
+            Assert.Contains(missing, ex.Message);
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
+    public void Load_ExplicitRulesBadYaml_ThrowsInvalidRuleException()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string rulesPath = Path.Combine(dir, "explicit.yaml");
+            File.WriteAllText(rulesPath, SrcBadYaml);
+            Assert.Throws<InvalidRuleException>(() => BaseRuleSources.Load(dir, rulesPath, new List<string>()));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
+    public void Load_ProjectRulesBad_WarnsAndSkips_ExplicitAndBuiltinUnaffected()
+    {
+        // 项目层坏 → "project base-rules ignored" 警告 + 跳过；显式层规则在场、内置层仍被尝试（不波及）。
+        string dir = NewTempDir();
+        try
+        {
+            string rulesPath = Path.Combine(dir, "explicit.yaml");
+            File.WriteAllText(rulesPath, SrcExplicitYaml);                              // 好 YAML：显式层
+            File.WriteAllText(Path.Combine(dir, "base-rules.yaml"), SrcBadYaml);        // 坏 YAML：项目层
+            var warnings = new List<string>();
+            var merged = BaseRuleSources.Load(dir, rulesPath, warnings);
+            Assert.Contains(warnings, w => w.StartsWith("project base-rules ignored:"));
+            Assert.Contains(merged.Rules, r => r.Pattern == "A-WALL" && r.Action == BaseAction.Hide); // 显式层在场
+            // 内置层在项目失败后仍被尝试：当前内置资源未嵌入（Task 2 前）恒产生独立 builtin 警告。
+            // Task 2 嵌入资源后此断言需改为「内置规则在场」。
+            Assert.Contains(warnings, w => w.StartsWith("builtin base-rules ignored"));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
+    public void Load_GoodExplicitAndProject_MergedInPriorityOrder()
+    {
+        // 好 YAML：显式 > 项目 的在场性、合并顺序、冲突取首（显式胜出）。
+        string dir = NewTempDir();
+        try
+        {
+            string rulesPath = Path.Combine(dir, "explicit.yaml");
+            File.WriteAllText(rulesPath, SrcExplicitYaml);
+            File.WriteAllText(Path.Combine(dir, "base-rules.yaml"), SrcProjectYaml);
+            var warnings = new List<string>();
+            var merged = BaseRuleSources.Load(dir, rulesPath, warnings);
+            Assert.DoesNotContain(warnings, w => w.StartsWith("project base-rules ignored") || w.StartsWith("--rules"));
+            // 各层规则在场且显式层在前（内置层若在场则追加其后，取前 3 条断言不受其影响）
+            Assert.Equal(new[] { "A-WALL", "A-WALL", "A-PROJ" },
+                merged.Rules.Take(3).Select(r => r.Pattern).ToArray());
+            Assert.Equal(BaseAction.Hide, BaseRuleMatcher.Decide(merged, "A-WALL").Action); // 冲突：显式胜出
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
+    public void Load_BuiltinBad_WarnsAndSkips_AllGrayFallback()
+    {
+        // 内置坏 → "builtin base-rules ignored (all-gray fallback)" 警告 + 空集（全灰），不抛。
+        // 当前内置资源未嵌入（Task 2 前）恒走此分支；Task 2 嵌入好资源后本用例需改为坏内置注入（或移除）。
+        string dir = NewTempDir();
+        try
+        {
+            var warnings = new List<string>();
+            var merged = BaseRuleSources.Load(dir, rulesPath: null, warnings);
+            Assert.Contains(warnings, w => w.StartsWith("builtin base-rules ignored (all-gray fallback):"));
+            Assert.Empty(merged.Rules); // 全灰回落
+            Assert.Equal(BaseAction.Gray, BaseRuleMatcher.Decide(merged, "A-WALL").Action);
+        }
+        finally { Directory.Delete(dir, recursive: true); }
     }
 }
