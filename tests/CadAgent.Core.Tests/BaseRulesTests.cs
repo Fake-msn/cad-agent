@@ -139,7 +139,7 @@ public class BaseRulesTests
     [Fact]
     public void Load_ProjectRulesBad_WarnsAndSkips_ExplicitAndBuiltinUnaffected()
     {
-        // 项目层坏 → "project base-rules ignored" 警告 + 跳过；显式层规则在场、内置层仍被尝试（不波及）。
+        // 项目层坏 → "project base-rules ignored" 警告 + 跳过；显式层规则在场、内置层真实加载（Task 2 嵌入资源后改写：不再断言 builtin 警告）。
         string dir = NewTempDir();
         try
         {
@@ -149,10 +149,13 @@ public class BaseRulesTests
             var warnings = new List<string>();
             var merged = BaseRuleSources.Load(dir, rulesPath, warnings);
             Assert.Contains(warnings, w => w.StartsWith("project base-rules ignored:"));
+            Assert.DoesNotContain(warnings, w => w.StartsWith("builtin base-rules ignored")); // 内置层未受项目层波及
             Assert.Contains(merged.Rules, r => r.Pattern == "A-WALL" && r.Action == BaseAction.Hide); // 显式层在场
-            // 内置层在项目失败后仍被尝试：当前内置资源未嵌入（Task 2 前）恒产生独立 builtin 警告。
-            // Task 2 嵌入资源后此断言需改为「内置规则在场」。
-            Assert.Contains(warnings, w => w.StartsWith("builtin base-rules ignored"));
+            // 内置层真实加载（Task 2 嵌入 cadagent.base.default.yaml）：内置规则逐条在场（追加在显式层后）。
+            var builtin = BaseRuleLoader.LoadDefault();
+            Assert.NotEmpty(builtin.Rules);
+            foreach (var br in builtin.Rules)
+                Assert.Contains(merged.Rules, r => r.Pattern == br.Pattern && r.Action == br.Action);
         }
         finally { Directory.Delete(dir, recursive: true); }
     }
@@ -182,8 +185,9 @@ public class BaseRulesTests
     public void Load_BuiltinBad_WarnsAndSkips_AllGrayFallback()
     {
         // 内置坏 → "builtin base-rules ignored (all-gray fallback)" 警告 + 空集（全灰），不抛。
-        // 当前内置资源未嵌入（Task 2 前）恒走此分支；Task 2 嵌入好资源后本用例需改为坏内置注入（或移除）。
+        // Task 2 嵌入好资源后经 DefaultYamlSourceForTests 注入坏内置（口径不变：警告 + 空集全灰）。
         string dir = NewTempDir();
+        BaseRuleLoader.DefaultYamlSourceForTests = () => SrcBadYaml;
         try
         {
             var warnings = new List<string>();
@@ -192,6 +196,10 @@ public class BaseRulesTests
             Assert.Empty(merged.Rules); // 全灰回落
             Assert.Equal(BaseAction.Gray, BaseRuleMatcher.Decide(merged, "A-WALL").Action);
         }
-        finally { Directory.Delete(dir, recursive: true); }
+        finally
+        {
+            BaseRuleLoader.DefaultYamlSourceForTests = null;
+            Directory.Delete(dir, recursive: true);
+        }
     }
 }

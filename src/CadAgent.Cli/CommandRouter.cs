@@ -75,6 +75,7 @@ public static partial class CommandRouter
                     : positional.Length > 1 && positional[1] == "describe"
                         ? BuildingDescribe(args, RequireOption(args, "--drawing"), agentDir, session, stdout, stderr)
                         : UnknownBuildingSubcommand(positional.Length > 1 ? positional[1] : "", stderr);
+                case "base": return Base(args, positional, agentDir, session, stdout, stderr);
                 case "clause": return Clause(args, positional, agentDir, session, stdout, stderr);
                 case "lighting": return Lighting(args, positional, agentDir, session, stdout, stderr);
                 case "check": return Check(args, RequireOption(args, "--drawing"), agentDir, session, stdout, stderr);
@@ -1614,7 +1615,7 @@ public static partial class CommandRouter
 
     private static int Usage(TextWriter stderr)
     {
-        stderr.WriteLine("用法: cadagent <intake|run|rollback|audit verify|roles show|semantic scan|semantic show|semantic map|semantic promote|check|rule adjudicate|rule list|skill list|skill validate|skill run|report export|view> [参数] [--project <dir>]");
+        stderr.WriteLine("用法: cadagent <base|intake|run|rollback|audit verify|roles show|semantic scan|semantic show|semantic map|semantic promote|check|rule adjudicate|rule list|skill list|skill validate|skill run|report export|view> [参数] [--project <dir>]");
         return 1;
     }
 

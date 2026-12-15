@@ -26,6 +26,9 @@
     <EmbeddedResource Include="..\..\rules\clearance\wall.yaml" LogicalName="cadagent.clearance.wall.yaml" />
     <EmbeddedResource Include="..\..\rules\clearance\obstacle.yaml" LogicalName="cadagent.clearance.obstacle.yaml" />
     <EmbeddedResource Include="..\..\rules\clearance\luminaire.yaml" LogicalName="cadagent.clearance.luminaire.yaml" />
+    <!-- LogicalName 必须精确为 cadagent.base.default.yaml（BaseRuleLoader.LoadDefault 按此名取流；
+         默认命名空间前缀会静默失配→LoadDefault 恒抛）。 -->
+    <EmbeddedResource Include="..\..\rules\base-default.yaml" LogicalName="cadagent.base.default.yaml" />
   </ItemGroup>
 
 </Project>

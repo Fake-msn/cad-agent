@@ -69,9 +69,15 @@ public static class BaseRuleLoader
 
     public static BaseRuleSet LoadFile(string path) => LoadYaml(File.ReadAllText(path));
 
+    /// <summary>测试缝（Task 2）：非 null 时 LoadDefault() 用其返回的 YAML 文本替代嵌入资源。
+    /// 仅供 Core.Tests 注入坏内置以覆盖 fail-safe 分支；生产代码不设置，行为不变。</summary>
+    internal static Func<string>? DefaultYamlSourceForTests;
+
     /// <summary>内置默认：嵌入资源 cadagent.base.default.yaml（缺失即 InvalidRuleException，不静默空）。</summary>
     public static BaseRuleSet LoadDefault()
     {
+        var testSource = DefaultYamlSourceForTests;
+        if (testSource is not null) return LoadYaml(testSource());
         var asm = typeof(BaseRuleLoader).Assembly;
         const string name = "cadagent.base.default.yaml";
         using var s = asm.GetManifestResourceStream(name)
