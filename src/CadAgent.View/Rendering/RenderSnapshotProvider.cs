@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -143,7 +144,13 @@ public sealed class RenderSnapshotProvider : IRenderSnapshot
         }
     }
 
-    public byte[] RenderPng(string sheetId, (double MinX, double MinY, double MaxX, double MaxY) rect, int w, int h)
+    /// <summary>快照分段耗时（切片 #4 诊断口径，非门禁）：Crop=裁剪、Draw=布局+RTB分配+栅格化、Encode=PNG 编码。</summary>
+    public sealed record SnapshotTimings(double CropMs, double DrawMs, double EncodeMs);
+
+    public byte[] RenderPng(string sheetId, (double MinX, double MinY, double MaxX, double MaxY) rect, int w, int h) =>
+        RenderPng(sheetId, rect, w, h, out _);
+
+    public byte[] RenderPng(string sheetId, (double MinX, double MinY, double MaxX, double MaxY) rect, int w, int h, out SnapshotTimings timings)
     {
         var sheet = _session.Sheets.FirstOrDefault(s => s.SheetId == sheetId)
             ?? throw new ArgumentException($"未知幅面: {sheetId}", nameof(sheetId));
@@ -168,12 +175,15 @@ public sealed class RenderSnapshotProvider : IRenderSnapshot
         // R6（视觉接线 T3）：瓦片级（rect≠幅面 bounds）用几何相交裁剪——穿越瓦片的长导线
         // 锚点在瓦片外，锚点裁剪会整体缺失（电缆可见性缺口）；幅面级（rect==FrameBounds，
         // overview/整幅）保持锚点语义（与幅面归属同口径）。
+        var cropSw = Stopwatch.StartNew();
         IReadOnlyList<RenderItem> items = rect == sheet.FrameBounds
             ? RenderModelBuilder.CropToFrame(source, rect)
             : RenderModelBuilder.CropToFrameIntersect(source, rect);
+        cropSw.Stop();
 
         // 投影以请求 rect 为准（世界/纸面矩形→w×h 像素，Fit 同口径：0.9 留白+居中）。
         CanvasProjection projection = CanvasProjection.FitView(rect, w, h);
+        var drawSw = Stopwatch.StartNew();
         var control = new SnapshotControl(items, projection, _options, CaptureDecisionsForTests);
         control.Measure(new Size(w, h));
         control.Arrange(new Rect(0, 0, w, h));
@@ -181,14 +191,18 @@ public sealed class RenderSnapshotProvider : IRenderSnapshot
         // 不得靠终结器延迟回收（内存峰值面）；Save 完毕即 Dispose。
         using var rtb = new RenderTargetBitmap(new PixelSize(w, h));
         rtb.Render(control);
+        drawSw.Stop();
         // Task6 seam：快照帧计数回写（与画布帧计数对拍，§6.3 结构一致性口径）。
         LastSnapshotItemCount = control.LastDrawnItemCount;
         LastSnapshotDowngraded = control.LastDowngraded;
         LastSnapshotDecisions = control.Decisions;
         LastSnapshotDrawnBounds = control.DrawnBounds;
         LastSnapshotSkippedTextHandles = control.SkippedTextHandles;
+        var encodeSw = Stopwatch.StartNew();
         using var ms = new MemoryStream();
         rtb.Save(ms);
+        encodeSw.Stop();
+        timings = new SnapshotTimings(cropSw.Elapsed.TotalMilliseconds, drawSw.Elapsed.TotalMilliseconds, encodeSw.Elapsed.TotalMilliseconds);
         return ms.ToArray();
     }
 }

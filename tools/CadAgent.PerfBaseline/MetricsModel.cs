@@ -65,6 +65,12 @@ internal sealed class Metrics
     public int HitCount;
     public long ManagedMb;
 
+    // 切片 #4：快照分段（诊断口径）与块展开深度；-1=未测哨兵（沿 LoadSourceMs 约定）。
+    public double SnapshotCropMs = -1;
+    public double SnapshotDrawMs = -1;
+    public double SnapshotEncodeMs = -1;
+    public int MaxInsertDepth = -1;
+
     // --corpus 模式回填（非 corpus 场景保持默认值）
     public string Key = "";
     public string? Sha256;
@@ -76,7 +82,11 @@ internal sealed class Metrics
         InteractiveFrameMs, HitMedianPerCallMs, RefinedFrameMs, SnapshotWarmMs, SnapshotMs,
         InteractiveRebuildMedianMs,
         LoadSourceMs < 0 ? LoadWorkingMs : LoadSourceMs, BuildMs, IndexBuildMs, HashColdMs,
-        ManagedMb, Sha256);
+        ManagedMb, Sha256,
+        SnapshotCropMs < 0 ? null : SnapshotCropMs,
+        SnapshotDrawMs < 0 ? null : SnapshotDrawMs,
+        SnapshotEncodeMs < 0 ? null : SnapshotEncodeMs,
+        MaxInsertDepth < 0 ? null : MaxInsertDepth);
 }
 
 /// <summary>基线 JSON 单图条目（spec §7.3 schemaVersion 1；时间 ms、内存 MB、内容 SHA-256 大写十六进制）。
@@ -84,7 +94,9 @@ internal sealed class Metrics
 internal sealed record BaselineEntry(string Name, string Kind, long SourceBytes, int ItemCount,
     double FrameMs, double HitPerItemMs, double RefinedMs, double SnapshotMs, double SnapshotColdMs,
     double RebuildMs,
-    double LoadMs, double BuildMs, double IndexMs, double HashMs, long MemoryMb, string? Sha256);
+    double LoadMs, double BuildMs, double IndexMs, double HashMs, long MemoryMb, string? Sha256,
+    double? SnapshotCropMs = null, double? SnapshotDrawMs = null, double? SnapshotEncodeMs = null,
+    int? MaxInsertDepth = null);
 
 /// <summary>
 /// 基线 JSON 顶层文档（spec §7.3）：Drawings 键 = 相对语料根路径（无绝对路径）；

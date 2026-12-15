@@ -276,4 +276,23 @@ public class RenderSnapshotProviderTests
         }
         finally { File.Delete(path); }
     }
+
+    [AvaloniaFact]
+    public void RenderPng_ReportsSegmentTimings_NonNegativeAndBoundByTotal()
+    {
+        // 切片 #4：分段计时非负且分段和 ≤ 总时×1.2（抖动容差 20%，spec §5）。
+        string path = TwoSheetDxf();
+        try
+        {
+            var session = DrawingSession.Load(path);
+            var provider = new RenderSnapshotProvider(session);
+            var sheet = session.Sheets[0];
+            var total = System.Diagnostics.Stopwatch.StartNew();
+            _ = provider.RenderPng(sheet.SheetId, sheet.FrameBounds, 400, 300, out var timings);
+            total.Stop();
+            Assert.True(timings.CropMs >= 0 && timings.DrawMs >= 0 && timings.EncodeMs >= 0);
+            Assert.True(timings.CropMs + timings.DrawMs + timings.EncodeMs <= total.Elapsed.TotalMilliseconds * 1.2);
+        }
+        finally { File.Delete(path); }
+    }
 }

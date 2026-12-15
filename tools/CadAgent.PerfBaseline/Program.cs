@@ -957,13 +957,20 @@ internal static class Program
         var provider = new RenderSnapshotProvider(session, renderOptions);
         string sheetId = session.Sheets[0].SheetId; // 幅面注册（懒构建）不计入快照耗时
         byte[] png = null!;
-        m.SnapshotMs = Ms(() => png = provider.RenderPng(sheetId, bounds, FrameWidth, FrameHeight));
+        m.SnapshotMs = Ms(() => png = provider.RenderPng(sheetId, bounds, FrameWidth, FrameHeight, out _));
         m.SnapshotColdMs = m.SnapshotMs;
         m.SnapshotKb = png.Length / 1024;
         // 信息项：重复快照（字体/几何一次性初始化后）；快照耗时方差较大，取 2 次最小值。
-        double warm1 = Ms(() => _ = provider.RenderPng(sheetId, bounds, FrameWidth, FrameHeight));
-        double warm2 = Ms(() => _ = provider.RenderPng(sheetId, bounds, FrameWidth, FrameHeight));
+        RenderSnapshotProvider.SnapshotTimings? t1 = null, t2 = null;
+        double warm1 = Ms(() => _ = provider.RenderPng(sheetId, bounds, FrameWidth, FrameHeight, out t1));
+        double warm2 = Ms(() => _ = provider.RenderPng(sheetId, bounds, FrameWidth, FrameHeight, out t2));
         m.SnapshotWarmMs = Math.Min(warm1, warm2);
+        RenderSnapshotProvider.SnapshotTimings warm = warm1 <= warm2 ? t1! : t2!; // 分段取自总时最小的那次暖调用（与 SnapshotWarmMs 同源）
+        m.SnapshotCropMs = warm.CropMs;
+        m.SnapshotDrawMs = warm.DrawMs;
+        m.SnapshotEncodeMs = warm.EncodeMs;
+        // 展开图元数＝ItemCount（FlatItem 已展开 Insert/Dimension）；块展开最大深度取 Insert 链长。
+        m.MaxInsertDepth = items.Count == 0 ? 0 : items.Max(i => i.ParentInsertChain?.Count ?? 0);
 
         BenchFrames(m, items, bounds, renderOptions);
 
