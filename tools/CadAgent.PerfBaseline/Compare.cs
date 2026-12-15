@@ -14,7 +14,7 @@ internal enum Verdict { Pass, Regress, Improve, Missing, New, Info }
 internal sealed record MetricComparison(string Metric, double? Before, double? After, Verdict Verdict, bool TargetMiss = false);
 
 /// <summary>对比报告：markdown 表 + 汇总行 + 分类计数（REGRESS/IMPROVE 按 Verdict、TARGET_MISS 按
-/// 标志并行计数；口径=判定行/指标行，每图 11 行；供 CLI/测试断言，不参与退出码）。
+/// 标志并行计数；口径=判定行/指标行，每图 15 行；供 CLI/测试断言，不参与退出码）。
 /// ContentMismatch=SHA-256 缺失/不匹配的共有图数；EnvironmentMismatches=仅观察的环境字段。</summary>
 internal sealed record CompareReport(
     string Markdown, string SummaryLine, int Regress, int Improve, int TargetMiss, int Missing, int Added,
@@ -43,7 +43,8 @@ internal static class Compare
     private static readonly string[] JudgedMetrics = { "frameMs", "hitPerItemMs", "refinedMs", "snapshotMs" };
 
     private static readonly string[] AllMetrics =
-        { "frameMs", "hitPerItemMs", "refinedMs", "snapshotMs", "snapshotColdMs", "rebuildMs", "loadMs", "buildMs", "indexMs", "hashMs", "memoryMb" };
+        { "frameMs", "hitPerItemMs", "refinedMs", "snapshotMs", "snapshotColdMs", "rebuildMs", "loadMs", "buildMs", "indexMs", "hashMs", "memoryMb",
+          "snapshotCropMs", "snapshotDrawMs", "snapshotEncodeMs", "maxInsertDepth" };
 
     public static Verdict Judge(double before, double after, double tolerancePercent)
     {
@@ -56,9 +57,10 @@ internal static class Compare
     }
 
     /// <summary>
-    /// 单图逐指标对比。before=null → 全指标 New；after=null → 全指标 Missing；
+    /// 单图逐指标对比。before=null → 全指标 New（可空诊断字段恒 Info）；after=null → 全指标 Missing；
     /// 判定指标同时给出容差带 Verdict 与 TargetMiss 标志（after ≥ target，spec §2.2 严格小于口径；
-    /// 二者并存互不覆盖）；snapshotColdMs/rebuildMs/loadMs/buildMs/indexMs/hashMs/memoryMb 仅记录（Info）。
+    /// 二者并存互不覆盖）；snapshotColdMs/rebuildMs/loadMs/buildMs/indexMs/hashMs/memoryMb 仅记录（Info）；
+    /// snapshotCropMs/snapshotDrawMs/snapshotEncodeMs/maxInsertDepth 为可空诊断字段，任一侧缺失只记录 Info。
     /// </summary>
     public static IReadOnlyList<MetricComparison> CompareEntries(
         BaselineEntry? before, BaselineEntry? after, double tolerancePercent)
@@ -81,6 +83,10 @@ internal static class Compare
             Info("indexMs", before?.IndexMs, after.IndexMs),
             Info("hashMs", before?.HashMs, after.HashMs),
             Info("memoryMb", before?.MemoryMb, after.MemoryMb),
+            InfoNullable("snapshotCropMs", before?.SnapshotCropMs, after.SnapshotCropMs),
+            InfoNullable("snapshotDrawMs", before?.SnapshotDrawMs, after.SnapshotDrawMs),
+            InfoNullable("snapshotEncodeMs", before?.SnapshotEncodeMs, after.SnapshotEncodeMs),
+            InfoNullable("maxInsertDepth", before?.MaxInsertDepth, after.MaxInsertDepth),
         };
     }
 
@@ -183,13 +189,16 @@ internal static class Compare
     private static string Fmt(double? v) =>
         v is null ? "-" : v.Value.ToString("0.###", CultureInfo.InvariantCulture);
 
-    private static double MetricOf(BaselineEntry e, string name) => name switch
+    private static double? MetricOf(BaselineEntry e, string name) => name switch
     {
         "frameMs" => e.FrameMs, "hitPerItemMs" => e.HitPerItemMs, "refinedMs" => e.RefinedMs,
         "snapshotMs" => e.SnapshotMs, "snapshotColdMs" => e.SnapshotColdMs,
         "rebuildMs" => e.RebuildMs, "loadMs" => e.LoadMs,
         "buildMs" => e.BuildMs, "indexMs" => e.IndexMs, "hashMs" => e.HashMs,
-        _ => e.MemoryMb,
+        "memoryMb" => e.MemoryMb,
+        "snapshotCropMs" => e.SnapshotCropMs, "snapshotDrawMs" => e.SnapshotDrawMs,
+        "snapshotEncodeMs" => e.SnapshotEncodeMs, "maxInsertDepth" => e.MaxInsertDepth,
+        _ => null,
     };
 
     private static MetricComparison JudgeEntry(string name, double? before, double after,
@@ -204,4 +213,9 @@ internal static class Compare
 
     private static MetricComparison Info(string name, double? before, double after) =>
         new(name, before, after, before is null ? Verdict.New : Verdict.Info);
+
+    /// <summary>新增诊断指标（可空）：任一侧缺失→只记录 Info（不进容差判定），旧基线缺字段因此
+    /// 不产生假 REGRESS/IMPROVE；markdown 缺失侧显示 "-"（横向兼容，纵向新增如实）。</summary>
+    private static MetricComparison InfoNullable(string name, double? before, double? after) =>
+        new(name, before, after, Verdict.Info);
 }
