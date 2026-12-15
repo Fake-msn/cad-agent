@@ -81,9 +81,9 @@
 - 哈希版本化（D4-5 不做）。
 - 发布/打包流水线、定时 nightly。
 
-## 7. 初始残余边界（实施后如实回填）
+## 7. 残余边界（Task 7 实测回填，2026-12-15；分段数字出处=基线 JSON `headless-win11.json` 与 `outputs/perf-baseline/generalization/perf-4.md`）
 
-- 性能证据样本止于 95.8 万图元档；千万级未验证。
-- 合成文件级往返≠真实语料往返（有理样条若走兜底路径则该项证据等级=SyntheticFile）。
-- 分级阈值为本机 12 图语料校准建议口径，换机/换图集需再校准。
-- 哈希值扩面后与旧版本不兼容（旧 overlay 提示不一致属预期）。
+- 性能证据样本止于 95.8 万图元档（B户型 3.7.dwg itemCount=958135 实测：refinedMs=1527.6、快照暖=1636.8，其中 crop=84.2/draw=1493.2/encode=57.6——Draw 全量逐项绘制为主因）；**千万级未验证**。绝对目标仅标注不设门禁，不承诺 <150ms（D4-1）。
+- 合成文件级往返≠真实语料往返：有理样条 Z/Weights 保真证据等级=**SyntheticFile**（SemanticSignature_RationalSpline_FileRoundTrip_PreservesWeights 合成文件级往返）；真实语料 12 图不含有理样条（task4-coverage-probe.txt：顶层/全空间/Hatch 样条有理标志全 0、权重全 1）。
+- 分级阈值 tier **默认 `largeMinItems=0` 永不切档（零变化）**，超时图行为未因 tier 改变；`--calibrate` 的 Suggest 建议面仅 Refined 四项（hatchMaxPoints/hatchMinAreaPx2/tinyExtentPx/simplifyStepPx），tier 建议值未扩。换机/换图集需再校准（现无自动建议面）。
+- 哈希值扩面后与旧版本不兼容（旧 overlay「来源哈希不一致」属预期，D4-5 接受并披露）。留观边界：`Leader.HasHookline` 入签名未入哈希（语料 0 覆盖）；`ArcIsFullCircle` 三处 1-ULP 刀口；`MaxInsertDepth` 读数受深度守卫截断（12 图全=2）。完整披露见 `docs/verification/perf-fidelity-4-protocol.md`。
