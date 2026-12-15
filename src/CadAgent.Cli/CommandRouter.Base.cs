@@ -12,6 +12,7 @@ public static partial class CommandRouter
         switch (sub)
         {
             case "derive-rules": return BaseDeriveRules(args, positional, stdout, stderr);
+            case "prepare": return BasePrepare(args, positional, agentDir, session, stdout, stderr);
             default:
                 stderr.WriteLine("用法: base <derive-rules|prepare|verify> ...");
                 return 1;
@@ -48,5 +49,56 @@ public static partial class CommandRouter
             stderr.WriteLine(ex.Message);
             return 1;
         }
+    }
+
+    private static int BasePrepare(string[] args, string[] positional, string agentDir, string session, TextWriter stdout, TextWriter stderr)
+    {
+        if (positional.Length < 3)
+        {
+            stderr.WriteLine("用法: base prepare <建筑图.dwg> --out <宿主.dwg> [--rules <yaml>] [--report <json>] [--xref-name <名>] [--bind]");
+            return 1;
+        }
+        string arch = positional[2];
+        string outPath = RequireOption(args, "--out");
+        string? rulesPath = GetOption(args, "--rules");
+        string? reportPath = GetOption(args, "--report");
+        string xrefName = GetOption(args, "--xref-name") ?? BaseDrawingBuilder.DefaultXrefName;
+        if (args.Contains("--bind")) { stderr.WriteLine("--bind 由 Task 5 接入"); return 1; }   // Task 5 替换此行
+        var warnings = new List<string>();
+        BaseRuleSet rules;
+        try { rules = BaseRuleSources.Load(agentDir, rulesPath, warnings); }
+        catch (InvalidRuleException ex) { stderr.WriteLine(ex.Message); return 1; }
+        foreach (string w in warnings) stderr.WriteLine("base warning: " + w);
+        try
+        {
+            var result = BaseDrawingBuilder.Build(arch, outPath, rules, xrefName);
+            var allWarnings = warnings.Concat(result.Warnings).ToList();
+            using (var audit = OpenAudit(agentDir))
+            {
+                var op = (IdentityOverride ?? Identity(agentDir)).Current;
+                audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session, "base", "base-prepared", Path.GetFileName(outPath),
+                    JsonSerializer.Serialize(new { xref = xrefName, layers = result.Plan.Count, degraded = result.Plan.Count(p => p.RequestedAction == BaseAction.Drop), mode = "ref" }),
+                    "", "", "", ""));
+            }
+            var report = new
+            {
+                mode = "ref", outputFile = Path.GetFileName(outPath), xrefName = result.XrefName, xrefFile = Path.GetFileName(result.XrefPath),
+                layers = result.Plan.Select(p => new { p.ArchLayer, action = p.Action.ToString(), requested = p.RequestedAction.ToString(), p.RulePattern, p.Exact, degraded = p.RequestedAction == BaseAction.Drop }),
+                warnings = allWarnings,
+            };
+            if (reportPath is not null) WriteJsonReport(reportPath, report);
+            stdout.WriteLine(JsonSerializer.Serialize(new { outFile = Path.GetFileName(outPath), xref = xrefName, mode = "ref", layers = result.Plan.Count, warnings = allWarnings }, SemanticJsonOpts));
+            return 0;
+        }
+        // 编译强制偏差：brief 写 ACadSharp.IO.DwgException——3.8.35 无此类型（实测 CS0234），异常在 ACadSharp.Exceptions。
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ACadSharp.Exceptions.DwgException or ArgumentException)
+        { stderr.WriteLine(ex.Message); return 1; }
+    }
+
+    private static void WriteJsonReport(string path, object report)
+    {
+        string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        File.WriteAllText(path, JsonSerializer.Serialize(report, SemanticJsonOpts));
     }
 }
