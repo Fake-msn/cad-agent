@@ -969,8 +969,9 @@ internal static class Program
         m.SnapshotCropMs = warm.CropMs;
         m.SnapshotDrawMs = warm.DrawMs;
         m.SnapshotEncodeMs = warm.EncodeMs;
-        // 展开图元数＝ItemCount（FlatItem 已展开 Insert/Dimension）；块展开最大深度取 Insert 链长。
-        m.MaxInsertDepth = items.Count == 0 ? 0 : items.Max(i => i.ParentInsertChain?.Count ?? 0);
+        // 展开图元数＝ItemCount（FlatItem 已展开 Insert/Dimension）；块展开最大深度取 Insert 链长
+        //（聚合提取为 RenderItemMetrics.ComputeMaxInsertDepth，合成已知图直钉见 SnapshotSegmentTests）。
+        m.MaxInsertDepth = RenderItemMetrics.ComputeMaxInsertDepth(items);
 
         BenchFrames(m, items, bounds, renderOptions);
 

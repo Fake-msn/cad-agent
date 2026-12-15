@@ -41,6 +41,8 @@
 
 **数据流**：PerfBaseline `--corpus` → BenchSession 分段计时 → MetricsModel → baseline JSON → `--compare`（旧基线缺字段=N/A）；RenderOptions tier → Decide* 逐项判定；两 switch 扩面 → 往返/哈希测试锁判别力。
 
+**expandedItems=ItemCount 代位口径**：展开图元数以扁平 RenderItem 列表长度（ItemCount，FlatItem 已展开 Insert/Dimension）代位，maxInsertDepth 取 ParentInsertChain 链长最大值（空列表=0）。
+
 **专项口径（五类专属字段，取真值语义）**：Ellipse=中心/长短轴/起止参数角/法向；Spline=次数/控制点/Knots/Weights/拟合点（含 Z）；Dimension=定义点/标注文字/标志位/样式名；Leader=顶点序列/箭头标志/关联样式；Image=插入点/U-V 向量/尺寸/路径（存取路径形态随 DXF 事实）。实施期以 ACadSharp 实际 API 形状为准，**字段口径不达意可调、判别力不可动**（沿 R4 惯例）。
 
 ## 4. 错误处理与降级

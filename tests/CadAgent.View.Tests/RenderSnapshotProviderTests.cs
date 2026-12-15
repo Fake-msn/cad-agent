@@ -291,6 +291,8 @@ public class RenderSnapshotProviderTests
             _ = provider.RenderPng(sheet.SheetId, sheet.FrameBounds, 400, 300, out var timings);
             total.Stop();
             Assert.True(timings.CropMs >= 0 && timings.DrawMs >= 0 && timings.EncodeMs >= 0);
+            // wiring 断言（L5）：分段不得全 0（防 SnapshotTimings 断线/未填假绿）
+            Assert.True(timings.CropMs + timings.DrawMs + timings.EncodeMs > 0);
             Assert.True(timings.CropMs + timings.DrawMs + timings.EncodeMs <= total.Elapsed.TotalMilliseconds * 1.2);
         }
         finally { File.Delete(path); }

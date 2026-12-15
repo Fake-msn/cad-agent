@@ -1,9 +1,11 @@
 using CadAgent.PerfBaseline;
+using CadAgent.View.Rendering;
 using Xunit;
 
 namespace CadAgent.PerfBaseline.Tests;
 
-/// <summary>切片 #4 Task 5：分段指标 ToEntry 映射 / 旧基线缺字段=N/A / Compare 15 指标与可空语义。</summary>
+/// <summary>切片 #4 Task 5：分段指标 ToEntry 映射 / 旧基线缺字段=N/A / Compare 15 指标与可空语义 /
+/// ComputeMaxInsertDepth 合成已知图计数（spec §5.4）。</summary>
 public class SnapshotSegmentTests
 {
     private const string Sha256 = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF";
@@ -46,7 +48,11 @@ public class SnapshotSegmentTests
     [Fact]
     public void CompareEntries_IncludesFifteenMetrics_AndNullSegmentsNeverJudge()
     {
-        var current = new BaselineEntry("d", "drawing", 1, 1, 10, 1, 100, 100, 200, 50, 1, 1, 1, 1, 1, Sha256,
+        // 具名参数（L9）：BaselineEntry 16 必选参 + 4 可空诊断参，逐名落位去魔法序。
+        var current = new BaselineEntry(
+            Name: "d", Kind: "drawing", SourceBytes: 1, ItemCount: 1,
+            FrameMs: 10, HitPerItemMs: 1, RefinedMs: 100, SnapshotMs: 100, SnapshotColdMs: 200,
+            RebuildMs: 50, LoadMs: 1, BuildMs: 1, IndexMs: 1, HashMs: 1, MemoryMb: 1, Sha256: Sha256,
             SnapshotCropMs: 12, SnapshotDrawMs: 900, SnapshotEncodeMs: 80, MaxInsertDepth: 2);
         var legacy = current with { SnapshotCropMs = null, SnapshotDrawMs = null, SnapshotEncodeMs = null, MaxInsertDepth = null };
 
@@ -56,5 +62,47 @@ public class SnapshotSegmentTests
         Assert.Equal(4, segment.Count);
         Assert.All(segment, r => Assert.Equal(Verdict.Info, r.Verdict)); // 旧基线缺字段：只记录，不判 Regress/Improve
         Assert.DoesNotContain(rows, r => r.Verdict is Verdict.Regress or Verdict.Improve);
+    }
+
+    // ---- spec §5.4：expandedItems/maxInsertDepth 对合成已知图计数正确（ComputeMaxInsertDepth 直钉）----
+
+    private static RenderItem Item(string handle, IReadOnlyList<string>? chain) => new(
+        RenderKind.Line, new[] { (0.0, 0.0), (1.0, 1.0) }, "0", 0xFFFFFF, null, 0, 0, handle,
+        ParentInsertChain: chain);
+
+    [Fact]
+    public void ComputeMaxInsertDepth_EmptyList_IsZero()
+    {
+        Assert.Equal(0, RenderItemMetrics.ComputeMaxInsertDepth(Array.Empty<RenderItem>()));
+    }
+
+    [Fact]
+    public void ComputeMaxInsertDepth_NoChain_IsZero()
+    {
+        var items = new[] { Item("a", null), Item("b", Array.Empty<string>()) };
+        Assert.Equal(0, RenderItemMetrics.ComputeMaxInsertDepth(items));
+    }
+
+    [Fact]
+    public void ComputeMaxInsertDepth_MixedChainLengths_TakesMax()
+    {
+        var items = new[]
+        {
+            Item("a", new[] { "1" }),          // 链长 1
+            Item("b", new[] { "1", "2" }),      // 链长 2
+            Item("c", null),                    // 无链 0
+        };
+        Assert.Equal(2, RenderItemMetrics.ComputeMaxInsertDepth(items));
+    }
+
+    [Fact]
+    public void ComputeMaxInsertDepth_AllDepthTwo_IsTwo()
+    {
+        var items = new[]
+        {
+            Item("a", new[] { "1", "2" }),
+            Item("b", new[] { "3", "4" }),
+        };
+        Assert.Equal(2, RenderItemMetrics.ComputeMaxInsertDepth(items));
     }
 }

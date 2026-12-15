@@ -202,56 +202,57 @@ public class DxfRoundTripCorpusTests
         }
     }
 
-    /// <summary>切片 #4 Task 2：五类实体（Ellipse/Spline/Dimension/Leader/RasterImage）签名专属字段非空判别。
-    /// 与哈希投影同字段口径；不可投影字段（Flags1/ClipMode）不入签名。</summary>
-    [Fact]
-    public void SemanticSignature_FiveTypes_CoversTypeSpecificFields()
+    public static TheoryData<string> SignatureProjectedSlots
     {
-        var ellipse = new ACadSharp.Entities.Ellipse
+        get
         {
-            Center = new(10, 20, 0), MajorAxisEndPoint = new(5, 0, 0), RadiusRatio = 0.5,
-            StartParameter = 0.25, EndParameter = 2.75,
-        };
-        var spline = new ACadSharp.Entities.Spline { Degree = 3, Flags = ACadSharp.Entities.SplineFlags.Rational };
-        spline.ControlPoints.AddRange(new[] { new CSMath.XYZ(0, 0, 0), new CSMath.XYZ(10, 0, 0), new CSMath.XYZ(10, 10, 0), new CSMath.XYZ(0, 10, 0) });
-        spline.Knots.AddRange(new[] { 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0 });
-        spline.Weights.AddRange(new[] { 1.0, 0.75, 1.5, 1.0 });
-        var dimension = new ACadSharp.Entities.DimensionLinear
-        {
-            DefinitionPoint = new CSMath.XYZ(10, 2, 0), InsertionPoint = new CSMath.XYZ(5, 5, 0),
-            Text = "%%c10", TextRotation = 0.5, TextMiddlePoint = new CSMath.XYZ(5, 6, 0),
-        };
-        var leader = new ACadSharp.Entities.Leader
-        {
-            ArrowHeadEnabled = true, PathType = ACadSharp.Entities.LeaderPathType.StraightLineSegments,
-            TextHeight = 2.5, TextWidth = 10,
-        };
-        leader.Vertices.AddRange(new[] { new CSMath.XYZ(0, 0, 0), new CSMath.XYZ(10, 10, 0), new CSMath.XYZ(20, 10, 0) });
-        var definition = new ACadSharp.Objects.ImageDefinition("probe.png");
-        var image = new ACadSharp.Entities.RasterImage(definition)
-        {
-            InsertPoint = new CSMath.XYZ(1, 2, 0), UVector = new CSMath.XYZ(3, 0, 0), VVector = new CSMath.XYZ(0, 2, 0),
-            Size = new CSMath.XY(640, 480), Flags = ACadSharp.Entities.ImageDisplayFlags.ShowImage,
-        };
-        var doc = new ACadSharp.CadDocument();
-        doc.ImageDefinitions.Add(definition);
-        doc.Entities.Add(ellipse); doc.Entities.Add(spline); doc.Entities.Add(dimension);
-        doc.Entities.Add(leader); doc.Entities.Add(image);
-        var session = new DrawingSession("mem", doc);
+            var data = new TheoryData<string>();
+            foreach (string slot in FiveTypeSlotMatrix.SignatureSlots) data.Add(slot);
+            return data;
+        }
+    }
 
+    /// <summary>切片 #4 Task 2：五类实体（Ellipse/Spline/Dimension/Leader/RasterImage）签名专属字段
+    /// 逐槽位变异矩阵（与哈希腿同夹具/同槽位 + Dimension.TextMiddlePoint.Z——签名 Point() 含 Z、
+    /// 哈希不含）。每槽位「独立变异+还原」：变异必改签名、还原必回基线（spec 不变量 3）。
+    /// 不可投影字段（Flags1/ClipMode/AssociatedAnnotation）不入签名；派生只读
+    /// （Ellipse.IsFullEllipse、Leader.HasHookline）无 setter 不入矩阵，如实登记不钉。
+    /// 循环字段（Spline ControlPoints/FitPoints/Knots/Weights、Leader.Vertices、
+    /// RasterImage.ClipBoundaryVertices）夹具 ≥2 元素并各钉 [0]/[1] 变异；
+    /// Spline.FitPoints 非空——FP 循环真实执行（此前零数据覆盖）。</summary>
+    [Theory]
+    [MemberData(nameof(SignatureProjectedSlots))]
+    public void SemanticSignature_FiveTypeSlotMutation_ChangesSignature_AndRestore_RestoresSignature(string slot)
+    {
+        var session = new DrawingSession("mem", FiveTypeSlotMatrix.PopulateFiveTypes());
         string baseline = SemanticSignature(session);
-        void Changed(Action mutate, string field)
+        (Action mutate, Action restore) = FiveTypeSlotMatrix.MutationFor(session, slot);
+        mutate();
+        Assert.False(baseline == SemanticSignature(session), $"语义签名必须覆盖 {slot}");
+        restore();
+        Assert.Equal(baseline, SemanticSignature(session));
+    }
+
+    /// <summary>L8：Dimension.Text 空串≡null 归一（语料实测：写盘丢空组 1→读回 null 的往返
+    /// 不保真剔除）合成直钉——内存两 session（Text="" vs Text=null）签名相等；Text="X" 必不同。
+    /// 句柄序列由同构文档构造顺序确定（ACadSharp 3.8.35 实测两文档句柄一致），签名键可直接比较。</summary>
+    [Fact]
+    public void SemanticSignature_DimensionText_EmptyEqualsNull_AndNonEmptyDiffers()
+    {
+        static DrawingSession SessionWithText(string? text)
         {
-            mutate();
-            Assert.False(baseline == SemanticSignature(session), $"语义签名必须覆盖 {field}");
-            baseline = SemanticSignature(session);
+            var doc = new ACadSharp.CadDocument();
+            doc.Entities.Add(new ACadSharp.Entities.DimensionLinear
+            {
+                DefinitionPoint = new CSMath.XYZ(10, 2, 0), InsertionPoint = new CSMath.XYZ(5, 5, 0),
+                Text = text, TextRotation = 0.5, TextMiddlePoint = new CSMath.XYZ(5, 6, 0),
+            });
+            return new DrawingSession("mem", doc);
         }
 
-        Changed(() => ellipse.RadiusRatio = 0.25, "Ellipse radiusRatio");
-        Changed(() => spline.Weights[1] = 0.5, "Spline weight");
-        Changed(() => dimension.Text = "%%c12", "Dimension text");
-        Changed(() => leader.TextWidth = 12, "Leader textWidth");
-        Changed(() => image.Brightness = 51, "RasterImage brightness");
+        string empty = SemanticSignature(SessionWithText(""));
+        Assert.Equal(empty, SemanticSignature(SessionWithText(null))); // 空串≡null（归一坍缩）
+        Assert.NotEqual(empty, SemanticSignature(SessionWithText("X"))); // 非空文本仍全覆盖
     }
 
     [Fact]

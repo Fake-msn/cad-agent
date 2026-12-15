@@ -99,6 +99,17 @@ internal sealed record BaselineEntry(string Name, string Kind, long SourceBytes,
     int? MaxInsertDepth = null);
 
 /// <summary>
+/// 渲染图元聚合指标（合成已知图直钉入口，spec §5.4）：块展开最大深度 = 逐图元
+/// ParentInsertChain?.Count ?? 0 取最大值，空列表=0。BenchSession 的 MaxInsertDepth
+/// 唯一聚合口径（直钉见 PerfBaseline.Tests.SnapshotSegmentTests）。
+/// </summary>
+internal static class RenderItemMetrics
+{
+    public static int ComputeMaxInsertDepth(IReadOnlyList<RenderItem> items) =>
+        items.Count == 0 ? 0 : items.Max(i => i.ParentInsertChain?.Count ?? 0);
+}
+
+/// <summary>
 /// 基线 JSON 顶层文档（spec §7.3）：Drawings 键 = 相对语料根路径（无绝对路径）；
 /// 供后续回归对比工具（--baseline/--compare）复用。
 /// </summary>

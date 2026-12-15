@@ -706,12 +706,17 @@ public class RenderItemDrawerTests
     // ---- 切片 #4 Task 6：分级阈值 tier（按批内展开图元数选档）----
 
     [AvaloniaFact]
-    public void Draw_LargeTier_ChangesTinyAndTextDecisions()
+    public void Draw_LargeTier_ChangesTinyTextAndHatchDecisions()
     {
-        // 切片 #4：同一图元在 large 档与默认档走不同判定（large.tinyExtent=0.9 → 0.6px 线退化微点）。
-        // R1 裁定：brief 的 LastSimplifiedCountForTests 是示意 seam 名，以既有 Decisions seam 断言——
-        // 同一 item 在 large 档判 Simplified、默认档判 Full，两断言缺一不可。
-        var line = Line(0, 0, 0.03, 0); // 0.6px @ scale 20
+        // 切片 #4（I2 扩面）：同一图元在 large 档与默认档走不同判定——Tiny/Text/Hatch 三类各一对
+        //（spec §5.5「同一图元在 large/默认档走不同 Hatch/Text 判定」）。
+        // 逐图元断言 large ≠ 默认，缺一不可；变异心算自证：DrawText/DrawHatch 的 qualityOptions
+        // 穿线若改回 _options.Quality（默认档阈值），Text/Hatch 对应断言必红（判定回落默认档）。
+        var line = Line(0, 0, 0.03, 0);          // 屏幕最长边 0.6px：夹在两档 TinyExtentPx（0.5/0.9）之间
+        var text = Text("AAAA", 1, 1, 0.2);      // 字高 4px：夹在两档 TextSkip/TextSimplify 阈值之间（默认简化带 [2,6) 内、large skip 5 之下）
+        RenderItem hatch = Hatch(0xFFFFFF, true, // 10×10px=100px²：夹在两档 HatchMinAreaPx2（4/300）之间
+            (1.0, 1.0), (1.5, 1.0), (1.5, 1.5), (1.0, 1.5));
+        var items = new[] { line, text, hatch };
         var options = new CadAgent.View.Rendering.RenderOptions // 限定名：Avalonia.Media.RenderOptions 同名歧义（CS0104）
         {
             Quality = new QualityOptions
@@ -719,7 +724,14 @@ public class RenderItemDrawerTests
                 Tier = new QualityTier
                 {
                     LargeMinItems = 1,
-                    Large = new QualityOptions { Refined = new QualityThresholds { TinyExtentPx = 0.9, TextSkipBelowPx = 2, TextSimplifyBelowPx = 6 } },
+                    Large = new QualityOptions
+                    {
+                        Refined = new QualityThresholds
+                        {
+                            TinyExtentPx = 0.9, TextSkipBelowPx = 5, TextSimplifyBelowPx = 6,
+                            HatchMinAreaPx2 = 300, HatchMaxPoints = 2000, SimplifyStepPx = 0.5,
+                        },
+                    },
                 },
             },
         };
@@ -727,18 +739,30 @@ public class RenderItemDrawerTests
         RenderPixels(ctx =>
         {
             drawer.BeginFrame();
-            drawer.Draw(ctx, Projection(), new[] { line }, null, RenderQuality.Refined,
+            drawer.Draw(ctx, Projection(), items, null, RenderQuality.Refined,
                 new PenResolver(), null, null, null);
         });
-        Assert.Equal(RenderDecision.Simplified, drawer.LastItemDecisions[line.Handle]); // large 档判 Simplified
 
         var defaultDrawer = new RenderItemDrawer() { CaptureDecisionsForTests = true };
         RenderPixels(ctx =>
         {
             defaultDrawer.BeginFrame();
-            defaultDrawer.Draw(ctx, Projection(), new[] { line }, null, RenderQuality.Refined,
+            defaultDrawer.Draw(ctx, Projection(), items, null, RenderQuality.Refined,
                 new PenResolver(), null, null, null);
         });
-        Assert.Equal(RenderDecision.Full, defaultDrawer.LastItemDecisions[line.Handle]); // 默认档判 Full（零变化）
+
+        // Tiny（Line）：large 档 0.6<0.9 → Simplified；默认档 0.6≥0.5 → Full（零变化）
+        Assert.Equal(RenderDecision.Simplified, drawer.LastItemDecisions[line.Handle]);
+        Assert.Equal(RenderDecision.Full, defaultDrawer.LastItemDecisions[line.Handle]);
+        // Text：large 档 4<5 → Skip；默认档 2≤4<6 → Simplified
+        Assert.Equal(RenderDecision.Skip, drawer.LastItemDecisions[text.Handle]);
+        Assert.Equal(RenderDecision.Simplified, defaultDrawer.LastItemDecisions[text.Handle]);
+        // Hatch：large 档 100<300 → Simplified；默认档 100≥4 → Full
+        Assert.Equal(RenderDecision.Simplified, drawer.LastItemDecisions[hatch.Handle]);
+        Assert.Equal(RenderDecision.Full, defaultDrawer.LastItemDecisions[hatch.Handle]);
+        // 逐图元判别对（large ≠ 默认）：三对缺一不可
+        Assert.NotEqual(defaultDrawer.LastItemDecisions[line.Handle], drawer.LastItemDecisions[line.Handle]);
+        Assert.NotEqual(defaultDrawer.LastItemDecisions[text.Handle], drawer.LastItemDecisions[text.Handle]);
+        Assert.NotEqual(defaultDrawer.LastItemDecisions[hatch.Handle], drawer.LastItemDecisions[hatch.Handle]);
     }
 }

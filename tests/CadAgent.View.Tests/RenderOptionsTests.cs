@@ -550,4 +550,28 @@ public class RenderOptionsTests
         Assert.Equal(0.5, q.ForTier(99).Refined.TinyExtentPx);
         Assert.Equal(0.9, q.ForTier(100).Refined.TinyExtentPx);
     }
+
+    /// <summary>
+    /// L7：<see cref="QualityTierJsonConverter.Read"/> 直钉——一层 JSON 读回值正确（缺省字段回落默认档）；
+    /// 坏 JSON 抛 <see cref="System.Text.Json.JsonException"/>（钉现状行为，与转换器注释一致：
+    /// Read 不捕获、由调用方兜底；RenderOptions.Load 外层 fail-open 不受此影响）。
+    /// </summary>
+    [Fact]
+    public void QualityTierJsonConverter_Read_OneLayerJson_MapsValues_BadJson_ThrowsJsonException()
+    {
+        // 读入选项与 RenderOptions.Load 同口径（camelCase 键、大小写不敏感）。
+        var readOptions = new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+        var tier = System.Text.Json.JsonSerializer.Deserialize<QualityTier>(
+            """{"largeMinItems":5,"large":{"refined":{"tinyExtentPx":0.9}}}""", readOptions)!;
+        Assert.Equal(5, tier.LargeMinItems);
+        Assert.Equal(0.9, tier.Large.Refined.TinyExtentPx);            // 显式覆盖落位
+        Assert.Equal(0.5, tier.Large.Refined.SimplifyStepPx);          // 缺省字段回落默认档（Large 默认即默认档值）
+        Assert.Equal(4, tier.Large.Refined.HatchMinAreaPx2);
+        Assert.Equal(2, tier.Large.Refined.TextSkipBelowPx);
+        Assert.Equal(6, tier.Large.Refined.TextSimplifyBelowPx);
+        Assert.Equal(new QualityOptions().Interactive, tier.Large.Interactive); // interactive 节缺失 → 全默认
+
+        Assert.Throws<System.Text.Json.JsonException>(() =>
+            System.Text.Json.JsonSerializer.Deserialize<QualityTier>("{\"largeMinItems\":", readOptions)); // 坏 JSON → JsonException（现状行为）
+    }
 }
