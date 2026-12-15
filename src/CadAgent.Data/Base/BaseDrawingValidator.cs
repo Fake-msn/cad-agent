@@ -10,10 +10,16 @@ namespace CadAgent.Data.Base;
 
 public static class BaseDrawingValidator
 {
+    /// <summary>测试缝（修复轮 1，仿 BaseRuleLoader.DefaultYamlSourceForTests 先例）：非 null 时 Validate
+    /// 直接返回其给出的错误清单，跳过真实回读。仅供测试注入失败清单以覆盖 Build 删产物分支；生产代码不设置，行为不变。</summary>
+    internal static Func<string, string, string, IReadOnlyList<BasePlanItem>, IReadOnlyList<string>>? ValidateOverrideForTests;
+
     /// <summary>回读校验（写盘后强制）：版本 AC1027、XREF 记录（flags/path 逐字/未解析）、1 个 INSERT、
     /// 覆盖层存在且颜色/开/冻结/不打印与动作一致。返回错误清单（空=通过）。</summary>
     public static IReadOnlyList<string> Validate(string hostPath, string expectedArchAbsPath, string xrefName, IReadOnlyList<BasePlanItem> plan)
     {
+        var testOverride = ValidateOverrideForTests;
+        if (testOverride is not null) return testOverride(hostPath, expectedArchAbsPath, xrefName, plan);
         var errors = new List<string>();
         CadDocument back;
         // API 实测：DwgReader 不 dispose 泄漏句柄（读失败也泄漏）；using 收口，异常路径同样释放。

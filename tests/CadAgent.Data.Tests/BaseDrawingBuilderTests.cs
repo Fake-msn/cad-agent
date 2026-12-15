@@ -66,6 +66,7 @@ public class BaseDrawingBuilderTests
             var dropped = back.Layers.Single(l => l.Name == "BASEARCH|A-DETAIL");
             Assert.False(dropped.IsOn);                                        // 引用式降级为 hide
             Assert.True((dropped.Flags & LayerFlags.Frozen) != 0);
+            Assert.Equal(8, dropped.Color.Index); Assert.False(dropped.PlotFlag); // 修复轮 1 Minor-3：降级层与 A-ANNO 共用 hide 路径（灰显+不打印）
             var item = result.Plan.Single(p => p.ArchLayer == "A-DETAIL");
             Assert.Equal(BaseAction.Drop, item.RequestedAction);
             Assert.Equal(BaseAction.Hide, item.Action);
@@ -132,5 +133,206 @@ public class BaseDrawingBuilderTests
             Assert.NotEmpty(errors);
         }
         finally { File.Delete(arch); File.Delete(dxf); }
+    }
+
+    // ---- 修复轮 1：回读校验判别力补强 ----
+
+    [Fact]
+    public void Build_ReadbackValidationFailure_DeletesArtifact_Throws()
+    {
+        string arch = WriteArchDwg();
+        string host = Path.Combine(Path.GetTempPath(), $"base-host-{Guid.NewGuid():N}.dwg");
+        BaseDrawingValidator.ValidateOverrideForTests = (_, _, _, _) => new[] { "injected readback failure" };
+        try
+        {
+            var ex = Assert.Throws<InvalidOperationException>(() => BaseDrawingBuilder.Build(arch, host, Rules()));
+            Assert.Contains("回读校验失败", ex.Message);                        // 失败消息钉口径
+            Assert.False(File.Exists(host));                                   // 校验失败即删产物
+        }
+        finally
+        {
+            BaseDrawingValidator.ValidateOverrideForTests = null;              // 静态缝复位
+            File.Delete(arch); File.Delete(host);
+        }
+    }
+
+    /// <summary>validator 逐项负例共用计划：单层 A-WALL 灰保留。</summary>
+    private static readonly BasePlanItem[] WallGrayPlan =
+        { new BasePlanItem("A-WALL", BaseAction.Gray, BaseAction.Gray, null, false) };
+
+    /// <summary>建筑图期望绝对路径（Validator 不触碰建筑图文件，仅比对字符串）。</summary>
+    private static string ArchAbsPath() =>
+        Path.GetFullPath(Path.Combine(Path.GetTempPath(), $"base-arch-{Guid.NewGuid():N}.dwg"));
+
+    /// <summary>合格宿主骨架（AC1027 + 未解析 XREF + 1 INSERT）；覆盖层由各用例自行添加。</summary>
+    private static CadDocument NewHostDoc(string archAbs, out BlockRecord xref)
+    {
+        var doc = new CadDocument();
+        doc.Header.Version = ACadVersion.AC1027;
+        xref = new BlockRecord("BASEARCH", archAbs, isOverlay: false);
+        doc.BlockRecords.Add(xref);
+        doc.Entities.Add(new Insert(xref) { InsertPoint = new XYZ(0, 0, 0) });
+        return doc;
+    }
+
+    private static Layer WallOverride(Color color) => new("BASEARCH|A-WALL") { Color = color };
+
+    private static string SaveTempDwg(CadDocument doc)
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"base-neg-{Guid.NewGuid():N}.dwg");
+        using (var fs = File.Create(path)) new DwgWriter(fs, doc).Write();
+        return path;
+    }
+
+    [Fact]
+    public void Validator_MissingXrefBlock_ReportsMissing()
+    {
+        var doc = new CadDocument();
+        doc.Header.Version = ACadVersion.AC1027;
+        doc.Layers.Add(WallOverride(new Color(8)));
+        string host = SaveTempDwg(doc);
+        try
+        {
+            var errors = BaseDrawingValidator.Validate(host, ArchAbsPath(), "BASEARCH", WallGrayPlan);
+            Assert.Contains(errors, e => e.Contains("xref block 'BASEARCH' missing"));
+        }
+        finally { File.Delete(host); }
+    }
+
+    [Fact]
+    public void Validator_XrefFlagsLackXRef_ReportsFlagsError()
+    {
+        string archAbs = ArchAbsPath();
+        var doc = new CadDocument();
+        doc.Header.Version = ACadVersion.AC1027;
+        var plain = new BlockRecord("BASEARCH");                       // 普通块：无 XRef 标志
+        doc.BlockRecords.Add(plain);
+        doc.Entities.Add(new Insert(plain) { InsertPoint = new XYZ(0, 0, 0) });
+        doc.Layers.Add(WallOverride(new Color(8)));
+        string host = SaveTempDwg(doc);
+        try
+        {
+            var errors = BaseDrawingValidator.Validate(host, archAbs, "BASEARCH", WallGrayPlan);
+            Assert.Contains(errors, e => e.Contains("flags lack XRef"));
+        }
+        finally { File.Delete(host); }
+    }
+
+    [Fact]
+    public void Validator_ResolvedXrefWithEntities_ReportsUnresolved()
+    {
+        string archAbs = ArchAbsPath();
+        // 夹具实测（ACadSharp 3.8.35）：XREF 标志块内实体写盘/回读不落（探针实证 errors 为空）；
+        // 已解析形态「块内实体>0」用普通块承载（回读 Entities.Count=1），钉死 validator 的 unresolved 分支。
+        var doc = new CadDocument();
+        doc.Header.Version = ACadVersion.AC1027;
+        var resolved = new BlockRecord("BASEARCH");
+        resolved.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) });
+        doc.BlockRecords.Add(resolved);
+        doc.Entities.Add(new Insert(resolved) { InsertPoint = new XYZ(0, 0, 0) });
+        doc.Layers.Add(WallOverride(new Color(8)));
+        string host = SaveTempDwg(doc);
+        try
+        {
+            var errors = BaseDrawingValidator.Validate(host, archAbs, "BASEARCH", WallGrayPlan);
+            Assert.Contains(errors, e => e.Contains("unresolved"));
+        }
+        finally { File.Delete(host); }
+    }
+
+    [Fact]
+    public void Validator_TwoModelInserts_ReportsInsertCount()
+    {
+        string archAbs = ArchAbsPath();
+        var doc = NewHostDoc(archAbs, out var xref);
+        doc.Entities.Add(new Insert(xref) { InsertPoint = new XYZ(10, 0, 0) });                     // 模型空间第 2 个 INSERT
+        doc.Layers.Add(WallOverride(new Color(8)));
+        string host = SaveTempDwg(doc);
+        try
+        {
+            var errors = BaseDrawingValidator.Validate(host, archAbs, "BASEARCH", WallGrayPlan);
+            Assert.Contains(errors, e => e.Contains("inserts of BASEARCH=2"));
+        }
+        finally { File.Delete(host); }
+    }
+
+    [Fact]
+    public void Validator_OverrideColorNotGray_ReportsColorMismatch()
+    {
+        string archAbs = ArchAbsPath();
+        var doc = NewHostDoc(archAbs, out _);
+        doc.Layers.Add(WallOverride(new Color(2)));                    // 错色：≠8
+        string host = SaveTempDwg(doc);
+        try
+        {
+            var errors = BaseDrawingValidator.Validate(host, archAbs, "BASEARCH", WallGrayPlan);
+            Assert.Contains(errors, e => e.Contains("color=2 (expected 8)"));
+        }
+        finally { File.Delete(host); }
+    }
+
+    [Fact]
+    public void Validator_OverrideFrozenAgainstAction_ReportsFrozenMismatch()
+    {
+        string archAbs = ArchAbsPath();
+        var doc = NewHostDoc(archAbs, out _);
+        var l = WallOverride(new Color(8));
+        l.Flags = LayerFlags.Frozen;                                   // 冻结与 Gray 动作不符
+        doc.Layers.Add(l);
+        string host = SaveTempDwg(doc);
+        try
+        {
+            var errors = BaseDrawingValidator.Validate(host, archAbs, "BASEARCH", WallGrayPlan);
+            Assert.Contains(errors, e => e.Contains("frozen mismatch"));
+        }
+        finally { File.Delete(host); }
+    }
+
+    [Fact]
+    public void Validator_OverrideOnOffAgainstAction_ReportsIsOnMismatch()
+    {
+        string archAbs = ArchAbsPath();
+        var doc = NewHostDoc(archAbs, out _);
+        var l = WallOverride(new Color(8));
+        l.IsOn = false;                                                // 开关与 Gray 动作不符
+        doc.Layers.Add(l);
+        string host = SaveTempDwg(doc);
+        try
+        {
+            var errors = BaseDrawingValidator.Validate(host, archAbs, "BASEARCH", WallGrayPlan);
+            Assert.Contains(errors, e => e.Contains("IsOn="));
+        }
+        finally { File.Delete(host); }
+    }
+
+    [Fact]
+    public void Validator_OverridePlotAgainstAction_ReportsPlotFlagMismatch()
+    {
+        string archAbs = ArchAbsPath();
+        var doc = NewHostDoc(archAbs, out _);
+        var l = WallOverride(new Color(8));
+        l.PlotFlag = false;                                            // 不打印与 Gray 动作不符
+        doc.Layers.Add(l);
+        string host = SaveTempDwg(doc);
+        try
+        {
+            var errors = BaseDrawingValidator.Validate(host, archAbs, "BASEARCH", WallGrayPlan);
+            Assert.Contains(errors, e => e.Contains("PlotFlag="));
+        }
+        finally { File.Delete(host); }
+    }
+
+    [Fact]
+    public void Validator_MissingOverrideLayer_ReportsMissing()
+    {
+        string archAbs = ArchAbsPath();
+        var doc = NewHostDoc(archAbs, out _);                          // 缺 BASEARCH|A-WALL 覆盖层
+        string host = SaveTempDwg(doc);
+        try
+        {
+            var errors = BaseDrawingValidator.Validate(host, archAbs, "BASEARCH", WallGrayPlan);
+            Assert.Contains(errors, e => e.Contains("override layer missing: BASEARCH|A-WALL"));
+        }
+        finally { File.Delete(host); }
     }
 }
