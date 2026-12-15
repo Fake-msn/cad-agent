@@ -443,6 +443,7 @@ public class RenderOptionsTests
             (typeof(IndexOptions), typeof(IndexOptionsDto)),
             (typeof(QualityOptions), typeof(QualityOptionsDto)),
             (typeof(QualityThresholds), typeof(QualityThresholdsDto)),
+            (typeof(QualityTier), typeof(QualityTierDto)),
             (typeof(SelectionOptions), typeof(SelectionOptionsDto)),
             (typeof(CacheOptions), typeof(CacheOptionsDto)),
             (typeof(InteractionOptions), typeof(InteractionOptionsDto)),
@@ -480,5 +481,97 @@ public class RenderOptionsTests
         Assert.Equal(d.MinCellsPerAxis, ps[1].DefaultValue);
         Assert.Equal(d.MaxCellsPerAxis, ps[2].DefaultValue);
         Assert.Equal(d.MaxCellsPerItem, ps[3].DefaultValue);
+    }
+
+    // ---- 切片 #4 Task 6：分级阈值 tier（按展开图元数选档，默认零变化）----
+
+    [Fact]
+    public void QualityTier_Default_IsZeroChange()
+    {
+        var q = RenderOptions.Default.Quality;
+        Assert.Equal(0, q.Tier.LargeMinItems);                 // 0=永不切档
+        Assert.Same(q, q.ForTier(1_000_000));                  // 未启用 → 原对象
+        Assert.Equal(q.Refined, q.ForTier(1_000_000).Refined);
+    }
+
+    /// <summary>
+    /// C1（Task6 复审）：QualityOptions.Tier ↔ QualityTier.Large 互嵌对象链不得在相等性/哈希里深挖。
+    /// 钉住断言：异实例值语义相等（Assert.Equal 语义、无引用相等陷阱）+ GetHashCode 正常返回且两默认实例等哈希。
+    /// 修复前此处任意一条即无限递归 StackOverflow（进程崩溃级）。
+    /// </summary>
+    [Fact]
+    public void QualityTier_ValueEquality_Shallow_NoStackRecursion()
+    {
+        Assert.Equal(new QualityOptions(), RenderOptions.Default.Quality);      // 异实例相等（非引用相等）
+        var a = new QualityOptions();
+        var b = new QualityOptions();
+        Assert.Equal(a.GetHashCode(), b.GetHashCode());                          // 哈希正常返回且同值等哈希
+        Assert.Equal(new RenderOptions(), RenderOptions.Default);                // 外层记录合成相等性同受浅层截断保护
+    }
+
+    [Fact]
+    public void QualityTier_LoadOverridesTier_AndFailOpenOnInvalid()
+    {
+        string good = Path.Combine(Path.GetTempPath(), "render-tier-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(good, """{ "quality": { "tier": { "largeMinItems": 500000, "large": { "refined": { "tinyExtentPx": 0.9 } } } } }""");
+        string bad = Path.Combine(Path.GetTempPath(), "render-tier-bad-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(bad, """{ "quality": { "tier": { "largeMinItems": -5 } } }""");
+        try
+        {
+            var loaded = RenderOptions.Load(good);
+            Assert.Empty(loaded.Warnings);
+            Assert.Equal(500000, loaded.Options.Quality.Tier.LargeMinItems);
+            Assert.Equal(0.9, loaded.Options.Quality.Tier.Large.Refined.TinyExtentPx);
+            Assert.Equal(0.5, loaded.Options.Quality.Tier.Large.Refined.SimplifyStepPx); // 其余回落默认
+            Assert.Equal(4, loaded.Options.Quality.Refined.HatchMinAreaPx2);              // 默认档不受影响
+
+            var invalid = RenderOptions.Load(bad);
+            Assert.NotEmpty(invalid.Warnings);                    // 越界回退并警告
+            Assert.Equal(0, invalid.Options.Quality.Tier.LargeMinItems);
+        }
+        finally
+        {
+            File.Delete(good);
+            File.Delete(bad);
+        }
+    }
+
+    [Fact]
+    public void QualityTier_SelectsLargeOnlyAtOrAboveThreshold()
+    {
+        var q = new QualityOptions
+        {
+            Tier = new QualityTier
+            {
+                LargeMinItems = 100,
+                Large = new QualityOptions { Refined = new QualityThresholds { TinyExtentPx = 0.9, TextSkipBelowPx = 3, TextSimplifyBelowPx = 7 } },
+            },
+        };
+        Assert.Equal(0.5, q.ForTier(99).Refined.TinyExtentPx);
+        Assert.Equal(0.9, q.ForTier(100).Refined.TinyExtentPx);
+    }
+
+    /// <summary>
+    /// L7：<see cref="QualityTierJsonConverter.Read"/> 直钉——一层 JSON 读回值正确（缺省字段回落默认档）；
+    /// 坏 JSON 抛 <see cref="System.Text.Json.JsonException"/>（钉现状行为，与转换器注释一致：
+    /// Read 不捕获、由调用方兜底；RenderOptions.Load 外层 fail-open 不受此影响）。
+    /// </summary>
+    [Fact]
+    public void QualityTierJsonConverter_Read_OneLayerJson_MapsValues_BadJson_ThrowsJsonException()
+    {
+        // 读入选项与 RenderOptions.Load 同口径（camelCase 键、大小写不敏感）。
+        var readOptions = new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+        var tier = System.Text.Json.JsonSerializer.Deserialize<QualityTier>(
+            """{"largeMinItems":5,"large":{"refined":{"tinyExtentPx":0.9}}}""", readOptions)!;
+        Assert.Equal(5, tier.LargeMinItems);
+        Assert.Equal(0.9, tier.Large.Refined.TinyExtentPx);            // 显式覆盖落位
+        Assert.Equal(0.5, tier.Large.Refined.SimplifyStepPx);          // 缺省字段回落默认档（Large 默认即默认档值）
+        Assert.Equal(4, tier.Large.Refined.HatchMinAreaPx2);
+        Assert.Equal(2, tier.Large.Refined.TextSkipBelowPx);
+        Assert.Equal(6, tier.Large.Refined.TextSimplifyBelowPx);
+        Assert.Equal(new QualityOptions().Interactive, tier.Large.Interactive); // interactive 节缺失 → 全默认
+
+        Assert.Throws<System.Text.Json.JsonException>(() =>
+            System.Text.Json.JsonSerializer.Deserialize<QualityTier>("{\"largeMinItems\":", readOptions)); // 坏 JSON → JsonException（现状行为）
     }
 }

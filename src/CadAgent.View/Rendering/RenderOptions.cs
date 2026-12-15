@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace CadAgent.View.Rendering;
 
@@ -93,6 +94,7 @@ public sealed record RenderOptions
             {
                 Refined = OverlayThresholds(dto.Quality?.Refined, d.Quality.Refined),
                 Interactive = OverlayThresholds(dto.Quality?.Interactive, d.Quality.Interactive),
+                Tier = OverlayTier(dto.Quality?.Tier, d.Quality.Tier),
             },
             Selection = new SelectionOptions
             {
@@ -123,6 +125,19 @@ public sealed record RenderOptions
         TextSimplifyBelowPx = dto?.TextSimplifyBelowPx ?? d.TextSimplifyBelowPx,
     };
 
+    /// <summary>Tier 节逐字段回落（切片 #4）：Large 节缺失整体回落默认档，存在则逐阈值叠加。</summary>
+    internal static QualityTier OverlayTier(QualityTierDto? dto, QualityTier d) => new()
+    {
+        LargeMinItems = dto?.LargeMinItems ?? d.LargeMinItems,
+        Large = dto?.Large is { } large
+            ? new QualityOptions
+            {
+                Refined = OverlayThresholds(large.Refined, d.Large.Refined),
+                Interactive = OverlayThresholds(large.Interactive, d.Large.Interactive),
+            }
+            : d.Large,
+    };
+
     private static QualityOptions ValidateQuality(QualityOptions value, List<string> w)
     {
         var d = new QualityOptions();
@@ -130,6 +145,22 @@ public sealed record RenderOptions
         {
             Refined = ValidateThresholds("quality.refined", value.Refined, d.Refined, w),
             Interactive = ValidateThresholds("quality.interactive", value.Interactive, d.Interactive, w),
+            Tier = ValidateTier(value.Tier, w),
+        };
+    }
+
+    /// <summary>Tier 校验（切片 #4）：LargeMinItems 越界回退默认 0；Large 两档走阈值对偶不变式校验。</summary>
+    private static QualityTier ValidateTier(QualityTier value, List<string> w)
+    {
+        var d = new QualityTier();
+        return new QualityTier
+        {
+            LargeMinItems = Check("quality.tier.largeMinItems", value.LargeMinItems, 0, int.MaxValue, d.LargeMinItems, w),
+            Large = new QualityOptions
+            {
+                Refined = ValidateThresholds("quality.tier.large.refined", value.Large.Refined, d.Large.Refined, w),
+                Interactive = ValidateThresholds("quality.tier.large.interactive", value.Large.Interactive, d.Large.Interactive, w),
+            },
         };
     }
 
@@ -221,6 +252,12 @@ public sealed record IndexOptions
 /// <summary>两档 LOD 阈值（RenderItemDrawer）；默认即项3 T2 起的硬编码值。</summary>
 public sealed record QualityOptions
 {
+    // 切片 #4：QualityOptions.Tier 与 QualityTier.Large 互为默认值（Large 档默认即默认档），
+    // 两侧都用 `= new()` 会互相递归构造直至栈溢出（实测测试主机 Stack overflow 崩溃）。
+    // 故 Tier 默认值惰性物化：new QualityTier() 只建 LargeMinItems+Large（Large 内嵌的 Tier
+    // 同样惰性），任一方向构造链两步内终止；语义与 `= new()` 逐值相等（默认 LargeMinItems=0）。
+    private QualityTier? _tier;
+
     public QualityThresholds Refined { get; init; } = new()
     {
         HatchMinAreaPx2 = 4, HatchMaxPoints = 2000, TinyExtentPx = 0.5,
@@ -232,8 +269,67 @@ public sealed record QualityOptions
         SimplifyStepPx = 1.0, TextSkipBelowPx = 4, TextSimplifyBelowPx = 10,
     };
 
+    /// <summary>分级阈值档（切片 #4）：默认 LargeMinItems=0 永不切档（默认零变化）。</summary>
+    public QualityTier Tier
+    {
+        get => _tier ??= new QualityTier();
+        init => _tier = value;
+    }
+
     /// <summary>按质量档取阈值组。</summary>
     public QualityThresholds For(RenderQuality quality) => quality == RenderQuality.Refined ? Refined : Interactive;
+
+    /// <summary>按展开图元数取生效档：命中大图档 → 该档阈值；否则本对象（默认零变化）。</summary>
+    public QualityOptions ForTier(int expandedItems) =>
+        Tier.LargeMinItems > 0 && expandedItems >= Tier.LargeMinItems ? Tier.Large : this;
+
+    // 记录默认相等按字段逐个比较，惰性 _tier 未物化时为 null（语义=默认档但比较不等）——
+    // 改为物化后比较，保持「Tier 默认即默认档」的值语义（with 表达式/拷贝构造不受影响）。
+    // C1（Task6 复审）：QualityOptions.Tier ↔ QualityTier.Large 互嵌，比较/哈希若深挖一层以上
+    // 会沿 Tier.Large.Tier.Large… 无限递归（StackOverflow，进程崩溃级）——Tier 侧由
+    // QualityTier 的浅层 Equals/GetHashCode 截断（只比 LargeMinItems + Large 的两档阈值），
+    // 本覆写在一层内终止；RenderOptions 等外层记录的合成相等性经此路径同样安全。
+    public bool Equals(QualityOptions? other) =>
+        ReferenceEquals(this, other)
+        || (other is not null
+            && Refined.Equals(other.Refined)
+            && Interactive.Equals(other.Interactive)
+            && Tier.Equals(other.Tier));
+
+    public override int GetHashCode() => HashCode.Combine(Refined, Interactive, Tier);
+
+    // C1 同链：记录合成 ToString 也会经 Tier.Large.Tier… 无限递归（xUnit 断言失败格式化即崩测试主机）——
+    // 一并浅层化（只打一层，Tier 节只落 LargeMinItems + Large 两档，与 Equals/GetHashCode 同口径）。
+    public override string ToString() =>
+        $"QualityOptions {{ Refined = {Refined}, Interactive = {Interactive}, Tier = {Tier} }}";
+}
+
+/// <summary>分级阈值（切片 #4）：展开图元数 ≥ LargeMinItems 时切到 Large 档阈值；
+/// 默认 0＝永不切档（默认零变化）；建议值由 PerfBaseline --calibrate 产出（只建议不自动应用）。
+/// 序列化经 <see cref="QualityTierJsonConverter"/> 只落一层（Large 内嵌 Tier 无语义）。</summary>
+[JsonConverter(typeof(QualityTierJsonConverter))]
+public sealed record QualityTier
+{
+    public int LargeMinItems { get; init; } = 0;
+    public QualityOptions Large { get; init; } = new();
+
+    // C1（Task6 复审）：Large 是 QualityOptions 而 QualityOptions.Tier 又是 QualityTier——
+    // 记录合成相等/哈希若逐层深挖（Large.Tier.Large.Tier…）必无限递归（StackOverflow，进程崩溃级）。
+    // 浅层口径（与序列化一层分档一致）：只比 LargeMinItems + Large 的 Refined/Interactive 两档阈值，
+    // Large 内嵌 Tier 节无一层语义、不进比较。QualityOptions.Equals/GetHashCode 经此截断后在一层内终止，
+    // RenderOptions 等外层记录的合成相等性/哈希同样安全。
+    public bool Equals(QualityTier? other) =>
+        other is not null
+        && LargeMinItems == other.LargeMinItems
+        && Large.Refined.Equals(other.Large.Refined)
+        && Large.Interactive.Equals(other.Large.Interactive);
+
+    public override int GetHashCode() => HashCode.Combine(LargeMinItems, Large.Refined, Large.Interactive);
+
+    // C1 同链：合成 ToString 走 Large.ToString() → QualityOptions.ToString() → Tier.ToString()… 同样无限递归——
+    // 只打一层（Large 的两档阈值直落，不回穿 Large.Tier），与 Equals/GetHashCode 同口径。
+    public override string ToString() =>
+        $"QualityTier {{ LargeMinItems = {LargeMinItems}, Large = {{ Refined = {Large.Refined}, Interactive = {Large.Interactive} }} }}";
 }
 
 /// <summary>单档 LOD 阈值：Hatch 面积/点数、微图元尺寸、折线抽稀步长、文本跳过/简化字高。</summary>
@@ -297,6 +393,58 @@ internal sealed record QualityOptionsDto
 {
     public QualityThresholdsDto? Refined { get; init; }
     public QualityThresholdsDto? Interactive { get; init; }
+    public QualityTierDto? Tier { get; init; }
+}
+
+internal sealed record QualityTierDto
+{
+    public int? LargeMinItems { get; init; }
+    public QualityOptionsDto? Large { get; init; }
+}
+
+/// <summary>
+/// <see cref="QualityTier"/> 的 System.Text.Json 转换器（切片 #4）：分档只一层——
+/// 写出 <c>{ largeMinItems, large: { refined, interactive } }</c>（Large 内嵌 Tier 无语义、不落盘）。
+/// 没有它，QualityOptions.Tier ↔ QualityTier.Large 互嵌的记录图在序列化时无限下探
+/// （STJ depth-64「possible object cycle」，实测校准产物 suggested-render-options.json 落盘失败）。
+/// 读入按可空 DTO 逐字段回落默认（字段缺失保留默认档）。注意与 <see cref="RenderOptions.Load"/> 的
+/// fail-open 口径不同：坏 JSON 在此<b>抛出</b> <see cref="JsonException"/>（不捕获，由调用方决定兜底；
+/// Load 路径经 DTO 解析不受此影响，其外层 catch 统一 fail-open）；越界数值不在 Read 内 Check，
+/// 由 <see cref="RenderOptions.Validate"/> 统一校验回退（M1 复审：注释如实化，行为不动）。
+/// </summary>
+internal sealed class QualityTierJsonConverter : JsonConverter<QualityTier>
+{
+    public override QualityTier Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        var dto = JsonSerializer.Deserialize<QualityTierDto>(ref reader, options);
+        return dto is null ? new QualityTier() : RenderOptions.OverlayTier(dto, new QualityTier());
+    }
+
+    public override void Write(Utf8JsonWriter writer, QualityTier value, JsonSerializerOptions options)
+    {
+        var dto = new QualityTierDto
+        {
+            LargeMinItems = value.LargeMinItems,
+            Large = new QualityOptionsDto
+            {
+                Refined = Project(value.Large.Refined),
+                Interactive = Project(value.Large.Interactive),
+            },
+        };
+        // 省略 large.tier（null 不写）：一层分档语义，同时杜绝递归形状。
+        var writeOptions = new JsonSerializerOptions(options) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+        JsonSerializer.Serialize(writer, dto, writeOptions);
+    }
+
+    private static QualityThresholdsDto Project(QualityThresholds t) => new()
+    {
+        HatchMinAreaPx2 = t.HatchMinAreaPx2,
+        HatchMaxPoints = t.HatchMaxPoints,
+        TinyExtentPx = t.TinyExtentPx,
+        SimplifyStepPx = t.SimplifyStepPx,
+        TextSkipBelowPx = t.TextSkipBelowPx,
+        TextSimplifyBelowPx = t.TextSimplifyBelowPx,
+    };
 }
 
 internal sealed record QualityThresholdsDto

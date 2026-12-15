@@ -441,6 +441,35 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
             case Hatch hatch:
                 sb.Append(FormattableString.Invariant($"|{hatch.IsSolid}|{hatch.Paths.Count}"));
                 break;
+            // 切片 #4：五类专属字段投影（替代「Other: base fields only」回退）。
+            // 禁止投影往返不保真字段：Spline.Flags1（MethodFitPoints 丢失）、
+            // RasterImage.ClipMode（Inside→Outside 漂移）/ClipType（只读）、Leader.AssociatedAnnotation（读回 null）。
+            case Ellipse ellipse:
+                sb.Append(FormattableString.Invariant(
+                    $"|{ellipse.Center.X:F12}|{ellipse.Center.Y:F12}|{ellipse.Center.Z:F12}|{ellipse.MajorAxisEndPoint.X:F12}|{ellipse.MajorAxisEndPoint.Y:F12}|{ellipse.MajorAxisEndPoint.Z:F12}|{ellipse.RadiusRatio:F12}|{ellipse.StartParameter:F12}|{ellipse.EndParameter:F12}|{ellipse.Normal.X:F12}|{ellipse.Normal.Y:F12}|{ellipse.Normal.Z:F12}|{ellipse.Thickness:F12}"));
+                break;
+            case Spline spline:
+                sb.Append(FormattableString.Invariant(
+                    $"|{spline.Degree}|{(int)spline.Flags}|{spline.IsClosed}|{spline.IsPeriodic}"));
+                foreach (var cp in spline.ControlPoints) sb.Append(FormattableString.Invariant($"|{cp.X:F12},{cp.Y:F12},{cp.Z:F12}"));
+                foreach (var fp in spline.FitPoints) sb.Append(FormattableString.Invariant($"|{fp.X:F12},{fp.Y:F12},{fp.Z:F12}"));
+                foreach (double knot in spline.Knots) sb.Append(FormattableString.Invariant($"|{knot:F12}"));
+                foreach (double weight in spline.Weights) sb.Append(FormattableString.Invariant($"|{weight:F12}"));
+                break;
+            case Dimension dimension:
+                sb.Append(FormattableString.Invariant(
+                    $"|{dimension.DefinitionPoint.X:F12}|{dimension.DefinitionPoint.Y:F12}|{dimension.DefinitionPoint.Z:F12}|{dimension.InsertionPoint.X:F12}|{dimension.InsertionPoint.Y:F12}|{dimension.InsertionPoint.Z:F12}|{dimension.Text}|{dimension.TextMiddlePoint.X:F12}|{dimension.TextMiddlePoint.Y:F12}|{dimension.TextRotation:F12}|{dimension.Style?.Name}|{(int)dimension.Flags}|{dimension.Version}"));
+                break;
+            case Leader leader:
+                sb.Append(FormattableString.Invariant(
+                    $"|{leader.PathType}|{leader.CreationType}|{leader.ArrowHeadEnabled}|{leader.HookLineDirection}|{leader.TextHeight:F12}|{leader.TextWidth:F12}"));
+                foreach (var v in leader.Vertices) sb.Append(FormattableString.Invariant($"|{v.X:F12},{v.Y:F12},{v.Z:F12}"));
+                break;
+            case RasterImage image:
+                sb.Append(FormattableString.Invariant(
+                    $"|{image.InsertPoint.X:F12}|{image.InsertPoint.Y:F12}|{image.InsertPoint.Z:F12}|{image.UVector.X:F12}|{image.UVector.Y:F12}|{image.UVector.Z:F12}|{image.VVector.X:F12}|{image.VVector.Y:F12}|{image.VVector.Z:F12}|{image.Size.X:F12}|{image.Size.Y:F12}|{(int)image.Flags}|{image.ShowImage}|{image.Brightness}|{image.Contrast}|{image.Fade}|{image.Definition?.FileName}"));
+                foreach (var v in image.ClipBoundaryVertices) sb.Append(FormattableString.Invariant($"|{v.X:F12},{v.Y:F12}"));
+                break;
             case UnknownEntity unknown:
                 sb.Append(FormattableString.Invariant($"|{unknown.ObjectName}|{unknown.DxfClass?.CppClassName}"));
                 break;

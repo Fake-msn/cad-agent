@@ -217,6 +217,9 @@ public sealed class RenderItemDrawer
 
     // ---- LOD 决策（阈值唯一来源）----
 
+    /// <summary>按批内展开图元数解析生效阈值组（tier 命中取档内阈值，否则默认档）。</summary>
+    private QualityOptions ResolveQuality(IReadOnlyList<RenderItem> items) => _options.Quality.ForTier(items.Count);
+
     /// <summary>文本：Refined &lt;2 跳过 / 2–6 简化条 / ≥6 字形；Interactive &lt;4 / 4–10 / ≥10。
     /// qualityOptions null → 默认阈值组（与旧硬编码逐值一致）。</summary>
     public static RenderDecision DecideText(double screenFontPx, RenderQuality quality, QualityOptions? qualityOptions = null)
@@ -330,13 +333,14 @@ public sealed class RenderItemDrawer
     {
         bool useIndices = cull && indices is not null;
         int count = useIndices ? indices!.Count : items.Count;
+        QualityOptions tierQuality = ResolveQuality(items);
 
         for (int n = 0; n < count; n++)
         {
             int i = useIndices ? indices![n] : n;
             if ((uint)i >= (uint)items.Count) continue;
             RenderItem item = items[i];
-            DrawItemCore(ctx, projection, item, pens.ColorPen(item.ColorRgb), quality, pens, texts, bold: false);
+            DrawItemCore(ctx, projection, item, pens.ColorPen(item.ColorRgb), quality, pens, texts, bold: false, tierQuality);
         }
 
         DrawSelection(ctx, projection, items, indices, quality, pens, texts,
@@ -356,6 +360,7 @@ public sealed class RenderItemDrawer
         if (selected is null && (highlighted is null || highlighted.Count == 0)) return;
         bool useIndices = cull && indices is not null;
         int count = useIndices ? indices!.Count : items.Count;
+        QualityOptions tierQuality = ResolveQuality(items);
 
         for (int n = 0; n < count; n++)
         {
@@ -372,7 +377,7 @@ public sealed class RenderItemDrawer
                 LastSelectionDowngraded = true;
                 continue;
             }
-            DrawItemCore(ctx, projection, item, SelectionPen, quality, pens, texts, bold: true);
+            DrawItemCore(ctx, projection, item, SelectionPen, quality, pens, texts, bold: true, tierQuality);
         }
     }
 
@@ -398,7 +403,8 @@ public sealed class RenderItemDrawer
     /// </summary>
     public void DrawOne(DrawingContext ctx, CanvasProjection projection, RenderItem item, Pen pen, RenderQuality quality)
     {
-        DrawItemCore(ctx, projection, item, pen, quality, _fallbackPens, texts: null, bold: false);
+        // 单图元不参与档选（行为零变化）：直接传默认档阈值组。
+        DrawItemCore(ctx, projection, item, pen, quality, _fallbackPens, texts: null, bold: false, _options.Quality);
     }
 
     /// <summary>帧开始：清零本帧 LOD/绘制计数（DrawingCanvas 每帧调用一次；Draw/DrawOne 不重置）。</summary>
@@ -422,7 +428,7 @@ public sealed class RenderItemDrawer
 
     private void DrawItemCore(
         DrawingContext ctx, CanvasProjection p, RenderItem item, Pen pen,
-        RenderQuality quality, PenResolver pens, TextCache? texts, bool bold)
+        RenderQuality quality, PenResolver pens, TextCache? texts, bool bold, QualityOptions qualityOptions)
     {
         if (!TryScreenBounds(p, item, _options.Text.WidthPerHeight, out ScreenBox box))
         {
@@ -448,7 +454,7 @@ public sealed class RenderItemDrawer
                     SetDecision(item, RenderDecision.Skip);
                     return;
                 }
-                if (DecideTiny(extent, quality, _options.Quality) == RenderDecision.Simplified)
+                if (DecideTiny(extent, quality, qualityOptions) == RenderDecision.Simplified)
                 {
                     SetDecision(item, RenderDecision.Simplified);
                     DrawDot(ctx, pen, (box.MinX + box.MaxX) / 2, (box.MinY + box.MaxY) / 2);
@@ -463,7 +469,7 @@ public sealed class RenderItemDrawer
                 if (item.Points.Count < 2) return;
                 double r = Math.Abs(item.Points[1].X) * p.Scale;
                 if (r <= 0) return;
-                if (DecideTiny(extent, quality, _options.Quality) == RenderDecision.Simplified)
+                if (DecideTiny(extent, quality, qualityOptions) == RenderDecision.Simplified)
                 {
                     SetDecision(item, RenderDecision.Simplified);
                     DrawDot(ctx, pen, (box.MinX + box.MaxX) / 2, (box.MinY + box.MaxY) / 2);
@@ -476,7 +482,7 @@ public sealed class RenderItemDrawer
             case RenderKind.Arc:
             {
                 if (item.Points.Count < 3) return;
-                if (DecideTiny(extent, quality, _options.Quality) == RenderDecision.Simplified)
+                if (DecideTiny(extent, quality, qualityOptions) == RenderDecision.Simplified)
                 {
                     SetDecision(item, RenderDecision.Simplified);
                     DrawDot(ctx, pen, (box.MinX + box.MaxX) / 2, (box.MinY + box.MaxY) / 2);
@@ -489,30 +495,31 @@ public sealed class RenderItemDrawer
             case RenderKind.Polyline:
             {
                 if (item.Points.Count < 2) return;
-                DrawPolyline(ctx, p, item, pen, quality, box);
+                DrawPolyline(ctx, p, item, pen, quality, box, qualityOptions);
                 return;
             }
 
             case RenderKind.Text:
-                DrawText(ctx, p, item, pen, quality, texts, bold);
+                DrawText(ctx, p, item, pen, quality, texts, bold, qualityOptions);
                 return;
 
             case RenderKind.Hatch:
-                DrawHatch(ctx, p, item, pen, quality, box);
+                DrawHatch(ctx, p, item, pen, quality, box, qualityOptions);
                 return;
         }
     }
 
     private void DrawPolyline(
-        DrawingContext ctx, CanvasProjection p, RenderItem item, Pen pen, RenderQuality quality, ScreenBox box)
+        DrawingContext ctx, CanvasProjection p, RenderItem item, Pen pen, RenderQuality quality, ScreenBox box,
+        QualityOptions qualityOptions)
     {
-        double stepPx = _options.Quality.For(quality).SimplifyStepPx;
+        double stepPx = qualityOptions.For(quality).SimplifyStepPx;
         IReadOnlyList<(double X, double Y)> pts = item.Points;
         int n = pts.Count;
         bool broken = HasInvalidScreenPoint(p, pts);
         double extent = Math.Max(box.MaxX - box.MinX, box.MaxY - box.MinY);
         // 断点路径不做整条抽稀/微点降级：只保留有限连续段，避免跨 NaN/Inf 连接。
-        if (!broken && DecideTiny(extent, quality, _options.Quality) == RenderDecision.Simplified)
+        if (!broken && DecideTiny(extent, quality, qualityOptions) == RenderDecision.Simplified)
         {
             SetDecision(item, RenderDecision.Simplified);
             DrawDot(ctx, pen, (box.MinX + box.MaxX) / 2, (box.MinY + box.MaxY) / 2);
@@ -573,11 +580,11 @@ public sealed class RenderItemDrawer
 
     private void DrawText(
         DrawingContext ctx, CanvasProjection p, RenderItem item, Pen pen,
-        RenderQuality quality, TextCache? texts, bool bold)
+        RenderQuality quality, TextCache? texts, bool bold, QualityOptions qualityOptions)
     {
         if (item.Points.Count < 1 || string.IsNullOrEmpty(item.Text)) return;
         double fontPx = item.TextHeight * p.Scale;
-        RenderDecision decision = DecideText(fontPx, quality, _options.Quality);
+        RenderDecision decision = DecideText(fontPx, quality, qualityOptions);
         SetDecision(item, decision);
         if (decision == RenderDecision.Skip)
         {
@@ -609,11 +616,12 @@ public sealed class RenderItemDrawer
     }
 
     private void DrawHatch(
-        DrawingContext ctx, CanvasProjection p, RenderItem item, Pen pen, RenderQuality quality, ScreenBox box)
+        DrawingContext ctx, CanvasProjection p, RenderItem item, Pen pen, RenderQuality quality, ScreenBox box,
+        QualityOptions qualityOptions)
     {
         if (item.Points.Count < 3) return;
         double area = (box.MaxX - box.MinX) * (box.MaxY - box.MinY);
-        RenderDecision decision = DecideHatch(item.Points.Count, area, quality, _options.Quality);
+        RenderDecision decision = DecideHatch(item.Points.Count, area, quality, qualityOptions);
         SetDecision(item, decision);
         if (decision != RenderDecision.Full) LastHatchDowngraded++;
 

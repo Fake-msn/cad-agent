@@ -74,11 +74,21 @@ public class CompareTests : IDisposable
     [Fact]
     public void CompareEntries_NewAndMissing()
     {
-        var current = Entry();
-        Assert.All(Compare.CompareEntries(null, current, 20), c => Assert.Equal(Verdict.New, c.Verdict)); // 全指标 New（before=null）
+        // 4 个新增可空诊断字段取已测值：Missing 行 Before 均非空（断言口径）；未测→null 由 SnapshotSegmentTests 钉。
+        var current = Entry() with { SnapshotCropMs = 1, SnapshotDrawMs = 1, SnapshotEncodeMs = 1, MaxInsertDepth = 1 };
+        // before=null 判定写死（L4，按 Compare.cs 实际语义）：4 判定指标=New、7 传统 Info 指标
+        //（before 缺失升级 New）、4 可空诊断恒 Info → 11 New / 4 Info；封死 New→Info 变异。
+        var created = Compare.CompareEntries(null, current, 20);
+        Assert.Equal(15, created.Count);
+        Assert.Equal(11, created.Count(c => c.Verdict == Verdict.New));
+        Assert.Equal(4, created.Count(c => c.Verdict == Verdict.Info));
+        Assert.All(created.Where(c => c.Metric is "snapshotCropMs" or "snapshotDrawMs" or "snapshotEncodeMs" or "maxInsertDepth"),
+            c => Assert.Equal(Verdict.Info, c.Verdict)); // 可空诊断字段（分段/深度）恒 Info
+        Assert.All(created.Where(c => c.Metric is not ("snapshotCropMs" or "snapshotDrawMs" or "snapshotEncodeMs" or "maxInsertDepth")),
+            c => Assert.Equal(Verdict.New, c.Verdict)); // 判定 + 传统 Info 指标全为 New
         Assert.All(Compare.CompareEntries(current, null!, 20),
             c => Assert.Equal(Verdict.Missing, c.Verdict));
-        Assert.Equal(11, Compare.CompareEntries(null, current, 20).Count); // 11 个指标全列出
+        Assert.Equal(15, Compare.CompareEntries(null, current, 20).Count); // 15 个指标全列出
         Assert.All(Compare.CompareEntries(current, null!, 20), c => Assert.Null(c.After));
         Assert.All(Compare.CompareEntries(current, null!, 20), c => Assert.NotNull(c.Before));
     }
@@ -200,7 +210,7 @@ public class CompareTests : IDisposable
         Assert.Contains("| gone.dwg | frameMs | 10 | - | Missing |", r.Markdown);
         Assert.Contains("| new.dwg | frameMs | - | 10 | New |", r.Markdown);
         Assert.Equal("REGRESS=2 IMPROVE=1 TARGET_MISS=1", r.SummaryLine); // snapshotMs 100→200 既 Regress 又 TargetMiss
-        Assert.Equal(11, r.Missing); // 计数口径=行（每图 11 指标），非图数
+        Assert.Equal(15, r.Missing); // 计数口径=行（每图 15 指标），非图数
     }
 
     [Fact]
