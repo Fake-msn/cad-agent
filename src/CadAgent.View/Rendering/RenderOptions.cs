@@ -285,13 +285,23 @@ public sealed record QualityOptions
 
     // 记录默认相等按字段逐个比较，惰性 _tier 未物化时为 null（语义=默认档但比较不等）——
     // 改为物化后比较，保持「Tier 默认即默认档」的值语义（with 表达式/拷贝构造不受影响）。
+    // C1（Task6 复审）：QualityOptions.Tier ↔ QualityTier.Large 互嵌，比较/哈希若深挖一层以上
+    // 会沿 Tier.Large.Tier.Large… 无限递归（StackOverflow，进程崩溃级）——Tier 侧由
+    // QualityTier 的浅层 Equals/GetHashCode 截断（只比 LargeMinItems + Large 的两档阈值），
+    // 本覆写在一层内终止；RenderOptions 等外层记录的合成相等性经此路径同样安全。
     public bool Equals(QualityOptions? other) =>
-        other is not null
-        && Refined.Equals(other.Refined)
-        && Interactive.Equals(other.Interactive)
-        && Tier.Equals(other.Tier);
+        ReferenceEquals(this, other)
+        || (other is not null
+            && Refined.Equals(other.Refined)
+            && Interactive.Equals(other.Interactive)
+            && Tier.Equals(other.Tier));
 
     public override int GetHashCode() => HashCode.Combine(Refined, Interactive, Tier);
+
+    // C1 同链：记录合成 ToString 也会经 Tier.Large.Tier… 无限递归（xUnit 断言失败格式化即崩测试主机）——
+    // 一并浅层化（只打一层，Tier 节只落 LargeMinItems + Large 两档，与 Equals/GetHashCode 同口径）。
+    public override string ToString() =>
+        $"QualityOptions {{ Refined = {Refined}, Interactive = {Interactive}, Tier = {Tier} }}";
 }
 
 /// <summary>分级阈值（切片 #4）：展开图元数 ≥ LargeMinItems 时切到 Large 档阈值；
@@ -302,6 +312,24 @@ public sealed record QualityTier
 {
     public int LargeMinItems { get; init; } = 0;
     public QualityOptions Large { get; init; } = new();
+
+    // C1（Task6 复审）：Large 是 QualityOptions 而 QualityOptions.Tier 又是 QualityTier——
+    // 记录合成相等/哈希若逐层深挖（Large.Tier.Large.Tier…）必无限递归（StackOverflow，进程崩溃级）。
+    // 浅层口径（与序列化一层分档一致）：只比 LargeMinItems + Large 的 Refined/Interactive 两档阈值，
+    // Large 内嵌 Tier 节无一层语义、不进比较。QualityOptions.Equals/GetHashCode 经此截断后在一层内终止，
+    // RenderOptions 等外层记录的合成相等性/哈希同样安全。
+    public bool Equals(QualityTier? other) =>
+        other is not null
+        && LargeMinItems == other.LargeMinItems
+        && Large.Refined.Equals(other.Large.Refined)
+        && Large.Interactive.Equals(other.Large.Interactive);
+
+    public override int GetHashCode() => HashCode.Combine(LargeMinItems, Large.Refined, Large.Interactive);
+
+    // C1 同链：合成 ToString 走 Large.ToString() → QualityOptions.ToString() → Tier.ToString()… 同样无限递归——
+    // 只打一层（Large 的两档阈值直落，不回穿 Large.Tier），与 Equals/GetHashCode 同口径。
+    public override string ToString() =>
+        $"QualityTier {{ LargeMinItems = {LargeMinItems}, Large = {{ Refined = {Large.Refined}, Interactive = {Large.Interactive} }} }}";
 }
 
 /// <summary>单档 LOD 阈值：Hatch 面积/点数、微图元尺寸、折线抽稀步长、文本跳过/简化字高。</summary>
@@ -379,8 +407,10 @@ internal sealed record QualityTierDto
 /// 写出 <c>{ largeMinItems, large: { refined, interactive } }</c>（Large 内嵌 Tier 无语义、不落盘）。
 /// 没有它，QualityOptions.Tier ↔ QualityTier.Large 互嵌的记录图在序列化时无限下探
 /// （STJ depth-64「possible object cycle」，实测校准产物 suggested-render-options.json 落盘失败）。
-/// 读入按可空 DTO 逐字段回落默认（fail-open 口径与 <see cref="RenderOptions.Load"/> 一致；
-/// 越界数值仍由 <see cref="RenderOptions.Validate"/> 统一校验回退）。
+/// 读入按可空 DTO 逐字段回落默认（字段缺失保留默认档）。注意与 <see cref="RenderOptions.Load"/> 的
+/// fail-open 口径不同：坏 JSON 在此<b>抛出</b> <see cref="JsonException"/>（不捕获，由调用方决定兜底；
+/// Load 路径经 DTO 解析不受此影响，其外层 catch 统一 fail-open）；越界数值不在 Read 内 Check，
+/// 由 <see cref="RenderOptions.Validate"/> 统一校验回退（M1 复审：注释如实化，行为不动）。
 /// </summary>
 internal sealed class QualityTierJsonConverter : JsonConverter<QualityTier>
 {

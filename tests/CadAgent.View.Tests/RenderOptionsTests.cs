@@ -494,6 +494,21 @@ public class RenderOptionsTests
         Assert.Equal(q.Refined, q.ForTier(1_000_000).Refined);
     }
 
+    /// <summary>
+    /// C1（Task6 复审）：QualityOptions.Tier ↔ QualityTier.Large 互嵌对象链不得在相等性/哈希里深挖。
+    /// 钉住断言：异实例值语义相等（Assert.Equal 语义、无引用相等陷阱）+ GetHashCode 正常返回且两默认实例等哈希。
+    /// 修复前此处任意一条即无限递归 StackOverflow（进程崩溃级）。
+    /// </summary>
+    [Fact]
+    public void QualityTier_ValueEquality_Shallow_NoStackRecursion()
+    {
+        Assert.Equal(new QualityOptions(), RenderOptions.Default.Quality);      // 异实例相等（非引用相等）
+        var a = new QualityOptions();
+        var b = new QualityOptions();
+        Assert.Equal(a.GetHashCode(), b.GetHashCode());                          // 哈希正常返回且同值等哈希
+        Assert.Equal(new RenderOptions(), RenderOptions.Default);                // 外层记录合成相等性同受浅层截断保护
+    }
+
     [Fact]
     public void QualityTier_LoadOverridesTier_AndFailOpenOnInvalid()
     {
