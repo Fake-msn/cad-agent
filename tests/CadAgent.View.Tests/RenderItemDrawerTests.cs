@@ -702,4 +702,43 @@ public class RenderItemDrawerTests
         Assert.Empty(drawer.LastItemDecisions);
         Assert.Empty(drawer.LastItemDrawnBounds);
     }
+
+    // ---- 切片 #4 Task 6：分级阈值 tier（按批内展开图元数选档）----
+
+    [AvaloniaFact]
+    public void Draw_LargeTier_ChangesTinyAndTextDecisions()
+    {
+        // 切片 #4：同一图元在 large 档与默认档走不同判定（large.tinyExtent=0.9 → 0.6px 线退化微点）。
+        // R1 裁定：brief 的 LastSimplifiedCountForTests 是示意 seam 名，以既有 Decisions seam 断言——
+        // 同一 item 在 large 档判 Simplified、默认档判 Full，两断言缺一不可。
+        var line = Line(0, 0, 0.03, 0); // 0.6px @ scale 20
+        var options = new CadAgent.View.Rendering.RenderOptions // 限定名：Avalonia.Media.RenderOptions 同名歧义（CS0104）
+        {
+            Quality = new QualityOptions
+            {
+                Tier = new QualityTier
+                {
+                    LargeMinItems = 1,
+                    Large = new QualityOptions { Refined = new QualityThresholds { TinyExtentPx = 0.9, TextSkipBelowPx = 2, TextSimplifyBelowPx = 6 } },
+                },
+            },
+        };
+        var drawer = new RenderItemDrawer(options) { CaptureDecisionsForTests = true };
+        RenderPixels(ctx =>
+        {
+            drawer.BeginFrame();
+            drawer.Draw(ctx, Projection(), new[] { line }, null, RenderQuality.Refined,
+                new PenResolver(), null, null, null);
+        });
+        Assert.Equal(RenderDecision.Simplified, drawer.LastItemDecisions[line.Handle]); // large 档判 Simplified
+
+        var defaultDrawer = new RenderItemDrawer() { CaptureDecisionsForTests = true };
+        RenderPixels(ctx =>
+        {
+            defaultDrawer.BeginFrame();
+            defaultDrawer.Draw(ctx, Projection(), new[] { line }, null, RenderQuality.Refined,
+                new PenResolver(), null, null, null);
+        });
+        Assert.Equal(RenderDecision.Full, defaultDrawer.LastItemDecisions[line.Handle]); // 默认档判 Full（零变化）
+    }
 }

@@ -443,6 +443,7 @@ public class RenderOptionsTests
             (typeof(IndexOptions), typeof(IndexOptionsDto)),
             (typeof(QualityOptions), typeof(QualityOptionsDto)),
             (typeof(QualityThresholds), typeof(QualityThresholdsDto)),
+            (typeof(QualityTier), typeof(QualityTierDto)),
             (typeof(SelectionOptions), typeof(SelectionOptionsDto)),
             (typeof(CacheOptions), typeof(CacheOptionsDto)),
             (typeof(InteractionOptions), typeof(InteractionOptionsDto)),
@@ -480,5 +481,58 @@ public class RenderOptionsTests
         Assert.Equal(d.MinCellsPerAxis, ps[1].DefaultValue);
         Assert.Equal(d.MaxCellsPerAxis, ps[2].DefaultValue);
         Assert.Equal(d.MaxCellsPerItem, ps[3].DefaultValue);
+    }
+
+    // ---- 切片 #4 Task 6：分级阈值 tier（按展开图元数选档，默认零变化）----
+
+    [Fact]
+    public void QualityTier_Default_IsZeroChange()
+    {
+        var q = RenderOptions.Default.Quality;
+        Assert.Equal(0, q.Tier.LargeMinItems);                 // 0=永不切档
+        Assert.Same(q, q.ForTier(1_000_000));                  // 未启用 → 原对象
+        Assert.Equal(q.Refined, q.ForTier(1_000_000).Refined);
+    }
+
+    [Fact]
+    public void QualityTier_LoadOverridesTier_AndFailOpenOnInvalid()
+    {
+        string good = Path.Combine(Path.GetTempPath(), "render-tier-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(good, """{ "quality": { "tier": { "largeMinItems": 500000, "large": { "refined": { "tinyExtentPx": 0.9 } } } } }""");
+        string bad = Path.Combine(Path.GetTempPath(), "render-tier-bad-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(bad, """{ "quality": { "tier": { "largeMinItems": -5 } } }""");
+        try
+        {
+            var loaded = RenderOptions.Load(good);
+            Assert.Empty(loaded.Warnings);
+            Assert.Equal(500000, loaded.Options.Quality.Tier.LargeMinItems);
+            Assert.Equal(0.9, loaded.Options.Quality.Tier.Large.Refined.TinyExtentPx);
+            Assert.Equal(0.5, loaded.Options.Quality.Tier.Large.Refined.SimplifyStepPx); // 其余回落默认
+            Assert.Equal(4, loaded.Options.Quality.Refined.HatchMinAreaPx2);              // 默认档不受影响
+
+            var invalid = RenderOptions.Load(bad);
+            Assert.NotEmpty(invalid.Warnings);                    // 越界回退并警告
+            Assert.Equal(0, invalid.Options.Quality.Tier.LargeMinItems);
+        }
+        finally
+        {
+            File.Delete(good);
+            File.Delete(bad);
+        }
+    }
+
+    [Fact]
+    public void QualityTier_SelectsLargeOnlyAtOrAboveThreshold()
+    {
+        var q = new QualityOptions
+        {
+            Tier = new QualityTier
+            {
+                LargeMinItems = 100,
+                Large = new QualityOptions { Refined = new QualityThresholds { TinyExtentPx = 0.9, TextSkipBelowPx = 3, TextSimplifyBelowPx = 7 } },
+            },
+        };
+        Assert.Equal(0.5, q.ForTier(99).Refined.TinyExtentPx);
+        Assert.Equal(0.9, q.ForTier(100).Refined.TinyExtentPx);
     }
 }

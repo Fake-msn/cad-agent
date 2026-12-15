@@ -122,6 +122,19 @@ public class CalibrationTests
     }
 
     [Fact]
+    public void Suggest_PreservesTier()
+    {
+        // 切片 #4 Task 6：Suggest 只改 Refined 四项，Tier 节须随 with 表达式原样保留。
+        var current = RenderOptions.Default with
+        {
+            Quality = RenderOptions.Default.Quality with { Tier = new QualityTier { LargeMinItems = 123 } },
+        };
+        var suggested = Calibration.Suggest(Array.Empty<CalibrationStat>(), current);
+        Assert.Equal(123, suggested.Quality.Tier.LargeMinItems); // 无统计 → 原样返回
+        Assert.Same(current, suggested);
+    }
+
+    [Fact]
     public void Suggest_MissingStatsKeepCurrentFields()
     {
         var current = RenderOptions.Default with
