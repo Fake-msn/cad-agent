@@ -1,0 +1,77 @@
+# 底图化协议（对拍验收 + 披露）
+
+实测日期：2026-12-17。样本根目录为 `@新都高堆公交场站-用于agent实验20261211`（脱敏：仅列文件名，不落绝对路径）。
+产物与逐对 JSON 报告落 `outputs/base-acceptance/`（`host-*` 三对 prepare/verify 报告 + `host-parking-bound.*`，不入 git）。
+
+## 1. 样本对拍（引用式，3 对）
+
+| 对 | 建筑图层 | 覆盖条目 C1 | 保留层灰 C2 | 隐藏集合一致 C3 | 单 INSERT C4 | XREF 有效 C5 | 差异摘要 |
+|---|---|---|---|---|---|---|---|
+| 公交停车楼（`20241031-建筑-公交停车楼-平面图_t8.dwg` → `公交停车楼电气平面图20241216.dwg`） | 194 | 194/194 ✅ | 138/138 ✅ | 194/194 ✅ | 1 ✅ | ok ✅ | 0 条 |
+| 低碳中心（`1114-建施-低碳中心+洗车房__t8_t8_t8.dwg` → `低碳中心电气平面图20241216.dwg`） | 168 | 168/168 ✅ | 84/84 ✅ | 157/168 ❌ | 1 ✅ | ok ✅ | 11 条（逐层见下） |
+| 总平面（`20240927-建筑-总平面图_t8.dwg` → `电气总平面图20241216.dwg`） | 45 | 45/45 ✅ | 31/31 ✅ | 40/45 ❌ | 1 ✅ | ok ✅ | 5 条（逐层见下） |
+
+三对 prepare 均 exit 0（`mode: ref`，XREF 名 `BASEARCH`，warnings 空）；verify 均 exit 0（差异只进报告，不设硬门禁）。
+判据口径：C1＝覆盖条目齐（名字+隐藏形态与动作一致）；C2＝计划 gray 层在宿主灰显；C3＝隐藏集合与电气样本对齐（`$0$` 前缀剥离后比对）；C4＝恰 1 个 XREF INSERT；C5＝XREF 记录有效（flags/未解析/path/版本 AC1024|AC1027）。
+
+### C3 差异逐层（类型：sample=hidden ours=gray / sample=gray ours=hidden）
+
+低碳中心（11 条）——均为 16 个冲突层成员：内置默认表合并取「公交停车楼」对的值（合并优先级 公交停车楼 > 低碳中心 > 总平面），与本对样本在这些层上分叉：
+
+| 层 | 类型 |
+|---|---|
+| `A-ANNO-LEAD` | sample=gray ours=hidden |
+| `AXIS_TEXT` | sample=gray ours=hidden |
+| `DIM_SYMB` | sample=gray ours=hidden |
+| `A-HATCH` | sample=gray ours=hidden |
+| `A-DOWN` | sample=gray ours=hidden |
+| `A-RAIN` | sample=gray ours=hidden |
+| `SPBLK_DL` | sample=gray ours=hidden |
+| `A-Text` | sample=hidden ours=gray |
+| `W-VPIPE-消防` | sample=hidden ours=gray |
+| `W-EQUIP_消火栓` | sample=hidden ours=gray |
+| `AX-JJ-XSM$0$PUB_DIM` | sample=hidden ours=gray |
+
+总平面（5 条）——`AXIS`/`HT-A-Anno-Dims`/`s-签名` 3 层＝R6 裁定（规则表取低碳中心对的值）；`A-ANNO-LEAD`/`00-建筑` 2 层＝默认规则表与电气总平面对的额外出入（与 T4 冒烟实测 5 条一致）：
+
+| 层 | 类型 |
+|---|---|
+| `A-ANNO-LEAD` | sample=gray ours=hidden |
+| `s-签名` | sample=gray ours=hidden |
+| `HT-A-Anno-Dims` | sample=hidden ours=gray |
+| `00-建筑` | sample=hidden ours=gray |
+| `AXIS` | sample=hidden ours=gray |
+
+差异归因：样本是绑定式真删（层/对象真删），我们是引用式 hide/gray，且内置默认表为三对并集按「公交停车楼」优先合并——任一对与合并表在冲突层上的取值不同即出 C3 差异。属预期差异，如实记录，不设门禁。
+
+## 2. 真机 --bind（一次）
+
+- 对象：公交停车楼建筑图（`20241031-建筑-公交停车楼-平面图_t8.dwg`），命令 `base prepare … --out host-parking-bound.dwg --bind --report host-parking-bound.prepare.json`。
+- 结果：**Bound**（`mode: bind`，exit 0，产物自包含，无整体降级；`degradedFromBind` 为空）。
+- 原图 SHA-256：**before == after** == `1596b4c1da62304238f8fd30550cec91e696d97f8b162cf46067a6eef2ee595d`（前后各测一次，一致；原图未被写回）。
+- R8 语义实测：41 个 drop 层单层删不动（COM 原因均「对象被其他对象参照」）→ 逐层降级 hide，Warnings 41 条 `drop degraded to hide: <层> (<原因>)` 随报告带出；非 drop 层照常；整体未降级引用式。
+- 不打印（PlotFlag）验证状态：**已验证**——T5 真机 live 用例钉住 `Plottable=false` 回读（Hide＝8+关+冻结+不打印）；COM 属性名实测为 `Plottable`（`Plot`/`PlotFlag` 不存在），属性名口径以此为准。
+
+## 3. 规则表
+
+- 内置默认来源：`base derive-rules` 由 3 对样本反推 + 并集合并（`rules/base-default.yaml`，326 条精确 pattern：gray 199 / drop 110 / hide 17；同层动作冲突 16 层，按「公交停车楼 > 低碳中心 > 总平面」取值，parking 未收的 `AXIS`/`HT-A-Anno-Dims`/`s-签名` 取低碳中心对＝R6 裁定）。
+- 逐对反推计数（`outputs/base-rules-derive/*.json`）：
+
+| 对 | 建筑层 | 匹配 | drop | hide | gray | kept-not-gray 警告 |
+|---|---|---|---|---|---|---|
+| 公交停车楼 | 194 | 151 | 43 | 13 | 138 | 22 |
+| 低碳中心 | 168 | 98 | 70 | 11 | 87 | 16 |
+| 总平面 | 45 | 33 | 12 | 3 | 30 | 28 |
+
+- kept-not-gray 警告合计 **66 条**（22+16+28）：样本保留但非灰（color∉8/251-255）的层归 gray，逐层在 derive 报告 Warnings 列出，口径已披露。
+- 已知偏差：样本保留但非灰的层归 gray（Warnings 已列）；样本绑定式真删 vs 引用式 hide 的语义差异已披露（§1 差异归因）。
+
+## 4. 未执行/未验证项
+
+- 不打印：已验证（§2，T5 真机 live 钉住 `Plottable=false`；`Plot`/`PlotFlag` 属性名实测不存在），不列入待验。
+- ②建筑信息读出（楼层/房间/面积）：天正几何不进实体流，未开始。
+- ③院电气规范入库（RAG）：CHM 解包工具缺口，未开始。
+- 跨项目泛化未验证（样本仅 3 对，均属新都高堆公交场站项目）。
+- `--bind` 真机仅实跑 1 对 1 次（公交停车楼）；低碳中心/总平面两对未做 bind 实跑（引用式 prepare+verify 已覆盖）。
+- 样本中「底图直接在本文件」（非 XREF）形态未覆盖（产物统一走引用/绑定两种）。
+- C3 对拍在低碳中心（11 条）/总平面（5 条）两对存在差异（§1 逐层列出），差异属合并规则表取值与真删/引用式语义差的预期结果，不设门禁。
