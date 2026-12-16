@@ -1241,6 +1241,54 @@ public sealed class AcadRuntime : ICadRuntime
         { throw new CadRuntimeException($"EntityCount 失败: {ex.Message}", ex); }
     });
 
+    // ---- 底图化（--bind）：图层读改（Task 5）----
+    // COM 属性名真机核定（2026-12-16 Get-Member，AutoCAD 2014 R19.1）：LayerOn/Freeze/
+    // Plottable/Color/Delete 与 spec 语义一一对应（brief 的 Plot=探测实名 Plottable，语义不动：
+    // 灰=color 8；隐藏=8+关+冻结+不打印；删=Delete()）。Layers.Item 0 基（Item(0) 实测可达）。
+    public IReadOnlyList<BaseLayerState> ReadBaseLayers() => Run(() =>
+    {
+        if (_doc == null) throw new CadRuntimeException("无打开的图纸");
+        int n = RetryBusy(() => (int)_doc.Layers.Count);
+        var list = new List<BaseLayerState>(n);
+        for (int i = 0; i < n; i++)
+        {
+            dynamic l = RetryBusy<object?>(() => _doc.Layers.Item(i))!;
+            // 每个 getter 都是独立 COM 基元，各自忙重试（真机 f2 实证：未包装 getter 撞
+            // RPC_E_CALL_REJECTED 会整个 bind 误降级）；语义与逐字代码一致，仅补包装。
+            list.Add(new BaseLayerState(
+                RetryBusy(() => (string)l.Name),
+                RetryBusy(() => (int)l.Color),
+                RetryBusy(() => (bool)l.LayerOn),
+                RetryBusy(() => (bool)l.Freeze),
+                RetryBusy(() => (bool)l.Plottable)));   // Plot 属性名以探测为准（=Plottable）
+        }
+        return list;
+    });
+
+    public void ApplyBaseLayerEdits(IReadOnlyList<BaseLayerEdit> edits) => Run(() =>
+    {
+        if (_doc == null) throw new CadRuntimeException("无打开的图纸");
+        foreach (var e in edits)
+        {
+            dynamic l = RetryBusy<object?>(() => _doc.Layers.Item(e.Name))!;
+            switch (e.Action)
+            {
+                case BaseAction.Gray:
+                    RetryBusy(() => { l.Color = 8; });
+                    break;
+                case BaseAction.Hide:
+                    RetryBusy(() => { l.Color = 8; });
+                    RetryBusy(() => { l.LayerOn = false; });
+                    RetryBusy(() => { l.Freeze = true; });
+                    RetryBusy(() => { l.Plottable = false; });   // 属性名以探测为准（=Plottable）
+                    break;
+                case BaseAction.Drop:
+                    RetryBusy(() => { l.Delete(); });
+                    break;
+            }
+        }
+    });
+
     // ---- 切片B §3/§4：深度炸开桥通道（Task 5）----
     // 编排：EnsureChannelDir（实例级目录+环境变量，须先于任何启动；复审 F1）→ EnsureAppTArch(/p)
     // → Open(ReadOnly) → NETLOAD+探针（看门狗）→ 写请求 → SendCommand → 轮询 .done（120s）

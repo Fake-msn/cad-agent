@@ -1,3 +1,5 @@
+using CadAgent.Core;
+
 namespace CadAgent.Core.Cad;
 
 /// <summary>厂商运行时信息。</summary>
@@ -66,6 +68,15 @@ public interface ICadRuntime : IDisposable
     /// 不支持→响亮拒绝（默认实现）。</summary>
     ExplodeReplaceResult ExplodeReplaceByHandle(string hexHandle, string liveOutPath) =>
         throw new CadRuntimeException("运行时不支持深度炸开（explode-native）");
+
+    // 底图化（--bind）：默认实现=响亮拒绝（零厂商改动安全侧）
+    /// <summary>底图化（--bind）：读当前已打开文档的全部图层状态。不支持→响亮拒绝（默认实现）。</summary>
+    IReadOnlyList<BaseLayerState> ReadBaseLayers() =>
+        throw new CadRuntimeException("运行时不支持底图化图层读取（base read-layers）");
+
+    /// <summary>底图化（--bind）：按动作改图层（Gray=color 8；Hide=8+关+冻结+不打印；Drop=真删）。不支持→响亮拒绝（默认实现）。</summary>
+    void ApplyBaseLayerEdits(IReadOnlyList<BaseLayerEdit> edits) =>
+        throw new CadRuntimeException("运行时不支持底图化图层修改（base apply-layer-edits）");
 }
 
 /// <summary>厂商运行时调用失败。</summary>

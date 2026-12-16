@@ -64,12 +64,39 @@ public static partial class CommandRouter
         string? rulesPath = GetOption(args, "--rules");
         string? reportPath = GetOption(args, "--report");
         string xrefName = GetOption(args, "--xref-name") ?? BaseDrawingBuilder.DefaultXrefName;
-        if (args.Contains("--bind")) { stderr.WriteLine("--bind 由 Task 5 接入"); return 1; }   // Task 5 替换此行
         var warnings = new List<string>();
         BaseRuleSet rules;
         try { rules = BaseRuleSources.Load(agentDir, rulesPath, warnings); }
         catch (InvalidRuleException ex) { stderr.WriteLine(ex.Message); return 1; }
         foreach (string w in warnings) stderr.WriteLine("base warning: " + w);
+        string? degradedFromBind = null;
+        if (args.Contains("--bind"))
+        {
+            var bound = BaseBindRunner.TryBind(() => CreateRuntimeInstance("acad"), arch, outPath, rules);
+            if (bound.Bound)
+            {
+                using (var audit = OpenAudit(agentDir))
+                {
+                    var op = (IdentityOverride ?? Identity(agentDir)).Current;
+                    audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session, "base", "base-bound", Path.GetFileName(outPath),
+                        JsonSerializer.Serialize(new { xref = xrefName, mode = "bind" }), "", "", "", ""));
+                }
+                var bindReport = new { mode = "bind", outputFile = Path.GetFileName(outPath), warnings };
+                if (reportPath is not null) WriteJsonReport(reportPath, bindReport);
+                stdout.WriteLine(JsonSerializer.Serialize(new { outFile = Path.GetFileName(outPath), mode = "bind", warnings }, SemanticJsonOpts));
+                return 0;
+            }
+            degradedFromBind = bound.DegradedReason;
+            warnings.Add("bind degraded to ref: " + degradedFromBind);
+            try
+            {
+                using var audit = OpenAudit(agentDir);
+                var op = (IdentityOverride ?? Identity(agentDir)).Current;
+                audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session, "base", "base-bind-failed", Path.GetFileName(outPath),
+                    JsonSerializer.Serialize(new { reason = degradedFromBind }), "", "", "", ""));
+            }
+            catch { /* 审计失败不阻断降级 */ }
+        }
         try
         {
             var result = BaseDrawingBuilder.Build(arch, outPath, rules, xrefName);
@@ -86,6 +113,7 @@ public static partial class CommandRouter
                 mode = "ref", outputFile = Path.GetFileName(outPath), xrefName = result.XrefName, xrefFile = Path.GetFileName(result.XrefPath),
                 layers = result.Plan.Select(p => new { p.ArchLayer, action = p.Action.ToString(), requested = p.RequestedAction.ToString(), p.RulePattern, p.Exact, degraded = p.RequestedAction == BaseAction.Drop }),
                 warnings = allWarnings,
+                degradedFromBind,   // --bind 降级引用式时的失败原因（未降级=null；mode 仍为 "ref"）
             };
             if (reportPath is not null) WriteJsonReport(reportPath, report);
             stdout.WriteLine(JsonSerializer.Serialize(new { outFile = Path.GetFileName(outPath), xref = xrefName, mode = "ref", layers = result.Plan.Count, warnings = allWarnings }, SemanticJsonOpts));
