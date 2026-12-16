@@ -52,6 +52,17 @@ public class BaseRulesTests
         Assert.Throws<InvalidRuleException>(() => BaseRuleLoader.LoadYaml(yaml));
     }
 
+    // 合并前补测（ISTQB L1）：defaultAction 非 gray（hide/drop）→ InvalidRuleException（只支持 gray）。
+    [Theory]
+    [InlineData("hide")]
+    [InlineData("drop")]
+    public void LoadYaml_DefaultActionNotGray_ThrowsInvalidRuleException(string action)
+    {
+        var ex = Assert.Throws<InvalidRuleException>(() =>
+            BaseRuleLoader.LoadYaml($"version: 1\ndefaultAction: {action}\nrules: []\n"));
+        Assert.Contains("defaultAction 只支持 gray", ex.Message);
+    }
+
     [Fact]
     public void Matches_ReportsAllHitsInOrder_ForConflictReport()
     {

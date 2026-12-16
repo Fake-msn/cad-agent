@@ -47,8 +47,12 @@ public class BaseRulesDeriverTests
             Assert.Equal(BaseAction.Hide, BaseRuleMatcher.Decide(rules, "A-ANNO-TEXT").Action);
             Assert.Equal(BaseAction.Hide, BaseRuleMatcher.Decide(rules, "A-FURN").Action);
             Assert.Equal(BaseAction.Drop, BaseRuleMatcher.Decide(rules, "A-DETAIL").Action);
-            Assert.True(report.Matched >= 3);
-            Assert.True(report.Dropped >= 1);
+            // 合并前补测（ISTQB L3）：弱断言（>=）改精确值钉死（夹具实测：默认层 "0" 在电气样本配对为 gray）。
+            Assert.Equal(5, report.ArchLayers);   // 0 / A-WALL / A-ANNO-TEXT / A-FURN / A-DETAIL
+            Assert.Equal(4, report.Matched);      // 0(gray) + A-WALL(gray) + A-ANNO-TEXT(hide) + A-FURN(hide)
+            Assert.Equal(1, report.Dropped);      // A-DETAIL 未配对
+            Assert.Equal(2, report.Hidden);
+            Assert.Equal(2, report.Gray);
         }
         finally { File.Delete(arch); File.Delete(elec); }
     }

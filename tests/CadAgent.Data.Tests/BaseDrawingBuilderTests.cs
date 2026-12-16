@@ -335,4 +335,29 @@ public class BaseDrawingBuilderTests
         }
         finally { File.Delete(host); }
     }
+
+    // ---- 合并前补测（ISTQB I2）：PlanLayers 冲突告警（conflict:）零断言补强 ----
+
+    [Fact]
+    public void PlanLayers_ExactAndGlobBothHit_WarnsConflictAndTakesExact()
+    {
+        // 同一层被精确 + glob 两条规则命中：warnings 含 conflict:（列全命中并注明取首条），plan 取精确
+        var rules = BaseRuleLoader.LoadYaml(
+            "version: 1\ndefaultAction: gray\nrules:\n" +
+            "  - pattern: \"A-WALL\"\n    action: hide\n" +
+            "  - pattern: \"A-*\"\n    action: drop\n");
+        var warnings = new List<string>();
+        var plan = BaseDrawingBuilder.PlanLayers(new[] { "A-WALL", "A-OTHER" }, rules, warnings);
+        var conflict = Assert.Single(warnings);
+        Assert.StartsWith("conflict: layer 'A-WALL'", conflict);
+        Assert.Contains("matched [A-WALL->Hide, A-*->Drop]", conflict);   // 命中全列（精确在前）
+        Assert.EndsWith("-> took 'A-WALL'", conflict);                    // 注明取首条（精确）
+        var wall = plan.Single(p => p.ArchLayer == "A-WALL");
+        Assert.Equal(BaseAction.Hide, wall.Action);      // 取精确规则，非 glob 的 drop
+        Assert.Equal("A-WALL", wall.RulePattern);
+        Assert.True(wall.Exact);
+        var other = plan.Single(p => p.ArchLayer == "A-OTHER");
+        Assert.Equal(BaseAction.Drop, other.RequestedAction);   // 无冲突层照走 glob（requested=drop）
+        Assert.Equal(BaseAction.Hide, other.Action);            // drop 降级 hide（引用式口径）
+    }
 }
