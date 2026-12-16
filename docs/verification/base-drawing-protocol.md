@@ -32,7 +32,7 @@
 | `W-EQUIP_消火栓` | sample=hidden ours=gray |
 | `AX-JJ-XSM$0$PUB_DIM` | sample=hidden ours=gray |
 
-总平面（5 条）——`AXIS`/`HT-A-Anno-Dims`/`s-签名` 3 层＝R6 裁定（规则表取低碳中心对的值）；`A-ANNO-LEAD`/`00-建筑` 2 层＝默认规则表与电气总平面对的额外出入（与 T4 冒烟实测 5 条一致）：
+总平面（5 条）——`AXIS`/`HT-A-Anno-Dims`/`s-签名` 3 层＝R6 裁定（规则表取低碳中心对的值）；`A-ANNO-LEAD`/`00-建筑` 2 层均落 16 冲突层（合并口径）（与 T4 冒烟实测 5 条一致）：
 
 | 层 | 类型 |
 |---|---|
@@ -51,6 +51,17 @@
 - 原图 SHA-256：**before == after** == `1596b4c1da62304238f8fd30550cec91e696d97f8b162cf46067a6eef2ee595d`（前后各测一次，一致；原图未被写回）。
 - R8 语义实测：41 个 drop 层单层删不动（COM 原因均「对象被其他对象参照」）→ 逐层降级 hide，Warnings 41 条 `drop degraded to hide: <层> (<原因>)` 随报告带出；非 drop 层照常；整体未降级引用式。
 - 不打印（PlotFlag）验证状态：**已验证**——T5 真机 live 用例钉住 `Plottable=false` 回读（Hide＝8+关+冻结+不打印）；COM 属性名实测为 `Plottable`（`Plot`/`PlotFlag` 不存在），属性名口径以此为准。
+
+### 引用式产物真机抽验（AutoCAD COM，2026-12-17 补做）
+
+- 对象：`outputs/base-acceptance/host-parking.dwg`（引用式产物）；`GetActiveObject` 无既有会话 → `New-Object -ComObject AutoCAD.Application` 自启（AutoCAD 19.1s），打开读取后 `Close(false)` 关闭不保存，自启实例自退。
+- XREF 块 `BASEARCH`：`IsXRef=True`、`Count=4957`（块内实体数 4957 > 0＝XREF 已加载；`IsUnresolved` 该 COM 构建未暴露，回读为空）。
+- 覆盖层实际属性值（Color / LayerOn / Freeze / Plottable，数值如实）：
+  - `BASEARCH|A-WALL`：8 / 开 / 未冻 / 可打印——gray（灰 8）✅
+  - `BASEARCH|A-ANNO-TEXT`：8 / 开 / 未冻 / 可打印——该层在合并默认表中为 gray（非冻结/关），与规则一致 ✅
+  - `BASEARCH|BIAOTI`：8 / 关 / 冻结 / 不打印——hide（drop→hide 降级层）三项齐 ✅
+- 探测原始输出落 `outputs/base-acceptance/com-probe-ref.txt`（不入 git）。收尾注记：自启实例 Quit 被 COM 接受但退出尾段挂起，最终以 `taskkill /PID` 终止**本方自启**实例收尾（非他方会话，未触碰他会话）。
+- 41 条降级的分母语境（终审核对，`host-parking-bound.prepare.json`＋产物层表 ACadSharp 只读核对）：该对 drop 层共 **43**（parking 反推 `dropped=43`，与 ref 产物 degraded 集合逐名一致），真删成功 **2** 层（`W-0-提资-给建筑-`、`防火分区`，`host-parking-bound.dwg` 层表已无此二层），其余 **41** 层删不动（对象被其他对象参照）→ 逐层降级 hide 入 Warnings 41 条（43＝2＋41；产物层表 192 层＝194−2，41 个降级层均为 关+冻结+不打印）。
 
 ## 3. 规则表
 
@@ -75,3 +86,8 @@
 - `--bind` 真机仅实跑 1 对 1 次（公交停车楼）；低碳中心/总平面两对未做 bind 实跑（引用式 prepare+verify 已覆盖）。
 - 样本中「底图直接在本文件」（非 XREF）形态未覆盖（产物统一走引用/绑定两种）。
 - C3 对拍在低碳中心（11 条）/总平面（5 条）两对存在差异（§1 逐层列出），差异属合并规则表取值与真删/引用式语义差的预期结果，不设门禁。
+
+## 5. 裁定脚注（协议自足性）
+
+- **R6**：规则表跨对冲突取值裁定——同层动作跨样本对冲突时，内置默认表取「公交停车楼 > 低碳中心 > 总平面」优先合并；parking 未收的 `AXIS`/`HT-A-Anno-Dims`/`s-签名` 取低碳中心对的值。
+- **R8**：`--bind` drop 真删语义——删模型/纸面空间对象＋删层；单层删不动（如被块定义/参照占用）→ 该层降级 hide 入 Warnings（`drop degraded to hide: <层> (<原因>)`），不得整体降级引用式。

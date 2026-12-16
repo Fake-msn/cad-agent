@@ -38,10 +38,21 @@ public static partial class CommandRouter
             string? dir = Path.GetDirectoryName(Path.GetFullPath(outYaml));
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             File.WriteAllText(outYaml, yaml);
-            if (reportPath is not null) File.WriteAllText(reportPath, JsonSerializer.Serialize(report, SemanticJsonOpts));
+            // 不变量⑦（脱敏）：--report/stdout 只落文件名（仿 prepare/verify 的 Path.GetFileName
+            // 匿名对象），不落绝对路径；BaseDeriveReport 记录本体（含 ArchPath/ElecPath）不动。
+            if (reportPath is not null)
+            {
+                var reportObj = new
+                {
+                    archFile = Path.GetFileName(arch), elecFile = Path.GetFileName(elec),
+                    archLayers = report.ArchLayers, report.Matched, report.Dropped, report.Hidden, report.Gray,
+                    layers = report.Layers, warnings = report.Warnings,
+                };
+                File.WriteAllText(reportPath, JsonSerializer.Serialize(reportObj, SemanticJsonOpts));
+            }
             stdout.WriteLine(JsonSerializer.Serialize(new
             {
-                outYaml, archLayers = report.ArchLayers, report.Matched, report.Dropped, report.Hidden, report.Gray, warnings = report.Warnings,
+                outYaml = Path.GetFileName(outYaml), archLayers = report.ArchLayers, report.Matched, report.Dropped, report.Hidden, report.Gray, warnings = report.Warnings,
             }, SemanticJsonOpts));
             return 0;
         }
