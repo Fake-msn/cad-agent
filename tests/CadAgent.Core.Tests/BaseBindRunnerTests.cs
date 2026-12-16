@@ -13,9 +13,11 @@ public class BaseBindRunnerTests
         public List<BaseLayerEdit>? Applied;
         public Exception? ApplyThrows;
         // R8 用例注入缝（附加记录/条件抛；既有用例行为不动）：
-        // ThrowOnDropLayer=该层 Drop 动作的应用调用抛（模拟“删不动”）；ThrowOnLayer=该层任意动作抛。
+        // ThrowOnDropLayer=该层 Drop 动作的应用调用抛（模拟“删不动”）；ThrowOnLayer=该层任意动作抛；
+        // RemoveLayerOnApply=该层在 Apply 调用时从 Layers 真删（模拟批量路径已删掉该层、重做时“层已不存在”）。
         public string? ThrowOnDropLayer;
         public string? ThrowOnLayer;
+        public string? RemoveLayerOnApply;
         public string ThrowMessage = "对象被其他对象参照";
         public readonly List<List<BaseLayerEdit>> ApplyCalls = new();
         public IReadOnlyList<BaseLayerState> Layers = new[]
@@ -30,6 +32,8 @@ public class BaseBindRunnerTests
             Calls.Add("Apply");
             ApplyCalls.Add(edits.ToList());
             Applied = edits.ToList();
+            if (RemoveLayerOnApply is not null)
+                Layers = Layers.Where(l => !string.Equals(l.Name, RemoveLayerOnApply, StringComparison.OrdinalIgnoreCase)).ToList();
             if (ApplyThrows is not null) throw ApplyThrows;
             foreach (var e in edits)
             {
@@ -146,6 +150,66 @@ public class BaseBindRunnerTests
             Assert.Contains("层写入失败", r.DegradedReason);
             Assert.Contains(fake.Calls, c => c == "Close:False");
             Assert.Contains(fake.Calls, c => c == "Dispose");
+        }
+        finally { File.Delete(arch); }
+    }
+
+    // 判别力：二阶兜底分支——Drop 层「删对象+删层」与「降级 Hide 重试」双失败且层仍在
+    // → 整体降级引用式（Bound=false），不得吞错继续其余层，也不得谎报 hide 降级成功。
+    [Fact]
+    public void TryBind_DropAndHideRetryBothFail_DegradesWholeBindToReference()
+    {
+        string arch = Path.Combine(Path.GetTempPath(), $"base-bind-arch-{Guid.NewGuid():N}.dwg");
+        File.WriteAllBytes(arch, new byte[] { 1 });
+        try
+        {
+            // ThrowOnLayer=该层任意动作（Drop 与 Hide 重试）均抛；不设 RemoveLayerOnApply → 层仍在。
+            var fake = new FakeRuntime { ThrowOnLayer = "A-DETAIL", ThrowMessage = "对象被其他对象参照" };
+            var r = BaseBindRunner.TryBind(() => fake, arch, Path.Combine(Path.GetTempPath(), "out-host.dwg"), Rules());
+            Assert.False(r.Bound);                       // 整体降级引用式（吞错继续其余层→此断言红）
+            Assert.NotNull(r.DegradedReason);
+            Assert.Contains("A-DETAIL", r.DegradedReason!);   // 归因到该层的二阶失败
+            Assert.Empty(r.Warnings);                    // Hide 重试亦失败≠「降级 hide 成功」，不得记 drop degraded
+            // 双失败前序动作确已发生（Drop 尝试 + Hide 重试均逐层发出）
+            Assert.Contains(fake.ApplyCalls, c => c.Count == 1 && c[0].Name == "A-DETAIL" && c[0].Action == BaseAction.Drop);
+            Assert.Contains(fake.ApplyCalls, c => c.Count == 1 && c[0].Name == "A-DETAIL" && c[0].Action == BaseAction.Hide);
+            Assert.Contains(fake.Calls, c => c == "Close:False");   // 降级路径仍关文档
+            Assert.Contains(fake.Calls, c => c == "Dispose");
+        }
+        finally { File.Delete(arch); }
+    }
+
+    // 判别力：已删层消歧分支——批量路径已把该层真删（Apply 后 Layers 移除）→逐层重做该层 Drop/Hide
+    // 双失败→查 ReadBaseLayers 证实层已消失→continue 静默跳过：Bound=true 且 Warnings 空（不误报
+    // drop degraded），其余层动作照常。消歧若被删（误报 Warnings 或整体失败）→此用例红。
+    [Fact]
+    public void TryBind_DropLayerAlreadyGoneAfterBatch_SkipsSilentlyWithoutWarning()
+    {
+        string arch = Path.Combine(Path.GetTempPath(), $"base-bind-arch-{Guid.NewGuid():N}.dwg");
+        File.WriteAllBytes(arch, new byte[] { 1 });
+        try
+        {
+            // RemoveLayerOnApply=批量 Apply 即真删该层；ThrowOnLayer=该层重做（Drop 与 Hide）因“层已不存在”双抛。
+            var fake = new FakeRuntime
+            {
+                RemoveLayerOnApply = "A-DETAIL",
+                ThrowOnLayer = "A-DETAIL",
+                ThrowMessage = "图层不存在",
+            };
+            var r = BaseBindRunner.TryBind(() => fake, arch, Path.Combine(Path.GetTempPath(), "out-host.dwg"), Rules());
+            Assert.True(r.Bound);                 // 不得整体降级引用式（消歧误判为失败→此断言红）
+            Assert.Null(r.DegradedReason);
+            Assert.Empty(r.Warnings);            // 静默跳过，不误报 drop degraded
+            // 消歧确经查证：首读 + 双失败后 ReadBaseLayers 证实层消失，恰 2 次 Read
+            Assert.Equal(2, fake.Calls.Count(c => c == "Read"));
+            // 该层重做双失败前序动作确已发生（Drop 尝试 + Hide 重试均逐层发出）
+            Assert.Contains(fake.ApplyCalls, c => c.Count == 1 && c[0].Name == "A-DETAIL" && c[0].Action == BaseAction.Drop);
+            Assert.Contains(fake.ApplyCalls, c => c.Count == 1 && c[0].Name == "A-DETAIL" && c[0].Action == BaseAction.Hide);
+            // 其余层动作照常（逐层重做路径：Gray/Hide 单层调用均发出，不受该层静默跳过影响）
+            Assert.Contains(fake.ApplyCalls, c => c.Count == 1 && c[0].Name == "A-WALL" && c[0].Action == BaseAction.Gray);
+            Assert.Contains(fake.ApplyCalls, c => c.Count == 1 && c[0].Name == "A-ANNO-TEXT" && c[0].Action == BaseAction.Hide);
+            Assert.Contains(fake.Calls, c => c == "SaveAs");
+            Assert.Contains(fake.Calls, c => c == "Close:False");
         }
         finally { File.Delete(arch); }
     }
