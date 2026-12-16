@@ -13,6 +13,7 @@ public static partial class CommandRouter
         {
             case "derive-rules": return BaseDeriveRules(args, positional, stdout, stderr);
             case "prepare": return BasePrepare(args, positional, agentDir, session, stdout, stderr);
+            case "verify": return BaseVerify(args, positional, agentDir, stdout, stderr);
             default:
                 stderr.WriteLine("用法: base <derive-rules|prepare|verify> ...");
                 return 1;
@@ -91,6 +92,41 @@ public static partial class CommandRouter
             return 0;
         }
         // 编译强制偏差：brief 写 ACadSharp.IO.DwgException——3.8.35 无此类型（实测 CS0234），异常在 ACadSharp.Exceptions。
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ACadSharp.Exceptions.DwgException or ArgumentException)
+        { stderr.WriteLine(ex.Message); return 1; }
+    }
+
+    private static int BaseVerify(string[] args, string[] positional, string agentDir, TextWriter stdout, TextWriter stderr)
+    {
+        if (positional.Length < 3)
+        {
+            stderr.WriteLine("用法: base verify <宿主.dwg> --arch <建筑图.dwg> [--against <电气图.dwg>] [--rules <yaml>] [--report <json>] [--xref-name <名>]");
+            return 1;
+        }
+        string host = positional[2];
+        string arch = RequireOption(args, "--arch");
+        string? against = GetOption(args, "--against");
+        string? rulesPath = GetOption(args, "--rules");
+        string? reportPath = GetOption(args, "--report");
+        string xrefName = GetOption(args, "--xref-name") ?? BaseDrawingBuilder.DefaultXrefName;
+        var warnings = new List<string>();
+        BaseRuleSet rules;
+        try { rules = BaseRuleSources.Load(agentDir, rulesPath, warnings); }
+        catch (InvalidRuleException ex) { stderr.WriteLine(ex.Message); return 1; }
+        try
+        {
+            var report = BaseDrawingVerifier.Verify(host, arch, against, rules, xrefName);
+            var obj = new
+            {
+                hostFile = report.HostFile, archFile = report.ArchFile, elecFile = report.ElecFile,
+                criteria = report.Criteria.Select(c => new { name = c.Name, passed = c.Passed, summary = c.Summary }),
+                diffs = report.Diffs, warnings,
+            };
+            if (reportPath is not null) WriteJsonReport(reportPath, obj);
+            stdout.WriteLine(JsonSerializer.Serialize(obj, SemanticJsonOpts));
+            return 0;   // 不设硬门禁：差异只进报告
+        }
+        // 编译强制偏差（同 BasePrepare）：brief 写 ACadSharp.IO.DwgException——3.8.35 无此类型，异常在 ACadSharp.Exceptions。
         catch (Exception ex) when (ex is IOException or InvalidOperationException or ACadSharp.Exceptions.DwgException or ArgumentException)
         { stderr.WriteLine(ex.Message); return 1; }
     }
