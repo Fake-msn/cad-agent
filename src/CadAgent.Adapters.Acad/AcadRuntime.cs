@@ -1270,24 +1270,61 @@ public sealed class AcadRuntime : ICadRuntime
         if (_doc == null) throw new CadRuntimeException("无打开的图纸");
         foreach (var e in edits)
         {
-            dynamic l = RetryBusy<object?>(() => _doc.Layers.Item(e.Name))!;
             switch (e.Action)
             {
                 case BaseAction.Gray:
+                {
+                    dynamic l = RetryBusy<object?>(() => _doc.Layers.Item(e.Name))!;
                     RetryBusy(() => { l.Color = 8; });
                     break;
+                }
                 case BaseAction.Hide:
+                {
+                    dynamic l = RetryBusy<object?>(() => _doc.Layers.Item(e.Name))!;
                     RetryBusy(() => { l.Color = 8; });
                     RetryBusy(() => { l.LayerOn = false; });
                     RetryBusy(() => { l.Freeze = true; });
                     RetryBusy(() => { l.Plottable = false; });   // 属性名以探测为准（=Plottable）
                     break;
+                }
                 case BaseAction.Drop:
-                    RetryBusy(() => { l.Delete(); });
+                    DropLayerReal(e.Name);   // R8：删对象+删层；删不动上抛（带层名）供契约层单层降级
                     break;
             }
         }
     });
+
+    // R8 drop 真删语义：先删该层在模型空间与纸面空间的对象，再删层。
+    // 对象遍历=COM 索引访问从尾往前删防索引移位（ReadModelSpaceEntities 同口径）；对象 Layer 名
+    // 匹配目标层才删（OrdinalIgnoreCase，AutoCAD 层名大小写不敏感），逐个 Delete() 各自独立
+    // RetryBusy（I2 单调用口径：拒绝=该次删除未执行，仅重试该删除）。
+    // 任一步失败（含层仍被块定义/参照占用）上抛 CadRuntimeException（带层名），供契约层单层降级 hide。
+    private void DropLayerReal(string layerName)
+    {
+        try
+        {
+            dynamic l = RetryBusy<object?>(() => _doc!.Layers.Item(layerName))!;
+            DeleteLayerEntities(RetryBusy<object?>(() => ModelSpace())!, layerName);
+            DeleteLayerEntities(RetryBusy<object?>(() => _doc!.PaperSpace)!, layerName);   // 纸面空间（AutoCAD ActiveX Document.PaperSpace 标准成员）
+            RetryBusy(() => { l.Delete(); });
+        }
+        catch (Exception ex)
+        { throw new CadRuntimeException($"Drop 层失败: {layerName}: {ex.Message}", ex); }
+    }
+
+    // 单空间逐实体删（从尾往前防索引移位）：只删 Layer 名匹配目标层的对象。
+    private static void DeleteLayerEntities(dynamic space, string layerName)
+    {
+        int count = RetryBusy(() => (int)space.Count);
+        for (int i = count - 1; i >= 0; i--)
+        {
+            int index = i;  // 闭包快照（RetryBusy 同步调用，取局部副本防捕获变异）
+            dynamic entity = RetryBusy<object?>(() => space.Item(index))!;
+            string? entityLayer = RetryBusy(() => (string?)entity.Layer);
+            if (!string.Equals(entityLayer, layerName, StringComparison.OrdinalIgnoreCase)) continue;
+            RetryBusy(() => { entity.Delete(); });
+        }
+    }
 
     // ---- 切片B §3/§4：深度炸开桥通道（Task 5）----
     // 编排：EnsureChannelDir（实例级目录+环境变量，须先于任何启动；复审 F1）→ EnsureAppTArch(/p)

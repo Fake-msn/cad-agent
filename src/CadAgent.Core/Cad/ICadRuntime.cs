@@ -74,7 +74,9 @@ public interface ICadRuntime : IDisposable
     IReadOnlyList<BaseLayerState> ReadBaseLayers() =>
         throw new CadRuntimeException("运行时不支持底图化图层读取（base read-layers）");
 
-    /// <summary>底图化（--bind）：按动作改图层（Gray=color 8；Hide=8+关+冻结+不打印；Drop=真删）。不支持→响亮拒绝（默认实现）。</summary>
+    /// <summary>底图化（--bind）：按动作改图层（Gray=color 8；Hide=8+关+冻结+不打印；
+    /// Drop=删对象+删层——先删该层在模型空间与纸面空间的对象再删层；删不动抛 CadRuntimeException
+    /// （调用方可单层降级）。不支持→响亮拒绝（默认实现）。</summary>
     void ApplyBaseLayerEdits(IReadOnlyList<BaseLayerEdit> edits) =>
         throw new CadRuntimeException("运行时不支持底图化图层修改（base apply-layer-edits）");
 }

@@ -81,12 +81,15 @@ public static partial class CommandRouter
                     audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session, "base", "base-bound", Path.GetFileName(outPath),
                         JsonSerializer.Serialize(new { xref = xrefName, mode = "bind" }), "", "", "", ""));
                 }
-                var bindReport = new { mode = "bind", outputFile = Path.GetFileName(outPath), warnings };
+                // R8：单层 drop 降级 hide 的告警（drop degraded to hide: …）随结果带出，不静默丢弃
+                var bindWarnings = warnings.Concat(bound.Warnings).ToList();
+                var bindReport = new { mode = "bind", outputFile = Path.GetFileName(outPath), warnings = bindWarnings };
                 if (reportPath is not null) WriteJsonReport(reportPath, bindReport);
-                stdout.WriteLine(JsonSerializer.Serialize(new { outFile = Path.GetFileName(outPath), mode = "bind", warnings }, SemanticJsonOpts));
+                stdout.WriteLine(JsonSerializer.Serialize(new { outFile = Path.GetFileName(outPath), mode = "bind", warnings = bindWarnings }, SemanticJsonOpts));
                 return 0;
             }
             degradedFromBind = bound.DegradedReason;
+            warnings.AddRange(bound.Warnings);   // R8：降级前已发生的单层 hide 降级告警随 ref 报告保留
             warnings.Add("bind degraded to ref: " + degradedFromBind);
             try
             {
