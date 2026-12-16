@@ -1294,11 +1294,16 @@ public sealed class AcadRuntime : ICadRuntime
         }
     });
 
-    // R8 drop 真删语义：先删该层在模型空间与纸面空间的对象，再删层。
+    // R8 drop 真删语义 + 删除面扩展（Task 8）：①删该层在模型空间与纸面空间顶层的对象（R8 原有）；
+    // ②删块定义内对象——块引用计数==1（恰 1 次，直接引用计数见 CountBlockReferences）的非布局块
+    // 定义删其中 Layer==目标层的实体（尾往前、逐个独立 RetryBusy，同顶层删法；OrdinalIgnoreCase）；
+    // ③被多处共享的块（计数>1）不动其内容（删除会影响所有引用处）；无 INSERT 引用的块（计数==0，
+    // 如标注 *D* 几何块等非 INSERT 持有的块）不满足「恰 1 次」同样不动——两类跳过块仍留目标层实体
+    // 时按「块名×引用数」累计，供④附注；④删层，删不动上抛 CadRuntimeException（带层名，原因尾附
+    // shared/unreferenced blocks kept），供契约层该层降级 hide。
     // 对象遍历=COM 索引访问从尾往前删防索引移位（ReadModelSpaceEntities 同口径）；对象 Layer 名
     // 匹配目标层才删（OrdinalIgnoreCase，AutoCAD 层名大小写不敏感），逐个 Delete() 各自独立
     // RetryBusy（I2 单调用口径：拒绝=该次删除未执行，仅重试该删除）。
-    // 任一步失败（含层仍被块定义/参照占用）上抛 CadRuntimeException（带层名），供契约层单层降级 hide。
     private void DropLayerReal(string layerName)
     {
         try
@@ -1306,10 +1311,103 @@ public sealed class AcadRuntime : ICadRuntime
             dynamic l = RetryBusy<object?>(() => _doc!.Layers.Item(layerName))!;
             DeleteLayerEntities(RetryBusy<object?>(() => ModelSpace())!, layerName);
             DeleteLayerEntities(RetryBusy<object?>(() => _doc!.PaperSpace)!, layerName);   // 纸面空间（AutoCAD ActiveX Document.PaperSpace 标准成员）
-            RetryBusy(() => { l.Delete(); });
+            var (shared, unreferenced) = DeleteBlockDefLayerEntities(layerName);
+            try
+            {
+                RetryBusy(() => { l.Delete(); });
+            }
+            catch (Exception ex)
+            {
+                // 删层失败且确有跳过块留着目标层实体=共享/无引用块是删不动的原因 → 随原因附注
+                //（保持 Warnings 格式兼容：`drop degraded to hide: <层> (<原因>)` 形状不变，原因尾附）。
+                var note = new List<string>();
+                if (shared.Count > 0) note.Add("shared blocks kept: " + string.Join(", ", shared));
+                if (unreferenced.Count > 0) note.Add("unreferenced blocks kept: " + string.Join(", ", unreferenced));
+                string suffix = note.Count > 0 ? " (" + string.Join("; ", note) + ")" : "";
+                throw new CadRuntimeException($"Drop 层失败: {layerName}: {ex.Message}{suffix}", ex);
+            }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not CadRuntimeException)
         { throw new CadRuntimeException($"Drop 层失败: {layerName}: {ex.Message}", ex); }
+    }
+
+    // 块定义内对象删除（删除面扩展，Task 8）：一次 COM 遍历建块引用计数表（CountBlockReferences），
+    // 再遍历非布局块定义：计数==1 删目标层实体；计数>1（共享）/==0（无 INSERT 引用）跳过不动内容，
+    // 仍留目标层实体的记「块名×引用数」（N=直接引用数）供删层失败原因附注。
+    // 计数表按单次 drop 新鲜构建（一次 drop 一次遍历）：运行期 INSERT 只减不增（位于已删 drop 层的
+    // INSERT 会被①删掉），逐层重建保证「恰 1 次」按当下引用判定。
+    private (List<string> Shared, List<string> Unreferenced) DeleteBlockDefLayerEntities(string layerName)
+    {
+        var refs = CountBlockReferences();
+        var shared = new List<string>();
+        var unreferenced = new List<string>();
+        dynamic blocks = RetryBusy<object?>(() => _doc!.Blocks)!;
+        int n = RetryBusy(() => (int)blocks.Count);
+        for (int i = 0; i < n; i++)
+        {
+            int index = i;  // 闭包快照（RetryBusy 同步调用，取局部副本防捕获变异）
+            dynamic block = RetryBusy<object?>(() => blocks.Item(index))!;
+            if (RetryBusy(() => (bool)block.IsLayout)) continue;   // 布局块=模型/纸面顶层，①已覆盖
+            string blockName = RetryBusy(() => (string)block.Name);
+            int r = refs.TryGetValue(blockName, out int c) ? c : 0;
+            if (r == 1) { DeleteLayerEntities(block, layerName); continue; }   // 恰 1 次引用→删块内该层实体
+            if (!BlockHoldsLayer(block, layerName)) continue;
+            (r > 1 ? shared : unreferenced).Add($"{blockName}×{r}");
+        }
+        return (shared, unreferenced);
+    }
+
+    // 块引用计数表（删除面扩展）：一次 COM 遍历——模型空间+活动纸面+所有非布局块定义内的
+    // AcDbBlockReference/Insert（MINSERT 同计），按 Name 计数；嵌套块内 INSERT 也算该块的引用
+    // （块定义内的 INSERT 也是引用）。口径=直接引用计数（产品拍板：计数==1 才删块内该层对象；
+    // >1 共享不动；==0 如标注 *D* 几何块等非 INSERT 持有不删）。遍历范围与①顶层删除同口径
+    // （非活动布局不进计数——R8 既有范围披露同源）。
+    private Dictionary<string, int> CountBlockReferences()
+    {
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        CountInserts(RetryBusy<object?>(() => ModelSpace())!, counts);
+        CountInserts(RetryBusy<object?>(() => _doc!.PaperSpace)!, counts);
+        dynamic blocks = RetryBusy<object?>(() => _doc!.Blocks)!;
+        int n = RetryBusy(() => (int)blocks.Count);
+        for (int i = 0; i < n; i++)
+        {
+            int index = i;
+            dynamic block = RetryBusy<object?>(() => blocks.Item(index))!;
+            if (RetryBusy(() => (bool)block.IsLayout)) continue;
+            CountInserts(block, counts);   // 嵌套块内 INSERT 也算引用
+        }
+        return counts;
+    }
+
+    // 单容器 Insert 计数（COM 成员名口径：ObjectName=AcDbBlockReference（Insert）/AcDbMInsertBlock，
+    // Name=被引块名——与 Entity.Layer/Delete() 同为 AutoCAD ActiveX 标准成员）。
+    private static void CountInserts(dynamic space, Dictionary<string, int> counts)
+    {
+        int count = RetryBusy(() => (int)space.Count);
+        for (int i = 0; i < count; i++)
+        {
+            int index = i;
+            dynamic entity = RetryBusy<object?>(() => space.Item(index))!;
+            string? objectName = RetryBusy(() => (string?)entity.ObjectName);
+            if (objectName != "AcDbBlockReference" && objectName != "AcDbMInsertBlock") continue;
+            string? name = RetryBusy(() => (string?)entity.Name);
+            if (string.IsNullOrEmpty(name)) continue;
+            counts[name] = counts.TryGetValue(name, out int c) ? c + 1 : 1;
+        }
+    }
+
+    // 跳过块是否仍留目标层实体（附注判定）：逐实体读 Layer 命中即真。
+    private static bool BlockHoldsLayer(dynamic block, string layerName)
+    {
+        int count = RetryBusy(() => (int)block.Count);
+        for (int i = 0; i < count; i++)
+        {
+            int index = i;
+            dynamic entity = RetryBusy<object?>(() => block.Item(index))!;
+            string? entityLayer = RetryBusy(() => (string?)entity.Layer);
+            if (string.Equals(entityLayer, layerName, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
     }
 
     // 单空间逐实体删（从尾往前防索引移位）：只删 Layer 名匹配目标层的对象。
