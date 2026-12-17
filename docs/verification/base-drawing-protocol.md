@@ -109,9 +109,11 @@
 
 计数三边缘（口径钉死，单测 `tests/CadAgent.Adapters.Acad.Tests/BlockReferenceCountTests.cs` 6/6 覆盖前两条与计数健壮性；变异自证：去掉 MINSERT 受理、去掉空名守卫各 1 例必红）：
 
-1. **嵌套传递共享不展开**：块定义内的 INSERT 按**直接引用**计 1。外层块被多次插入时，内层块的有效共享**不传递展开**——内层若直接计数 ==1 仍会删其目标层实体，共享影响未检出（已知口径，非缺陷隐瞒：删的是块定义内容，会影响外层所有实例）。
+1. **嵌套传递共享不展开**：块定义内的 INSERT 按**直接引用**计 1。外层块被多次插入时，内层块的有效共享**不传递展开**——内层若直接计数 ==1 仍会删其目标层实体，共享影响未检出（已知口径，非缺陷隐瞒：删的是块定义内容，会影响外层所有实例）。**live 用例已钉**：`Bind_NestedInsert_CountsDirectlyWithoutTransitiveExpansion`（模型空间插 2 个 `BLK-OUT`、`BLK-OUT` 定义内 1 个 `BLK-IN` 的 INSERT；断言 `shared blocks kept: BLK-OUT×2`、内层目标层实体被删、外层保留）。说明：实现里没有"展开"代码可一行关掉，故无法用改坏证明判别力——该用例锁的是现状，将来若改成传递展开必红。
 2. **MINSERT 计 1**：一个 MINSERT（行×列多实例）只计 1 次引用，不按实例数展开——单个 MINSERT 的块按「恰 1 次」处理，多实例共享影响同样未检出（已知口径）。
-3. **非活动布局不计**：计数范围＝模型空间＋**活动**纸面＋非布局块定义；非活动布局内的 INSERT 不进计数（该块可能计 0 → 保守跳过、不删）。**已由 live 用例覆盖**：`tests/CadAgent.Adapters.Acad.Tests/BaseBindLayoutScopeTests.cs`——夹具给**每个**纸面布局各放 1 个 BLK-X 的 INSERT（绕开"哪个布局是活动的"不确定性），正确实现只计活动那 1 个 → 块定义内目标层实体被删、层可删；若把非活动布局也计入 → 计数≥2 → 共享块保留 → 层删不动降级 hide。实测 2/2 通过（live 12s）；判别力实测：临时去掉计数循环的 `IsLayout` 跳过 → live 用例变红（出现 `drop degraded to hide: A-DETAIL`），还原后复跑绿。
+3. **非活动布局不计**：计数范围＝模型空间＋**活动**纸面＋非布局块定义；非活动布局内的 INSERT 不进计数（该块可能计 0 → 保守跳过、不删）。**live 用例两侧都钉**（`tests/CadAgent.Adapters.Acad.Tests/BaseBindLayoutScopeTests.cs`，整类 6/6 通过）：
+   - 不多计：`Bind_BlockInsertedInEveryPaperLayout_CountsOnlyActiveOnce_DeletesBlockDefEntities`——每个纸面布局各 1 个 `BLK-X` 的 INSERT（绕开"哪个布局是活动的"），正确实现只计活动那 1 个 → 块内目标层实体被删、层可删；把非活动布局也计入 → 计数≥2 → 共享保留 → 层删不动降级 hide → 必红。
+   - 计 0 保留：`Bind_BlockReferencedOnlyFromInactiveLayout_IsCountedZeroAndKept_WhileActiveOneIsDeleted`——两个布局各放**不同**块（`BLK-A`/`BLK-B`），断言恰一条 `unreferenced blocks kept: <块>×0`、无 shared、层降级 hide、且被保留的那块就是警告点名的块；变异两向都红：非活动布局也计入 → 无 unreferenced 警告（红）；活动纸面也不计 → 两条 unreferenced（红）。
 
 工件习惯（复测留证）：每次真机复测须落 `outputs/base-acceptance/<产物名>.orig-before.sha256` 与 `<产物名>.orig-after.sha256` 两件，格式同 v1：`<64 位 hex> *<路径>` 单行；行内哈希不替代工件。
 
@@ -120,7 +122,8 @@
 ### v3 复测（2026-12-17 16:56，工件习惯合规实例）
 
 - 对象与命令：公交停车楼建筑图（`20241031-建筑-公交停车楼-平面图_t8.dwg`），`base prepare <原图> --out host-parking-bound-v3.dwg --bind --report host-parking-bound-v3.prepare.json`。
-- 结果：`mode=bind`、exit 0；`warnings` 29 条**全部**为 `drop degraded to hide`（含 `shared blocks kept: A-FHFQ-1F×3, A-FHFQ-3F×2, A-FHFQ-2F-3×3` 与 `unreferenced blocks kept: _AXISO×0`）。按 v2 同一图纸同一规则表的 drop 总数 43 推算真删 14（**本轮未独立重数产物层表**，此数为推算非实测）。
+- 结果：`mode=bind`、exit 0；`warnings` 29 条**全部**为 `drop degraded to hide`（含 `shared blocks kept: A-FHFQ-1F×3, A-FHFQ-3F×2, A-FHFQ-2F-3×3` 与 `unreferenced blocks kept: _AXISO×0`）。
+- 真删数**实测**（2026-12-17，仓库外临时控制台用 ACadSharp 3.8.35 读两张 DWG 的 `Layers` 做差集，不启 CAD）：原图 **194 层 → 产物 180 层**，缺 **14 层**、产物无新增层；14＋29 降级＝43 drop，与 v2 口径一致。缺失层清单：`0-装配-砌体墙（非装配）（外）`、`0-装配-预制ALC墙板（外）`、`0-装配-预制混凝土墙板（外）`、`0-装配-预制飘窗（外）`、`4标注-水暖电留洞(穿梁)`、`AX-JJ-XSM$0$A-HOLE`、`AX-JJ-XSM$0$A-Text(建筑文字)`、`AX-JJ-XSM$0$SPSTK_Y_阳台雨落管`、`S-1-DETL`、`S-1-DETL-RBAR`、`S-1-DETL-TEXT`、`SPBLK_DL`、`W-0-提资-给建筑-`、`防火分区`。
 - 原图 SHA-256：**before == after** == `1596b4c1…2ee595d`（两件均为 v1 格式单行 `<64 位 hex> *<路径>`；原图未被写回）。
 - 工件（`outputs/base-acceptance/`，不入 git）：`host-parking-bound-v3.dwg`、`host-parking-bound-v3.prepare.json`、`host-parking-bound-v3.stdout.log`（5800 字节，非空）、`host-parking-bound-v3.orig-before.sha256`、`host-parking-bound-v3.orig-after.sha256`。
 - 附带门禁证据（同轮）：适配器全套 `CadAgent.Adapters.Acad.Tests` **174 通过 / 0 失败 / 21 跳过**；测试自启的孤儿 AutoCAD（不可见、仅一个已保存的空白 `Drawing1.dwg`）核实归属后清理，无残留。
