@@ -13,9 +13,28 @@ namespace CadAgent.Adapters.Acad.Tests;
 /// </summary>
 public class AcadAttachTests : IDisposable
 {
+    // 竞态修复：照 AcadAttachRotTests/EnsureAppTArchPidFilterTests 的 orig 保存/还原模式，
+    // 构造时记 orig、Dispose 全量还原——本类改动 ActiveObjectResolver；其余共享静态缝
+    // （StartupRetry*/OwnershipRetryWindowOverride/ProcessLauncher/TarchProcessCleanup/
+    // OwnershipMatches）一并兜底还原，防止类间交接泄漏。
     private readonly Func<string, object?> _origResolver = AcadAttach.ActiveObjectResolver;
+    private readonly int _origAttempts = AcadRuntime.StartupRetryAttempts;
+    private readonly TimeSpan _origDelay = AcadRuntime.StartupRetryDelay;
+    private readonly TimeSpan? _origOwnershipWindow = AcadRuntime.OwnershipRetryWindowOverride;
+    private readonly Func<string, Process?> _origLauncher = AcadRuntime.ProcessLauncher;
+    private readonly Func<Process, bool> _origCleanup = AcadRuntime.TarchProcessCleanup;
+    private readonly Func<dynamic, Process, bool> _origOwnership = AcadRuntime.OwnershipMatches;
 
-    public void Dispose() => AcadAttach.ActiveObjectResolver = _origResolver;
+    public void Dispose()
+    {
+        AcadAttach.ActiveObjectResolver = _origResolver;
+        AcadRuntime.StartupRetryAttempts = _origAttempts;
+        AcadRuntime.StartupRetryDelay = _origDelay;
+        AcadRuntime.OwnershipRetryWindowOverride = _origOwnershipWindow;
+        AcadRuntime.ProcessLauncher = _origLauncher;
+        AcadRuntime.TarchProcessCleanup = _origCleanup;
+        AcadRuntime.OwnershipMatches = _origOwnership;
+    }
 
     [Fact]
     public void Attach_WhenResolverReturnsNull_ThrowsCadRuntime()
