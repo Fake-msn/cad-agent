@@ -60,4 +60,13 @@ roomKeywords:
         foreach (var layer in new[] { "A-WALL", "A-CURTWALL", "A-STAIR", "A-EVTR", "AXIS", "A-ANN0-ELEV", "A-SPACE", "面积计算", "0-0-BORD" })
             Assert.NotNull(ArchRuleMatcher.Match(set, layer));
     }
+
+    [Fact]
+    public void Load_MissingExplicitRules_GoesToWarnings_NotSilent()
+    {
+        var warnings = new List<string>();
+        var set = ArchRuleSources.Load(Directory.GetCurrentDirectory(), Path.Combine(Path.GetTempPath(), "definitely-missing-arch-rules.yaml"), warnings);
+        Assert.Contains(warnings, w => w.Contains("--rules 文件不存在"));
+        Assert.NotEmpty(set.Routes);   // 回退内置默认表
+    }
 }

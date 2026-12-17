@@ -139,10 +139,18 @@ public static class ArchRuleSources
             try { sets.Add(ArchRuleLoader.LoadYaml(File.ReadAllText(projectPath))); }
             catch (InvalidRuleException ex) { warnings.Add($"项目 arch-rules.yaml 忽略: {ex.Message}"); }
         }
-        if (!string.IsNullOrWhiteSpace(rulesPath) && File.Exists(rulesPath))
+        if (!string.IsNullOrWhiteSpace(rulesPath))
         {
-            try { sets.Add(ArchRuleLoader.LoadYaml(File.ReadAllText(rulesPath))); }
-            catch (InvalidRuleException ex) { warnings.Add($"--rules 忽略: {ex.Message}"); }
+            if (File.Exists(rulesPath))
+            {
+                try { sets.Add(ArchRuleLoader.LoadYaml(File.ReadAllText(rulesPath))); }
+                catch (InvalidRuleException ex) { warnings.Add($"--rules 忽略: {ex.Message}"); }
+            }
+            else
+            {
+                // 显式传入但不存在：不静默（脱敏只报文件名），仍回退默认表
+                warnings.Add($"--rules 文件不存在，已忽略: {Path.GetFileName(rulesPath)}");
+            }
         }
         return ArchRuleSet.Merge(sets.Reverse<ArchRuleSet>());
     }
