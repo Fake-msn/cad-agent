@@ -61,4 +61,19 @@ public class ArchInfoCliTests : IDisposable
         Assert.Equal(1, rc);
         Assert.Contains("不存在", ew.ToString());
     }
+
+    [Fact]
+    public void Extract_MissingExplicitRules_WarningSurfacesInStdoutJson()
+    {
+        var path = MakeDxf();
+        var sw = new StringWriter(); var ew = new StringWriter();
+        var missing = Path.Combine(Path.GetTempPath(), $"definitely-missing-{Guid.NewGuid():N}.yaml");
+        var rc = CommandRouter.Run(new[] { "archinfo", "extract", path, "--project", _dir, "--no-explode", "--rules", missing }, sw, ew);
+        Assert.Equal(0, rc);
+        // 警告须进 stdout JSON 的 warnings（literal 断言会被默认 JSON 编码器的 \uXXXX 转义挡掉，故解析后断言语义不变）
+        using var doc = JsonDocument.Parse(sw.ToString());
+        Assert.Contains(
+            doc.RootElement.GetProperty("warnings").EnumerateArray().Select(e => e.GetString()),
+            w => w!.Contains("--rules 文件不存在"));
+    }
 }

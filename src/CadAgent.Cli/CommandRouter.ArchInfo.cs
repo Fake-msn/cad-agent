@@ -54,6 +54,7 @@ public static partial class CommandRouter
         exploded ??= DrawingSession.Load(workCopy);
 
         var facts = ArchInfoService.Run(exploded, original, rules);
+        facts = facts with { Warnings = facts.Warnings.Concat(warnings).ToList() };
         var name = Path.GetFileName(source);
         File.WriteAllText(Path.Combine(outDir, "archinfo.json"), ArchInfoJson.Serialize(facts));
         File.WriteAllText(Path.Combine(outDir, "report.md"), ArchInfoReport.Render(facts, name));
