@@ -1,0 +1,89 @@
+using ACadSharp.Entities;
+using ACadSharp.Tables;
+using CadAgent.Core;
+using CadAgent.Data;
+using CadAgent.Data.ArchInfo;
+using CSMath;
+
+namespace CadAgent.Data.Tests;
+
+public class RoomDetailExtractorTests : IDisposable
+{
+    private readonly string _path = DxfFixture.CreateTempDxf(doc =>
+    {
+        doc.Layers.Add(new Layer("A-SPACE"));
+        doc.Layers.Add(new Layer("面积计算"));
+        var space = doc.Layers.First(l => l.Name == "A-SPACE");
+        var area = doc.Layers.First(l => l.Name == "面积计算");
+        // 房名 + 面积紧邻配对（16#1116 先例）
+        doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(0, 0), Value = "商铺", Height = 300, Layer = space });
+        doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(600, 0), Value = "61.64", Height = 300, Layer = area });
+        doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(50000, 0), Value = "变配电室", Height = 300, Layer = space });
+        doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(50600, 0), Value = "12.50", Height = 300, Layer = area });
+        // 无面积、无闭合多段线 → 未归属
+        doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(90000, 0), Value = "卫生间预留点位", Height = 300, Layer = space });
+    });
+
+    public void Dispose() => File.Delete(_path);
+
+    private ArchInfoContext Ctx() => ArchInfoContext.Build(DrawingSession.Load(_path), null,
+        ArchRuleLoader.LoadYaml("""
+routes:
+  - { pattern: "A-SPACE", target: roomLabel }
+  - { pattern: "面积计算", target: roomArea }
+roomKeywords:
+  - { keyword: "变配电", function: electricalRoom, electricalRelevant: true }
+  - { keyword: "商铺", function: shop }
+"""));
+
+    [Fact]
+    public void Extract_PairsNameWithNearestArea_AndClassifies()
+    {
+        var r = RoomDetailExtractor.Extract(Ctx());
+        var shop = r.Rooms.Single(x => x.Name == "商铺");
+        Assert.Equal(61.64, shop.AreaM2!.Value, 2);
+        Assert.Equal(RoomFunction.Shop, shop.Function);
+        Assert.False(shop.ElectricalRelevant);
+
+        var elec = r.Rooms.Single(x => x.Name == "变配电室");
+        Assert.Equal(RoomFunction.ElectricalRoom, elec.Function);
+        Assert.True(elec.ElectricalRelevant);
+    }
+
+    [Fact]
+    public void Extract_NameWithoutArea_GoesToUnassigned_NotDropped()
+    {
+        var r = RoomDetailExtractor.Extract(Ctx());
+        Assert.Contains("卫生间预留点位", r.UnassignedTexts);
+        Assert.DoesNotContain(r.Rooms, x => x.Name == "卫生间预留点位");
+    }
+
+    [Fact]
+    public void Extract_ClosedPolylineOnRoomAreaLayer_ProvidesGeometricAreaFallback()
+    {
+        // 几何兜底：房名落在闭合多段线内时，面积=多边形面积（mm²→m²）
+        var path = DxfFixture.CreateTempDxf(doc =>
+        {
+            doc.Layers.Add(new Layer("A-SPACE"));
+            doc.Layers.Add(new Layer("面积计算"));
+            var space = doc.Layers.First(l => l.Name == "A-SPACE");
+            var area = doc.Layers.First(l => l.Name == "面积计算");
+            var poly = new LwPolyline { Layer = area, IsClosed = true };
+            poly.Vertices.Add(new LwPolyline.Vertex { Location = new XY(0, 0) });
+            poly.Vertices.Add(new LwPolyline.Vertex { Location = new XY(4000, 0) });
+            poly.Vertices.Add(new LwPolyline.Vertex { Location = new XY(4000, 2500) });
+            poly.Vertices.Add(new LwPolyline.Vertex { Location = new XY(0, 2500) });
+            doc.Entities.Add(poly);
+            doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(1000, 1000), Value = "办公", Height = 300, Layer = space });
+        });
+        try
+        {
+            var ctx = ArchInfoContext.Build(DrawingSession.Load(path), null,
+                ArchRuleLoader.LoadYaml("routes:\n  - { pattern: \"A-SPACE\", target: roomLabel }\n  - { pattern: \"面积计算\", target: roomArea }"));
+            var room = RoomDetailExtractor.Extract(ctx).Rooms.Single(x => x.Name == "办公");
+            Assert.Equal(10.0, room.AreaM2!.Value, 2);   // 4000×2500 mm² = 10 m²
+            Assert.Equal(Provenance.GeometryInference, room.Provenance);
+        }
+        finally { File.Delete(path); }
+    }
+}
