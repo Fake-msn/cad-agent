@@ -55,6 +55,11 @@ public class ArchInfoContextTests : IDisposable
         var ctxExploded = ArchInfoContext.Build(exploded, orig, Rules(),
             censusOverride: new ArchResiduals(2177, 110, Array.Empty<ArchResidualClass>()));
         Assert.Equal(ArchCoverage.Exploded, ctxExploded.Coverage);
+
+        // 恰好 10%：R2「严格大于」边界钉（> → >= 变异必须在此红）
+        var ctxBoundary = ArchInfoContext.Build(exploded, orig, Rules(),
+            censusOverride: new ArchResiduals(2000, 200, Array.Empty<ArchResidualClass>()));
+        Assert.Equal(ArchCoverage.Exploded, ctxBoundary.Coverage);
     }
 
     [Fact]
