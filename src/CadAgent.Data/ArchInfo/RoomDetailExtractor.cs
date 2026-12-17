@@ -11,8 +11,9 @@ public sealed record RoomDetailResult(
     IReadOnlyList<string> Warnings);
 
 /// <summary>
-/// 房间深化（spec §5.2）：房名+面积文字紧邻配对优先；闭合多段线几何面积兜底；
-/// 功能分类走规则关键词表；配不上对的房名进 UnassignedTexts（不变量 3）。
+/// 房间深化（spec §5.2）：房名+面积文字紧邻配对优先（面积文字一对一消费，不造面积）；
+/// 闭合多段线几何面积兜底；功能分类走规则关键词表；
+/// 配不上对的房名与 RoomLabel 层纯数字文本进 UnassignedTexts（不猜语义，不变量 3）。
 /// </summary>
 public static class RoomDetailExtractor
 {
@@ -25,10 +26,21 @@ public static class RoomDetailExtractor
         var unassigned = new List<string>();
         var rooms = new List<RoomDetailFact>();
 
-        var names = ctx.Walked
+        var roomLabelTexts = ctx.Walked
             .Where(w => ArchRuleMatcher.Match(ctx.Rules, w.CanonicalLayer)?.Target == ArchRouteTarget.RoomLabel)
             .Select(w => (Walked: w, Text: ArchText.TryGet(w.Entity)))
-            .Where(x => !string.IsNullOrWhiteSpace(x.Text) && !AreaRx.IsMatch(x.Text!))
+            .Where(x => !string.IsNullOrWhiteSpace(x.Text))
+            .ToList();
+
+        var names = roomLabelTexts
+            .Where(x => !AreaRx.IsMatch(x.Text!))
+            .ToList();
+
+        // 不变量 3「不吞」：RoomLabel 层被 AreaRx 过滤掉的纯数字文本（如房间编号「101」）
+        // 不猜语义，原文进 UnassignedTexts。
+        var numericLabels = roomLabelTexts
+            .Where(x => AreaRx.IsMatch(x.Text!))
+            .Select(x => x.Text!)
             .ToList();
 
         var areaTexts = ctx.Walked
@@ -45,10 +57,12 @@ public static class RoomDetailExtractor
             .ToList();
 
         var ordinal = 0;
+        var used = new HashSet<string>();   // 已消费的面积文字句柄（一对一，不造面积）
         foreach (var (nameWalked, nameText) in names)
         {
             var (fn, electrical) = Classify(ctx.Rules, nameText!);
             var nearest = areaTexts
+                .Where(a => !used.Contains(a.Walked.HandlePath))
                 .Select(a => (a, Dist: Distance(nameWalked.WorldX, nameWalked.WorldY, a.Walked.WorldX, a.Walked.WorldY)))
                 .Where(x => x.Dist <= MaxPairDistance)
                 .OrderBy(x => x.Dist)
@@ -59,6 +73,7 @@ public static class RoomDetailExtractor
                 && double.TryParse(AreaRx.Match(nearest.Text).Groups["v"].Value,
                     NumberStyles.Float, CultureInfo.InvariantCulture, out var areaM2))
             {
+                used.Add(nearest.Walked.HandlePath);
                 rooms.Add(new RoomDetailFact(
                     ArchFactId.For("room", nameWalked.SheetId, nameWalked.HandlePath, ordinal++),
                     nameText, areaM2, fn, electrical, nameWalked.SheetId, nameWalked.HandlePath,
@@ -81,6 +96,9 @@ public static class RoomDetailExtractor
 
             unassigned.Add(nameText!);
         }
+
+        foreach (var numeric in numericLabels)
+            unassigned.Add(numeric);
 
         return new RoomDetailResult(rooms, unassigned, warnings);
     }

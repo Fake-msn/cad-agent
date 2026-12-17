@@ -86,4 +86,56 @@ roomKeywords:
         }
         finally { File.Delete(path); }
     }
+
+    [Fact]
+    public void Extract_AreaTextConsumedOnce_TwoNamesOneArea_SecondGoesUnassigned()
+    {
+        // 不变量 3「不造」：两个房名落在同一面积文字 MaxPairDistance 内时，面积只消费一次，
+        // 第二个房名不得复用同一面积文字（无闭合多段线 → 走 UnassignedTexts 原路径）。
+        var path = DxfFixture.CreateTempDxf(doc =>
+        {
+            doc.Layers.Add(new Layer("A-SPACE"));
+            doc.Layers.Add(new Layer("面积计算"));
+            var space = doc.Layers.First(l => l.Name == "A-SPACE");
+            var area = doc.Layers.First(l => l.Name == "面积计算");
+            doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(0, 0), Value = "商铺", Height = 300, Layer = space });
+            doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(500, 0), Value = "600", Height = 300, Layer = area });
+            doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(1000, 0), Value = "办公", Height = 300, Layer = space });
+        });
+        try
+        {
+            var ctx = ArchInfoContext.Build(DrawingSession.Load(path), null,
+                ArchRuleLoader.LoadYaml("routes:\n  - { pattern: \"A-SPACE\", target: roomLabel }\n  - { pattern: \"面积计算\", target: roomArea }"));
+            var r = RoomDetailExtractor.Extract(ctx);
+            Assert.Single(r.Rooms);                       // 恰一条 Rooms 带该面积
+            var room = r.Rooms[0];
+            Assert.Equal(600.0, room.AreaM2!.Value, 2);
+            Assert.Equal(1, r.Rooms.Count(x => x.AreaM2 is not null && Math.Abs(x.AreaM2.Value - 600.0) < 0.01)); // 面积不重复出现于两个房间
+            var otherName = room.Name == "商铺" ? "办公" : "商铺";
+            Assert.Contains(otherName, r.UnassignedTexts);   // 另一房名进未归属
+            Assert.DoesNotContain(r.Rooms, x => x.Name == otherName);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Extract_NumericRoomLabel_GoesToUnassigned_NotDropped()
+    {
+        // 不变量 3「不吞」：RoomLabel 层纯数字文本（如房间编号「101」）不猜语义，原文进 UnassignedTexts。
+        var path = DxfFixture.CreateTempDxf(doc =>
+        {
+            doc.Layers.Add(new Layer("A-SPACE"));
+            var space = doc.Layers.First(l => l.Name == "A-SPACE");
+            doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(0, 0), Value = "101", Height = 300, Layer = space });
+        });
+        try
+        {
+            var ctx = ArchInfoContext.Build(DrawingSession.Load(path), null,
+                ArchRuleLoader.LoadYaml("routes:\n  - { pattern: \"A-SPACE\", target: roomLabel }\n  - { pattern: \"面积计算\", target: roomArea }"));
+            var r = RoomDetailExtractor.Extract(ctx);
+            Assert.Contains("101", r.UnassignedTexts);
+            Assert.DoesNotContain(r.Rooms, x => x.Name == "101");
+        }
+        finally { File.Delete(path); }
+    }
 }
