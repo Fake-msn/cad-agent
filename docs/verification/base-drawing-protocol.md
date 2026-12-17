@@ -109,10 +109,32 @@
 
 计数三边缘（口径钉死，单测 `tests/CadAgent.Adapters.Acad.Tests/BlockReferenceCountTests.cs` 6/6 覆盖前两条与计数健壮性；变异自证：去掉 MINSERT 受理、去掉空名守卫各 1 例必红）：
 
-1. **嵌套传递共享不展开**：块定义内的 INSERT 按**直接引用**计 1。外层块被多次插入时，内层块的有效共享**不传递展开**——内层若直接计数 ==1 仍会删其目标层实体，共享影响未检出（已知口径，非缺陷隐瞒：删的是块定义内容，会影响外层所有实例）。
+1. **嵌套传递共享不展开**：块定义内的 INSERT 按**直接引用**计 1。外层块被多次插入时，内层块的有效共享**不传递展开**——内层若直接计数 ==1 仍会删其目标层实体，共享影响未检出（已知口径，非缺陷隐瞒：删的是块定义内容，会影响外层所有实例）。**live 用例已钉**：`Bind_NestedInsert_CountsDirectlyWithoutTransitiveExpansion`（模型空间插 2 个 `BLK-OUT`、`BLK-OUT` 定义内 1 个 `BLK-IN` 的 INSERT；断言 `shared blocks kept: BLK-OUT×2`、内层目标层实体被删、外层保留）。说明：实现里没有"展开"代码可一行关掉，故无法用改坏证明判别力——该用例锁的是现状，将来若改成传递展开必红。
 2. **MINSERT 计 1**：一个 MINSERT（行×列多实例）只计 1 次引用，不按实例数展开——单个 MINSERT 的块按「恰 1 次」处理，多实例共享影响同样未检出（已知口径）。
-3. **非活动布局不计**：计数范围＝模型空间＋**活动**纸面＋非布局块定义；非活动布局内的 INSERT 不进计数（该块可能计 0 → 保守跳过、不删）。**本条单测未覆盖**（范围判定在 COM 遍历 `CountBlockReferences` 内），需真机用例；单测文件已注明。
+3. **非活动布局不计**：计数范围＝模型空间＋**活动**纸面＋非布局块定义；非活动布局内的 INSERT 不进计数（该块可能计 0 → 保守跳过、不删）。**live 用例两侧都钉**（`tests/CadAgent.Adapters.Acad.Tests/BaseBindLayoutScopeTests.cs`，整类 6/6 通过）：
+   - 不多计：`Bind_BlockInsertedInEveryPaperLayout_CountsOnlyActiveOnce_DeletesBlockDefEntities`——每个纸面布局各 1 个 `BLK-X` 的 INSERT（绕开"哪个布局是活动的"），正确实现只计活动那 1 个 → 块内目标层实体被删、层可删；把非活动布局也计入 → 计数≥2 → 共享保留 → 层删不动降级 hide → 必红。
+   - 计 0 保留：`Bind_BlockReferencedOnlyFromInactiveLayout_IsCountedZeroAndKept_WhileActiveOneIsDeleted`——两个布局各放**不同**块（`BLK-A`/`BLK-B`），断言恰一条 `unreferenced blocks kept: <块>×0`、无 shared、层降级 hide、且被保留的那块就是警告点名的块；变异两向都红：非活动布局也计入 → 无 unreferenced 警告（红）；活动纸面也不计 → 两条 unreferenced（红）。
 
 工件习惯（复测留证）：每次真机复测须落 `outputs/base-acceptance/<产物名>.orig-before.sha256` 与 `<产物名>.orig-after.sha256` 两件，格式同 v1：`<64 位 hex> *<路径>` 单行；行内哈希不替代工件。
 
-如实缺口（2026-12-17 核，**未补跑真机故不补造工件**）：v2 目前**缺 after 工件**（`host-parking-bound-v2.orig-after.sha256` 不存在）；v2 的 before 工件格式异常（行首多一个 `\`，路径为 `\\` 双反斜杠，与 v1 格式不一致）；v2 运行日志 `host-parking-bound-v2.stdout.log` 未记录 after 哈希，无法转录。下次真机复测时一并重写 before/after 两件。
+如实缺口与证据等级（2026-12-17 核，`base artifacts` 自检实跑）：v2 **缺 after 工件**（`host-parking-bound-v2.orig-after.sha256` 不存在）；v2 的 before 工件格式异常（行首多一个 `\`，路径为 `\\` 双反斜杠，与 v1 格式不一致）；v2 运行日志 `host-parking-bound-v2.stdout.log` 为 0 字节（未记录 after 哈希，无法转录）。**v2 证据原样保留、不覆盖、不补造**（缺的是测量值，补造即伪造）。因此 v2 的"原图未被写回"**只有行内文字声明，不能算留证**（before 读不出哈希字段、after 无文件）；v2 的降级原因分布（29 条）只能以 `prepare.json` 与协议转述为准、无日志可仲裁。v2 的结论已由 v3 复现（同为 29 降级），产物本身可用；缺口不影响代码行为、其他切片、门禁/CI。
+
+工件↔结论对照表（自检口径：仅真机复测 `mode=bind` 查工件齐性；引用式 `mode=ref` 记 N/A）：
+
+| 产物 | mode | 支撑的结论 | 工件状态（自检输出） |
+|---|---|---|---|
+| `host-parking-bound`（v1） | bind | 扩展前：41 降级 / 2 真删（§2） | OK（提示：缺 `.stdout.log`，v1 无此习惯） |
+| `host-parking-bound-v2` | bind | 扩展后首测：29 降级 / 14 真删（§6） | **不合规**：`.stdout.log` 为空；`orig-before.sha256` 格式异常；缺 `orig-after.sha256` |
+| `host-parking-bound-v3` | bind | 扩展后复测：29 降级 / 14 真删实测（§6 v3） | OK（5 件齐、哈希工件格式合规） |
+| `host-lowcarbon` / `host-parking` / `host-siteplan` | ref | §1 三对样本对拍（引用式） | N/A（非真机复测，不适用工件齐性） |
+
+自检命令（只读）：`cadagent base artifacts [<目录>] [--json] [--strict]`——缺省目录 `outputs/base-acceptance`；每个 `host-*` 按 `prepare.json` 的 `mode` 分流（bind 查工件、ref 记 N/A；`prepare.json` 无法解析、缺 `mode` 或 `mode` 未知一律记为问题，不按 N/A 放行）；默认只报告 exit 0，`--strict` 时任一 bind 产物不合规 exit 1（当前实跑：6 个 host-*，不合规 1 个＝v2）。**验收前置**：新的一次真机复测，缺 after、log 为 0 字节、哈希工件格式不符 → 该次复测不计入结论。
+
+### v3 复测（2026-12-17 16:56，工件习惯合规实例）
+
+- 对象与命令：公交停车楼建筑图（`20241031-建筑-公交停车楼-平面图_t8.dwg`），`base prepare <原图> --out host-parking-bound-v3.dwg --bind --report host-parking-bound-v3.prepare.json`。
+- 结果：`mode=bind`、exit 0；`warnings` 29 条**全部**为 `drop degraded to hide`（含 `shared blocks kept: A-FHFQ-1F×3, A-FHFQ-3F×2, A-FHFQ-2F-3×3` 与 `unreferenced blocks kept: _AXISO×0`）。
+- 真删数**实测**（2026-12-17，仓库外临时控制台用 ACadSharp 3.8.35 读两张 DWG 的 `Layers` 做差集，不启 CAD）：原图 **194 层 → 产物 180 层**，缺 **14 层**、产物无新增层；14＋29 降级＝43 drop，与 v2 口径一致。缺失层清单：`0-装配-砌体墙（非装配）（外）`、`0-装配-预制ALC墙板（外）`、`0-装配-预制混凝土墙板（外）`、`0-装配-预制飘窗（外）`、`4标注-水暖电留洞(穿梁)`、`AX-JJ-XSM$0$A-HOLE`、`AX-JJ-XSM$0$A-Text(建筑文字)`、`AX-JJ-XSM$0$SPSTK_Y_阳台雨落管`、`S-1-DETL`、`S-1-DETL-RBAR`、`S-1-DETL-TEXT`、`SPBLK_DL`、`W-0-提资-给建筑-`、`防火分区`。
+- 原图 SHA-256：**before == after** == `1596b4c1…2ee595d`（两件均为 v1 格式单行 `<64 位 hex> *<路径>`；原图未被写回）。
+- 工件（`outputs/base-acceptance/`，不入 git）：`host-parking-bound-v3.dwg`、`host-parking-bound-v3.prepare.json`、`host-parking-bound-v3.stdout.log`（5800 字节，非空）、`host-parking-bound-v3.orig-before.sha256`、`host-parking-bound-v3.orig-after.sha256`。
+- 附带门禁证据（同轮）：适配器全套 `CadAgent.Adapters.Acad.Tests` **174 通过 / 0 失败 / 21 跳过**；测试自启的孤儿 AutoCAD（不可见、仅一个已保存的空白 `Drawing1.dwg`）核实归属后清理，无残留。

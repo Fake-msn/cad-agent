@@ -14,10 +14,143 @@ public static partial class CommandRouter
             case "derive-rules": return BaseDeriveRules(args, positional, stdout, stderr);
             case "prepare": return BasePrepare(args, positional, agentDir, session, stdout, stderr);
             case "verify": return BaseVerify(args, positional, agentDir, stdout, stderr);
+            case "artifacts": return BaseArtifacts(args, positional, stdout, stderr);
             default:
-                stderr.WriteLine("用法: base <derive-rules|prepare|verify> ...");
+                stderr.WriteLine("用法: base <derive-rules|prepare|verify|artifacts> ...");
                 return 1;
         }
+    }
+
+    /// <summary>
+    /// base artifacts [&lt;目录&gt;] [--json] [--strict]：真机复测工件齐性只读自检。
+    /// 只对真机复测产物（prepare.json 的 mode=="bind"）检查：.dwg 存在、.orig-before.sha256 与
+    /// .orig-after.sha256 存在且为单行 `&lt;64位hex&gt; *&lt;路径&gt;`、.stdout.log 若存在不得为空；
+    /// .stdout.log 缺失只记提示（历史 v1 未落）。引用式产物（mode=ref）不做工件齐性检查（N/A）；
+    /// prepare.json 无法解析、缺 mode 或 mode 未知一律记为问题（不按 N/A 放行）。
+    /// 默认只报告（exit 0）；--strict 时任一 bind 产物不合规 exit 1；目录不存在 exit 1。缺省目录 outputs/base-acceptance。
+    /// </summary>
+    private static int BaseArtifacts(string[] args, string[] positional, TextWriter stdout, TextWriter stderr)
+    {
+        string dir = positional.Length > 2 ? positional[2] : Path.Combine("outputs", "base-acceptance");
+        if (!Directory.Exists(dir))
+        {
+            stderr.WriteLine($"工件目录不存在: {dir}");
+            return 1;
+        }
+
+        var prefixes = Directory.EnumerateFiles(dir)
+            .Select(Path.GetFileName)
+            .Where(n => !string.IsNullOrEmpty(n) && n!.StartsWith("host-", StringComparison.Ordinal))
+            .Select(n => n!.Split('.')[0])
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(p => p, StringComparer.Ordinal)
+            .ToList();
+        if (prefixes.Count == 0)
+        {
+            stdout.WriteLine("无 host-* 工件");
+            return 0;
+        }
+
+        var rows = new List<(string Name, string Mode, bool Ok, List<string> Problems, List<string> Notes)>();
+        foreach (string p in prefixes)
+        {
+            var problems = new List<string>();
+            var notes = new List<string>();
+            string preparePath = Path.Combine(dir, p + ".prepare.json");
+            if (!File.Exists(preparePath))
+            {
+                problems.Add("缺 .prepare.json");
+                rows.Add((p, "?", false, problems, notes));
+                continue;
+            }
+
+            string? rawMode = ReadPrepareMode(preparePath);
+            if (rawMode is null || string.IsNullOrWhiteSpace(rawMode))
+            {
+                problems.Add(".prepare.json 无法解析或缺 mode");
+                rows.Add((p, "?", false, problems, notes));
+                continue;
+            }
+
+            string mode = rawMode.Trim().ToLowerInvariant();
+            if (mode == "ref")
+            {
+                rows.Add((p, mode, true, problems, notes));       // 引用式/非真机：不做工件齐性检查
+                continue;
+            }
+            if (mode != "bind")
+            {
+                problems.Add($"未知 mode: {rawMode}");
+                rows.Add((p, "?", false, problems, notes));
+                continue;
+            }
+
+            if (!File.Exists(Path.Combine(dir, p + ".dwg"))) problems.Add("缺 .dwg");
+            string logPath = Path.Combine(dir, p + ".stdout.log");
+            if (!File.Exists(logPath)) notes.Add("缺 .stdout.log（过程留证未落）");
+            else if (new FileInfo(logPath).Length == 0) problems.Add(".stdout.log 为空");
+            foreach (string suffix in new[] { ".orig-before.sha256", ".orig-after.sha256" })
+            {
+                string path = Path.Combine(dir, p + suffix);
+                if (!File.Exists(path)) { problems.Add($"缺 {suffix}"); continue; }
+                if (!IsShaArtifact(path)) problems.Add($"{suffix} 格式异常（须单行 `<64位hex> *<路径>`）");
+            }
+            rows.Add((p, mode, problems.Count == 0, problems, notes));
+        }
+
+        int bad = rows.Count(r => !r.Ok);
+        if (args.Contains("--json"))
+        {
+            stdout.WriteLine(JsonSerializer.Serialize(new
+            {
+                dir = Path.GetFileName(Path.GetFullPath(dir)),
+                hosts = rows.Select(r => new { name = r.Name, mode = r.Mode, ok = r.Ok, problems = r.Problems, notes = r.Notes }),
+                bad,
+            }, SemanticJsonOpts));
+        }
+        else
+        {
+            foreach (var r in rows)
+            {
+                string status = !r.Ok ? string.Join("; ", r.Problems)
+                    : r.Mode is "bind" or "?" ? "OK" : "N/A（非真机复测）";
+                if (r.Ok && r.Notes.Count > 0) status += "（提示: " + string.Join("; ", r.Notes) + "）";
+                stdout.WriteLine($"{r.Name}\t{status}");
+            }
+            stdout.WriteLine($"合计 {rows.Count} 个 host-*，不合规 {bad} 个");
+        }
+        return args.Contains("--strict") && bad > 0 ? 1 : 0;
+    }
+
+    private static string? ReadPrepareMode(string path)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
+            return doc.RootElement.TryGetProperty("mode", out var m) && m.ValueKind == JsonValueKind.String
+                ? m.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>sha256sum 风格工件：单行、64 位十六进制、空格、星号、非空路径。</summary>
+    private static bool IsShaArtifact(string path)
+    {
+        string text = File.ReadAllText(path).Replace("\r\n", "\n").TrimEnd('\n');
+        if (text.Contains('\n')) return false;
+        if (text.Length < 67 || text[64] != ' ' || text[65] != '*' || char.IsWhiteSpace(text[66])) return false;
+        for (int i = 0; i < 64; i++)
+        {
+            char c = text[i];
+            bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) return false;
+        }
+        return true;
     }
 
     private static int BaseDeriveRules(string[] args, string[] positional, TextWriter stdout, TextWriter stderr)
