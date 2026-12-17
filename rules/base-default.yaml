@@ -1,0 +1,661 @@
+# 切片：底图化内置默认规则（由 base derive-rules 从样本反推生成）
+# 样本对（建筑图 → 电气图，仅列文件名）：
+#   公交停车楼：20241031-建筑-公交停车楼-平面图_t8.dwg → 公交停车楼电气平面图20241216.dwg
+#   低碳中心：1114-建施-低碳中心+洗车房__t8_t8_t8.dwg → 低碳中心电气平面图20241216.dwg
+#   总平面：20240927-建筑-总平面图_t8.dwg → 电气总平面图20241216.dwg
+# 三对样本层名并集去重；同层动作冲突取「公交停车楼」对的值（冲突层清单见提交信息与任务报告）。
+version: 1
+defaultAction: gray
+rules:
+  - pattern: "$0$AX-JJ-XSM$0$PUB_DIM"
+    action: gray
+  - pattern: "0"
+    action: gray
+  - pattern: "0-0-BORD"
+    action: gray
+  - pattern: "0-GZ"
+    action: drop
+  - pattern: "0-老建筑"
+    action: gray
+  - pattern: "0-装配-砌体墙（非装配）（外）"
+    action: drop
+  - pattern: "0-装配-预制ALC墙板（外）"
+    action: drop
+  - pattern: "0-装配-预制混凝土墙板（外）"
+    action: drop
+  - pattern: "0-装配-预制飘窗（外）"
+    action: drop
+  - pattern: "00-建筑"
+    action: gray
+  - pattern: "00-集水坑"
+    action: gray
+  - pattern: "01-综合楼-3设备房卫生间大样$0$W-TEXT_消防"
+    action: gray
+  - pattern: "08"
+    action: gray
+  - pattern: "1-墙体完成面"
+    action: gray
+  - pattern: "3"
+    action: gray
+  - pattern: "3T_BAR"
+    action: gray
+  - pattern: "3T_GLASS"
+    action: gray
+  - pattern: "4-剖面看线"
+    action: gray
+  - pattern: "4标注-水暖电留洞(穿梁)"
+    action: drop
+  - pattern: "8"
+    action: gray
+  - pattern: "A-0-AXIS"
+    action: gray
+  - pattern: "A-0-DOTE"
+    action: hide
+  - pattern: "A-0-MODY"
+    action: hide
+  - pattern: "A-01-PRF3$0$A-Ware"
+    action: gray
+  - pattern: "A-ANN0-ELEV"
+    action: hide
+  - pattern: "A-ANNO-DIMS"
+    action: hide
+  - pattern: "A-ANNO-DIMS-DETL"
+    action: hide
+  - pattern: "A-ANNO-IDEN"
+    action: gray
+  - pattern: "A-ANNO-LEAD"
+    action: hide
+  - pattern: "A-ANNO-SYMB"
+    action: gray
+  - pattern: "A-ANNO-TABS"
+    action: gray
+  - pattern: "A-ANNO-TEXT"
+    action: gray
+  - pattern: "A-AXIS_TEXT"
+    action: gray
+  - pattern: "A-Anno-Note"
+    action: gray
+  - pattern: "A-BALCONY"
+    action: gray
+  - pattern: "A-BEAM"
+    action: gray
+  - pattern: "A-Buld-New"
+    action: gray
+  - pattern: "A-COLUMN"
+    action: gray
+  - pattern: "A-COLUMN-地下室"
+    action: gray
+  - pattern: "A-CURTWALL"
+    action: gray
+  - pattern: "A-Car"
+    action: gray
+  - pattern: "A-Car-Bafr"
+    action: gray
+  - pattern: "A-Car-Lead"
+    action: gray
+  - pattern: "A-DETL-PATT"
+    action: gray
+  - pattern: "A-DOWN"
+    action: hide
+  - pattern: "A-Detl-Hair"
+    action: gray
+  - pattern: "A-Detl-Midd"
+    action: gray
+  - pattern: "A-ELEV-2"
+    action: gray
+  - pattern: "A-EVTR"
+    action: gray
+  - pattern: "A-Evac-Line"
+    action: gray
+  - pattern: "A-FIRE-DOOR"
+    action: gray
+  - pattern: "A-FIRE-DOOR-TEXT"
+    action: gray
+  - pattern: "A-FURN"
+    action: gray
+  - pattern: "A-Fixt"
+    action: drop
+  - pattern: "A-Flor"
+    action: gray
+  - pattern: "A-GROUND"
+    action: gray
+  - pattern: "A-HATCH"
+    action: drop
+  - pattern: "A-HDRL"
+    action: gray
+  - pattern: "A-HOLE"
+    action: gray
+  - pattern: "A-LINE-S"
+    action: gray
+  - pattern: "A-Line-E"
+    action: gray
+  - pattern: "A-PRKG-小型车位"
+    action: gray
+  - pattern: "A-PRKG-机械车位"
+    action: gray
+  - pattern: "A-RAIL"
+    action: gray
+  - pattern: "A-RAIN"
+    action: hide
+  - pattern: "A-SLline"
+    action: drop
+  - pattern: "A-SPACE"
+    action: gray
+  - pattern: "A-STAIR"
+    action: gray
+  - pattern: "A-SURFACE"
+    action: gray
+  - pattern: "A-Site-Patt"
+    action: gray
+  - pattern: "A-Spac-Iden"
+    action: drop
+  - pattern: "A-Ssline"
+    action: drop
+  - pattern: "A-Stnd"
+    action: gray
+  - pattern: "A-Strs"
+    action: gray
+  - pattern: "A-Text"
+    action: gray
+  - pattern: "A-W-VPIPE-雨水"
+    action: gray
+  - pattern: "A-WALL"
+    action: gray
+  - pattern: "A-WALL-MOVE"
+    action: gray
+  - pattern: "A-WBLK"
+    action: gray
+  - pattern: "A-WINDOW"
+    action: gray
+  - pattern: "A-WINDOW-TEXT"
+    action: gray
+  - pattern: "A-Wall-Patt"
+    action: gray
+  - pattern: "A-Ware"
+    action: gray
+  - pattern: "A-Wind"
+    action: gray
+  - pattern: "AL"
+    action: drop
+  - pattern: "AL-S"
+    action: drop
+  - pattern: "AX-01-TYSM$0$DIM_SYMB"
+    action: drop
+  - pattern: "AX-01-TYSM$0$PUB_TEXT"
+    action: drop
+  - pattern: "AX-03-MO1$0$A-Detl-Fila"
+    action: drop
+  - pattern: "AX-03-MO1$0$A-Detl-Hair"
+    action: drop
+  - pattern: "AX-03-MO1$0$A-Detl-Patt"
+    action: drop
+  - pattern: "AX-03-MO1$0$A-Detl-Thik"
+    action: drop
+  - pattern: "AX-03-MO1$0$A-Line-E"
+    action: drop
+  - pattern: "AX-03-MO1$0$A-Stnd"
+    action: drop
+  - pattern: "AX-03-MO1$0$A-Text"
+    action: drop
+  - pattern: "AX-03-MO1$0$A-Wall-Patt"
+    action: drop
+  - pattern: "AX-03-MO1$0$AX-01-M$0$AX-01-M01$0$A-Dim-Lead"
+    action: drop
+  - pattern: "AX-03-MO1$0$AX-01-M$0$AX-01-M01$0$A-Text"
+    action: drop
+  - pattern: "AX-03-MO1$0$AX-01-M$0$AX-01-M01$0$AX-C2-M-1$0$AX-01-M01$0$AX-A15-09-M01$0$外部参照 1$0$Ax-63-S01$0$Ax-H-M01$0$A-Detl-Thin"
+    action: drop
+  - pattern: "AX-03-MO1$0$AX-03-MO1$0$A-Anno-Note"
+    action: drop
+  - pattern: "AX-CJ-WALL-P01$0$AX-XS-WALL-01$0$3T_BAR"
+    action: gray
+  - pattern: "AX-CJ-WALL-P01$0$AX-XS-WALL-01$0$3T_GLASS"
+    action: gray
+  - pattern: "AX-CJ-WALL-P01$0$AX-XS-WALL-01$0$3T_WOOD"
+    action: gray
+  - pattern: "AX-CJ-WALL-P01$0$AX-XS-WALL-01$0$A-Patt"
+    action: gray
+  - pattern: "AX-CJ-WALL-P01$0$AX-XS-WALL-01$0$A-Wall"
+    action: gray
+  - pattern: "AX-CJ-WALL-P01$0$AX-XS-WALL-01$0$A-Ware"
+    action: gray
+  - pattern: "AX-CJ-WALL-P01$0$AX-XS-WALL-01$0$A-Wind-Text"
+    action: gray
+  - pattern: "AX-JJ-XSM$0$A-HOLE"
+    action: drop
+  - pattern: "AX-JJ-XSM$0$A-Text(建筑文字)"
+    action: drop
+  - pattern: "AX-JJ-XSM$0$PUB_DIM"
+    action: gray
+  - pattern: "AX-JJ-XSM$0$PUB_TEXT"
+    action: drop
+  - pattern: "AX-JJ-XSM$0$SPSTK_Y_阳台雨落管"
+    action: drop
+  - pattern: "AX-P-P02-COMP$0$A-Detl-Thin"
+    action: drop
+  - pattern: "AXIS"
+    action: gray
+  - pattern: "AXIS_TEXT"
+    action: drop
+  - pattern: "A平-楼面"
+    action: gray
+  - pattern: "BEAM_SE_TEXT_JZ"
+    action: drop
+  - pattern: "BIAOTI"
+    action: drop
+  - pattern: "BIAOZHU"
+    action: drop
+  - pattern: "C"
+    action: drop
+  - pattern: "C-DTAL-SEAL"
+    action: gray
+  - pattern: "CUXIAN"
+    action: drop
+  - pattern: "Center"
+    action: drop
+  - pattern: "DIANHUA"
+    action: drop
+  - pattern: "DIM_ELEV"
+    action: gray
+  - pattern: "DIM_IDEN"
+    action: gray
+  - pattern: "DIM_LEAD"
+    action: gray
+  - pattern: "DIM_MODI"
+    action: drop
+  - pattern: "DIM_SYMB"
+    action: hide
+  - pattern: "Defpoints"
+    action: hide
+  - pattern: "E-1-EQUIP"
+    action: gray
+  - pattern: "E-2-EQUIP-消防"
+    action: gray
+  - pattern: "E-EQUIP-箱柜"
+    action: gray
+  - pattern: "FRAME"
+    action: drop
+  - pattern: "Fixt"
+    action: gray
+  - pattern: "G-HATCH"
+    action: hide
+  - pattern: "G-ROAD-DOTE"
+    action: hide
+  - pattern: "GLASS"
+    action: gray
+  - pattern: "H-DIM_LEAD"
+    action: gray
+  - pattern: "H-DUCT-排烟中心线"
+    action: gray
+  - pattern: "H-DUCT-排烟标注"
+    action: gray
+  - pattern: "H-DUCT-排烟法兰"
+    action: gray
+  - pattern: "H-DUCT-排烟管"
+    action: gray
+  - pattern: "H-DUCT-排烟管立管"
+    action: gray
+  - pattern: "H-DUCT-排烟管端线"
+    action: gray
+  - pattern: "H-DUCT-排风中心线"
+    action: gray
+  - pattern: "H-DUCT-排风标注"
+    action: gray
+  - pattern: "H-DUCT-排风法兰"
+    action: gray
+  - pattern: "H-DUCT-排风管"
+    action: gray
+  - pattern: "H-DUCT-排风管端线"
+    action: gray
+  - pattern: "H-DUCT-排风阀门"
+    action: gray
+  - pattern: "H-MAC-HRV"
+    action: gray
+  - pattern: "HT-A-Anno-Dims"
+    action: gray
+  - pattern: "HT-A-Anno-Elev"
+    action: gray
+  - pattern: "HT-A-Anno-Mark"
+    action: gray
+  - pattern: "HT-A-Anno-Tabe"
+    action: drop
+  - pattern: "HT-A-Anno-Text"
+    action: gray
+  - pattern: "HT-A-Buld-Exst"
+    action: gray
+  - pattern: "HT-A-Detl-Fine"
+    action: gray
+  - pattern: "HT-A-Detl-Medm"
+    action: gray
+  - pattern: "HT-A-Detl-Patt"
+    action: gray
+  - pattern: "HT-A-Dims-Coor"
+    action: drop
+  - pattern: "HT-A-Dims-Lead"
+    action: gray
+  - pattern: "HT-A-Dims-Symb"
+    action: gray
+  - pattern: "HT-A-Door"
+    action: gray
+  - pattern: "HT-A-Fixt"
+    action: gray
+  - pattern: "HT-A-Grid"
+    action: gray
+  - pattern: "HT-A-Grid-Iden"
+    action: gray
+  - pattern: "HT-A-Grid-Text"
+    action: gray
+  - pattern: "HT-A-Latr"
+    action: gray
+  - pattern: "HT-A-Lscp-Road"
+    action: drop
+  - pattern: "HT-A-Patt-Pub"
+    action: gray
+  - pattern: "HT-A-Pkng-Bdry"
+    action: gray
+  - pattern: "HT-A-Redl"
+    action: gray
+  - pattern: "HT-A-Road"
+    action: gray
+  - pattern: "HT-A-Road-Cntr"
+    action: gray
+  - pattern: "HT-A-Roof"
+    action: gray
+  - pattern: "HT-A-Site-Botl"
+    action: gray
+  - pattern: "HT-A-Spac-Iden"
+    action: gray
+  - pattern: "HT-A-Strs"
+    action: gray
+  - pattern: "HT-A-Tree"
+    action: gray
+  - pattern: "HT-A-Wall"
+    action: gray
+  - pattern: "HT-A-Wall-Curt"
+    action: gray
+  - pattern: "HT-A-Wind-Iden"
+    action: gray
+  - pattern: "HT-S-Cols"
+    action: gray
+  - pattern: "HT-X-Tlbk"
+    action: drop
+  - pattern: "Hatch-T"
+    action: drop
+  - pattern: "J-HATCH"
+    action: gray
+  - pattern: "J-金属-22"
+    action: gray
+  - pattern: "J-金属构件"
+    action: gray
+  - pattern: "JIACU"
+    action: drop
+  - pattern: "JZD"
+    action: gray
+  - pattern: "LVTRY"
+    action: drop
+  - pattern: "P-Sump"
+    action: gray
+  - pattern: "PJ"
+    action: drop
+  - pattern: "POUMIAN"
+    action: drop
+  - pattern: "PROMPT"
+    action: gray
+  - pattern: "PUB_DIM"
+    action: gray
+  - pattern: "PUB_HATCH"
+    action: gray
+  - pattern: "PUB_TAB"
+    action: drop
+  - pattern: "PUB_TEXT"
+    action: gray
+  - pattern: "PUB_TITLE"
+    action: drop
+  - pattern: "PX-26DXS-JSK$0$W-DIM_压力废"
+    action: gray
+  - pattern: "PX-26DXS-JSK$0$W-EQUIP_压力废"
+    action: gray
+  - pattern: "PX-26DXS-JSK$0$W-PIPE-压力废"
+    action: gray
+  - pattern: "PX-26DXS-JSK$0$W-PIPE-喷淋1"
+    action: gray
+  - pattern: "PX-26DXS-JSK$0$W-TEXT"
+    action: gray
+  - pattern: "PX-26DXS-JSK$0$W-VPIPE-压力废"
+    action: gray
+  - pattern: "PX-26DXS-JSK$0$W-VPIPE-热回水5"
+    action: gray
+  - pattern: "Px-DXS-dayangtu$0$2A"
+    action: gray
+  - pattern: "Px-DXS-dayangtu$0$7"
+    action: gray
+  - pattern: "Px-DXS-dayangtu$0$7A"
+    action: gray
+  - pattern: "Px-DXS-dayangtu$0$LAYER6"
+    action: gray
+  - pattern: "Px-DXS-dayangtu$0$细虚"
+    action: gray
+  - pattern: "S-1-DETL"
+    action: drop
+  - pattern: "S-1-DETL-DIMS"
+    action: drop
+  - pattern: "S-1-DETL-RBAR"
+    action: drop
+  - pattern: "S-1-DETL-TEXT"
+    action: drop
+  - pattern: "S-1-TCOL"
+    action: drop
+  - pattern: "SHUANGDIAN"
+    action: drop
+  - pattern: "SPACE_HATCH"
+    action: gray
+  - pattern: "SPBLK_DL"
+    action: drop
+  - pattern: "SPSTK_Y"
+    action: gray
+  - pattern: "SURFACE"
+    action: gray
+  - pattern: "Steel"
+    action: drop
+  - pattern: "Steel-S"
+    action: drop
+  - pattern: "TC"
+    action: drop
+  - pattern: "THIN"
+    action: drop
+  - pattern: "TQ"
+    action: gray
+  - pattern: "TQ$0$DWGBOX"
+    action: drop
+  - pattern: "USER"
+    action: drop
+  - pattern: "VHBarcode"
+    action: hide
+  - pattern: "W-0-提资-给建筑-"
+    action: drop
+  - pattern: "W-0-降板"
+    action: gray
+  - pattern: "W-DIM_废水"
+    action: gray
+  - pattern: "W-DIM_雨水"
+    action: gray
+  - pattern: "W-DOTE_消防"
+    action: gray
+  - pattern: "W-EQUIP_地漏"
+    action: gray
+  - pattern: "W-EQUIP_污水"
+    action: gray
+  - pattern: "W-EQUIP_消火栓"
+    action: gray
+  - pattern: "W-EQUIP_消防"
+    action: gray
+  - pattern: "W-EQUIP_热给水"
+    action: gray
+  - pattern: "W-EQUIP_雨水斗"
+    action: gray
+  - pattern: "W-EVALVE_喷淋"
+    action: gray
+  - pattern: "W-PIPE-消防"
+    action: gray
+  - pattern: "W-TWT_LEAD"
+    action: gray
+  - pattern: "W-TWT_TEXT"
+    action: gray
+  - pattern: "W-TWT_水箱"
+    action: gray
+  - pattern: "W-TWT_水箱基础"
+    action: gray
+  - pattern: "W-VALVE_消防"
+    action: gray
+  - pattern: "W-VPIPE-凝结"
+    action: gray
+  - pattern: "W-VPIPE-喷淋"
+    action: gray
+  - pattern: "W-VPIPE-污水"
+    action: gray
+  - pattern: "W-VPIPE-消防"
+    action: gray
+  - pattern: "W-VPIPE-给水"
+    action: gray
+  - pattern: "W-VPIPE-通气"
+    action: gray
+  - pattern: "W-VPIPE-雨水"
+    action: gray
+  - pattern: "W-集水坑"
+    action: gray
+  - pattern: "WALL"
+    action: gray
+  - pattern: "WINDOW"
+    action: gray
+  - pattern: "WINDOW_TEXT"
+    action: drop
+  - pattern: "XIXIAN"
+    action: drop
+  - pattern: "bbbyyy"
+    action: gray
+  - pattern: "fb-表格线条"
+    action: drop
+  - pattern: "hvac-hide"
+    action: gray
+  - pattern: "s-签名"
+    action: drop
+  - pattern: "yichutu"
+    action: hide
+  - pattern: "中心线"
+    action: gray
+  - pattern: "低碳中心-XHS、LG$0$W-0-提资-给建筑-"
+    action: drop
+  - pattern: "低碳中心-XHS、LG$0$W-0-提资-给强电-"
+    action: drop
+  - pattern: "低碳中心-XHS、LG$0$W-0-提资-给智能化-"
+    action: drop
+  - pattern: "低碳中心-XHS、LG$0$W-DIM_废水"
+    action: drop
+  - pattern: "低碳中心-XHS、LG$0$W-DIM_雨水"
+    action: drop
+  - pattern: "低碳中心-XHS、LG$0$W-EQUIP_地漏"
+    action: drop
+  - pattern: "低碳中心-XHS、LG$0$W-EQUIP_污水"
+    action: drop
+  - pattern: "低碳中心-XHS、LG$0$W-EQUIP_消火栓"
+    action: drop
+  - pattern: "低碳中心-XHS、LG$0$W-EQUIP_消防"
+    action: drop
+  - pattern: "低碳中心-XHS、LG$0$W-EQUIP_热给水"
+    action: drop
+  - pattern: "低碳中心-XHS、LG$0$W-EQUIP_雨水斗"
+    action: drop
+  - pattern: "低碳中心-XHS、LG$0$W-TWT_TEXT"
+    action: drop
+  - pattern: "低碳中心-XHS、LG$0$W-VPIPE-污水"
+    action: drop
+  - pattern: "低碳中心-XHS、LG$0$W-VPIPE-消防"
+    action: drop
+  - pattern: "低碳中心-XHS、LG$0$W-VPIPE-给水"
+    action: drop
+  - pattern: "低碳中心-XHS、LG$0$W-VPIPE-通气"
+    action: drop
+  - pattern: "低碳中心-XHS、LG$0$W-VPIPE-雨水"
+    action: drop
+  - pattern: "光伏检修通道"
+    action: gray
+  - pattern: "剖面线"
+    action: drop
+  - pattern: "双点划线"
+    action: drop
+  - pattern: "图例说明$0$A-ANNO-TXT"
+    action: drop
+  - pattern: "图框"
+    action: gray
+  - pattern: "填色"
+    action: gray
+  - pattern: "墙体填充"
+    action: gray
+  - pattern: "墙体填充1"
+    action: gray
+  - pattern: "安全线"
+    action: gray
+  - pattern: "审图"
+    action: hide
+  - pattern: "幕墙"
+    action: drop
+  - pattern: "底图"
+    action: gray
+  - pattern: "建筑-总平面图-电子签名$0$00-建筑"
+    action: drop
+  - pattern: "建筑-总平面图-电子签名$0$A-ANNO-TEXT"
+    action: drop
+  - pattern: "建筑-总平面图-电子签名$0$FRAME"
+    action: drop
+  - pattern: "建筑-总平面图-电子签名$0$PUB_TITLE"
+    action: drop
+  - pattern: "建筑-总平面图-电子签名$0$TQ"
+    action: drop
+  - pattern: "建筑-总平面图-电子签名$0$s-签名"
+    action: drop
+  - pattern: "建筑-总平面图-电子签名$0$签字"
+    action: drop
+  - pattern: "晶硅 主楼"
+    action: gray
+  - pattern: "标注"
+    action: drop
+  - pattern: "标注线"
+    action: drop
+  - pattern: "栏杆"
+    action: gray
+  - pattern: "格子"
+    action: drop
+  - pattern: "水沟"
+    action: drop
+  - pattern: "点划线"
+    action: drop
+  - pattern: "点化线"
+    action: drop
+  - pattern: "石材分格"
+    action: gray
+  - pattern: "签字"
+    action: drop
+  - pattern: "粗实线"
+    action: gray
+  - pattern: "粗线"
+    action: drop
+  - pattern: "纬衡条码识别"
+    action: hide
+  - pattern: "细实线"
+    action: drop
+  - pattern: "细线"
+    action: drop
+  - pattern: "结构板边线"
+    action: gray
+  - pattern: "虚线"
+    action: gray
+  - pattern: "钢制件"
+    action: gray
+  - pattern: "钢制构件"
+    action: gray
+  - pattern: "铝板"
+    action: gray
+  - pattern: "防火分区"
+    action: drop
+  - pattern: "面积计算"
+    action: hide
