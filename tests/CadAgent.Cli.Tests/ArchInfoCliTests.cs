@@ -52,7 +52,7 @@ public class ArchInfoCliTests : IDisposable
 
         Assert.DoesNotMatch(@"[A-Za-z]:[\\/]", sw.ToString());
         Assert.DoesNotContain(Environment.MachineName, sw.ToString(), StringComparison.OrdinalIgnoreCase);
-        Assert.True(File.Exists(Path.Combine(_dir, ".cadagent", "archinfo", "report.md")));
+        Assert.True(File.Exists(Path.Combine(_dir, ".cadagent", "archinfo", "arch-info-report.md")));
     }
 
     [Fact]

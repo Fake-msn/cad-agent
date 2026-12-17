@@ -66,7 +66,8 @@ public static class EnvelopeExtractor
                           End: IsHorizontal(w) ? Math.Max(w.WorldPoints[0].X, w.WorldPoints[^1].X) : Math.Max(w.WorldPoints[0].Y, w.WorldPoints[^1].Y)))
             .ToList();
 
-        foreach (var group in walls.GroupBy(x => (x.Horizontal, Key: Math.Round(x.Pos / CollinearTolerance))))
+        // I-2（不变量 3）：共线分组键含幅面——跨幅面同坐标墙段不得跨幅造缺口。
+        foreach (var group in walls.GroupBy(x => (x.Horizontal, x.W.SheetId, Key: Math.Round(x.Pos / CollinearTolerance))))
         {
             var ordered = group.OrderBy(x => x.Start).ToList();
             for (var i = 0; i + 1 < ordered.Count; i++)

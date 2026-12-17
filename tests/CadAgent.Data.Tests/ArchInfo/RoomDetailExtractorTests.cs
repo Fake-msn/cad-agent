@@ -138,4 +138,61 @@ roomKeywords:
         }
         finally { File.Delete(path); }
     }
+
+    [Fact]
+    public void Extract_AreaTextOnOtherSheet_NotPaired_NameGoesUnassigned()
+    {
+        // I-2（不变量 3）：跨幅面不配对——房名/面积文字分居两幅面、距离 1100 < MaxPairDistance
+        // 也不得配对造面积；面积文字不被消费，房名走 UnassignedTexts 原路径。
+        var path = DxfFixture.CreateTempDxf(doc =>
+        {
+            DxfFixture.AddSideBySideFrames(doc);
+            doc.Layers.Add(new Layer("A-SPACE"));
+            doc.Layers.Add(new Layer("面积计算"));
+            var space = doc.Layers.First(l => l.Name == "A-SPACE");
+            var area = doc.Layers.First(l => l.Name == "面积计算");
+            doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(950, 350), Value = "商铺", Height = 300, Layer = space });
+            doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(2050, 350), Value = "61.64", Height = 300, Layer = area });
+        });
+        try
+        {
+            var ctx = ArchInfoContext.Build(DrawingSession.Load(path), null,
+                ArchRuleLoader.LoadYaml("routes:\n  - { pattern: \"A-SPACE\", target: roomLabel }\n  - { pattern: \"面积计算\", target: roomArea }"));
+            var r = RoomDetailExtractor.Extract(ctx);
+            Assert.Empty(r.Rooms);
+            Assert.Contains("商铺", r.UnassignedTexts);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Extract_PolylineOnOtherSheet_NotUsedAsAreaFallback()
+    {
+        // I-2（不变量 3）：多边形兜底同限同幅面——多段线锚点在 sheet1、几何横跨盖住 sheet2 房名，
+        // 不得跨幅面兜底造面积。
+        var path = DxfFixture.CreateTempDxf(doc =>
+        {
+            DxfFixture.AddSideBySideFrames(doc);
+            doc.Layers.Add(new Layer("A-SPACE"));
+            doc.Layers.Add(new Layer("面积计算"));
+            var space = doc.Layers.First(l => l.Name == "A-SPACE");
+            var area = doc.Layers.First(l => l.Name == "面积计算");
+            var poly = new LwPolyline { Layer = area, IsClosed = true };
+            poly.Vertices.Add(new LwPolyline.Vertex { Location = new XY(100, 100) });   // 锚点 → sheet1
+            poly.Vertices.Add(new LwPolyline.Vertex { Location = new XY(2500, 100) });
+            poly.Vertices.Add(new LwPolyline.Vertex { Location = new XY(2500, 600) });
+            poly.Vertices.Add(new LwPolyline.Vertex { Location = new XY(100, 600) });
+            doc.Entities.Add(poly);
+            doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(2050, 350), Value = "办公", Height = 300, Layer = space }); // sheet2
+        });
+        try
+        {
+            var ctx = ArchInfoContext.Build(DrawingSession.Load(path), null,
+                ArchRuleLoader.LoadYaml("routes:\n  - { pattern: \"A-SPACE\", target: roomLabel }\n  - { pattern: \"面积计算\", target: roomArea }"));
+            var r = RoomDetailExtractor.Extract(ctx);
+            Assert.Empty(r.Rooms);
+            Assert.Contains("办公", r.UnassignedTexts);
+        }
+        finally { File.Delete(path); }
+    }
 }

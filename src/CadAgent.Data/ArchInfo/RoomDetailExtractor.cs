@@ -61,8 +61,9 @@ public static class RoomDetailExtractor
         foreach (var (nameWalked, nameText) in names)
         {
             var (fn, electrical) = Classify(ctx.Rules, nameText!);
+            // I-2（不变量 3）：面积文字配对限同幅面——跨幅面同坐标不得配对造面积。
             var nearest = areaTexts
-                .Where(a => !used.Contains(a.Walked.HandlePath))
+                .Where(a => !used.Contains(a.Walked.HandlePath) && a.Walked.SheetId == nameWalked.SheetId)
                 .Select(a => (a, Dist: Distance(nameWalked.WorldX, nameWalked.WorldY, a.Walked.WorldX, a.Walked.WorldY)))
                 .Where(x => x.Dist <= MaxPairDistance)
                 .OrderBy(x => x.Dist)
@@ -83,7 +84,9 @@ public static class RoomDetailExtractor
                 continue;
             }
 
-            var poly = polys.FirstOrDefault(p => Contains(p.Points, nameWalked.WorldX, nameWalked.WorldY));
+            // I-2（不变量 3）：多边形兜底同限同幅面——跨幅面多段线不得吞房名。
+            var poly = polys.FirstOrDefault(p => p.Walked.SheetId == nameWalked.SheetId
+                                                 && Contains(p.Points, nameWalked.WorldX, nameWalked.WorldY));
             if (poly.Points is not null)
             {
                 rooms.Add(new RoomDetailFact(

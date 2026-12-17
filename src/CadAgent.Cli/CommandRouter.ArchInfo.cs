@@ -11,7 +11,7 @@ public static partial class CommandRouter
     /// <summary>
     /// archinfo extract <图纸> [--project <目录>] [--rules <yaml>] [--no-explode]
     /// 原件只读：SHA 记账 → 副本入 <project>/.cadagent/archinfo/ → 炸开（可 --no-explode 跳过）→
-    /// 离线抽取 → JSON stdout + report.md。炸开失败只降级（Coverage=Degraded）。
+    /// 离线抽取 → JSON stdout + arch-info-report.md。炸开失败只降级（Coverage=Degraded）。
     /// </summary>
     private static int ArchInfo(string[] args, string[] positional, string agentDir, TextWriter stdout, TextWriter stderr)
     {
@@ -64,8 +64,9 @@ public static partial class CommandRouter
         var facts = ArchInfoService.Run(exploded, original, rules);
         facts = facts with { Warnings = facts.Warnings.Concat(warnings).ToList() };
         var name = Path.GetFileName(source);
-        File.WriteAllText(Path.Combine(outDir, "archinfo.json"), ArchInfoJson.Serialize(facts));
-        File.WriteAllText(Path.Combine(outDir, "report.md"), ArchInfoReport.Render(facts, name));
+        // I-4（R-P）：产物名对齐 spec §3（arch-info.json / arch-info-report.md）
+        File.WriteAllText(Path.Combine(outDir, "arch-info.json"), ArchInfoJson.Serialize(facts));
+        File.WriteAllText(Path.Combine(outDir, "arch-info-report.md"), ArchInfoReport.Render(facts, name));
 
         if (Sha256(source) != shaBefore) { stderr.WriteLine("原件 SHA 变化——中止（违反不变量 1）"); return 1; }
 

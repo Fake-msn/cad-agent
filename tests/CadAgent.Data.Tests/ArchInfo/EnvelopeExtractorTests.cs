@@ -79,4 +79,25 @@ routes:
         }
         finally { File.Delete(path); }
     }
+
+    [Fact]
+    public void Extract_CollinearWallGapAcrossSheets_NotAnOpening()
+    {
+        // I-2（不变量 3）：两幅面同坐标（y=500）墙段跨幅间隙 1300 ∈ GapMin..GapMax 也不得跨幅造洞口。
+        var path = DxfFixture.CreateTempDxf(doc =>
+        {
+            DxfFixture.AddSideBySideFrames(doc);
+            doc.Layers.Add(new Layer("A-WALL"));
+            var wall = doc.Layers.First(l => l.Name == "A-WALL");
+            doc.Entities.Add(new Line { StartPoint = (XYZ)new XY(100, 500), EndPoint = (XYZ)new XY(800, 500), Layer = wall });
+            doc.Entities.Add(new Line { StartPoint = (XYZ)new XY(2100, 500), EndPoint = (XYZ)new XY(2800, 500), Layer = wall });
+        });
+        try
+        {
+            var ctx = ArchInfoContext.Build(DrawingSession.Load(path), null,
+                ArchRuleLoader.LoadYaml("routes:\n  - { pattern: \"A-WALL\", target: wall }"));
+            Assert.DoesNotContain(EnvelopeExtractor.Extract(ctx).Items, i => i.Kind == ArchElementKind.Opening);
+        }
+        finally { File.Delete(path); }
+    }
 }

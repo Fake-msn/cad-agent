@@ -40,6 +40,34 @@ public class ArchInfoContextTests : IDisposable
     {
         var ctx = ArchInfoContext.Build(DrawingSession.Load(_path), original: null, Rules());
         Assert.Contains(ctx.Warnings, w => w.Contains("RANDOM_LAYER"));
+        Assert.DoesNotContain(ctx.Warnings, w => w.Contains("未列出"));   // 未截断时无尾账
+    }
+
+    [Fact]
+    public void Build_UnroutedLayersBeyondTop10_TailAccountingLine_NotSilentlyDropped()
+    {
+        // I-5：12 个未路由层（实体数 1..12）→ Top10 列 10 层 + 尾账「另有 2 层（3 实体）未列出」。
+        var path = DxfFixture.CreateTempDxf(doc =>
+        {
+            for (var n = 1; n <= 12; n++)
+            {
+                var layer = new Layer($"L{n:D2}");
+                doc.Layers.Add(layer);
+                for (var i = 0; i < n; i++)
+                    doc.Entities.Add(new Line
+                    {
+                        StartPoint = (XYZ)new XY(i * 10, n * 100),
+                        EndPoint = (XYZ)new XY(i * 10 + 5, n * 100),
+                        Layer = layer,
+                    });
+            }
+        });
+        try
+        {
+            var ctx = ArchInfoContext.Build(DrawingSession.Load(path), original: null, Rules());
+            Assert.Contains(ctx.Warnings, w => w == "另有 2 层（3 实体）未列出");
+        }
+        finally { File.Delete(path); }
     }
 
     [Fact]

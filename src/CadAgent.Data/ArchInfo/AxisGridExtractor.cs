@@ -47,7 +47,8 @@ public static class AxisGridExtractor
 
         var axes = new List<AxisFact>();
         var ordinal = 0;
-        foreach (var dir in lines.GroupBy(l => l.IsHorizontal))
+        // I-2（不变量 3）：聚簇键=（方向, 幅面, 量化位置）——跨幅面同坐标线段不得并簇造轴距。
+        foreach (var dir in lines.GroupBy(l => (l.IsHorizontal, l.W.SheetId)))
         {
             // 位置聚类：同向 + 量化位置键相同的线段归并为一条轴线（簇内取最左段为代表），
             // 轴距=聚类后相邻轴线的位置差序列（自本轴向后逐档，见测试 Spans=[6000, 6000]）。
@@ -95,7 +96,9 @@ public static class AxisGridExtractor
         WalkedEntity axis,
         List<string> ambiguous)
     {
+        // I-2（不变量 3）：轴号吸附限同幅面——跨幅面同坐标标签不得吸附。
         var candidates = labels
+            .Where(l => l.W.SheetId == axis.SheetId)
             .Select(l => (l.Text, Dist: MinDistanceToAxis(axis, l.W)))
             .Where(x => x.Dist <= MaxSnapDistance)
             .OrderBy(x => x.Dist)

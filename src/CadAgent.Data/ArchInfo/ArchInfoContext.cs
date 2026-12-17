@@ -34,13 +34,20 @@ public sealed record ArchInfoContext(
                 : ArchCoverage.Exploded;
 
         var warnings = new List<string>();
-        var unrouted = walked
+        var unroutedGroups = walked
             .Where(w => ArchRuleMatcher.Match(rules, w.CanonicalLayer) is null)
             .GroupBy(w => w.CanonicalLayer, StringComparer.OrdinalIgnoreCase)
             .OrderByDescending(g => g.Count())
+            .ToList();
+        warnings.AddRange(unroutedGroups
             .Take(MaxWarningLayers)
-            .Select(g => $"未路由图层 '{g.Key}'（{g.Count()} 实体）");
-        warnings.AddRange(unrouted);
+            .Select(g => $"未路由图层 '{g.Key}'（{g.Count()} 实体）"));
+        // I-5：Top10 截断时补尾账（不变量 3）——被截断的层/实体数如实披露，不静默丢弃。
+        if (unroutedGroups.Count > MaxWarningLayers)
+        {
+            var rest = unroutedGroups.Skip(MaxWarningLayers).ToList();
+            warnings.Add($"另有 {rest.Count} 层（{rest.Sum(g => g.Count())} 实体）未列出");
+        }
 
         return new ArchInfoContext(exploded, walked, exploded.Sheets, rules, residuals, coverage, warnings);
     }

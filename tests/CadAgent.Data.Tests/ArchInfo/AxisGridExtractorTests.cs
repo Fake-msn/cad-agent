@@ -77,4 +77,35 @@ routes:
         }
         finally { File.Delete(path); }
     }
+
+    [Fact]
+    public void Extract_AxesOnDifferentSheets_SamePosition_NotMerged_LabelNotSnappedAcrossSheets()
+    {
+        // I-2（不变量 3）：两幅面同坐标（y=500）轴线不得并簇（聚簇键含幅面）；
+        // 轴号吸附限同幅面——sheet2 的 "A1" 距 sheet1 轴线 1154 < MaxSnapDistance 也不得跨幅吸附。
+        var path = DxfFixture.CreateTempDxf(doc =>
+        {
+            DxfFixture.AddSideBySideFrames(doc);
+            doc.Layers.Add(new Layer("AXIS"));
+            doc.Layers.Add(new Layer("A-AXIS_TEXT"));
+            var axis = doc.Layers.First(l => l.Name == "AXIS");
+            var text = doc.Layers.First(l => l.Name == "A-AXIS_TEXT");
+            doc.Entities.Add(new Line { StartPoint = (XYZ)new XY(100, 500), EndPoint = (XYZ)new XY(900, 500), Layer = axis });
+            doc.Entities.Add(new Line { StartPoint = (XYZ)new XY(2100, 500), EndPoint = (XYZ)new XY(2900, 500), Layer = axis });
+            doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(2050, 600), Value = "A1", Height = 200, Layer = text });
+        });
+        try
+        {
+            var ctx = ArchInfoContext.Build(DrawingSession.Load(path), null, Rules());
+            var r = AxisGridExtractor.Extract(ctx);
+            Assert.Equal(2, r.Axes.Count);                                    // 不并簇：两幅面各一条
+            Assert.Equal(2, r.Axes.Select(a => a.SheetId).Distinct().Count());
+            var axis1 = r.Axes.Single(a => a.SheetId == ctx.Sheets[0].SheetId);
+            var axis2 = r.Axes.Single(a => a.SheetId == ctx.Sheets[1].SheetId);
+            Assert.Null(axis1.Label);                                         // 不跨幅吸附
+            Assert.Equal("A1", axis2.Label);                                  // 同幅面正常吸附
+            Assert.All(r.Axes, a => Assert.Empty(a.Spans));                   // 各簇单线，无轴距
+        }
+        finally { File.Delete(path); }
+    }
 }
