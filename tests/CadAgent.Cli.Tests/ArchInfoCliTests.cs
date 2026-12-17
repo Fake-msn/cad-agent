@@ -174,4 +174,12 @@ public class ArchInfoCliTests : IDisposable
         }
         finally { CommandRouter.TryExplodeOverrideForTests = null; }
     }
+
+    [Fact]
+    public void ExplodeDeadline_MeetsSpecWatchdogAtLeast3600Seconds()
+    {
+        // I-7：看门狗对齐 spec §3「≥3600s」——30 分钟口径 < 3600s 变异必须在此红。
+        Assert.True(CommandRouter.ExplodeDeadlineMinutes * 60 >= 3600,
+            $"看门狗须 ≥3600s（spec §3），实际 {CommandRouter.ExplodeDeadlineMinutes * 60}s");
+    }
 }

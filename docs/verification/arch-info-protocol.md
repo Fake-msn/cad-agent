@@ -31,16 +31,17 @@ s1b 残留 110 条分类账（census 披露，不重试）：TCH_DIMENSION2 32�
 | | 轴距 | 待用户填 | 待用户填 | 待用户填 |
 | | 每层图例实例数 | 待用户填 | 待用户填 | 待用户填 |
 
-（房名/面积/轴距/每层图例实例数 各抽 N 条；机器输出列可引 `outputs/archinfo-acceptance/<样本>/.cadagent/archinfo/report.md`。）
+（房名/面积/轴距/每层图例实例数 各抽 N 条；机器输出列可引 `outputs/archinfo-acceptance/<样本>/.cadagent/archinfo/arch-info-report.md`。）
 
 ## 3. 已知坑与边界（如实披露，非缺陷即设计现状）
 
-- R1：intake 直接对源图跑会在源目录留 `.working.dxf`；②以 copy-first 规避（全局落点未改）。
+- R1：intake 直接对源图跑会在源目录留 `.working.dxf`；②以 copy-first 规避（全局落点未改）。首轮批跑曾落 sidecar、已归档清理（`outputs/archinfo-acceptance/sidecar-cleanup/`）。
 - 字体门目录发现漏天正 SYS 与 AutoCAD UserDataCache（侦察 §4.5）。
 - COM/PS 中文路径勿走 argv（用环境变量或 `$PSScriptRoot`）。
 - 炸不动的残留 TCH（110 级）只 census 披露，不重试（分类账见 §1）。
 - **TCH_SPACE 房名不物化（机制调查，2026-12-17）**：TCH_SPACE 房间对象的显示图形**不含房名/面积文字**——原生 T8 的房名/面积住在天正空间对象语义里，`_EXPLODE` 也不物化；文字型房名配对只在 T3 导出件（16#1116 先例）成立。证据（相对名）：`outputs/text-layers-s3.txt`（s3 爆炸产物 1391 文字实体落层分布：`0-0-BORD` 504 条图签、`A-SLline` 185、`标注线` 160……无 A-SPACE 房名层文字）；`outputs/room-text-hunt-s3.txt` / `outputs/room-text-where-s3.txt`（房名字符串几乎不存在；「配电/卫生」命中全在 MTEXT 说明文本非房名标注）。→ 房间深化在原生 T8 上实测为 **census 计数级**（TCH_SPACE 计数披露：s1 首跑 census 全分类账 TCH_SPACE=10；s2/s3 炸开后残留 0、前态分类账仅总数 121/3474 未单列 TCH_SPACE 计数，如实记 N/A 不造数），文字配对通道在原生 T8 上空转。
 - 图例定义行为 0：三样本图框区未见标准「编号 尺寸 计数」表行（门窗表可能不在这三张上/格式不符）——如实记「定义行解析 0、实例对账 N/A」，不造数。
+- **elevations=0 / 层高为空的机制（与房间同源，2026-12-17）**：标高数值住在 TCH_ELEVATION 语义对象里（s1b 残留分类账 TCH_ELEVATION 11 条为证），`_EXPLODE` 不物化标高文字——与 TCH_SPACE 房名不物化同一机制。因此标高提取读不到文字标高（三样本 elevations 均 0），层高推断（storeyHeights）同样为空；如实记 0/空，不造数。
 - s1 首跑环境插曲：首次批跑 s1 报「炸开未完成（deadline）」降级（warning 原文见 `outputs/warnings-dump.txt`），Coverage=Degraded；同图重跑 3m08s 全通（Exploded 110/2287）。归因＝环境残留（此前探针孤儿/图形修复恢复态干扰启动窗），**非产品缺陷**；炸开链本身在三样本全部走通。
 - 规则表层名缺口：三样本未路由层 Top10 逐图在 warnings 列出（`outputs/archinfo-acceptance/*.stdout.json`，汇总 `outputs/warnings-dump.txt`），代表层名如 `A-DOWN`（35520 实体，s3）、`J-HATCH`（8961，s1b）、`0`（19645，s1b）、`G-HATCH`、`HT-A-Tree`、`A-DETL-PATT` 等——默认路由表系样本僵尸层分布反推，真实文字落层更广；项目级 `arch-rules.yaml` 可补，属配置不属缺陷。
 

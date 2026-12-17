@@ -77,6 +77,9 @@ public static partial class CommandRouter
     /// <summary>I-1 测试缝：炸开结果可注入（生产恒 null 走真机路径）。CLI.Tests 经 InternalsVisibleTo 使用。</summary>
     internal static Func<string, string, ExplodeResult>? TryExplodeOverrideForTests;
 
+    /// <summary>I-7：炸开看门狗 deadline（分钟），对齐 spec §3「看门狗 ≥3600s」。</summary>
+    internal const int ExplodeDeadlineMinutes = 60;
+
     private static bool TryExplode(string workCopy, string explodedPath, List<string> warnings)
     {
         try
@@ -91,7 +94,7 @@ public static partial class CommandRouter
             {
                 using var runtime = new CadAgent.Adapters.Acad.AcadRuntime();
                 runtime.Open(workCopy);
-                result = runtime.ExplodeAll(new ExplodeOptions(TimeSpan.FromSeconds(2), TimeSpan.FromMinutes(30)));
+                result = runtime.ExplodeAll(new ExplodeOptions(TimeSpan.FromSeconds(2), TimeSpan.FromMinutes(ExplodeDeadlineMinutes)));
                 if (result.UnknownDialogs.Count == 0 && result.Completed)
                     runtime.SaveAs(explodedPath);
                 runtime.Close(false);
