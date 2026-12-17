@@ -25,7 +25,8 @@ public static partial class CommandRouter
     /// base artifacts [&lt;目录&gt;] [--json] [--strict]：真机复测工件齐性只读自检。
     /// 只对真机复测产物（prepare.json 的 mode=="bind"）检查：.dwg 存在、.orig-before.sha256 与
     /// .orig-after.sha256 存在且为单行 `&lt;64位hex&gt; *&lt;路径&gt;`、.stdout.log 若存在不得为空；
-    /// .stdout.log 缺失只记提示（历史 v1 未落）。引用式产物（mode=ref）不做工件齐性检查（N/A）。
+    /// .stdout.log 缺失只记提示（历史 v1 未落）。引用式产物（mode=ref）不做工件齐性检查（N/A）；
+    /// prepare.json 无法解析、缺 mode 或 mode 未知一律记为问题（不按 N/A 放行）。
     /// 默认只报告（exit 0）；--strict 时任一 bind 产物不合规 exit 1；目录不存在 exit 1。缺省目录 outputs/base-acceptance。
     /// </summary>
     private static int BaseArtifacts(string[] args, string[] positional, TextWriter stdout, TextWriter stderr)
@@ -63,10 +64,24 @@ public static partial class CommandRouter
                 continue;
             }
 
-            string mode = ReadPrepareMode(preparePath);
-            if (!string.Equals(mode, "bind", StringComparison.OrdinalIgnoreCase))
+            string? rawMode = ReadPrepareMode(preparePath);
+            if (rawMode is null || string.IsNullOrWhiteSpace(rawMode))
+            {
+                problems.Add(".prepare.json 无法解析或缺 mode");
+                rows.Add((p, "?", false, problems, notes));
+                continue;
+            }
+
+            string mode = rawMode.Trim().ToLowerInvariant();
+            if (mode == "ref")
             {
                 rows.Add((p, mode, true, problems, notes));       // 引用式/非真机：不做工件齐性检查
+                continue;
+            }
+            if (mode != "bind")
+            {
+                problems.Add($"未知 mode: {rawMode}");
+                rows.Add((p, "?", false, problems, notes));
                 continue;
             }
 
@@ -88,7 +103,7 @@ public static partial class CommandRouter
         {
             stdout.WriteLine(JsonSerializer.Serialize(new
             {
-                dir,
+                dir = Path.GetFileName(Path.GetFullPath(dir)),
                 hosts = rows.Select(r => new { name = r.Name, mode = r.Mode, ok = r.Ok, problems = r.Problems, notes = r.Notes }),
                 bad,
             }, SemanticJsonOpts));
@@ -107,27 +122,28 @@ public static partial class CommandRouter
         return args.Contains("--strict") && bad > 0 ? 1 : 0;
     }
 
-    private static string ReadPrepareMode(string path)
+    private static string? ReadPrepareMode(string path)
     {
         try
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
             return doc.RootElement.TryGetProperty("mode", out var m) && m.ValueKind == JsonValueKind.String
-                ? m.GetString() ?? ""
-                : "";
+                ? m.GetString()
+                : null;
         }
         catch (JsonException)
         {
-            return "";
+            return null;
         }
     }
 
-    /// <summary>sha256sum 风格工件：单行、64 位十六进制、空格、星号、路径。</summary>
+    /// <summary>sha256sum 风格工件：单行、64 位十六进制、空格、星号、非空路径。</summary>
     private static bool IsShaArtifact(string path)
     {
         string text = File.ReadAllText(path).Replace("\r\n", "\n").TrimEnd('\n');
         if (text.Contains('\n')) return false;
-        if (text.Length <= 65 || text[64] != ' ' || text[65] != '*') return false;
+        if (text.Length < 67 || text[64] != ' ' || text[65] != '*' || char.IsWhiteSpace(text[66])) return false;
         for (int i = 0; i < 64; i++)
         {
             char c = text[i];
