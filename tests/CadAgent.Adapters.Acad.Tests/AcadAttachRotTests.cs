@@ -494,7 +494,11 @@ public class EnsureAppTArchPidFilterTests : IDisposable
     [Fact]
     public void EnsureAppTArch_OwnershipMismatchAcrossRetry_FallbackAtMostOnce()
     {
-        AcadRuntime.OwnershipRetryWindowOverride = TimeSpan.FromMilliseconds(120);
+        // 窗口=1 个归属重试节拍（OwnershipRetryDelay 1s）：首轮 mismatch 后 Sleep 填满窗口 ⇒
+        // 第 2 轮必为末轮（rotCalls 恒 2）。旧 120ms 窗口在满载机上会被首轮耗时吃掉→只走 1 轮，
+        // activeCalls=0 翻车 exact 计数（本地实证：3m35s 慢跑轮红、单跑 173ms 绿）。
+        // 上界 1s 不得更大：睡眠节拍封顶 1s，窗口 > 1s+首轮耗时 会追加第 3 轮。
+        AcadRuntime.OwnershipRetryWindowOverride = TimeSpan.FromSeconds(1);
         AcadRuntime.ProcessLauncher = _ => new Process();
         AcadRuntime.ProcessIdReader = _ => LaunchedPid;
         AcadRuntime.PidAttachAttempts = 1;      // 每轮只枚举一次（单测不真轮询 180s）
@@ -502,7 +506,14 @@ public class EnsureAppTArchPidFilterTests : IDisposable
         var foreign = new PidFilterGateApp();
         int rotCalls = 0;
         // 首轮"命中"他方实例（AttachByPid 因此如实返回对象，不耗尽、不回退）；其后过滤恒无候选。
-        AcadAttach.RotAttachByPid = (_, _) => { rotCalls++; return rotCalls == 1 ? foreign : null; };
+        // 5ms 缝内垫片：模拟真实 ROT 枚举毫秒级耗时，同时保证每轮工作量 ≥1ms ——
+        // 消 Thread.Sleep 毫秒截断欠睡 <1ms 时第 2 轮末检未满窗口而追加第 3 轮的竞态。
+        AcadAttach.RotAttachByPid = (_, _) =>
+        {
+            Thread.Sleep(5);
+            rotCalls++;
+            return rotCalls == 1 ? foreign : null;
+        };
         int activeCalls = 0;
         AcadAttach.ActiveObjectResolver = _ => { activeCalls++; return foreign; };
         AcadRuntime.OwnershipMatches = (_, __) => false;   // 注入：归属恒不符（附到的是他方实例）
