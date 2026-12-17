@@ -117,7 +117,18 @@
 
 工件习惯（复测留证）：每次真机复测须落 `outputs/base-acceptance/<产物名>.orig-before.sha256` 与 `<产物名>.orig-after.sha256` 两件，格式同 v1：`<64 位 hex> *<路径>` 单行；行内哈希不替代工件。
 
-如实缺口（2026-12-17 核）：v2 **缺 after 工件**（`host-parking-bound-v2.orig-after.sha256` 不存在）；v2 的 before 工件格式异常（行首多一个 `\`，路径为 `\\` 双反斜杠，与 v1 格式不一致）；v2 运行日志 `host-parking-bound-v2.stdout.log` 为 0 字节（未记录 after 哈希，无法转录）。**v2 证据原样保留、不覆盖、不补造**（缺的是测量值，补造即伪造）。
+如实缺口与证据等级（2026-12-17 核，`base artifacts` 自检实跑）：v2 **缺 after 工件**（`host-parking-bound-v2.orig-after.sha256` 不存在）；v2 的 before 工件格式异常（行首多一个 `\`，路径为 `\\` 双反斜杠，与 v1 格式不一致）；v2 运行日志 `host-parking-bound-v2.stdout.log` 为 0 字节（未记录 after 哈希，无法转录）。**v2 证据原样保留、不覆盖、不补造**（缺的是测量值，补造即伪造）。因此 v2 的"原图未被写回"**只有行内文字声明，不能算留证**（before 读不出哈希字段、after 无文件）；v2 的降级原因分布（29 条）只能以 `prepare.json` 与协议转述为准、无日志可仲裁。v2 的结论已由 v3 复现（同为 29 降级），产物本身可用；缺口不影响代码行为、其他切片、门禁/CI。
+
+工件↔结论对照表（自检口径：仅真机复测 `mode=bind` 查工件齐性；引用式 `mode=ref` 记 N/A）：
+
+| 产物 | mode | 支撑的结论 | 工件状态（自检输出） |
+|---|---|---|---|
+| `host-parking-bound`（v1） | bind | 扩展前：41 降级 / 2 真删（§2） | OK（提示：缺 `.stdout.log`，v1 无此习惯） |
+| `host-parking-bound-v2` | bind | 扩展后首测：29 降级 / 14 真删（§6） | **不合规**：`.stdout.log` 为空；`orig-before.sha256` 格式异常；缺 `orig-after.sha256` |
+| `host-parking-bound-v3` | bind | 扩展后复测：29 降级 / 14 真删实测（§6 v3） | OK（5 件齐、哈希工件格式合规） |
+| `host-lowcarbon` / `host-parking` / `host-siteplan` | ref | §1 三对样本对拍（引用式） | N/A（非真机复测，不适用工件齐性） |
+
+自检命令（只读）：`cadagent base artifacts [<目录>] [--json] [--strict]`——缺省目录 `outputs/base-acceptance`；每个 `host-*` 按 `prepare.json` 的 `mode` 分流（bind 查工件、ref 记 N/A）；默认只报告 exit 0，`--strict` 时任一 bind 产物不合规 exit 1（当前实跑：6 个 host-*，不合规 1 个＝v2）。**验收前置**：新的一次真机复测，缺 after、log 为 0 字节、哈希工件格式不符 → 该次复测不计入结论。
 
 ### v3 复测（2026-12-17 16:56，工件习惯合规实例）
 
