@@ -128,7 +128,7 @@
 | `host-parking-bound-v3` | bind | 扩展后复测：29 降级 / 14 真删实测（§6 v3） | OK（5 件齐、哈希工件格式合规） |
 | `host-lowcarbon` / `host-parking` / `host-siteplan` | ref | §1 三对样本对拍（引用式） | N/A（非真机复测，不适用工件齐性） |
 
-自检命令（只读）：`cadagent base artifacts [<目录>] [--json] [--strict]`——缺省目录 `outputs/base-acceptance`；每个 `host-*` 按 `prepare.json` 的 `mode` 分流（bind 查工件、ref 记 N/A）；默认只报告 exit 0，`--strict` 时任一 bind 产物不合规 exit 1（当前实跑：6 个 host-*，不合规 1 个＝v2）。**验收前置**：新的一次真机复测，缺 after、log 为 0 字节、哈希工件格式不符 → 该次复测不计入结论。
+自检命令（只读）：`cadagent base artifacts [<目录>] [--json] [--strict]`——缺省目录 `outputs/base-acceptance`；每个 `host-*` 按 `prepare.json` 的 `mode` 分流（bind 查工件、ref 记 N/A；`prepare.json` 无法解析、缺 `mode` 或 `mode` 未知一律记为问题，不按 N/A 放行）；默认只报告 exit 0，`--strict` 时任一 bind 产物不合规 exit 1（当前实跑：6 个 host-*，不合规 1 个＝v2）。**验收前置**：新的一次真机复测，缺 after、log 为 0 字节、哈希工件格式不符 → 该次复测不计入结论。
 
 ### v3 复测（2026-12-17 16:56，工件习惯合规实例）
 

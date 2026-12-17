@@ -7,7 +7,8 @@ namespace CadAgent.Cli.Tests;
 /// base artifacts：底图化真机复测工件齐性只读自检。
 /// 每个 host-* 前缀须齐 5 件：.dwg、.prepare.json、.stdout.log（非空）、
 /// .orig-before.sha256、.orig-after.sha256（单行 `<64位hex> *<路径>`）。
-/// 默认只报告（exit 0）；--strict 时任一不合规 exit 1；--json 结构化输出。
+/// mode=ref 记 N/A；prepare.json 无法解析/缺 mode/未知 mode 记为问题（不按 N/A 放行）。
+/// 默认只报告（exit 0）；--strict 时任一不合规 exit 1；--json 结构化输出（不落绝对路径）。
 /// </summary>
 public class BaseArtifactsTests : IDisposable
 {
@@ -25,10 +26,10 @@ public class BaseArtifactsTests : IDisposable
 
     private void WriteHost(string prefix, bool dwg = true, bool prepare = true, bool log = true, bool logEmpty = false,
         bool before = true, bool after = true, string? beforeContent = null, string? afterContent = null,
-        string mode = "bind")
+        string mode = "bind", string? prepareContent = null)
     {
         if (dwg) File.WriteAllBytes(Path.Combine(_dir, prefix + ".dwg"), new byte[] { 1, 2, 3 });
-        if (prepare) File.WriteAllText(Path.Combine(_dir, prefix + ".prepare.json"), "{\"mode\":\"" + mode + "\"}");
+        if (prepare) File.WriteAllText(Path.Combine(_dir, prefix + ".prepare.json"), prepareContent ?? "{\"mode\":\"" + mode + "\"}");
         if (log) File.WriteAllText(Path.Combine(_dir, prefix + ".stdout.log"), logEmpty ? "" : "exit=0\n");
         if (before) File.WriteAllText(Path.Combine(_dir, prefix + ".orig-before.sha256"), beforeContent ?? GoodSha + "\n");
         if (after) File.WriteAllText(Path.Combine(_dir, prefix + ".orig-after.sha256"), afterContent ?? GoodSha + "\n");
@@ -144,5 +145,87 @@ public class BaseArtifactsTests : IDisposable
         Assert.Contains(".stdout.log", stdout);
         Assert.Contains("不合规 0", stdout);
         Assert.Equal(0, Run("base", "artifacts", _dir, "--strict").Code);
+    }
+
+    // prepare.json 无法解析不得按 N/A 放行：记问题、--strict exit 1。
+    [Fact]
+    public void Artifacts_CorruptPrepareJson_ReportsProblemNotNa()
+    {
+        WriteHost("host-e", prepareContent: "{not json");
+        var (_, stdout, _) = Run("base", "artifacts", _dir);
+        Assert.Contains("host-e", stdout);
+        Assert.Contains("无法解析或缺 mode", stdout);
+        Assert.DoesNotContain("N/A", stdout);
+        Assert.Equal(1, Run("base", "artifacts", _dir, "--strict").Code);
+    }
+
+    [Fact]
+    public void Artifacts_MissingMode_ReportsProblem()
+    {
+        WriteHost("host-e2", prepareContent: "{}");
+        var (_, stdout, _) = Run("base", "artifacts", _dir);
+        Assert.Contains("无法解析或缺 mode", stdout);
+        Assert.Equal(1, Run("base", "artifacts", _dir, "--strict").Code);
+    }
+
+    [Fact]
+    public void Artifacts_UnknownMode_ReportsProblem()
+    {
+        WriteHost("host-e3", mode: "weird");
+        var (_, stdout, _) = Run("base", "artifacts", _dir);
+        Assert.Contains("未知 mode: weird", stdout);
+        Assert.DoesNotContain("N/A", stdout);
+        Assert.Equal(1, Run("base", "artifacts", _dir, "--strict").Code);
+    }
+
+    [Fact]
+    public void Artifacts_MissingPrepareJson_ReportsProblemAndStrictExitsOne()
+    {
+        WriteHost("host-f0", prepare: false);
+        var (_, stdout, _) = Run("base", "artifacts", _dir);
+        Assert.Contains("缺 .prepare.json", stdout);
+        Assert.Equal(1, Run("base", "artifacts", _dir, "--strict").Code);
+    }
+
+    [Fact]
+    public void Artifacts_BindHostMissingDwgAndBefore_ReportBothProblems()
+    {
+        WriteHost("host-f", dwg: false, before: false);
+        var (_, stdout, _) = Run("base", "artifacts", _dir);
+        Assert.Contains("缺 .dwg", stdout);
+        Assert.Contains("缺 .orig-before.sha256", stdout);
+    }
+
+    // 哈希工件边界：64 位 hex + " *" 但路径为空 → 格式异常（不是合法 sha256sum 行）。
+    [Fact]
+    public void Artifacts_ShaArtifactEmptyPath_ReportsFormatProblem()
+    {
+        WriteHost("host-g0", beforeContent: new string('a', 64) + " *\n");
+        var (_, stdout, _) = Run("base", "artifacts", _dir);
+        Assert.Contains("格式异常", stdout);
+        Assert.Contains("orig-before.sha256", stdout);
+    }
+
+    // mode 大小写：BIND 仍按 bind 检查，且文本状态显示 OK 而不是 N/A。
+    [Fact]
+    public void Artifacts_ModeCaseInsensitive_BindIsCheckedAndLabeledOk()
+    {
+        WriteHost("host-g", mode: "BIND");
+        var (code, stdout, _) = Run("base", "artifacts", _dir);
+        Assert.Equal(0, code);
+        Assert.Contains("OK", stdout);
+        Assert.DoesNotContain("N/A", stdout);
+        Assert.Equal(0, Run("base", "artifacts", _dir, "--strict").Code);
+    }
+
+    // --json 不落绝对路径：dir 只给目录名。
+    [Fact]
+    public void Artifacts_Json_DoesNotLeakAbsoluteDir()
+    {
+        WriteHost("host-h");
+        var (_, stdout, _) = Run("base", "artifacts", _dir, "--json");
+        Assert.DoesNotContain(_dir, stdout);
+        using var doc = JsonDocument.Parse(stdout);
+        Assert.Equal(Path.GetFileName(_dir), doc.RootElement.GetProperty("dir").GetString());
     }
 }
