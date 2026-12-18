@@ -30,6 +30,7 @@ public static partial class CommandRouter
     {
         if (positional.Length < 2)
         {
+            ClauseLog.Write(agentDir, ClauseLogLevel.Error, "clause", "usage", "missing-subcommand", "clause 需要子命令");
             stderr.WriteLine("clause 需要子命令: index|search|show|verify|chm-ingest");
             return 1;
         }
@@ -82,6 +83,15 @@ public static partial class CommandRouter
             sources = index.SourceHashes.Count,
         }, SemanticJsonOpts));
         foreach (var s in index.Skipped) stdout.WriteLine($"skip\t{s}");
+        // 修复波 Finding1：本重建为 2 参 Build（不含 CHM 条款）——chm-source.json 残留会让
+        // Current 因 chm 哈希不匹配永久报「已过期」且「请重新 clause index」无法自愈。
+        // 重建落盘成功后清除之并披露（无该文件时零变化）。
+        if (File.Exists(ChmSourceStore.PathFor(agentDir)))
+        {
+            File.Delete(ChmSourceStore.PathFor(agentDir));
+            ClauseLog.Write(agentDir, ClauseLogLevel.Warn, "clause index", "segment", "chm-source-cleared", "重建不含 CHM 源，已清除 chm-source");
+            stdout.WriteLine("chm-source 已清除：本次重建不含 CHM 条款，如需请重新 clause chm-ingest");
+        }
         return 0;
     }
 

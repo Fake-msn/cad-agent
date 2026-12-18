@@ -36,6 +36,8 @@ public static partial class CommandRouter
             string? std = ResolveStandardsDir(args);
             if (std is null)
             {
+                // 修复波 Finding2：失败有据——补 ClauseLog（stage=config），stdout/stderr 文案与退出码不变
+                ClauseLog.Write(agentDir, ClauseLogLevel.Error, "clause chm-ingest", "config", "standards-missing", "未找到 standards-src");
                 stderr.WriteLine("未找到 standards-src（可用 --standards <dir> 指定）");
                 return 1;
             }
