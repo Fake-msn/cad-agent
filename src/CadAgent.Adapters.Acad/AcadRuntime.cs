@@ -513,9 +513,18 @@ public sealed partial class AcadRuntime : ICadRuntime
             _bridgeLoaded = false;
             if (sw.Elapsed >= window)
                 throw new CadRuntimeException("ROT 附着实例非本方启动（归属校验失败）");
-            TimeSpan remaining = window - sw.Elapsed;
-            Thread.Sleep(remaining < OwnershipRetryDelay ? remaining : OwnershipRetryDelay);
+            Thread.Sleep(ComputeRetrySleepMs(window - sw.Elapsed, OwnershipRetryDelay));
         }
+    }
+
+    // Thread.Sleep(TimeSpan) 向零截断整数毫秒——亚毫秒剩余会被截成 0 变成自旋，
+    // 醒来 elapsed 仍可能略小于窗界 → 尾毫秒连发多次归属 probe（CI flake 根因）。
+    // 向上取整且下限 1ms：每次等待 ≥ min(剩余, 上限)，醒来必过窗界。
+    internal static int ComputeRetrySleepMs(TimeSpan remaining, TimeSpan delay)
+    {
+        var capped = remaining < delay ? remaining : delay;
+        var ms = (int)Math.Ceiling(capped.TotalMilliseconds);
+        return Math.Max(1, ms);
     }
 
     // ---- 评审 follow-up 1 + C-I1：相位预算（PID 过滤相位 → 单次回退相位）----
