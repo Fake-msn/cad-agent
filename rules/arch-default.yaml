@@ -1,0 +1,43 @@
+version: 1
+routes:
+  - { pattern: "A-WALL", target: wall }
+  - { pattern: "WALL", target: wall }
+  - { pattern: "HT-A-Wall", target: wall }
+  - { pattern: "A-CURTWALL", target: curtainWall }
+  - { pattern: "HT-A-Wall-Curt", target: curtainWall }
+  - { pattern: "A-COLUMN", target: column }
+  - { pattern: "HT-S-Cols", target: column }
+  - { pattern: "HT-A-Door", target: door }
+  - { pattern: "A-WBLK", target: door }
+  - { pattern: "A-WINDOW", target: window }
+  - { pattern: "A-WINDOW-TEXT", target: window }
+  - { pattern: "HT-A-Wind-Iden", target: window }
+  - { pattern: "A-STAIR", target: stair }
+  - { pattern: "A-EVTR", target: elevator }
+  - { pattern: "AXIS", target: axisLine }
+  - { pattern: "A-0-AXIS", target: axisLine }
+  - { pattern: "HT-A-Grid-Iden", target: axisLine }
+  - { pattern: "A-AXIS_TEXT", target: axisLabel }
+  - { pattern: "AXIS_TEXT", target: axisLabel }
+  - { pattern: "HT-A-Grid-Text", target: axisLabel }
+  - { pattern: "A-ANN0-ELEV", target: elevationText }
+  - { pattern: "DIM_ELEV", target: elevationText }
+  - { pattern: "A-SPACE", target: roomLabel }
+  - { pattern: "HT-A-Spac-Iden", target: roomLabel }
+  - { pattern: "SPACE_HATCH", target: roomArea }
+  - { pattern: "面积计算", target: roomArea }
+  - { pattern: "0-0-BORD", target: titleBlock }
+  - { pattern: "图框", target: titleBlock }
+  - { pattern: "PUB_DIM", target: dimensionText }
+  - { pattern: "DIM_SYMB", target: dimensionText }
+  - { pattern: "A-ANNO-DIMS", target: dimensionText }
+roomKeywords:
+  - { keyword: "变配电", function: electricalRoom, electricalRelevant: true }
+  - { keyword: "配电", function: electricalRoom, electricalRelevant: true }
+  - { keyword: "消防控制", function: fireControl, electricalRelevant: true }
+  - { keyword: "机房", function: equipmentRoom, electricalRelevant: true }
+  - { keyword: "卫生间", function: toilet }
+  - { keyword: "商铺", function: shop }
+  - { keyword: "楼梯", function: stair }
+  - { keyword: "办公", function: office }
+  - { keyword: "车库", function: garage }
