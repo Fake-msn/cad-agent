@@ -391,6 +391,7 @@ public class EnsureAppTArchTests : IDisposable
     [Theory]
     [InlineData(119.8, 120)]   // 亚毫秒向上取整：119.8→120，不再截断成 119
     [InlineData(0.3, 1)]       // 亚毫秒下限 1ms：绝不 Sleep(0) 自旋
+    [InlineData(0.0, 1)]       // 零值也须下限 1ms：杀「去 Max(1,·)」变异（0.3 被 Ceiling 顺带盖住）
     [InlineData(1.0, 1)]
     [InlineData(1500.0, 1000)] // 超过上限按 OwnershipRetryDelay（1000ms）截帽
     public void ComputeRetrySleepMs_RoundsUpWithFloorAndCap(double remainingMs, int expected) =>
