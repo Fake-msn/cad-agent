@@ -32,9 +32,15 @@ jobs:
           # CI flake 治理（2026-12-18）：①失败细节必打——console logger normal 级，
           # q 级曾吞掉时序 flake 用例的断言值，盲猜成本高于日志一行；②逐测试工程串行——
           # dotnet test sln 并行拉起多测试主机，CPU 争用会翻毫秒级时序用例（probes 有界断言）。
-          # 0 匹配工程退出码=0（已实测），filter 排除口径不变。
+          # 覆盖口径数量断言：tests 下 *.Tests.csproj 必须恰为 11 个（与 sln 成员对齐），
+          # 0 匹配或多匹配即红，防「零测试静默绿」与覆盖口径降级；filter 排除口径不变。
+          $projects = @(Get-ChildItem tests -Recurse -Filter *.Tests.csproj | Sort-Object FullName)
+          if ($projects.Count -ne 11) {
+              Write-Host "测试工程数 $($projects.Count) != 11（覆盖口径异常）"
+              exit 1
+          }
           $failed = 0
-          Get-ChildItem tests -Recurse -Filter *.Tests.csproj | Sort-Object FullName | ForEach-Object {
+          $projects | ForEach-Object {
               dotnet test $_.FullName --no-build --nologo -v q --logger "console;verbosity=normal" --filter $filter
               if ($LASTEXITCODE -ne 0) { $failed = 1 }
           }
