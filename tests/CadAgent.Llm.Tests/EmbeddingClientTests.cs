@@ -87,4 +87,42 @@ public class EmbeddingClientTests
         using var c = new EmbeddingClient(Profile(), "sk-test", h);
         await Assert.ThrowsAsync<EmbeddingException>(() => c.EmbedTextsAsync(new[] { "x" }));
     }
+
+    [Fact]
+    public async Task EmbedTexts_BatchOverLimit_ThrowsWithLimitInMessage_AndSendsNoRequest()
+    {
+        var h = new FakeHandler { Respond = (_, __) => Json(HttpStatusCode.OK, OkBody()) };
+        using var c = new EmbeddingClient(Profile(), "sk-test", h);
+        var texts = Enumerable.Repeat("x", 21).ToArray();   // BatchSize 20
+        var ex = await Assert.ThrowsAsync<EmbeddingException>(() => c.EmbedTextsAsync(texts));
+        Assert.Contains("批量超限", ex.Message);
+        Assert.Contains("20", ex.Message);                   // 含批量上限
+        Assert.Empty(h.Bodies);                              // handler 零调用
+    }
+
+    [Fact]
+    public async Task EmbedTexts_RetryExhausted_ThrowsWithStatus500_AndFourRequests()
+    {
+        EmbeddingClient.DelayForTests = _ => Task.CompletedTask;
+        try
+        {
+            var h = new FakeHandler { Respond = (_, __) => Json(HttpStatusCode.InternalServerError, "{\"code\":\"InternalError\"}") };
+            using var c = new EmbeddingClient(Profile(), "sk-test", h);
+            var ex = await Assert.ThrowsAsync<EmbeddingException>(() => c.EmbedTextsAsync(new[] { "x" }));
+            Assert.Equal(500, ex.Status);
+            Assert.Equal(4, h.Bodies.Count);                 // 1 正常 + 3 重试
+        }
+        finally { EmbeddingClient.DelayForTests = ms => Task.Delay(ms); }
+    }
+
+    [Fact]
+    public async Task EmbedTexts_CancelledBeforeFirstRequest_ThrowsOperationCanceled_AndSendsNoRequest()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var h = new FakeHandler { Respond = (_, __) => Json(HttpStatusCode.OK, OkBody(new[] { 1f, 0f, 0f, 0f })) };
+        using var c = new EmbeddingClient(Profile(), "sk-test", h);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => c.EmbedTextsAsync(new[] { "x" }, cts.Token));
+        Assert.Empty(h.Bodies);                              // 未发出请求（不重试）
+    }
 }

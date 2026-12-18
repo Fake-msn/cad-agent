@@ -49,9 +49,8 @@ public sealed class EmbeddingClient : IDisposable
         Exception? last = null;
         for (int attempt = 0; attempt <= MaxRetries; attempt++)
         {
+            ct.ThrowIfCancellationRequested();
             if (attempt > 0) await DelayForTests(1000 * (1 << (attempt - 1)));   // 1s,2s,4s
-            HttpResponseMessage resp;
-            string respBody;
             try
             {
                 using var req = new HttpRequestMessage(HttpMethod.Post, _profile.Endpoint)
@@ -59,26 +58,31 @@ public sealed class EmbeddingClient : IDisposable
                     Content = new StringContent(body, Encoding.UTF8, "application/json"),
                 };
                 req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + _apiKey);
-                resp = await _http.SendAsync(req, ct);
-                respBody = await resp.Content.ReadAsStringAsync(ct);
+                using var resp = await _http.SendAsync(req, ct);
+                string respBody = await resp.Content.ReadAsStringAsync(ct);
+
+                if ((int)resp.StatusCode == 429 || (int)resp.StatusCode >= 500)
+                {
+                    last = new EmbeddingException($"HTTP {(int)resp.StatusCode}", (int)resp.StatusCode, TryRequestId(respBody));
+                    continue;
+                }
+                if (!resp.IsSuccessStatusCode)
+                {
+                    var (code, msg, rid) = ParseError(respBody);
+                    throw new EmbeddingException($"嵌入请求失败 HTTP {(int)resp.StatusCode} {code}: {msg}", (int)resp.StatusCode, rid);
+                }
+                return ParseVectors(respBody);
             }
-            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+            catch (HttpRequestException ex)
             {
                 last = ex;
                 continue;
             }
-
-            if ((int)resp.StatusCode == 429 || (int)resp.StatusCode >= 500)
+            catch (TaskCanceledException ex) when (!ct.IsCancellationRequested)   // 超时取消重试；调用方取消自然上抛
             {
-                last = new EmbeddingException($"HTTP {(int)resp.StatusCode}", (int)resp.StatusCode, TryRequestId(respBody));
+                last = ex;
                 continue;
             }
-            if (!resp.IsSuccessStatusCode)
-            {
-                var (code, msg, rid) = ParseError(respBody);
-                throw new EmbeddingException($"嵌入请求失败 HTTP {(int)resp.StatusCode} {code}: {msg}", (int)resp.StatusCode, rid);
-            }
-            return ParseVectors(respBody);
         }
         throw last as EmbeddingException ?? new EmbeddingException($"嵌入请求重试耗尽: {last?.Message}", inner: last);
     }
