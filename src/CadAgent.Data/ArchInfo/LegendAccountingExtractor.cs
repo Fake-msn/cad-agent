@@ -18,7 +18,7 @@ public static class LegendAccountingExtractor
 {
     public const int MaxSampleHandles = 5;
     private static readonly Regex DefRx = new(@"^(?<code>[A-Z]{1,3}\d{1,4})\s*(?<rest>.*)$", RegexOptions.Compiled);
-    private static readonly Regex DeclaredRx = new(@"(?<![\dxX×])(?<n>\d+)\s*(?<unit>个|樘|扇)?\s*$", RegexOptions.Compiled);
+    private static readonly Regex DeclaredRx = new(@"(?<![\dxX×.])(?<n>\d+)\s*(?<unit>个|樘|扇)?\s*$", RegexOptions.Compiled);
     /// <summary>
     /// I-3（不变量 3/5，R-M 残洞）：尾部「数字 空格 数字」= W H 尺寸对歧义——前数须独立
     /// （非 ×/x 尺寸尾巴、非小数续段），否则 "900x2100 6" 会被误判成歧义丢掉真声明数。

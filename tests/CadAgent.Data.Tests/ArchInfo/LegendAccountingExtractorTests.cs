@@ -125,6 +125,74 @@ routes:
         finally { File.Delete(path); }
     }
 
+    private static ArchRuleSet Rules() => ArchRuleLoader.LoadYaml("""
+routes:
+  - { pattern: "0-0-BORD", target: titleBlock }
+  - { pattern: "A-WINDOW-TEXT", target: window }
+""");
+
+    /// <summary>图框区（y&lt;2000）一行定义 + 框外同码实例夹具；调用方负责 File.Delete。</summary>
+    private static string MakeLegendDxf(string defText, string instanceCode, int instanceCount) =>
+        DxfFixture.CreateTempDxf(doc =>
+        {
+            doc.Layers.Add(new Layer("0-0-BORD"));
+            doc.Layers.Add(new Layer("A-WINDOW-TEXT"));
+            var bord = doc.Layers.First(l => l.Name == "0-0-BORD");
+            var mark = doc.Layers.First(l => l.Name == "A-WINDOW-TEXT");
+            doc.Entities.Add(new Line { StartPoint = (XYZ)new XY(0, 0), EndPoint = (XYZ)new XY(10000, 0), Layer = bord });
+            doc.Entities.Add(new Line { StartPoint = (XYZ)new XY(0, 2000), EndPoint = (XYZ)new XY(10000, 2000), Layer = bord });
+            doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(100, 1000), Value = defText, Height = 200, Layer = bord });
+            for (var i = 0; i < instanceCount; i++)
+                doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(1000 + i * 1000, 5000), Value = instanceCode, Height = 200, Layer = mark });
+        });
+
+    [Fact]
+    public void Extract_DecimalTailAfterDimPair_DoesNotFabricateDeclaredCount_KeepsDescription()
+    {
+        // R-S 裁定（DeclaredRx 后顾漏 '.'）：「C2 1500x1200.5」小数尾巴整段不取声明数——
+        // 不得把尾巴里的 5 当声明数（DeclaredCount=null），尺寸连小数尾巴原样留在 Description。
+        var path = MakeLegendDxf("C2 1500x1200.5", "C2", 1);
+        try
+        {
+            var r = LegendAccountingExtractor.Extract(ArchInfoContext.Build(DrawingSession.Load(path), null, Rules()));
+            var def = r.Defs.Single(d => d.Code == "C2");
+            Assert.Null(def.DeclaredCount);                                    // 不得把 5 当声明数
+            Assert.Contains("1500x1200.5", def.Description);                   // 小数尾巴原样留在 Description
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Extract_DecimalTailCount_DoesNotTakeIntegerPartAsDeclaredCount()
+    {
+        // R-S 裁定：「M1 900x2100 6.5」尾数是小数——整段小数尾巴不取声明数（不得取 5），
+        // Description 保留 "6.5" 原文（不得只剩 "900x2100 6."）。
+        var path = MakeLegendDxf("M1 900x2100 6.5", "M1", 1);
+        try
+        {
+            var def = LegendAccountingExtractor.Extract(ArchInfoContext.Build(DrawingSession.Load(path), null, Rules()))
+                .Defs.Single(d => d.Code == "M1");
+            Assert.Null(def.DeclaredCount);                                    // 不得取 5
+            Assert.Contains("6.5", def.Description);                           // 小数尾巴整段保留
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Extract_SixInstances_SampleHandlesTruncatedToFive()
+    {
+        // SampleHandles 截断：6 个同码实例只留 5 个样本句柄（MaxSampleHandles），计数仍如实=6。
+        var path = MakeLegendDxf("M1 900x2100 6", "M1", 6);
+        try
+        {
+            var inst = LegendAccountingExtractor.Extract(ArchInfoContext.Build(DrawingSession.Load(path), null, Rules()))
+                .Instances.Single(i => i.Code == "M1");
+            Assert.Equal(6, inst.Count);
+            Assert.Equal(5, inst.SampleHandles.Count);
+        }
+        finally { File.Delete(path); }
+    }
+
     [Fact]
     public void Extract_QualifiedDeclaredCount_StillTaken()
     {

@@ -80,6 +80,41 @@ routes:
         finally { File.Delete(path); }
     }
 
+    [Theory]
+    [InlineData(299.0, false)]   // GapMin-1：不算洞口
+    [InlineData(300.0, true)]    // 恰 GapMin：算洞口（边界含端点）
+    [InlineData(4000.0, true)]   // 恰 GapMax：算洞口（边界含端点）
+    [InlineData(4001.0, false)]  // GapMax+1：不算洞口
+    public void Extract_CollinearWallGap_AtBoundary_IsOpeningOnlyWithinInclusiveRange(double gap, bool expectOpening)
+    {
+        // 洞口边界 ±1：缺口宽度 299/300/4000/4001——恰 300 与恰 4000 都必须出洞口（端点含），
+        // 299/4001 不得出。变异自检：`gap < GapMin` 改 `<=` → 300 点红；`gap > GapMax` 改 `>=` → 4000 点红。
+        var path = DxfFixture.CreateTempDxf(doc =>
+        {
+            doc.Layers.Add(new Layer("A-WALL"));
+            var wall = doc.Layers.First(l => l.Name == "A-WALL");
+            // 两段共线墙留指定缺口（仿门洞缺口先例）
+            doc.Entities.Add(new Line { StartPoint = (XYZ)new XY(0, 0), EndPoint = (XYZ)new XY(1000, 0), Layer = wall });
+            doc.Entities.Add(new Line { StartPoint = (XYZ)new XY(1000 + gap, 0), EndPoint = (XYZ)new XY(2000 + gap, 0), Layer = wall });
+        });
+        try
+        {
+            var ctx = ArchInfoContext.Build(DrawingSession.Load(path), null,
+                ArchRuleLoader.LoadYaml("routes:\n  - { pattern: \"A-WALL\", target: wall }"));
+            var openings = EnvelopeExtractor.Extract(ctx).Items.Where(i => i.Kind == ArchElementKind.Opening).ToList();
+            if (expectOpening)
+            {
+                Assert.Single(openings);
+                Assert.Equal(gap, openings[0].Bbox!.MaxX - openings[0].Bbox!.MinX, 3);
+            }
+            else
+            {
+                Assert.Empty(openings);
+            }
+        }
+        finally { File.Delete(path); }
+    }
+
     [Fact]
     public void Extract_CollinearWallGapAcrossSheets_NotAnOpening()
     {

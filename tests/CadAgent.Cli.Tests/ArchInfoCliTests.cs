@@ -182,4 +182,14 @@ public class ArchInfoCliTests : IDisposable
         Assert.True(CommandRouter.ExplodeDeadlineMinutes * 60 >= 3600,
             $"看门狗须 ≥3600s（spec §3），实际 {CommandRouter.ExplodeDeadlineMinutes * 60}s");
     }
+
+    [Fact]
+    public void Run_ArchInfoWithoutExtract_PrintsUsage_ExitsOne()
+    {
+        // usage 守卫：`archinfo` 裸命令（无 extract 子命令/图纸路径）不得裸抛——rc=1 + 用法指引。
+        var sw = new StringWriter(); var ew = new StringWriter();
+        var rc = CommandRouter.Run(new[] { "archinfo" }, sw, ew);
+        Assert.Equal(1, rc);
+        Assert.Contains("用法:", ew.ToString());
+    }
 }

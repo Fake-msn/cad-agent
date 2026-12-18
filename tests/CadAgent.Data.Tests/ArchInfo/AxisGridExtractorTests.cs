@@ -108,4 +108,55 @@ routes:
         }
         finally { File.Delete(path); }
     }
+
+    [Theory]
+    [InlineData(2999.0, true)]   // MaxSnapDistance-1：吸附成功
+    [InlineData(3000.0, true)]   // 恰 MaxSnapDistance：吸附成功（边界含端点）
+    [InlineData(3001.0, false)]  // MaxSnapDistance+1：不吸附
+    public void Extract_LabelAtSnapDistanceBoundary_SnapsOnlyWithinInclusiveRange(double dist, bool expectSnapped)
+    {
+        // 吸附边界 ±1：轴号距轴端 2999/3000/3001——恰 3000 必须吸附（Label 非 null），
+        // 3001 不得吸附（Label=null 且不进 AmbiguousLabels）。
+        // 变异自检：`Dist <= MaxSnapDistance` 改 `<` → 3000 点红。
+        var path = DxfFixture.CreateTempDxf(doc =>
+        {
+            doc.Layers.Add(new Layer("AXIS"));
+            doc.Layers.Add(new Layer("A-AXIS_TEXT"));
+            var axis = doc.Layers.First(l => l.Name == "AXIS");
+            var text = doc.Layers.First(l => l.Name == "A-AXIS_TEXT");
+            doc.Entities.Add(new Line { StartPoint = (XYZ)new XY(0, 0), EndPoint = (XYZ)new XY(0, 8000), Layer = axis });
+            doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(dist, 0), Value = "A1", Height = 300, Layer = text });
+        });
+        try
+        {
+            var r = AxisGridExtractor.Extract(ArchInfoContext.Build(DrawingSession.Load(path), null, Rules()));
+            Assert.Equal(expectSnapped ? "A1" : null, r.Axes.Single().Label);
+            Assert.Empty(r.AmbiguousLabels);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData("A12", true)]    // 3 位：合法轴号，吸附成功
+    [InlineData("A123", false)]  // 4 位：不作轴号（Label=null 且不进 AmbiguousLabels）
+    public void Extract_LabelLengthEquivalence_ThreeCharSnapsFourCharIgnored(string label, bool expectSnapped)
+    {
+        // 轴号长度等价类：LabelRx 只收 1-3 位——"A123" 不作轴号也不算歧义，不猜语义（不变量 3）。
+        var path = DxfFixture.CreateTempDxf(doc =>
+        {
+            doc.Layers.Add(new Layer("AXIS"));
+            doc.Layers.Add(new Layer("A-AXIS_TEXT"));
+            var axis = doc.Layers.First(l => l.Name == "AXIS");
+            var text = doc.Layers.First(l => l.Name == "A-AXIS_TEXT");
+            doc.Entities.Add(new Line { StartPoint = (XYZ)new XY(0, 0), EndPoint = (XYZ)new XY(0, 8000), Layer = axis });
+            doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(100, 8300), Value = label, Height = 300, Layer = text });
+        });
+        try
+        {
+            var r = AxisGridExtractor.Extract(ArchInfoContext.Build(DrawingSession.Load(path), null, Rules()));
+            Assert.Equal(expectSnapped ? label : null, r.Axes.Single().Label);
+            Assert.Empty(r.AmbiguousLabels);
+        }
+        finally { File.Delete(path); }
+    }
 }

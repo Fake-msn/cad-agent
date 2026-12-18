@@ -195,4 +195,69 @@ roomKeywords:
         }
         finally { File.Delete(path); }
     }
+
+    [Theory]
+    [InlineData(4999.0, true)]   // MaxPairDistance-1：配对成功
+    [InlineData(5000.0, true)]   // 恰 MaxPairDistance：配对成功（边界含端点）
+    [InlineData(5001.0, false)]  // MaxPairDistance+1：不配对，房名进 UnassignedTexts
+    public void Extract_AreaTextAtPairDistanceBoundary_PairsOnlyWithinInclusiveRange(double dist, bool expectPaired)
+    {
+        // 配对距离边界 ±1：面积文字距房名 4999/5000/5001——恰 5000 必须配对，
+        // 5001 不得配对（房名进 UnassignedTexts 原路径，不变量 3 不猜）。
+        // 变异自检：`Dist <= MaxPairDistance` 改 `<` → 5000 点红。
+        var path = DxfFixture.CreateTempDxf(doc =>
+        {
+            doc.Layers.Add(new Layer("A-SPACE"));
+            doc.Layers.Add(new Layer("面积计算"));
+            var space = doc.Layers.First(l => l.Name == "A-SPACE");
+            var area = doc.Layers.First(l => l.Name == "面积计算");
+            doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(0, 0), Value = "商铺", Height = 300, Layer = space });
+            doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(dist, 0), Value = "61.64", Height = 300, Layer = area });
+        });
+        try
+        {
+            var ctx = ArchInfoContext.Build(DrawingSession.Load(path), null,
+                ArchRuleLoader.LoadYaml("routes:\n  - { pattern: \"A-SPACE\", target: roomLabel }\n  - { pattern: \"面积计算\", target: roomArea }"));
+            var r = RoomDetailExtractor.Extract(ctx);
+            if (expectPaired)
+            {
+                var room = r.Rooms.Single(x => x.Name == "商铺");
+                Assert.Equal(61.64, room.AreaM2!.Value, 2);
+                Assert.Empty(r.UnassignedTexts);
+            }
+            else
+            {
+                Assert.Empty(r.Rooms);
+                Assert.Contains("商铺", r.UnassignedTexts);
+            }
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData("61.64m2")]
+    [InlineData("61.64㎡")]
+    [InlineData("61.64m²")]
+    [InlineData("61.64M2")]   // 大小写变体
+    public void Extract_AreaSuffixEquivalence_AllVariantsParseToSameAreaM2(string areaText)
+    {
+        // 面积后缀等价类："m2"/"㎡"/"m²"（含大小写）四形态均解析 AreaM2=61.64。
+        var path = DxfFixture.CreateTempDxf(doc =>
+        {
+            doc.Layers.Add(new Layer("A-SPACE"));
+            doc.Layers.Add(new Layer("面积计算"));
+            var space = doc.Layers.First(l => l.Name == "A-SPACE");
+            var area = doc.Layers.First(l => l.Name == "面积计算");
+            doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(0, 0), Value = "商铺", Height = 300, Layer = space });
+            doc.Entities.Add(new TextEntity { InsertPoint = (XYZ)new XY(600, 0), Value = areaText, Height = 300, Layer = area });
+        });
+        try
+        {
+            var ctx = ArchInfoContext.Build(DrawingSession.Load(path), null,
+                ArchRuleLoader.LoadYaml("routes:\n  - { pattern: \"A-SPACE\", target: roomLabel }\n  - { pattern: \"面积计算\", target: roomArea }"));
+            var room = RoomDetailExtractor.Extract(ctx).Rooms.Single(x => x.Name == "商铺");
+            Assert.Equal(61.64, room.AreaM2!.Value, 2);
+        }
+        finally { File.Delete(path); }
+    }
 }
