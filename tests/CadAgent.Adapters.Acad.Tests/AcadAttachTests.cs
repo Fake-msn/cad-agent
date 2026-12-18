@@ -386,6 +386,18 @@ public class EnsureAppTArchTests : IDisposable
         Assert.True(probes >= 1 && probes <= 3, $"probes={probes}"); // 有界（120ms 窗口 ⇒ 1-2 次）
     }
 
+    // 归属重试睡眠助手（CI flake 根因回归）：Thread.Sleep(TimeSpan) 向零截断整数毫秒，
+    // 亚毫秒剩余 → Sleep(0) 自旋；改向上取整+1ms 下限后须严格满足取整/下限/截帽。
+    [Theory]
+    [InlineData(119.8, 120)]   // 亚毫秒向上取整：119.8→120，不再截断成 119
+    [InlineData(0.3, 1)]       // 亚毫秒下限 1ms：绝不 Sleep(0) 自旋
+    [InlineData(0.0, 1)]       // 零值也须下限 1ms：杀「去 Max(1,·)」变异（0.3 被 Ceiling 顺带盖住）
+    [InlineData(1.0, 1)]
+    [InlineData(1500.0, 1000)] // 超过上限按 OwnershipRetryDelay（1000ms）截帽
+    public void ComputeRetrySleepMs_RoundsUpWithFloorAndCap(double remainingMs, int expected) =>
+        Assert.Equal(expected, AcadRuntime.ComputeRetrySleepMs(
+            TimeSpan.FromMilliseconds(remainingMs), TimeSpan.FromSeconds(1)));
+
     // 复审 finding 4 对照：归属相符→正常走进 Gate1 并返回附着实例（不清理、不 Quit）。
     [Fact]
     public void EnsureAppTArch_OwnershipMatch_AttachesAndReturnsApp()
