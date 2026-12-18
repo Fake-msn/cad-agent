@@ -20,7 +20,8 @@ public static class ClauseLog
     internal static long MaxBytesForTests = MaxBytes;
 
     private static readonly Regex SkRx = new(@"sk-[A-Za-z0-9._\-]+", RegexOptions.Compiled);
-    private static readonly Regex AuthWordRx = new(@"(?i)(authorization|api[_-]?key)\s*[:=]\s*\S+", RegexOptions.Compiled);
+    // 键/值两侧允许可选引号（JSON 形态 "apiKey":"xxx"），值收窄为引号串或 [^"\s,}]+（不吞后续 JSON）
+    private static readonly Regex AuthWordRx = new("""(?i)("?)(authorization|api[_-]?key)("?)\s*[:=]\s*(?<v>"[^"]*"?|[^"\s,}]+)""", RegexOptions.Compiled);
     private static readonly JsonSerializerOptions JsonOpts = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     public static string PathFor(string agentDir) => Path.Combine(agentDir, "logs", FileName);
@@ -32,7 +33,11 @@ public static class ClauseLog
         return AuthWordRx.Replace(s, m =>
         {
             int i = m.Value.IndexOfAny(new[] { ':', '=' });
-            return m.Value[..(i + 1)] + "sk-***";
+            string val = m.Groups["v"].Value;
+            string masked = val.StartsWith('"')
+                ? "\"sk-***" + (val.Length > 1 && val[^1] == '"' ? "\"" : "")
+                : "sk-***";
+            return m.Value[..(i + 1)] + masked;
         });
     }
 

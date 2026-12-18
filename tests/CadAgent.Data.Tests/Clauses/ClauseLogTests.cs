@@ -17,6 +17,18 @@ public class ClauseLogTests : IDisposable
     }
 
     [Fact]
+    public void Redact_MasksJsonShapeAndBareAuthValues()
+    {
+        // JSON 形态：键/值带引号，值整体打码且不吞掉后续 JSON 结构
+        string json = ClauseLog.Redact("{\"apiKey\":\"plain-secret-123\",\"x\":1}");
+        Assert.DoesNotContain("plain-secret-123", json);
+        Assert.Contains("\"x\":1", json);
+
+        // 文本形态：authorization: 值
+        Assert.DoesNotContain("bearer-abc", ClauseLog.Redact("authorization: bearer-abc"));
+    }
+
+    [Fact]
     public void Write_AppendsJsonLineWithFieldsAndNoSecret()
     {
         ClauseLog.Write(_dir, ClauseLogLevel.Error, "clause embed", "embed-batch", "http-400",
