@@ -96,4 +96,25 @@ public static class DxfFixture
         block.Entities.Add(new Line { StartPoint = new XYZ(-1, -1, 0), EndPoint = new XYZ(1, 1, 0) });
         doc.BlockRecords.Add(block);
     }
+
+    /// <summary>
+    /// 跨幅面夹具（I-2）：并排两个 1000×700 图框块（"院标准图框_A0"）插入 (0,0)/(2000,0)——
+    /// SheetRegistryBuilder 产出两个幅面：sheet1 bounds=(0,0,1000,700)、sheet2=(2000,0,3000,700)。
+    /// 实体按锚点世界坐标自动归属 SheetId（框外=null）。返回两个 Insert（SheetId 取自
+    /// session.Sheets[i].SheetId 或 Insert.Handle）。
+    /// </summary>
+    public static (Insert Sheet1, Insert Sheet2) AddSideBySideFrames(CadDocument doc)
+    {
+        var frame = new BlockRecord("院标准图框_A0");
+        frame.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1000, 0, 0) });
+        frame.Entities.Add(new Line { StartPoint = new XYZ(1000, 0, 0), EndPoint = new XYZ(1000, 700, 0) });
+        frame.Entities.Add(new Line { StartPoint = new XYZ(1000, 700, 0), EndPoint = new XYZ(0, 700, 0) });
+        frame.Entities.Add(new Line { StartPoint = new XYZ(0, 700, 0), EndPoint = new XYZ(0, 0, 0) });
+        doc.BlockRecords.Add(frame);
+        var s1 = new Insert(frame) { InsertPoint = new XYZ(0, 0, 0) };
+        var s2 = new Insert(frame) { InsertPoint = new XYZ(2000, 0, 0) };
+        doc.Entities.Add(s1);
+        doc.Entities.Add(s2);
+        return (s1, s2);
+    }
 }

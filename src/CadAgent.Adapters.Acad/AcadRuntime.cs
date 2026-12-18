@@ -18,7 +18,7 @@ namespace CadAgent.Adapters.Acad;
 /// 与 ZwcadRuntime 同源结构；差异经 VendorProfiles.Acad 参数化
 /// （Blocks.Add 实测序 origin 先，2026-11-24 真机探针核定，与文档相反）。
 /// </summary>
-public sealed class AcadRuntime : ICadRuntime
+public sealed partial class AcadRuntime : ICadRuntime
 {
     private static readonly VendorProfile Profile = VendorProfiles.Acad;
 
