@@ -31,7 +31,7 @@ public static partial class CommandRouter
         if (positional.Length < 2)
         {
             ClauseLog.Write(agentDir, ClauseLogLevel.Error, "clause", "usage", "missing-subcommand", "clause 需要子命令");
-            stderr.WriteLine("clause 需要子命令: index|search|show|verify|chm-ingest|embed|logs");
+            stderr.WriteLine("clause 需要子命令: index|search|show|verify|chm-ingest|embed|logs|ask");
             return 1;
         }
         return positional[1] switch
@@ -43,13 +43,14 @@ public static partial class CommandRouter
             "chm-ingest" => ClauseChmIngest(args, positional, agentDir, session, stdout, stderr),
             "embed" => ClauseEmbed(args, agentDir, session, stdout, stderr),
             "logs" => ClauseLogsCmd(args, agentDir, stdout, stderr),
+            "ask" => ClauseAsk(args, positional, agentDir, session, stdout, stderr),
             _ => UnknownClauseSubcommand(positional[1], stderr),
         };
     }
 
     private static int UnknownClauseSubcommand(string sub, TextWriter stderr)
     {
-        stderr.WriteLine($"未知 clause 子命令: {sub}（可用: index|search|show|verify|chm-ingest|embed|logs）");
+        stderr.WriteLine($"未知 clause 子命令: {sub}（可用: index|search|show|verify|chm-ingest|embed|logs|ask）");
         return 1;
     }
 
