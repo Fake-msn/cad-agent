@@ -29,8 +29,17 @@ public static partial class CommandRouter
             return 1;
         }
 
-        // resume：同 IndexHash/Model/Dimension 才继承既有向量
-        var existing = args.Contains("--resume") ? ClauseVectorStore.Load(ClauseVectorStore.PathFor(agentDir)) : null;
+        // resume：同 IndexHash/Model/Dimension 才继承既有向量；坏文件按「无既有向量」全量重嵌（不裸栈退出）
+        ClauseVectors? existing = null;
+        if (args.Contains("--resume"))
+        {
+            try { existing = ClauseVectorStore.Load(ClauseVectorStore.PathFor(agentDir)); }
+            catch (Exception ex)
+            {
+                ClauseLog.Write(agentDir, ClauseLogLevel.Warn, "clause embed", "embed", "resume-base-discard",
+                    "既有向量文件损坏，按全量重嵌", new { error = ex.GetType().Name });
+            }
+        }
         var kept = new List<ClauseVector>();
         var have = new HashSet<string>(StringComparer.Ordinal);
         if (existing is not null && existing.IndexHash == indexHash
@@ -54,9 +63,10 @@ public static partial class CommandRouter
         if (pending.Count > 0)
         {
             using var client = (EmbeddingClientFactoryForTests ?? ((p, k) => new EmbeddingClient(p, k)))(profile, key);
-            for (int off = 0; off < pending.Count; off += profile.BatchSize)
+            int batchSize = Math.Max(1, profile.BatchSize);
+            for (int off = 0; off < pending.Count; off += batchSize)
             {
-                var batch = pending.Skip(off).Take(profile.BatchSize).ToList();
+                var batch = pending.Skip(off).Take(batchSize).ToList();
                 batches++;
                 try
                 {
