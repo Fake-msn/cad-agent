@@ -1,0 +1,85 @@
+using System.Diagnostics;
+
+namespace CadAgent.Data.Clauses;
+
+public sealed record ChmUnpackResult(bool Ok, string? UnpackDir, int FileCount, string? Error);
+
+/// <summary>
+/// ③CHM 解包（spec §0.2 发现①）：hh.exe -decompile 只吃**纯 ASCII 路径**（中文/· 静默失败返回 0）。
+/// 头验 ITSF；进程退出后按「文件数稳定」轮询收敛；测试缝 RunHhForTests/PollIntervalForTests。
+/// </summary>
+public static class ChmUnpacker
+{
+    public const string FallbackAsciiDir = @"C:\ProgramData\CadAgent\chm-unpack";
+    internal static Func<string, string, int> RunHhForTests = DefaultRunHh;
+    internal static TimeSpan PollIntervalForTests = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan PollDeadline = TimeSpan.FromMinutes(10);
+
+    public static bool IsAsciiPath(string p) => !string.IsNullOrEmpty(p) && p.All(c => c < 128);
+
+    public static bool IsChmHeader(string path)
+    {
+        try
+        {
+            using var fs = File.OpenRead(path);
+            Span<byte> b = stackalloc byte[4];
+            return fs.Read(b) == 4 && b[0] == 'I' && b[1] == 'T' && b[2] == 'S' && b[3] == 'F';
+        }
+        catch { return false; }
+    }
+
+    public static string? DefaultUnpackDir()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), "cadagent-chm-unpack");
+        if (IsAsciiPath(tmp)) return tmp;
+        return IsAsciiPath(FallbackAsciiDir) ? FallbackAsciiDir : null;
+    }
+
+    public static ChmUnpackResult Unpack(string chmPath, string? unpackDir = null)
+    {
+        if (!File.Exists(chmPath))
+            return new ChmUnpackResult(false, null, 0, $"CHM 不存在: {Path.GetFileName(chmPath)}");
+        if (!IsChmHeader(chmPath))
+            return new ChmUnpackResult(false, null, 0, "非合法 CHM（缺 ITSF 魔数）");
+        string? dir = unpackDir ?? DefaultUnpackDir();
+        if (dir is null || !IsAsciiPath(dir))
+            return new ChmUnpackResult(false, null, 0,
+                "解包目录须为纯 ASCII 路径（hh.exe 中文路径会静默失败）；请用 --unpack-dir 指定如 C:\\ProgramData\\CadAgent\\chm-unpack");
+        Directory.CreateDirectory(dir);
+        int rc = RunHhForTests(dir, chmPath);
+        if (rc != 0)
+            return new ChmUnpackResult(false, dir, 0, $"hh.exe 退出码 {rc}");
+
+        int last = -1, stable = 0;
+        var sw = Stopwatch.StartNew();
+        while (sw.Elapsed < PollDeadline)
+        {
+            int c = CountFiles(dir);
+            if (c > 0 && c == last)
+            {
+                if (++stable >= 2) return new ChmUnpackResult(true, dir, c, null);
+            }
+            else { stable = 0; last = c; }
+            Thread.Sleep(PollIntervalForTests);
+        }
+        return new ChmUnpackResult(false, dir, last, last == 0 ? "解包超时且零产物" : "解包轮询超时（产物可能不全）");
+    }
+
+    private static int CountFiles(string dir) =>
+        Directory.Exists(dir) ? Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories).Count() : 0;
+
+    internal static int DefaultRunHh(string dir, string chm)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("hh.exe") { UseShellExecute = false, CreateNoWindow = true };
+            psi.ArgumentList.Add("-decompile");
+            psi.ArgumentList.Add(dir);
+            psi.ArgumentList.Add(chm);
+            using var p = Process.Start(psi)!;
+            p.WaitForExit(15000);   // hh 异步拉起，尽快返回；产物由文件数稳定轮询收敛
+            return 0;
+        }
+        catch (Exception ex) { return -1; }
+    }
+}
