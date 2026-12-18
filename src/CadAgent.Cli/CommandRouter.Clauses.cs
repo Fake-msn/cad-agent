@@ -6,7 +6,7 @@ using CadAgent.Data.Rules;
 namespace CadAgent.Cli;
 
 /// <summary>
-/// 切片#7：条款知识面 CLI（index/search/show/verify/chm-ingest）。纯本地、零模型、零出境；
+/// 切片#7：条款知识面 CLI（index/search/show/verify/chm-ingest/embed）。纯本地、零模型、零出境；
 /// 索引落 agentDir/clause-index.json，先落盘后审计；源目录 --standards 或向上查找 standards-src。
 /// </summary>
 public static partial class CommandRouter
@@ -31,7 +31,7 @@ public static partial class CommandRouter
         if (positional.Length < 2)
         {
             ClauseLog.Write(agentDir, ClauseLogLevel.Error, "clause", "usage", "missing-subcommand", "clause 需要子命令");
-            stderr.WriteLine("clause 需要子命令: index|search|show|verify|chm-ingest");
+            stderr.WriteLine("clause 需要子命令: index|search|show|verify|chm-ingest|embed");
             return 1;
         }
         return positional[1] switch
@@ -41,13 +41,14 @@ public static partial class CommandRouter
             "show" => ClauseShow(args, positional, agentDir, stdout, stderr),
             "verify" => ClauseVerify(args, positional, agentDir, session, stdout, stderr),
             "chm-ingest" => ClauseChmIngest(args, positional, agentDir, session, stdout, stderr),
+            "embed" => ClauseEmbed(args, agentDir, session, stdout, stderr),
             _ => UnknownClauseSubcommand(positional[1], stderr),
         };
     }
 
     private static int UnknownClauseSubcommand(string sub, TextWriter stderr)
     {
-        stderr.WriteLine($"未知 clause 子命令: {sub}（可用: index|search|show|verify|chm-ingest）");
+        stderr.WriteLine($"未知 clause 子命令: {sub}（可用: index|search|show|verify|chm-ingest|embed）");
         return 1;
     }
 
