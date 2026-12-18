@@ -80,6 +80,6 @@ public static class ChmUnpacker
             p.WaitForExit(15000);   // hh 异步拉起，尽快返回；产物由文件数稳定轮询收敛
             return 0;
         }
-        catch (Exception ex) { return -1; }
+        catch { return -1; }
     }
 }
