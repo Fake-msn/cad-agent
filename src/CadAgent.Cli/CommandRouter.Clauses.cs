@@ -31,7 +31,7 @@ public static partial class CommandRouter
         if (positional.Length < 2)
         {
             ClauseLog.Write(agentDir, ClauseLogLevel.Error, "clause", "usage", "missing-subcommand", "clause 需要子命令");
-            stderr.WriteLine("clause 需要子命令: index|search|show|verify|chm-ingest|embed");
+            stderr.WriteLine("clause 需要子命令: index|search|show|verify|chm-ingest|embed|logs");
             return 1;
         }
         return positional[1] switch
@@ -42,13 +42,14 @@ public static partial class CommandRouter
             "verify" => ClauseVerify(args, positional, agentDir, session, stdout, stderr),
             "chm-ingest" => ClauseChmIngest(args, positional, agentDir, session, stdout, stderr),
             "embed" => ClauseEmbed(args, agentDir, session, stdout, stderr),
+            "logs" => ClauseLogsCmd(args, agentDir, stdout, stderr),
             _ => UnknownClauseSubcommand(positional[1], stderr),
         };
     }
 
     private static int UnknownClauseSubcommand(string sub, TextWriter stderr)
     {
-        stderr.WriteLine($"未知 clause 子命令: {sub}（可用: index|search|show|verify|chm-ingest|embed）");
+        stderr.WriteLine($"未知 clause 子命令: {sub}（可用: index|search|show|verify|chm-ingest|embed|logs）");
         return 1;
     }
 
@@ -107,7 +108,7 @@ public static partial class CommandRouter
     private static int ClauseSearchCmd(string[] args, string[] positional, string agentDir,
         TextWriter stdout, TextWriter stderr)
     {
-        if (positional.Length < 3) { stderr.WriteLine("用法: clause search <query> [--standard <key>] [--layer verified|raw|all] [--limit N] [--json]"); return 1; }
+        if (positional.Length < 3) { stderr.WriteLine("用法: clause search <query> [--standard <key>] [--layer verified|raw|all] [--limit N] [--mode bm25|semantic|hybrid] [--json]"); return 1; }
         // 用法参数校验先于索引加载（R6：负 limit 是用法错误，不与"索引未建"混淆）
         string layerOpt = GetOption(args, "--layer") ?? "all";
         if (layerOpt is not ("verified" or "raw" or "all"))
@@ -118,6 +119,15 @@ public static partial class CommandRouter
             "raw" => ClauseLayer.Raw,
             _ => null,
         };
+        string modeOpt = GetOption(args, "--mode") ?? "bm25";
+        if (modeOpt is not ("bm25" or "semantic" or "hybrid"))
+        { stderr.WriteLine($"--mode 取值非法: {modeOpt}（bm25|semantic|hybrid）"); return 1; }
+        ClauseSearchMode mode = modeOpt switch
+        {
+            "semantic" => ClauseSearchMode.Semantic,
+            "hybrid" => ClauseSearchMode.Hybrid,
+            _ => ClauseSearchMode.Bm25,
+        };
         int limit = 20;
         if (GetOption(args, "--limit") is { Length: > 0 } lim && !int.TryParse(lim, out limit))
         { stderr.WriteLine($"--limit 不是整数: {lim}"); return 1; }
@@ -126,7 +136,15 @@ public static partial class CommandRouter
         var load = LoadClauseIndex(args, agentDir, stderr);
         if (load.Index is null) { stderr.WriteLine(load.Error!); return 1; }
 
-        var hits = ClauseSearch.Search(load.Index, positional[2], GetOption(args, "--standard"), layer, limit);
+        IReadOnlyList<ClauseHit> hits;
+        if (mode == ClauseSearchMode.Bm25)
+            hits = ClauseSearch.Search(load.Index, positional[2], GetOption(args, "--standard"), layer, limit);
+        else
+        {
+            var sem = ClauseSearchWithVectors(args, positional[2], load.Index, agentDir, mode, layer, limit);
+            if (sem.Error is not null) { stderr.WriteLine(sem.Error); return 1; }
+            hits = sem.Hits!;
+        }
         if (hits.Count == 0) { stdout.WriteLine("无命中"); return 2; }
 
         if (args.Contains("--json"))
