@@ -143,7 +143,8 @@ internal static class BridgeChannel
             }
             if (sw.Elapsed >= timeout) return null;
             var remaining = timeout - sw.Elapsed;
-            Thread.Sleep(remaining < PollInterval ? (remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero) : PollInterval);
+            // 经有界取整助手（向上取整+1ms 下限）：防 Thread.Sleep(TimeSpan) 向零截断致亚毫秒自旋（同 PR#55）。
+            Thread.Sleep(AcadRuntime.ComputeRetrySleepMs(remaining, PollInterval));
         }
     }
 
