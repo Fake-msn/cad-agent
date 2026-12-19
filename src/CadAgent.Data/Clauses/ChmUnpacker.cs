@@ -41,7 +41,11 @@ public static class ChmUnpacker
             return new ChmUnpackResult(false, null, 0, $"CHM 不存在: {Path.GetFileName(chmPath)}");
         if (!IsChmHeader(chmPath))
             return new ChmUnpackResult(false, null, 0, "非合法 CHM（缺 ITSF 魔数）");
+        if (!IsAsciiPath(chmPath))
+            return new ChmUnpackResult(false, null, 0,
+                "源 CHM 路径须为纯 ASCII（hh.exe 对非 ASCII 源 CHM 路径会静默失败）；请先把 CHM 复制到纯 ASCII 路径（如 C:\\Temp\\src.chm）再重试");
         string? dir = unpackDir ?? DefaultUnpackDir();
+        if (dir is not null) dir = Path.GetFullPath(dir);
         if (dir is null || !IsAsciiPath(dir))
             return new ChmUnpackResult(false, null, 0,
                 "解包目录须为纯 ASCII 路径（hh.exe 中文路径会静默失败）；请用 --unpack-dir 指定如 C:\\ProgramData\\CadAgent\\chm-unpack");

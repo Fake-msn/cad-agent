@@ -57,4 +57,36 @@ public class ChmUnpackerTests : IDisposable
         Assert.False(r.Ok);
         Assert.Contains("7", r.Error!);
     }
+
+    [Fact]
+    public void Unpack_RejectsNonAsciiSource_WithoutInvokingHh()
+    {
+        string p = Path.Combine(_dir, "规范-中文名.chm");
+        File.WriteAllBytes(p, System.Text.Encoding.ASCII.GetBytes("ITSF\0\0\0\0"));
+        int calls = 0;
+        ChmUnpacker.RunHhForTests = (_, __) => { calls++; return 0; };
+        var r = ChmUnpacker.Unpack(p, Path.Combine(_dir, "unp"));
+        Assert.False(r.Ok);
+        Assert.Contains("ASCII", r.Error!);
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public void Unpack_NormalizesForwardSlashDest_ToFullPath()
+    {
+        ChmUnpacker.PollIntervalForTests = TimeSpan.FromMilliseconds(5);
+        string? captured = null;
+        ChmUnpacker.RunHhForTests = (dest, chm) =>
+        {
+            captured = dest;
+            File.WriteAllText(Path.Combine(dest, "a.htm"), "x");
+            return 0;
+        };
+        string fwd = Path.Combine(_dir, "unp").Replace('\\', '/');
+        var r = ChmUnpacker.Unpack(FakeChm(), fwd);
+        Assert.True(r.Ok, r.Error);
+        Assert.NotNull(captured);
+        Assert.Equal(Path.GetFullPath(Path.Combine(_dir, "unp")), captured);
+        Assert.DoesNotContain('/', captured!);
+    }
 }
