@@ -11,6 +11,13 @@ public static partial class CommandRouter
     private static (IReadOnlyList<ClauseHit>? Hits, string? Error) ClauseSearchWithVectors(string[] args, string query,
         ClauseIndex index, string agentDir, ClauseSearchMode mode, ClauseLayer? layer, int limit)
     {
+        // 终审 I2：local-only 硬闸（起手检查，任何请求之前）——查询嵌入必出境，local-only 项目直接拒绝。
+        if (File.Exists(Path.Combine(agentDir, "local-only.txt")))
+        {
+            ClauseLog.Write(agentDir, ClauseLogLevel.Error, "clause search", "search", "local-only",
+                "local-only 约束：嵌入需出境，已拒绝");
+            return (null, "local-only 约束：嵌入需出境，已拒绝（请移除 <agentDir>/local-only.txt，或在允许出境的环境执行 semantic/hybrid 检索）");
+        }
         if (!TryResolveEmbedding(args, agentDir, "clause search", out var profile, out var key, out string? cfgErr))
             return (null, cfgErr);
         var vectors = ClauseVectorStore.Load(ClauseVectorStore.PathFor(agentDir));

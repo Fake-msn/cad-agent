@@ -7,7 +7,9 @@ namespace CadAgent.Cli;
 public static partial class CommandRouter
 {
     /// <summary>clause chm-ingest &lt;chm&gt; [--unpack-dir &lt;ascii&gt;] [--keep-unpack]：解包→切分→并入索引→落盘→审计（spec §3/§5）。
-    /// 未显式给 --unpack-dir 且无 --keep-unpack 时，无论成败都清理解包临时目录（不留半成品）。</summary>
+    /// 未显式给 --unpack-dir 且无 --keep-unpack 时，成功后清理解包临时目录；解包失败（Ok=false）时
+    /// 「不留半成品」压倒 keep：keep-unpack 只保成功产物——hh 起跑后失败/半成品一律清理（终审 C1 裁定文本）。
+    /// 裁定1 已保证显式目标目录解包前为空，失败清理仅及本次 hh 半成品（UnpackDir=null 的用户既有内容不触碰）。</summary>
     private static int ClauseChmIngest(string[] args, string[] positional, string agentDir, string session,
         TextWriter stdout, TextWriter stderr)
     {
@@ -25,6 +27,10 @@ public static partial class CommandRouter
             ClauseLog.Write(agentDir, ClauseLogLevel.Error, "clause chm-ingest", "unpack", "unpack-failed",
                 unpack.Error ?? "unknown", new { fileCount = unpack.FileCount });
             stderr.WriteLine($"CHM 解包失败: {unpack.Error}");
+            // 终审 C1：unpack 失败分支同样落清理（原先 return 1 在 try/finally 之前 → 失败产物滞留）。
+            // 「不留半成品」压倒 keep：keep-unpack 只保成功产物；UnpackDir 非 null 即本次 hh 起跑过，删的只是半成品。
+            if (unpack.UnpackDir is not null)
+                try { Directory.Delete(unpack.UnpackDir, recursive: true); } catch { }
             return 1;
         }
         ClauseLog.Write(agentDir, ClauseLogLevel.Info, "clause chm-ingest", "unpack", "ok", "解包完成",

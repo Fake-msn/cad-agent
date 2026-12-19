@@ -89,4 +89,49 @@ public class ChmUnpackerTests : IDisposable
         Assert.Equal(Path.GetFullPath(Path.Combine(_dir, "unp")), captured);
         Assert.DoesNotContain('/', captured!);
     }
+
+    // ===== 终审 C1：解包目录防混库 =====
+
+    /// <summary>裁定1：显式目标目录已存在且非空（含任意文件/子目录）→ Ok=false、Error 含「非空」+指引、
+    /// 零调 hh、UnpackDir 回 null（用户既有内容不交 CLI 失败清理，防误删）。</summary>
+    [Fact]
+    public void Unpack_ExplicitNonEmptyDir_RefusesWithoutInvokingHh()
+    {
+        string dest = Path.Combine(_dir, "unp");
+        Directory.CreateDirectory(dest);
+        File.WriteAllText(Path.Combine(dest, "stale.htm"), "x");   // 上次解包残留
+        int calls = 0;
+        ChmUnpacker.RunHhForTests = (_, __) => { calls++; return 0; };
+        var r = ChmUnpacker.Unpack(FakeChm(), dest);
+        Assert.False(r.Ok);
+        Assert.Contains("非空", r.Error!);
+        Assert.Contains("请先清空该目录或换新目录", r.Error!);
+        Assert.Equal(0, calls);
+        Assert.Null(r.UnpackDir);
+        Assert.True(File.Exists(Path.Combine(dest, "stale.htm")));  // 既有内容原样保留
+    }
+
+    /// <summary>裁定2：默认临时目录（unpackDir=null）解包前删除重建——上次残留不混入本次语料。</summary>
+    [Fact]
+    public void Unpack_DefaultTempDir_RecreatedClean_NoStaleMix()
+    {
+        ChmUnpacker.PollIntervalForTests = TimeSpan.FromMilliseconds(5);
+        string def = ChmUnpacker.DefaultUnpackDir()!;
+        try
+        {
+            Directory.CreateDirectory(def);
+            File.WriteAllText(Path.Combine(def, "stale-old.htm"), "old");   // 上次残留
+            ChmUnpacker.RunHhForTests = (dest, chm) =>
+            {
+                File.WriteAllText(Path.Combine(dest, "new.htm"), "y");
+                return 0;
+            };
+            var r = ChmUnpacker.Unpack(FakeChm(), null);
+            Assert.True(r.Ok, r.Error);
+            Assert.False(File.Exists(Path.Combine(def, "stale-old.htm")));  // 残留已清（重建）
+            Assert.True(File.Exists(Path.Combine(def, "new.htm")));
+            Assert.Equal(1, r.FileCount);                                    // 只数本次产物
+        }
+        finally { try { Directory.Delete(def, true); } catch { } }
+    }
 }

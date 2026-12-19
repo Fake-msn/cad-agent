@@ -144,4 +144,50 @@ public class ClauseChmIngestCliTests : IDisposable
         Assert.Contains("\"code\":\"standards-missing\"", log);
         Assert.Contains("\"level\":\"Error\"", log);
     }
+
+    // ===== 终审 C1：unpack 失败路径也清半成品（原先 return 1 在 try/finally 之前 → 失败产物滞留） =====
+
+    /// <summary>keepUnpack=false 口径（无 --unpack-dir、无 --keep-unpack）：hh 起跑后失败留半成品 →
+    /// 失败分支清理解包目录（默认临时目录），不留半成品；ClauseLog 照记 unpack-failed。</summary>
+    [Fact]
+    public void ChmIngest_HhFailure_CleansDefaultUnpackDir_NoHalfProducts()
+    {
+        string chm = Path.Combine(_root, "fake.chm");
+        File.WriteAllBytes(chm, System.Text.Encoding.ASCII.GetBytes("ITSF\0\0\0\0"));
+        ChmUnpacker.PollIntervalForTests = TimeSpan.FromMilliseconds(5);
+        ChmUnpacker.RunHhForTests = (dest, _) =>
+        {
+            File.WriteAllText(Path.Combine(dest, "half.htm"), "x");   // hh 起跑后失败的半成品
+            return 7;
+        };
+        string def = ChmUnpacker.DefaultUnpackDir()!;
+        var so = new StringWriter(); var ew = new StringWriter();
+        int rc = CommandRouter.Run(new[] { "clause", "chm-ingest", chm, "--project", _proj }, so, ew);
+        Assert.Equal(1, rc);
+        Assert.Contains("CHM 解包失败", ew.ToString());
+        Assert.False(Directory.Exists(def));                          // 失败清理覆盖 unpack 失败分支
+        string log = File.ReadAllText(ClauseLog.PathFor(_agent));
+        Assert.Contains("\"code\":\"unpack-failed\"", log);
+        Assert.Contains("\"level\":\"Error\"", log);
+    }
+
+    /// <summary>「不留半成品」压倒 keep：keep-unpack 只保成功产物——显式 --unpack-dir + --keep-unpack 时
+    /// hh 起跑后失败的半成品同样清理（裁定 1 保证解包前目标目录为空，删除仅及本次 hh 半成品）。</summary>
+    [Fact]
+    public void ChmIngest_HhFailure_KeepUnpackOnlyPreservesSuccess_CleansHalfProducts()
+    {
+        string dest = Path.Combine(_root, "unp-keep");
+        string chm = Path.Combine(_root, "fake2.chm");
+        File.WriteAllBytes(chm, System.Text.Encoding.ASCII.GetBytes("ITSF\0\0\0\0"));
+        ChmUnpacker.PollIntervalForTests = TimeSpan.FromMilliseconds(5);
+        ChmUnpacker.RunHhForTests = (d, _) =>
+        {
+            File.WriteAllText(Path.Combine(d, "half.htm"), "x");
+            return 7;
+        };
+        var so = new StringWriter(); var ew = new StringWriter();
+        int rc = CommandRouter.Run(new[] { "clause", "chm-ingest", chm, "--unpack-dir", dest, "--keep-unpack", "--project", _proj }, so, ew);
+        Assert.Equal(1, rc);
+        Assert.False(Directory.Exists(dest));
+    }
 }

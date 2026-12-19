@@ -28,42 +28,8 @@ public static partial class CommandRouter
         var load = LoadClauseIndex(args, agentDir, stderr);
         if (load.Index is null) { stderr.WriteLine(load.Error!); return 1; }
 
-        // 1) 嵌入档案/密钥（活动嵌入档案）+ 向量守卫 + hybrid 召回（R-5）
-        if (!TryResolveEmbedding(args, agentDir, "clause ask", out var embProfile, out var embKey, out string? embErr,
-                useProfileOption: false))
-        { stderr.WriteLine(embErr); return 1; }
-        var vectors = ClauseVectorStore.Load(ClauseVectorStore.PathFor(agentDir));
-        if (vectors is null) { stderr.WriteLine("无 clause-vectors.json（请先 clause embed）"); return 1; }
-        string indexHash = ClauseVectorStore.HashIndexFile(ClauseIndexStore.PathFor(agentDir));
-        string? invalid = ClauseVectorStore.Validate(vectors, indexHash, embProfile);
-        if (invalid is not null)
-        {
-            ClauseLog.Write(agentDir, ClauseLogLevel.Warn, "clause ask", "search", "vectors-invalid", invalid);
-            stderr.WriteLine(invalid);
-            return 1;
-        }
-        float[] qv;
-        try
-        {
-            using var emb = (EmbeddingClientFactoryForTests ?? ((p, k) => new EmbeddingClient(p, k)))(embProfile, embKey);
-            qv = emb.EmbedTextsAsync(new[] { question }).GetAwaiter().GetResult()[0];
-        }
-        catch (EmbeddingException ex)
-        {
-            ClauseLog.Write(agentDir, ClauseLogLevel.Error, "clause ask", "search", "query-embed-failed", ex.Message,
-                new { status = ex.Status, requestId = ex.RequestId });
-            stderr.WriteLine($"查询嵌入失败: {ex.Message}");
-            return 1;
-        }
-        var hits = ClauseHybridSearch.Search(load.Index, vectors, question, qv, ClauseSearchMode.Hybrid, null, null, topK);
-        if (hits.Count == 0)
-        {
-            ClauseLog.Write(agentDir, ClauseLogLevel.Warn, "clause ask", "search", "empty-recall", "召回为空，拒答");
-            stderr.WriteLine("召回为空，拒答");
-            return 1;
-        }
-
-        // 2) 聊天档案 + 密钥 + 出境闸（照 CommandRouter.Building.cs TryRenderWithLlm 样板；ask 无降级路径→拒答）
+        // 2) 聊天档案 + 出境闸（照 CommandRouter.Building.cs TryRenderWithLlm 样板；ask 无降级路径→拒答）。
+        // 终审 I2：整体前移到查询嵌入（任何网络调用）之前——原先先发查询嵌入才过闸，local-only 项目在被禁前已出境。
         var store = LlmConfigStore.Load(Path.Combine(agentDir, "llm-profiles.json"));
         string? chatName = GetOption(args, "--profile") ?? store.ActiveProfileName;
         var chatProfile = chatName is null ? null
@@ -101,6 +67,43 @@ public static partial class CommandRouter
                     JsonSerializer.Serialize(new { profile = chatProfile.Name, endpoint = chatProfile.Endpoint }), "", "", "", ""));
             }
         }
+
+        // 1) 嵌入档案/密钥（活动嵌入档案）+ 向量守卫 + hybrid 召回（R-5）
+        if (!TryResolveEmbedding(args, agentDir, "clause ask", out var embProfile, out var embKey, out string? embErr,
+                useProfileOption: false))
+        { stderr.WriteLine(embErr); return 1; }
+        var vectors = ClauseVectorStore.Load(ClauseVectorStore.PathFor(agentDir));
+        if (vectors is null) { stderr.WriteLine("无 clause-vectors.json（请先 clause embed）"); return 1; }
+        string indexHash = ClauseVectorStore.HashIndexFile(ClauseIndexStore.PathFor(agentDir));
+        string? invalid = ClauseVectorStore.Validate(vectors, indexHash, embProfile);
+        if (invalid is not null)
+        {
+            ClauseLog.Write(agentDir, ClauseLogLevel.Warn, "clause ask", "search", "vectors-invalid", invalid);
+            stderr.WriteLine(invalid);
+            return 1;
+        }
+        float[] qv;
+        try
+        {
+            using var emb = (EmbeddingClientFactoryForTests ?? ((p, k) => new EmbeddingClient(p, k)))(embProfile, embKey);
+            qv = emb.EmbedTextsAsync(new[] { question }).GetAwaiter().GetResult()[0];
+        }
+        catch (EmbeddingException ex)
+        {
+            ClauseLog.Write(agentDir, ClauseLogLevel.Error, "clause ask", "search", "query-embed-failed", ex.Message,
+                new { status = ex.Status, requestId = ex.RequestId });
+            stderr.WriteLine($"查询嵌入失败: {ex.Message}");
+            return 1;
+        }
+        var hits = ClauseHybridSearch.Search(load.Index, vectors, question, qv, ClauseSearchMode.Hybrid, null, null, topK);
+        if (hits.Count == 0)
+        {
+            ClauseLog.Write(agentDir, ClauseLogLevel.Warn, "clause ask", "search", "empty-recall", "召回为空，拒答");
+            stderr.WriteLine("召回为空，拒答");
+            return 1;
+        }
+
+        // 2) 聊天密钥（原位不动：key 解析/LLM 调用/审计/exit 语义均不动；档案解析+出境闸已前移至查询嵌入之前）
         var protector = new DpapiKeyProtector(Path.Combine(agentDir, "keys"));
         string? chatKey = DpapiKeyProtector.ResolveKey(protector, chatProfile.Name);
         if (string.IsNullOrEmpty(chatKey))

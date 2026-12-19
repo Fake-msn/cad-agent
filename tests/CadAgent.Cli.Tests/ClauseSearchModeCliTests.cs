@@ -67,7 +67,7 @@ public class ClauseSearchModeCliTests : IDisposable
         store.SetActiveEmbedding("emb");
         store.Save();
         Environment.SetEnvironmentVariable("CADAGENT_LLM_API_KEY", "sk-test");
-        CommandRouter.EmbeddingClientFactoryForTests = (p, k) => new EmbeddingClient(p, k, new QueryEmbedHandler());
+        CommandRouter.EmbeddingClientFactoryForTests = (p, k) => new EmbeddingClient(p, k, _embedHandler);
     }
 
     private void SeedVectors(string? indexHashOverride = null)
@@ -80,14 +80,18 @@ public class ClauseSearchModeCliTests : IDisposable
 
     private sealed class QueryEmbedHandler : HttpMessageHandler
     {
+        public int Calls;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            Calls++;
             string json = JsonSerializer.Serialize(new
             { output = new { embeddings = new[] { new { index = 0, embedding = new[] { 1f, 0f, 0f, 0f } } } } });
             return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
             { Content = new StringContent(json, Encoding.UTF8, "application/json") });
         }
     }
+
+    private readonly QueryEmbedHandler _embedHandler = new();
 
     [Fact]
     public void Search_ModeInvalid_ExitsOne()
@@ -131,5 +135,23 @@ public class ClauseSearchModeCliTests : IDisposable
         var (code2, stdout2, _) = Run("clause", "search", "线宽", "--mode", "semantic", "--json");
         Assert.Equal(0, code2);
         Assert.Contains(ClauseId, stdout2);
+    }
+
+    /// <summary>终审 I2：search --mode semantic|hybrid 起手 local-only 硬闸——查询嵌入需出境，
+    /// local-only.txt 存在时 exit 1、零请求（handler 零调用）、stderr 含指引、ClauseLog stage=search/code=local-only。</summary>
+    [Fact]
+    public void Search_Semantic_LocalOnly_RefusedBeforeQueryEmbed()
+    {
+        Assert.Equal(0, Run("clause", "index").Code);
+        SeedEmbedding();
+        SeedVectors();
+        File.WriteAllText(Path.Combine(_agent, "local-only.txt"), "本项目禁止数据出境\n");
+        var (code, _, err) = Run("clause", "search", "线宽", "--mode", "semantic");
+        Assert.Equal(1, code);
+        Assert.Contains("local-only 约束：嵌入需出境，已拒绝", err);
+        Assert.Equal(0, _embedHandler.Calls);   // 不发任何请求（含查询嵌入）
+        string log = File.ReadAllText(ClauseLog.PathFor(_agent));
+        Assert.Contains("\"stage\":\"search\"", log);
+        Assert.Contains("\"code\":\"local-only\"", log);
     }
 }

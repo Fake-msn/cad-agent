@@ -137,4 +137,36 @@ public class ClauseEmbedCliTests : IDisposable
         Assert.Contains("\"code\":\"resume-base-discard\"", log);
         Assert.Contains("InvalidDataException", log);
     }
+
+    /// <summary>终审 I2：clause embed 起手 local-only 硬闸——嵌入需出境，local-only.txt 存在时 exit 1、
+    /// 零请求（handler 零调用）、stderr 含指引、ClauseLog stage=embed/code=local-only。</summary>
+    [Fact]
+    public void Embed_LocalOnly_RefusedWithoutAnyRequest()
+    {
+        string agentDir = Path.Combine(_dir, ".cadagent");
+        string idxJson = JsonSerializer.Serialize(new ClauseIndex(
+            new[] { new ClauseRecord("s#1.1", "s", null, "pending-original", "1.1", null, "条文甲", null, null,
+                ClauseLayer.Verified, "source-text", null, null, "x.htm", ClauseFlags.None) },
+            new Dictionary<string, string> { ["a"] = "b" }, Array.Empty<string>()));
+        Directory.CreateDirectory(agentDir);
+        File.WriteAllText(ClauseIndexStore.PathFor(agentDir), idxJson);
+        var store = LlmConfigStore.Load(Path.Combine(agentDir, "llm-profiles.json"));
+        store.UpsertEmbedding(new EmbeddingProfile("emb", "https://example.test/e", "m", 4, 20, 30));
+        store.SetActiveEmbedding("emb");
+        store.Save();
+        Environment.SetEnvironmentVariable("CADAGENT_LLM_API_KEY", "sk-test");
+        File.WriteAllText(Path.Combine(agentDir, "local-only.txt"), "本项目禁止数据出境\n");
+
+        var h = new FakeHandler();
+        CommandRouter.EmbeddingClientFactoryForTests = (p, k) => new EmbeddingClient(p, k, h);
+        var sw = new StringWriter(); var ew = new StringWriter();
+        Assert.Equal(1, CommandRouter.Run(new[] { "clause", "embed", "--project", _dir }, sw, ew));
+        Assert.Equal(0, h.Calls);                                        // 不发任何请求
+        Assert.Contains("local-only 约束：嵌入需出境，已拒绝", ew.ToString());
+        string log = File.ReadAllText(ClauseLog.PathFor(agentDir));
+        Assert.Contains("\"stage\":\"embed\"", log);
+        Assert.Contains("\"code\":\"local-only\"", log);
+        Assert.Contains("\"level\":\"Error\"", log);
+        Assert.False(File.Exists(ClauseVectorStore.PathFor(agentDir)));  // 不落任何向量
+    }
 }

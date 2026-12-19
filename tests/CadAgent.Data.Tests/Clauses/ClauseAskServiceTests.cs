@@ -98,4 +98,33 @@ public class ClauseAskServiceTests
         Assert.Equal(16, a.Length);
         Assert.NotEqual(a, ClauseAskService.HashQuestion("另一问"));
     }
+
+    // ===== 终审 I1：引用正则含空白——带空格 Id 可引用、且必进校验（不再旁路 fail-closed） =====
+
+    [Fact]
+    public void Ask_SpaceContainingId_IsCitableAndValidated()
+    {
+        const string id = "GBT50062-2008 电力装置的继电保护#15.1.2";
+        var hits = new[] { Hit("GBT50062-2008 电力装置的继电保护", "15.1.2", "接线应简单可靠。") };
+        var r = ClauseAskService.Ask("接线要求？", hits, new FakeLlm(_ => $"接线应简单可靠 [clause:{id}]。"));
+        Assert.True(r.Ok, r.RefusalReason);
+        Assert.Contains(id, r.CitedIds);
+    }
+
+    [Fact]
+    public void Ask_FabricatedSpaceContainingId_RefusedWithIdInReason()
+    {
+        const string fake = "GBT50062-2008 电力装置#99.99.9";
+        var hits = new[] { Hit("s", "8.1.2", "配电箱金属外壳应接地。") };
+        var r = ClauseAskService.Ask("配电箱接地要求？", hits, new FakeLlm(_ => $"见 [clause:{fake}]。"));
+        Assert.False(r.Ok);
+        Assert.Contains(fake, r.RefusalReason);   // 旧正则下该标记不被提取 → 零引用拒答，理由不含 Id（校验旁路）
+    }
+
+    [Fact]
+    public void ExtractCitations_TrimsPaddingAndDedupes()
+    {
+        var cs = ClauseAskService.ExtractCitations("a [clause: s#1.1 ] b [clause:s#1.1] c [clause:t#2.2]");
+        Assert.Equal(new[] { "s#1.1", "t#2.2" }, cs);
+    }
 }

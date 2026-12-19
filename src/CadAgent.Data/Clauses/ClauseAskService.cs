@@ -18,7 +18,9 @@ public static class ClauseAskService
         "你是电气设计规范助手。只依据提供的条款原文回答；引用条款时必须在相应句末标注 [clause:条款ID]，" +
         "ID 必须逐字取自编号表，不得编造条款、ID 或原文未载的数值。";
 
-    private static readonly Regex CitationRx = new(@"\[clause:([^\]\s]+)\]", RegexOptions.Compiled);
+    // 终审 I1：`[clause:…]` 内容允许空白（StandardKey 可含空格，如「GBT50062-2008 电力装置…#15.1.2」）。
+    // 旧 `[^\]\s]+` 令带空格 Id 的标记完全不被提取 → 不进 ValidateCitations，模型可带零校验假引用通过（fail-closed 旁路）。
+    private static readonly Regex CitationRx = new(@"\[clause:([^\]]+?)\]", RegexOptions.Compiled);
 
     public static string BuildPrompt(string question, IReadOnlyList<ClauseHit> hits)
     {
@@ -38,8 +40,9 @@ public static class ClauseAskService
         return sb.ToString();
     }
 
+    /// <summary>提取 [clause:ID] 引用：group Trim 后 Distinct（终审 I1：带空格 Id 可引，`[clause: ID ]` 填充同样归一）。</summary>
     public static IReadOnlyList<string> ExtractCitations(string answer) =>
-        CitationRx.Matches(answer).Select(m => m.Groups[1].Value).Distinct(StringComparer.Ordinal).ToList();
+        CitationRx.Matches(answer).Select(m => m.Groups[1].Value.Trim()).Distinct(StringComparer.Ordinal).ToList();
 
     /// <summary>null=通过（≥1 且全部 ∈ 召回集）；否则返回拒答原因。</summary>
     public static string? ValidateCitations(string answer, IReadOnlyList<ClauseHit> hits)

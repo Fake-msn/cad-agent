@@ -12,6 +12,14 @@ public static partial class CommandRouter
     /// <summary>clause embed [--profile <name>] [--resume]：切块→批量嵌入→clause-vectors.json（部分失败落盘可续跑）。</summary>
     private static int ClauseEmbed(string[] args, string agentDir, string session, TextWriter stdout, TextWriter stderr)
     {
+        // 终审 I2：local-only 硬闸（起手检查，任何请求之前）——嵌入必出境，local-only 项目直接拒绝。
+        if (File.Exists(Path.Combine(agentDir, "local-only.txt")))
+        {
+            ClauseLog.Write(agentDir, ClauseLogLevel.Error, "clause embed", "embed", "local-only",
+                "local-only 约束：嵌入需出境，已拒绝");
+            stderr.WriteLine("local-only 约束：嵌入需出境，已拒绝（请移除 <agentDir>/local-only.txt，或在允许出境的环境执行 clause embed）");
+            return 1;
+        }
         string indexPath = ClauseIndexStore.PathFor(agentDir);
         ClauseIndex? index;
         try { index = ClauseIndexStore.Load(indexPath); }
