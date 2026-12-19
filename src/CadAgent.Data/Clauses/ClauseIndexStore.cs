@@ -49,7 +49,7 @@ public static class ClauseIndexStore
         catch (Exception ex) { return new ClauseIndexLoad(null, $"条款索引损坏: {ex.Message}"); }
         if (index is null) return new ClauseIndexLoad(null, "条款索引未建，请先 clause index");
 
-        var current = ClauseIndexBuilder.HashSources(repoStandardsDir, projectClausesDir);
+        var current = ClauseIndexBuilder.HashSources(repoStandardsDir, projectClausesDir, ChmSourceStore.Load(agentDir));
         if (current.Count != index.SourceHashes.Count ||
             current.Any(kv => !index.SourceHashes.TryGetValue(kv.Key, out var old) ||
                               !string.Equals(old, kv.Value, StringComparison.Ordinal)))

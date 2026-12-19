@@ -5,17 +5,19 @@ namespace CadAgent.Data.Clauses;
 
 /// <summary>
 /// 切片#7：索引构建。仓库层 standards-src（extraction-*.md 已核验 + MinerU_*.json 原始）与项目层
-/// clauses-src（说明书）→ 条款记录；源哈希键 "{tier}:{fileName}"；条目确定性排序；两源皆缺→拒建空索引。
+/// clauses-src（说明书）→ 条款记录；源哈希键 "{tier}:{fileName}"；条目确定性排序；三源皆缺→拒建空索引。
+/// ③CHM 源（解包树 + 整 CHM 文件哈希 chm:{fileName}）可选并入。
 /// </summary>
 public static class ClauseIndexBuilder
 {
-    public static ClauseIndex Build(string repoStandardsDir, string projectClausesDir)
+    public static ClauseIndex Build(string repoStandardsDir, string projectClausesDir, ChmIngestInput? chm = null)
     {
         bool repoExists = Directory.Exists(repoStandardsDir);
         bool projExists = Directory.Exists(projectClausesDir);
-        if (!repoExists && !projExists)
+        bool chmExists = chm is not null && Directory.Exists(chm.UnpackDir);
+        if (!repoExists && !projExists && !chmExists)
             throw new InvalidOperationException(
-                "未找到条文源（standards-src 与 clauses-src 均不存在），不建空索引");
+                "未找到条文源（standards-src、clauses-src 与 CHM 解包目录均不存在），不建空索引");
 
         var entries = new List<ClauseRecord>();
         var skipped = new List<string>();
@@ -55,6 +57,22 @@ public static class ClauseIndexBuilder
             }
         }
 
+        if (chm is not null)
+        {
+            hashes[$"chm:{Path.GetFileName(chm.ChmPath)}"] =
+                File.Exists(chm.ChmPath) ? HashFile(chm.ChmPath) : "<missing>";
+            if (Directory.Exists(chm.UnpackDir))
+            {
+                foreach (var top in Directory.EnumerateDirectories(chm.UnpackDir).OrderBy(p => p, StringComparer.Ordinal))
+                    foreach (var sd in Directory.EnumerateDirectories(top).OrderBy(p => p, StringComparer.Ordinal))
+                    {
+                        var r = ChmHtmlSegmenter.SegmentStandard(sd, Path.GetFileName(sd), chm.UnpackDir);
+                        entries.AddRange(r.Entries);
+                        skipped.AddRange(r.Skipped);
+                    }
+            }
+        }
+
         var marked = ClauseDuplicateMarker.Mark(entries)
             .OrderBy(e => e.StandardKey, StringComparer.Ordinal)
             .ThenBy(e => e.Clause, StringComparer.Ordinal)
@@ -65,7 +83,7 @@ public static class ClauseIndexBuilder
     }
 
     /// <summary>当前源文件哈希（stale 判据）；与 Build 同口径。</summary>
-    public static IReadOnlyDictionary<string, string> HashSources(string repoStandardsDir, string projectClausesDir)
+    public static IReadOnlyDictionary<string, string> HashSources(string repoStandardsDir, string projectClausesDir, string? chmPath = null)
     {
         var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
         if (Directory.Exists(repoStandardsDir))
@@ -81,6 +99,8 @@ public static class ClauseIndexBuilder
                          .OrderBy(p => p, StringComparer.Ordinal))
                 hashes[$"project:{Path.GetFileName(path)}"] = HashFile(path);
         }
+        if (chmPath is not null)
+            hashes[$"chm:{Path.GetFileName(chmPath)}"] = File.Exists(chmPath) ? HashFile(chmPath) : "<missing>";
         return hashes;
     }
 
