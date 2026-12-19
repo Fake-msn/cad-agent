@@ -19,6 +19,7 @@ public sealed class LlmConfigStore
 
     private readonly string _configPath;
     private readonly List<ProviderProfile> _profiles = new();
+    private readonly List<EmbeddingProfile> _embeddingProfiles = new();
 
     public LlmConfigStore(string configPath)
     {
@@ -28,6 +29,10 @@ public sealed class LlmConfigStore
     public IReadOnlyList<ProviderProfile> Profiles => _profiles;
 
     public string? ActiveProfileName { get; private set; }
+
+    public IReadOnlyList<EmbeddingProfile> EmbeddingProfiles => _embeddingProfiles;
+
+    public string? ActiveEmbeddingProfileName { get; private set; }
 
     /// <summary>新增或同名替换（OrdinalIgnoreCase）；先经 ProfileValidator 校验。</summary>
     public void Upsert(ProviderProfile p)
@@ -56,10 +61,34 @@ public sealed class LlmConfigStore
         ActiveProfileName = p.Name;
     }
 
+    /// <summary>新增或同名替换嵌入档案（OrdinalIgnoreCase）；name/model/endpoint 须齐且 endpoint 为 http(s) 绝对 Uri。</summary>
+    public void UpsertEmbedding(EmbeddingProfile p)
+    {
+        if (string.IsNullOrWhiteSpace(p.Name) || string.IsNullOrWhiteSpace(p.Model) || !Uri.TryCreate(p.Endpoint, UriKind.Absolute, out var u)
+            || (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps))
+            throw new InvalidProfileException("嵌入档案非法（name/model/endpoint 须齐且 endpoint 为 http(s) 绝对 Uri）");
+        int i = _embeddingProfiles.FindIndex(x => string.Equals(x.Name, p.Name, StringComparison.OrdinalIgnoreCase));
+        if (i >= 0) _embeddingProfiles[i] = p; else _embeddingProfiles.Add(p);
+    }
+
+    /// <summary>设置活动嵌入档案（OrdinalIgnoreCase 匹配，存规范名）；不存在 → InvalidProfileException。</summary>
+    public void SetActiveEmbedding(string name)
+    {
+        var p = _embeddingProfiles.Find(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (p is null) throw new InvalidProfileException($"嵌入档案不存在: {name}");
+        ActiveEmbeddingProfileName = p.Name;
+    }
+
     /// <summary>原子写：先完整写同目录 tmp 再 Move 覆盖——中途崩溃磁盘旧文件完整。</summary>
     public void Save()
     {
-        var doc = new ConfigDoc { Profiles = _profiles, ActiveProfileName = ActiveProfileName };
+        var doc = new ConfigDoc
+        {
+            Profiles = _profiles,
+            ActiveProfileName = ActiveProfileName,
+            EmbeddingProfiles = _embeddingProfiles,
+            ActiveEmbeddingProfileName = ActiveEmbeddingProfileName,
+        };
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(_configPath))!);
         string json = JsonSerializer.Serialize(doc, JsonOpts) + "\n";
         string tmp = _configPath + ".tmp";
@@ -78,6 +107,8 @@ public sealed class LlmConfigStore
             {
                 store._profiles.AddRange(doc.Profiles);
                 store.ActiveProfileName = doc.ActiveProfileName;
+                if (doc.EmbeddingProfiles is not null) store._embeddingProfiles.AddRange(doc.EmbeddingProfiles);
+                store.ActiveEmbeddingProfileName = doc.ActiveEmbeddingProfileName;
             }
         }
         return store;
@@ -88,5 +119,7 @@ public sealed class LlmConfigStore
     {
         public List<ProviderProfile> Profiles { get; set; } = new();
         public string? ActiveProfileName { get; set; }
+        public List<EmbeddingProfile> EmbeddingProfiles { get; set; } = new();
+        public string? ActiveEmbeddingProfileName { get; set; }
     }
 }
