@@ -33,6 +33,34 @@ public class ClauseEmbedCliTests : IDisposable
         }
     }
 
+    /// <summary>ISTQB F2 夹具：第 1 批请求（按批首条文本识别；客户端 5xx 有界重试的多次尝试全部命中）返回 500，
+    /// 后续批成功；Calls 计数供「续跑只增加缺失批」断言。FailFirstBatchRequests 在 --resume 前置 false 模拟缺失批恢复。</summary>
+    private sealed class FailFirstBatchHandler : HttpMessageHandler
+    {
+        private readonly string _failText;
+        public int Calls;
+        public bool FailFirstBatchRequests = true;
+
+        public FailFirstBatchHandler(string failText) => _failText = failText;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Calls++;
+            var body = request.Content!.ReadAsStringAsync(ct).Result;
+            using var d = JsonDocument.Parse(body);
+            var contents = d.RootElement.GetProperty("input").GetProperty("contents");
+            int n = contents.GetArrayLength();
+            bool firstBatch = n > 0 && contents[0].GetProperty("text").GetString() == _failText;
+            if (FailFirstBatchRequests && firstBatch)
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError)
+                { Content = new StringContent("{}", Encoding.UTF8, "application/json") });
+            var embs = Enumerable.Range(0, n).Select(i => new { index = i, embedding = new[] { 0.1f, 0.2f, 0.3f, 0.4f } }).ToArray();
+            string json = JsonSerializer.Serialize(new { output = new { embeddings = embs } });
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            { Content = new StringContent(json, Encoding.UTF8, "application/json") });
+        }
+    }
+
     [Fact]
     public void Embed_WritesVectors_ThenResumeIsNoop()
     {
@@ -168,5 +196,63 @@ public class ClauseEmbedCliTests : IDisposable
         Assert.Contains("\"code\":\"local-only\"", log);
         Assert.Contains("\"level\":\"Error\"", log);
         Assert.False(File.Exists(ClauseVectorStore.PathFor(agentDir)));  // 不落任何向量
+    }
+
+    /// <summary>ISTQB F2：clause embed 部分失败+续跑链——第 1 批 500、后续批成功；首跑 exit 1（miss 行+
+    /// 仅成功批条数落盘+batch-failed 日志），二次 --resume 只补缺失批（首轮成功批不重嵌）。</summary>
+    [Fact]
+    public void Embed_FirstBatchFailsThenResume_CompletesMissingBatchOnly()
+    {
+        string agentDir = Path.Combine(_dir, ".cadagent");
+        string idxJson = JsonSerializer.Serialize(new ClauseIndex(
+            new[]
+            {
+                new ClauseRecord("s#1.1", "s", null, "pending-original", "1.1", null, "条文甲", null, null,
+                    ClauseLayer.Verified, "source-text", null, null, "x.htm", ClauseFlags.None),
+                new ClauseRecord("s#1.2", "s", null, "pending-original", "1.2", null, "条文乙", null, null,
+                    ClauseLayer.Verified, "source-text", null, null, "x.htm", ClauseFlags.None),
+                new ClauseRecord("s#1.3", "s", null, "pending-original", "1.3", null, "条文丙", null, null,
+                    ClauseLayer.Verified, "source-text", null, null, "x.htm", ClauseFlags.None),
+                new ClauseRecord("s#1.4", "s", null, "pending-original", "1.4", null, "条文丁", null, null,
+                    ClauseLayer.Verified, "source-text", null, null, "x.htm", ClauseFlags.None),
+            },
+            new Dictionary<string, string> { ["a"] = "b" }, Array.Empty<string>()));
+        Directory.CreateDirectory(agentDir);
+        File.WriteAllText(ClauseIndexStore.PathFor(agentDir), idxJson);
+
+        var store = LlmConfigStore.Load(Path.Combine(agentDir, "llm-profiles.json"));
+        store.UpsertEmbedding(new EmbeddingProfile("emb", "https://example.test/e", "m", 4, 2, 30)); // BatchSize=2 → 2 批
+        store.SetActiveEmbedding("emb");
+        store.Save();
+
+        Environment.SetEnvironmentVariable("CADAGENT_LLM_API_KEY", "sk-test");
+        var h = new FailFirstBatchHandler("条文甲");
+        CommandRouter.EmbeddingClientFactoryForTests = (p, k) => new EmbeddingClient(p, k, h);
+
+        // 首跑：batch 1（s#1.1/s#1.2）500 失败，batch 2（s#1.3/s#1.4）成功
+        var sw = new StringWriter(); var ew = new StringWriter();
+        Assert.Equal(1, CommandRouter.Run(new[] { "clause", "embed", "--project", _dir }, sw, ew));
+        Assert.Contains("miss\t", ew.ToString());
+        Assert.Contains("miss\ts#1.1#0", ew.ToString());
+        Assert.Contains("miss\ts#1.2#0", ew.ToString());
+        var v = ClauseVectorStore.Load(ClauseVectorStore.PathFor(agentDir))!;
+        Assert.Equal(2, v.Vectors.Count);                       // 向量数=成功批条数
+        Assert.Contains(v.Vectors, x => x.ClauseId == "s#1.3");
+        Assert.Contains(v.Vectors, x => x.ClauseId == "s#1.4");
+        Assert.DoesNotContain(v.Vectors, x => x.ClauseId == "s#1.1");
+        string log = File.ReadAllText(ClauseLog.PathFor(agentDir));
+        Assert.Contains("\"stage\":\"embed-batch\"", log);
+        Assert.Contains("\"code\":\"batch-failed\"", log);
+
+        // 二次 --resume：缺失批补齐、首轮成功批不重嵌（handler 调用数只增加缺失批）
+        h.FailFirstBatchRequests = false;
+        int callsAfterFirstRun = h.Calls;
+        sw = new StringWriter(); ew = new StringWriter();
+        Assert.Equal(0, CommandRouter.Run(new[] { "clause", "embed", "--project", _dir, "--resume" }, sw, ew));
+        Assert.Equal(callsAfterFirstRun + 1, h.Calls);           // 仅缺失批 1 次请求（无重试）
+        var v2 = ClauseVectorStore.Load(ClauseVectorStore.PathFor(agentDir))!;
+        Assert.Equal(4, v2.Vectors.Count);                       // 补齐全量
+        Assert.Contains(v2.Vectors, x => x.ClauseId == "s#1.1");
+        Assert.Contains(v2.Vectors, x => x.ClauseId == "s#1.2");
     }
 }

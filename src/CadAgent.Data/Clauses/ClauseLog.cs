@@ -20,8 +20,9 @@ public static class ClauseLog
     internal static long MaxBytesForTests = MaxBytes;
 
     private static readonly Regex SkRx = new(@"sk-[A-Za-z0-9._\-]+", RegexOptions.Compiled);
-    // 键/值两侧允许可选引号（JSON 形态 "apiKey":"xxx"），值收窄为引号串或 [^"\s,}]+（不吞后续 JSON）
-    private static readonly Regex AuthWordRx = new("""(?i)("?)(authorization|api[_-]?key)("?)\s*[:=]\s*(?<v>"[^"]*"?|[^"\s,}]+)""", RegexOptions.Compiled);
+    // 键/值两侧允许可选引号（JSON 形态 "apiKey":"xxx"）；值打码到引号闭合（若带引号）或 `,`/`}`/换行/行尾——
+    // 多词值（如 "Bearer abc.def"）整段掩成 sk-*** 不留 token 本体（ISTQB F1：原 [^"\s,}]+ 遇空格即停会漏掩）
+    private static readonly Regex AuthWordRx = new("""(?i)("?)(authorization|api[_-]?key)("?)\s*[:=]\s*(?<v>"[^"]*"|[^\r\n,}]+)""", RegexOptions.Compiled);
     private static readonly JsonSerializerOptions JsonOpts = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     public static string PathFor(string agentDir) => Path.Combine(agentDir, "logs", FileName);

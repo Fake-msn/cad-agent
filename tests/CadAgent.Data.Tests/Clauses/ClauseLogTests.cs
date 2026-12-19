@@ -28,6 +28,26 @@ public class ClauseLogTests : IDisposable
         Assert.DoesNotContain("bearer-abc", ClauseLog.Redact("authorization: bearer-abc"));
     }
 
+    /// <summary>ISTQB F1：多词 auth 值（Bearer + token）整段打码——原值模式遇空格即停会漏 token 本体。</summary>
+    [Fact]
+    public void Redact_MasksMultiWordAuthValue_BearerTokenNotLeaked()
+    {
+        string s = ClauseLog.Redact("Authorization: Bearer abc.def");
+        Assert.Equal("Authorization:sk-***", s);
+        Assert.DoesNotContain("abc.def", s);
+        Assert.DoesNotContain("Bearer", s);
+    }
+
+    /// <summary>ISTQB F1：JSON 形态值含空格整体打码，引号形态保留、`"x":1` 结构不吞。</summary>
+    [Fact]
+    public void Redact_MasksQuotedJsonAuthValueWithSpaces_KeepsStructure()
+    {
+        string s = ClauseLog.Redact("{\"apiKey\":\"plain-sec ret\",\"x\":1}");
+        Assert.DoesNotContain("plain-sec ret", s);
+        Assert.Contains("\"apiKey\":\"sk-***\"", s);
+        Assert.Contains("\"x\":1", s);
+    }
+
     [Fact]
     public void Write_AppendsJsonLineWithFieldsAndNoSecret()
     {
