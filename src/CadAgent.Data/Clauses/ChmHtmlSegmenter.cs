@@ -28,7 +28,7 @@ public static class ChmHtmlSegmenter
     /// 修复①：列举项（「1 进出建筑物外墙处的金属管线；」）几乎都带句末标点或超长，不再被当章边界截断；
     /// 残余风险（披露）：≤20 字且无句末标点的短列举项仍会被当章标题收口。</summary>
     internal static bool LooksLikeHeading(string s) =>
-        s.Length <= 20 && Array.IndexOf(SentenceEndChars, s[^1]) < 0;
+        s.Length is > 0 and <= 20 && Array.IndexOf(SentenceEndChars, s[^1]) < 0;
 
     private static readonly Regex CommentaryNameRx = new(@"^t\d+\.", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
