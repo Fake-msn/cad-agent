@@ -39,17 +39,18 @@ public static class ChmHtmlSegmenter
         return name.Contains("条文说明") || CommentaryNameRx.IsMatch(name);
     }
 
-    /// <summary>文件是否位于名为「条文说明」的子目录内（目录级排除口径，兜底递归时用）。</summary>
-    private static bool InNamedTiaowenDir(string file, string standardDir)
+    /// <summary>文件是否位于名为「条文说明」的子目录内（目录级排除口径，兜底递归时用）。
+    /// 根边界先行：标准目录自身名恰为「条文说明」时不得整树误排除。</summary>
+    internal static bool InNamedTiaowenDir(string file, string standardDir)
     {
         string root = Path.GetFullPath(standardDir)
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         for (string? d = Path.GetDirectoryName(Path.GetFullPath(file)); d is not null; d = Path.GetDirectoryName(d))
         {
-            if (Path.GetFileName(d) == "条文说明") return true;
             if (string.Equals(d.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
                     root, StringComparison.Ordinal))
                 return false;
+            if (Path.GetFileName(d) == "条文说明") return true;
         }
         return false;
     }
@@ -80,11 +81,14 @@ public static class ChmHtmlSegmenter
             // 零条文兜底（2026-12-23 未入库面拾遗）：顶层无 htm 时扫子目录（如 GB50098-2009 的
             // htm401/ 原文 + htm401tw/ 条文说明，条文说明件仍按文件名规则加 -说明 后缀）。
             // 外科口径：顶层已有 htm 的标准不递归——tw/TW 说明子目录拾遗属后续口径决策，
-            // 不得静默改变已收口账面；「条文说明」目录整体排除口径不变。
-            files = Directory.EnumerateFiles(standardDir, "*", SearchOption.AllDirectories)
-                .Where(f => (f.EndsWith(".htm", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
-                            && !InNamedTiaowenDir(f, standardDir))
+            // 不得静默改变已收口账面；「条文说明」目录整体排除口径不变（任意深度，进 skipped 账面）。
+            var all = Directory.EnumerateFiles(standardDir, "*", SearchOption.AllDirectories)
+                .Where(f => f.EndsWith(".htm", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
                 .OrderBy(f => f, StringComparer.Ordinal).ToList();
+            int excluded = all.Count(f => InNamedTiaowenDir(f, standardDir));
+            if (excluded > 0)
+                skipped.Add($"{standardKey}: 条文说明目录不入条文索引（递归排除 {excluded} 文件）");
+            files = all.Where(f => !InNamedTiaowenDir(f, standardDir)).ToList();
         }
         if (files.Count == 0) { skipped.Add($"{standardKey}: 无 HTML 文件"); return new ExtractionSegmentResult(entries, skipped); }
 
