@@ -266,4 +266,112 @@ public class ChmHtmlSegmenterTests : IDisposable
     {
         Assert.Equal(expected, ChmHtmlSegmenter.IsCommentarySource(sourceFile));
     }
+
+    // —— 未入库面拾遗（2026-12-23 MinerU 回补切片）：零条文兜底扫子目录 ——
+
+    [Fact]
+    public void SegmentStandard_TopLevelEmpty_RecursesIntoSubdirs_ExcludingTiaowenDir()
+    {
+        // GB50098-2009 形态：正文/条文说明藏在 htm401/ 与 htm401tw/ 子目录，顶层无 htm。
+        string root = Path.Combine(_root, "unp");
+        string std = Path.Combine(root, "规范", "GB50098-2009");
+        Directory.CreateDirectory(Path.Combine(std, "htm401"));
+        Directory.CreateDirectory(Path.Combine(std, "htm401", "条文说明"));   // 二级目录也须排除
+        Directory.CreateDirectory(Path.Combine(std, "htm401tw"));
+        Directory.CreateDirectory(Path.Combine(std, "条文说明"));
+        var gb = System.Text.Encoding.GetEncoding("gb18030");
+        File.WriteAllText(Path.Combine(std, "htm401", "01.htm"),
+            "<p>3.1.1</p><p>人民防空工程的防火设计必须贯彻预防为主、防消结合的方针，本条为强制性条文，设计文件应严格执行并经审查合格后方可施工。</p>", gb);
+        File.WriteAllText(Path.Combine(std, "htm401", "条文说明", "y.htm"),
+            "<p>3.1.1  二级目录内条文说明必须被排除，此文件若出条即为深度排除回归。</p>", gb);
+        File.WriteAllText(Path.Combine(std, "htm401tw", "t01.htm"),
+            "<p>3.1.1  本条说明了防火设计方针的制定依据与执行要求，供设计人员理解条文原意时参考使用。</p>", gb);
+        File.WriteAllText(Path.Combine(std, "条文说明", "x.htm"),
+            "<p>3.1.1  目录级条文说明目录整体不入索引，此文件必须被跳过不得出条。</p>", gb);
+
+        var r = ChmHtmlSegmenter.SegmentStandard(std, "GB50098-2009", root);
+
+        Assert.Equal(2, r.Entries.Count);
+        Assert.Contains(r.Entries, e => e.Id == "GB50098-2009#3.1.1"
+            && e.Text.Contains("预防为主"));
+        Assert.Contains(r.Entries, e => e.Id == "GB50098-2009#3.1.1-说明"
+            && e.Text.Contains("制定依据"));
+        // 递归排除的负向证据（计数断言是排除行为的钉子；SourceFile 顺带钉相对路径形态）。
+        Assert.All(r.Entries, e => Assert.DoesNotContain("条文说明", e.SourceFile));
+        Assert.All(r.Entries, e => Assert.Contains("GB50098-2009/", e.SourceFile.Replace('\\', '/')));
+        Assert.Contains(r.Entries, e => e.SourceFile.Replace('\\', '/').EndsWith("htm401/01.htm"));
+        Assert.Contains(r.Skipped, s => s.Contains("递归排除"));
+    }
+
+    [Fact]
+    public void SegmentStandard_TopLevelHasHtm_DoesNotRecurseIntoSubdirs()
+    {
+        // 外科口径：顶层已有 htm 的标准不递归（tw/TW 说明子目录拾遗属后续口径，不得静默改变已收口账面）。
+        string root = Path.Combine(_root, "unp2");
+        string std = Path.Combine(root, "规范", "GB50034-2024");
+        Directory.CreateDirectory(Path.Combine(std, "tw"));
+        var gb = System.Text.Encoding.GetEncoding("gb18030");
+        File.WriteAllText(Path.Combine(std, "01.htm"),
+            "<p>3.1.1</p><p>照明节能设计应符合国家现行有关标准的规定，本条在顶层文件内，必须被切分入库为唯一条目，且不得被子目录内容并入或覆盖，以保证已收口账面的行为稳定不变。</p>", gb);
+        File.WriteAllText(Path.Combine(std, "tw", "t01.htm"),
+            "<p>3.1.1  子目录内条文说明本轮不得入库，此文件若出条即为口径回归。</p>", gb);
+
+        var r = ChmHtmlSegmenter.SegmentStandard(std, "GB50034-2024", root);
+
+        var c = Assert.Single(r.Entries);
+        Assert.Equal("GB50034-2024#3.1.1", c.Id);
+        Assert.Contains("照明节能设计", c.Text);
+    }
+
+    [Fact]
+    public void SegmentStandard_TopLevelOnlyNonHtm_StillRecurses()
+    {
+        // 递归触发判据是「htm 过滤后为 0」而非「目录为空」：顶层只有纯图文件时同样兜底。
+        string root = Path.Combine(_root, "unp3");
+        string std = Path.Combine(root, "规范", "Z90001");
+        Directory.CreateDirectory(Path.Combine(std, "body"));
+        var gb = System.Text.Encoding.GetEncoding("gb18030");
+        File.WriteAllBytes(Path.Combine(std, "cover.jpg"), new byte[] { 0xFF, 0xD8, 0xFF });
+        File.WriteAllText(Path.Combine(std, "body", "01.htm"),
+            "<p>1.0.1</p><p>本标准适用于新建工程的验收，全部条文内容均位于子目录文件内，顶层只有封面图片而没有任何超文本文件，兜底递归必须照常扫到本文件并切出条款。</p>", gb);
+
+        var r = ChmHtmlSegmenter.SegmentStandard(std, "Z90001", root);
+
+        var c = Assert.Single(r.Entries);
+        Assert.Equal("Z90001#1.0.1", c.Id);
+    }
+
+    [Fact]
+    public void SegmentStandard_SubdirNonPrefixedCommentary_SameIdCollision_MarkedByDuplicateMarker()
+    {
+        // 表征现状（PR#59 审查 Important-1 披露）：子目录内不带 t 前缀的说明件不加 -说明 后缀，
+        // 与原文同条款号 → 同 Id 撞车 → ClauseDuplicateMarker 打 Duplicate、ClauseResolver 拒载
+        // （原条文一并不可解析）。本轮真实数据 t 前缀齐全未踩中；若未来改口径（目录名判说明等），
+        // 本用例应有意识变红并同步更新披露。
+        string root = Path.Combine(_root, "unp4");
+        string std = Path.Combine(root, "规范", "Z90002");
+        Directory.CreateDirectory(Path.Combine(std, "htm401"));
+        Directory.CreateDirectory(Path.Combine(std, "htm401tw"));
+        var gb = System.Text.Encoding.GetEncoding("gb18030");
+        File.WriteAllText(Path.Combine(std, "htm401", "01.htm"),
+            "<p>3.1.1</p><p>原文条款正文位于主子目录内，本条用于与无前缀说明件构造同号撞车的现状表征。</p>", gb);
+        File.WriteAllText(Path.Combine(std, "htm401tw", "02.htm"),
+            "<p>3.1.1  说明件但文件名不带 t 前缀，按现行文件名规则不会加后缀，将与原文同号撞车。</p>", gb);
+
+        var r = ChmHtmlSegmenter.SegmentStandard(std, "Z90002", root);
+
+        Assert.Equal(2, r.Entries.Count);
+        Assert.All(r.Entries, e => Assert.Equal("Z90002#3.1.1", e.Id));   // 同 Id（无后缀）
+    }
+
+    [Theory]
+    [InlineData("规范/GB50098-2009/条文说明/x.htm", "规范/GB50098-2009", true)]      // 直接子目录
+    [InlineData("规范/G/htm401/条文说明/y.htm", "规范/G", true)]                    // 二级
+    [InlineData("规范/G/a/b/条文说明/z.htm", "规范/G", true)]                       // 三级
+    [InlineData("规范/G/htm401/01.htm", "规范/G", false)]                          // 普通子目录
+    [InlineData("规范/条文说明/GB9-1/x.htm", "规范/条文说明/GB9-1", false)]         // 根自身名为条文说明：不得整树误排除
+    public void InNamedTiaowenDir_DepthAndRootBoundary(string file, string std, bool expected)
+    {
+        Assert.Equal(expected, ChmHtmlSegmenter.InNamedTiaowenDir(file, std));
+    }
 }
