@@ -34,6 +34,21 @@ public class AcadNativeLiveTests : IClassFixture<AcadNativeLiveFixture>
     }
 
     /// <summary>
+    /// 崩溃分析处理意见 #5（2026-12-23）：「附着中止」= 附着前进程崩溃（环境性启动崩溃，
+    /// 零 COM 数据调用即死，取证见 StartupCrashForensics）→ 自动重试一次再定绿红；
+    /// 附着超时/归属校验失败等不重试、维持响亮失败。
+    /// </summary>
+    private void WithStartupCrashRetry(Action body)
+    {
+        try { body(); }
+        catch (CadRuntimeException ex) when (AcadAttach.IsProcessExitedMessage(ex.Message))
+        {
+            _out.WriteLine("环境性启动崩溃（附着中止），自动重试一次: " + ex.Message.Split('\n')[0]);
+            body();
+        }
+    }
+
+    /// <summary>
     /// ① 读参基准（spike 逐字闭合）：copyPath 形态自启 /p 天正 + 自开 + 读完即关，
     /// TDbWall 21E00 的 LeftWidth/Height/Volume 逐字相等，Class=Wall、ReadOk=true、Layer 非空。
     /// census 计数只记日志（不硬断言 census 数字——标本/版本可变）。
@@ -42,23 +57,25 @@ public class AcadNativeLiveTests : IClassFixture<AcadNativeLiveFixture>
     public void ReadNativeParams_LiveSpecimen_TDbWallParamsVerbatim()
     {
         RequireLiveEnvironment();
+        WithStartupCrashRetry(() =>
+        {
+            using var rt = new AcadRuntime();
+            var sw = Stopwatch.StartNew();
+            var records = rt.ReadNativeParams(_fx.CopyPath);
+            sw.Stop();
 
-        using var rt = new AcadRuntime();
-        var sw = Stopwatch.StartNew();
-        var records = rt.ReadNativeParams(_fx.CopyPath);
-        sw.Stop();
+            AssertWallBaseline(Find(records, WallHandle), "首读");
 
-        AssertWallBaseline(Find(records, WallHandle), "首读");
+            // 全读无失败（nativeReadFailed 近零的诚实边界；ReadOk=false 不得被当成"无此实体"吞掉）。
+            Assert.False(records.Any(r => !r.ReadOk), "全读出现 ReadOk=false（忙窗耗尽/空读）");
+            var tdb = records.Count(r => r.ObjectName.StartsWith("TDb", StringComparison.Ordinal));
+            _out.WriteLine($"records={records.Count} tdb={tdb} elapsed={sw.ElapsedMilliseconds}ms " +
+                           $"layers={DistinctLayers(records)}");
+            Assert.True(tdb > 0, "TDb ObjectName 计数为 0（天正未加载或类名通道失效）");
 
-        // 全读无失败（nativeReadFailed 近零的诚实边界；ReadOk=false 不得被当成"无此实体"吞掉）。
-        Assert.False(records.Any(r => !r.ReadOk), "全读出现 ReadOk=false（忙窗耗尽/空读）");
-        var tdb = records.Count(r => r.ObjectName.StartsWith("TDb", StringComparison.Ordinal));
-        _out.WriteLine($"records={records.Count} tdb={tdb} elapsed={sw.ElapsedMilliseconds}ms " +
-                       $"layers={DistinctLayers(records)}");
-        Assert.True(tdb > 0, "TDb ObjectName 计数为 0（天正未加载或类名通道失效）");
-
-        rt.Dispose();
-        _fx.AssertCanaries("read-params");
+            rt.Dispose();
+            _fx.AssertCanaries("read-params");
+        });
     }
 
     /// <summary>
@@ -69,19 +86,21 @@ public class AcadNativeLiveTests : IClassFixture<AcadNativeLiveFixture>
     public void BusyWindow_FirstReadRightAfterCreation_AbsorbedByProductionRetries()
     {
         RequireLiveEnvironment();
+        WithStartupCrashRetry(() =>
+        {
+            using var rt = new AcadRuntime();
+            var sw = Stopwatch.StartNew();
+            var records = rt.ReadNativeParams(_fx.CopyPath); // 创建后首读（忙窗注入点）
+            sw.Stop();
 
-        using var rt = new AcadRuntime();
-        var sw = Stopwatch.StartNew();
-        var records = rt.ReadNativeParams(_fx.CopyPath); // 创建后首读（忙窗注入点）
-        sw.Stop();
+            AssertWallBaseline(Find(records, WallHandle), "创建后首读");
+            Assert.False(records.Any(r => !r.ReadOk), "创建后首读出现 ReadOk=false（忙窗未被吸收）");
+            Assert.True(records.Count > 0, "创建后首读模型空间读空");
 
-        AssertWallBaseline(Find(records, WallHandle), "创建后首读");
-        Assert.False(records.Any(r => !r.ReadOk), "创建后首读出现 ReadOk=false（忙窗未被吸收）");
-        Assert.True(records.Count > 0, "创建后首读模型空间读空");
-
-        _out.WriteLine($"firstReadAfterCreation elapsed={sw.ElapsedMilliseconds}ms records={records.Count}");
-        rt.Dispose();
-        _fx.AssertCanaries("busy-window");
+            _out.WriteLine($"firstReadAfterCreation elapsed={sw.ElapsedMilliseconds}ms records={records.Count}");
+            rt.Dispose();
+            _fx.AssertCanaries("busy-window");
+        });
     }
 
     /// <summary>
@@ -97,7 +116,11 @@ public class AcadNativeLiveTests : IClassFixture<AcadNativeLiveFixture>
     public void HandleOps_OnCopy_ChangeLayerMoveStaleDelete_ReadBack()
     {
         RequireLiveEnvironment();
+        WithStartupCrashRetry(HandleOpsCore);
+    }
 
+    private void HandleOpsCore()
+    {
         using var rt = new AcadRuntime();
         // 前读：自启 /p 天正 + 自开 + 读完即关（同时完成 TArch 会话开路，后续 Open 复用同实例）。
         var before = rt.ReadNativeParams(_fx.CopyPath);
