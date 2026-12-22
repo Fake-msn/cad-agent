@@ -65,6 +65,11 @@ public static class AcadAttach
     /// <summary>本方进程已退出时的附着中止文案（逐字钉住；调用方/单测按此判定"中止"而非"超时"）。</summary>
     internal const string ProcessExitedMessage = "本方 AutoCAD 进程已退出（附着中止）";
 
+    /// <summary>「附着中止」分类谓词（崩溃分析处理意见 #5）：消息以钉住文案开头（上层可追加取证行）。
+    /// live 用例据此把「附着前进程崩溃」与「附着超时」区分——仅前者按环境性启动崩溃重试。</summary>
+    internal static bool IsProcessExitedMessage(string message) =>
+        message.StartsWith(ProcessExitedMessage, StringComparison.Ordinal);
+
     // ---- fix/acad-rot-pid-filter：按本方 PID 过滤的 ROT 附着 ----
 
     /// <summary>ROT 候选过滤器（缝，单测注入；默认 <see cref="DefaultRotAttachByPid"/>）：
