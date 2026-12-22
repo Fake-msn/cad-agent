@@ -92,4 +92,27 @@ public class ChmHtmlSegmenterTests : IDisposable
         Assert.Contains(r2.Skipped, s => s.Contains("条文说明"));
         Assert.EndsWith("01.htm", r2.Entries[0].SourceFile.Replace('\\', '/'));
     }
+
+    [Fact]
+    public void Segment_FamilyB_ListItemWithTerminalPunct_NotChapterBoundary()
+    {
+        string html = "<p>7．3  等电位联结</p><p>建筑物内的接地导体应实施保护等电位联结：<br>1 进出建筑物外墙处的金属管线；<br>2 钢筋混凝土结构中的钢筋。</p>";
+        var r = ChmHtmlSegmenter.SegmentHtml(html, "s1", null, "dir/a.htm");
+        var c = Assert.Single(r.Entries);
+        Assert.Equal("7.3", c.Clause);
+        Assert.Contains("1 进出建筑物外墙处的金属管线；", c.Text);
+        Assert.Contains("2 钢筋混凝土结构中的钢筋。", c.Text);
+    }
+
+    [Fact]
+    public void Segment_FamilyB_ChapterHeadingStillFlushes_LongListItemStays()
+    {
+        string html = "<p>9．2．1  概述</p><p>脉冲效应正文。</p><p>5  特殊波形</p><p>章外文本不进上一条。</p>" +
+                      "<p>6．1  小节标题</p><p>1 我国各工厂对采用树干式配电已有相当长时间，绝大部分车间的运行电工没有对此配电方式提出否定的意见</p><p>列举后文。</p>";
+        var r = ChmHtmlSegmenter.SegmentHtml(html, "s2", null, "dir/b.htm");
+        Assert.Equal(2, r.Entries.Count);
+        Assert.DoesNotContain("章外文本", r.Entries[0].Text);
+        Assert.Contains("1 我国各工厂", r.Entries[1].Text);
+        Assert.Contains("列举后文。", r.Entries[1].Text);
+    }
 }

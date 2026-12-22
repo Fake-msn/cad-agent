@@ -19,6 +19,17 @@ public static class ChmHtmlSegmenter
     private static readonly Regex AAnchorRx = new(@"^\d+(?:\.\d+){1,3}$", RegexOptions.Compiled);
     private static readonly Regex BAnchorRx = new(@"^\d+(?:[．.]\d+){1,3}[ \t\u3000]+\S", RegexOptions.Compiled);
     private static readonly Regex BChapterRx = new(@"^\d+[ \t\u3000]+\S", RegexOptions.Compiled);
+    private static readonly char[] SentenceEndChars =
+        { '。', '；', '：', '，', '、', '？', '！', '…', '）', ')', '』', '」', '》', '〉' };
+
+    /// <summary>标题/章标题形态：短（≤20 字）且不以句末标点结尾。
+    /// 修复①：列举项（「1 进出建筑物外墙处的金属管线；」）几乎都带句末标点或超长，不再被当章边界截断；
+    /// 残余风险（披露）：≤20 字且无句末标点的短列举项仍会被当章标题收口。</summary>
+    internal static bool LooksLikeHeading(string s) =>
+        s.Length <= 20 && Array.IndexOf(SentenceEndChars, s[^1]) < 0;
+
+    internal static bool IsChapterHeading(string line) =>
+        LooksLikeHeading(line) && BChapterRx.IsMatch(line);
     private static readonly Regex StandardNoRx = new(
         @"(?<no>(?:GB\s*/?\s*T?|DL\s*/?\s*T?|JGJ|CJJ|GBZ)\s*[0-9０-９]+(?:[.．][0-9０-９]+)*\s*[-－—–]\s*[0-9０-９]{4})",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -132,7 +143,7 @@ public static class ChmHtmlSegmenter
                     title = line[sp..].Trim();
                     continue;
                 }
-                if (clause is not null && BChapterRx.IsMatch(line)) { Flush(); continue; }
+                if (clause is not null && IsChapterHeading(line)) { Flush(); continue; }
                 if (clause is not null && line.Length > 0) buffer.Add(line);
             }
         }
