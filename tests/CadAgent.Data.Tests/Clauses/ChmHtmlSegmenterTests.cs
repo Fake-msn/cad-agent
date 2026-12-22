@@ -266,4 +266,53 @@ public class ChmHtmlSegmenterTests : IDisposable
     {
         Assert.Equal(expected, ChmHtmlSegmenter.IsCommentarySource(sourceFile));
     }
+
+    // —— 未入库面拾遗（2026-12-23 MinerU 回补切片）：零条文兜底扫子目录 ——
+
+    [Fact]
+    public void SegmentStandard_TopLevelEmpty_RecursesIntoSubdirs_ExcludingTiaowenDir()
+    {
+        // GB50098-2009 形态：正文/条文说明藏在 htm401/ 与 htm401tw/ 子目录，顶层无 htm。
+        string root = Path.Combine(_root, "unp");
+        string std = Path.Combine(root, "规范", "GB50098-2009");
+        Directory.CreateDirectory(Path.Combine(std, "htm401"));
+        Directory.CreateDirectory(Path.Combine(std, "htm401tw"));
+        Directory.CreateDirectory(Path.Combine(std, "条文说明"));
+        var gb = System.Text.Encoding.GetEncoding("gb18030");
+        File.WriteAllText(Path.Combine(std, "htm401", "01.htm"),
+            "<p>3.1.1</p><p>人民防空工程的防火设计必须贯彻预防为主、防消结合的方针，本条为强制性条文，设计文件应严格执行并经审查合格后方可施工。</p>", gb);
+        File.WriteAllText(Path.Combine(std, "htm401tw", "t01.htm"),
+            "<p>3.1.1  本条说明了防火设计方针的制定依据与执行要求，供设计人员理解条文原意时参考使用。</p>", gb);
+        File.WriteAllText(Path.Combine(std, "条文说明", "x.htm"),
+            "<p>3.1.1  目录级条文说明目录整体不入索引，此文件必须被跳过不得出条。</p>", gb);
+
+        var r = ChmHtmlSegmenter.SegmentStandard(std, "GB50098-2009", root);
+
+        Assert.Equal(2, r.Entries.Count);
+        Assert.Contains(r.Entries, e => e.Id == "GB50098-2009#3.1.1"
+            && e.Text.Contains("预防为主"));
+        Assert.Contains(r.Entries, e => e.Id == "GB50098-2009#3.1.1-说明"
+            && e.Text.Contains("制定依据"));
+        Assert.Contains(r.Skipped, s => s.Contains("条文说明"));
+    }
+
+    [Fact]
+    public void SegmentStandard_TopLevelHasHtm_DoesNotRecurseIntoSubdirs()
+    {
+        // 外科口径：顶层已有 htm 的标准不递归（tw/TW 说明子目录拾遗属后续口径，不得静默改变已收口账面）。
+        string root = Path.Combine(_root, "unp2");
+        string std = Path.Combine(root, "规范", "GB50034-2024");
+        Directory.CreateDirectory(Path.Combine(std, "tw"));
+        var gb = System.Text.Encoding.GetEncoding("gb18030");
+        File.WriteAllText(Path.Combine(std, "01.htm"),
+            "<p>3.1.1</p><p>照明节能设计应符合国家现行有关标准的规定，本条在顶层文件内，必须被切分入库为唯一条目，且不得被子目录内容并入或覆盖，以保证已收口账面的行为稳定不变。</p>", gb);
+        File.WriteAllText(Path.Combine(std, "tw", "t01.htm"),
+            "<p>3.1.1  子目录内条文说明本轮不得入库，此文件若出条即为口径回归。</p>", gb);
+
+        var r = ChmHtmlSegmenter.SegmentStandard(std, "GB50034-2024", root);
+
+        var c = Assert.Single(r.Entries);
+        Assert.Equal("GB50034-2024#3.1.1", c.Id);
+        Assert.Contains("照明节能设计", c.Text);
+    }
 }
