@@ -17,7 +17,9 @@ public static class ChmHtmlSegmenter
     static ChmHtmlSegmenter() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
     private static readonly Regex AAnchorRx = new(@"^\d+(?:\.\d+){1,3}$", RegexOptions.Compiled);
-    private static readonly Regex BAnchorRx = new(@"^\d+(?:[．.]\d+){1,3}[ \t\u3000]+\S", RegexOptions.Compiled);
+    // 修复②：数字段内允许空格（「7. 3. 1」→ 归一 7.3.1）；具名组 no/rest 供锚点拆分（首个空白切分会切错）。
+    private static readonly Regex BAnchorRx = new(
+        @"^(?<no>\d+(?:[ 　]*[．.][ 　]*\d+){1,3})[ \t\u3000]+(?<rest>\S.*)$", RegexOptions.Compiled);
     private static readonly Regex BChapterRx = new(@"^\d+[ \t\u3000]+\S", RegexOptions.Compiled);
     private static readonly char[] SentenceEndChars =
         { '。', '；', '：', '，', '、', '？', '！', '…', '）', ')', '』', '」', '》', '〉' };
@@ -135,12 +137,16 @@ public static class ChmHtmlSegmenter
             }
             else
             {
-                if (BAnchorRx.IsMatch(line))
+                var m = BAnchorRx.Match(line);
+                if (m.Success)
                 {
                     Flush();
-                    int sp = line.IndexOfAny(new[] { ' ', '\t', '\u3000' });
-                    clause = NormalizeClauseNo(line[..sp]);
-                    title = line[sp..].Trim();
+                    clause = NormalizeClauseNo(m.Groups["no"].Value)
+                        .Replace(" ", "").Replace("\t", "").Replace("\u3000", "");
+                    // 修复②：余项按形态分流——短标题（≤20 字无句末标点）留 Title，整句条文落正文（绝不丢）。
+                    string rest = m.Groups["rest"].Value.Trim();
+                    if (rest.Length > 0 && LooksLikeHeading(rest)) title = rest;
+                    else if (rest.Length > 0) buffer.Add(rest);
                     continue;
                 }
                 if (clause is not null && IsChapterHeading(line)) { Flush(); continue; }

@@ -115,4 +115,29 @@ public class ChmHtmlSegmenterTests : IDisposable
         Assert.Contains("1 我国各工厂", r.Entries[1].Text);
         Assert.Contains("列举后文。", r.Entries[1].Text);
     }
+
+    [Fact]
+    public void Segment_FamilyB_SpacedClauseNumber_Anchor_RestSentenceGoesToBody()
+    {
+        string html = "<p>7．3  等电位联结</p><p>7. 3. 1  建筑物内的接地导体、总接地端子和下列可导电部分应实施保护等电位联结：<br>1 进出建筑物外墙处的金属管线；<br>2 钢筋。</p><p>7. 3. 2  保护联结导体的截面面积应符合表7.3.2的规定。</p>";
+        var r = ChmHtmlSegmenter.SegmentHtml(html, "s1", null, "dir/a.htm");
+        Assert.Equal(2, r.Entries.Count);
+        Assert.Equal("7.3.1", r.Entries[0].Clause);
+        Assert.Null(r.Entries[0].Title);
+        Assert.StartsWith("建筑物内的接地导体、总接地端子和下列可导电部分应实施保护等电位联结：", r.Entries[0].Text);
+        Assert.Contains("2 钢筋。", r.Entries[0].Text);
+        Assert.Equal("7.3.2", r.Entries[1].Clause);
+        Assert.Equal("保护联结导体的截面面积应符合表7.3.2的规定。", r.Entries[1].Text);
+    }
+
+    [Fact]
+    public void Segment_FamilyB_ShortTitleLikeRest_StaysTitle()
+    {
+        string html = "<p>9．2．1  概述</p><p>脉冲效应正文。</p><p>2.0.10  TN系统 TN system</p><p>定义正文。</p>";
+        var r = ChmHtmlSegmenter.SegmentHtml(html, "s2", null, "dir/b.htm");
+        Assert.Equal(2, r.Entries.Count);
+        Assert.Equal("概述", r.Entries[0].Title);
+        Assert.Equal("TN系统 TN system", r.Entries[1].Title);
+        Assert.Equal("定义正文。", r.Entries[1].Text);
+    }
 }
