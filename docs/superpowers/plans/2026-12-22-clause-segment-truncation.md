@@ -40,7 +40,7 @@
 - Consumes: 既有 `ChmHtmlSegmenter.SegmentHtml(html, standardKey, standard, sourceFile)`。
 - Produces: 新增 `internal static bool IsChapterHeading(string line)`（本 Task 内自用；Task 2 复用 `LooksLikeHeading`）。
 
-- [ ] **Step 1: 写失败测试**（追加到 `ChmHtmlSegmenterTests`）
+- [x] **Step 1: 写失败测试**（追加到 `ChmHtmlSegmenterTests`）
 
 ```csharp
 [Fact]
@@ -67,12 +67,12 @@ public void Segment_FamilyB_ChapterHeadingStillFlushes_LongListItemStays()
 }
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `dotnet test tests/CadAgent.Data.Tests/CadAgent.Data.Tests.csproj --filter "FullyQualifiedName~Segment_FamilyB_ListItem|FullyQualifiedName~Segment_FamilyB_ChapterHeading" > outputs/spec-rag-reingest-20261222/task1-red.log 2>&1; echo RC=$?`
 Expected: FAIL（`ListItemWithTerminalPunct` 断言 Contains 列举项失败——现 `BChapterRx` 在「1 进出…」处收口）。
 
-- [ ] **Step 3: 最小实现**（`ChmHtmlSegmenter.cs`）
+- [x] **Step 3: 最小实现**（`ChmHtmlSegmenter.cs`）
 
 在静态字段区（`BChapterRx` 之后）加：
 
@@ -95,11 +95,11 @@ internal static bool IsChapterHeading(string line) =>
 if (clause is not null && IsChapterHeading(line)) { Flush(); continue; }
 ```
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: 同 Step 2 命令，Expected: PASS（含既有 `Segment_FamilyB_…_ChapterBoundary` 等全部 ChmHtmlSegmenter 用例）。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/CadAgent.Data/Clauses/ChmHtmlSegmenter.cs tests/CadAgent.Data.Tests/Clauses/ChmHtmlSegmenterTests.cs
@@ -119,7 +119,7 @@ git commit -m "fix(clause): B族章边界不再误切列举项——短标题+�
 - Consumes: Task 1 的 `LooksLikeHeading`。
 - Produces: `BAnchorRx` 具名组 `no`（条款号，允许数字段内空格）与 `rest`（同行余项）；条款号归一去空白（`"7. 3. 1"`→`"7.3.1"`）。Task 3 依赖 `SegmentText` 的 `Flush()` 内 Id 拼接点。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```csharp
 [Fact]
@@ -148,12 +148,12 @@ public void Segment_FamilyB_ShortTitleLikeRest_StaysTitle()
 }
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `dotnet test tests/CadAgent.Data.Tests/CadAgent.Data.Tests.csproj --filter "FullyQualifiedName~SpacedClauseNumber|FullyQualifiedName~ShortTitleLikeRest" > outputs/spec-rag-reingest-20261222/task2-red.log 2>&1; echo RC=$?`
 Expected: FAIL（现 `BAnchorRx` 不认「7. 3. 1」，7.3.1/7.3.2 不成条目）。
 
-- [ ] **Step 3: 最小实现**
+- [x] **Step 3: 最小实现**
 
 `BAnchorRx` 换为（DetectFamily 的 `IsMatch` 语义不变）：
 
@@ -182,12 +182,12 @@ if (clause is not null && line.Length > 0) buffer.Add(line);
 
 （删除原 `int sp = line.IndexOfAny(...)` 拆分——空格在条款号内部，按首个空白切会切错。）
 
-- [ ] **Step 4: 跑测试确认通过**（全量 ChmHtmlSegmenter 用例 + Step 2 过滤器）
+- [x] **Step 4: 跑测试确认通过**（全量 ChmHtmlSegmenter 用例 + Step 2 过滤器）
 
 Run: `dotnet test tests/CadAgent.Data.Tests/CadAgent.Data.Tests.csproj --filter "FullyQualifiedName~ChmHtmlSegmenter" > outputs/spec-rag-reingest-20261222/task2-green.log 2>&1; echo RC=$?`
 Expected: PASS。若既有用例固定了旧行为（Title 语义），按 Spec §2 口径更新断言并在提交信息注明。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/CadAgent.Data/Clauses/ChmHtmlSegmenter.cs tests/CadAgent.Data.Tests/Clauses/ChmHtmlSegmenterTests.cs
@@ -206,7 +206,7 @@ git commit -m "fix(clause): B族带空格条款号成锚点+余项整句归正�
 - Consumes: Task 2 后的 `SegmentText`/`Flush`。
 - Produces: 条文说明源条目 `Id = $"{standardKey}#{clause}-说明"`；`internal static bool IsCommentarySource(string sourceFile)`（文件名 `^t\d+\.`（不分大小写）或含「条文说明」；`条文说明/` 目录整体跳过的行为不变）。真拆块（原文,原文）仍由 `ClauseDuplicateMarker` 打 Duplicate。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 `ChmHtmlSegmenterTests.cs` 追加：
 
@@ -256,12 +256,12 @@ public void Build_CommentaryAndOriginal_SameClause_NotMarkedDuplicate()
 }
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `dotnet test tests/CadAgent.Data.Tests/CadAgent.Data.Tests.csproj --filter "FullyQualifiedName~CommentaryFileName|FullyQualifiedName~OriginalAndCommentary|FullyQualifiedName~NotMarkedDuplicate" > outputs/spec-rag-reingest-20261222/task3-red.log 2>&1; echo RC=$?`
 Expected: FAIL（现两源同 Id、被打 Duplicate）。
 
-- [ ] **Step 3: 最小实现**
+- [x] **Step 3: 最小实现**
 
 `ChmHtmlSegmenter.cs` 新增：
 
@@ -286,12 +286,12 @@ entries.Add(new ClauseRecord(
     ClauseLayer.Verified, "source-text", null, null, sourceFile, flags));
 ```
 
-- [ ] **Step 4: 跑测试确认通过**（Step 2 过滤器 + 全量 `FullyQualifiedName~Clause`）
+- [x] **Step 4: 跑测试确认通过**（Step 2 过滤器 + 全量 `FullyQualifiedName~Clause`）
 
 Run: `dotnet test tests/CadAgent.Data.Tests/CadAgent.Data.Tests.csproj --filter "FullyQualifiedName~Clause" > outputs/spec-rag-reingest-20261222/task3-green.log 2>&1; echo RC=$?`
 Expected: PASS（`ClauseResolver` 的歧义拒载行为不动——真拆块仍拒载；若有测试把「原文+说明=Duplicate」当预期，按 Spec §2 更新为 DistinctIds 断言并在提交信息注明）。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/CadAgent.Data/Clauses/ChmHtmlSegmenter.cs tests/CadAgent.Data.Tests/Clauses/ChmHtmlSegmenterTests.cs tests/CadAgent.Data.Tests/ClauseIndexStoreTests.cs
@@ -309,7 +309,7 @@ git commit -m "fix(clause): 条文说明源Id加-说明后缀与原文消歧（�
 - Consumes: Task 1-3 的切分器；`clause chm-ingest`（`<chm> [--unpack-dir <ascii>] [--keep-unpack]` + `--standards`）。
 - Produces: 新项目 `outputs/spec-rag-reingest-20261222/proj/.cadagent/clause-index.json`（Task 5 的 embed/ask 输入）；统计对照表。
 
-- [ ] **Step 1: 确认源与目录**（执行前提）
+- [x] **Step 1: 确认源与目录**（执行前提）
 
 ```bash
 ls -la "C:/Users/aaa12/AppData/Local/Temp/src-chm-test.chm"   # 期望 587207905 字节（ASCII 副本，协议 §1 口径）
@@ -317,7 +317,7 @@ ls "C:/Temp/cadagent-chm-unpack-2" 2>&1                      # 期望不存在�
 ```
 若 ASCII 副本缺失：把院 CHM 原件复制到纯 ASCII 路径（如 `C:/Temp/src-chm-20261222.chm`），**原件只读不动**；hh.exe 对非 ASCII 源静默失败（协议 §7）。
 
-- [ ] **Step 2: 重建 Release 并重入库**
+- [x] **Step 2: 重建 Release 并重入库**
 
 ```bash
 cd "E:/随机任务 ·Qoder·"
@@ -329,7 +329,7 @@ dotnet build src/CadAgent.Cli/CadAgent.Cli.csproj -c Release --nologo -v q
 ```
 Expected: RC=0；stdout 首行 JSON 含 entries/skipped 计数。
 
-- [ ] **Step 3: 统计对拍**（脚本落 `outputs/spec-rag-reingest-20261222/audit-stats.py`，对照旧值）
+- [x] **Step 3: 统计对拍**（脚本落 `outputs/spec-rag-reingest-20261222/audit-stats.py`，对照旧值）
 
 对新 `clause-index.json` 统计并写 `reingest-stats.md`，逐项对照：
 
@@ -356,11 +356,11 @@ print('dup_ids', len(dups), 'dup_entries', sum(dups.values()))
 print('colon_end', len(colon))
 ```
 
-- [ ] **Step 4: 抽样逐字对拍**（协议 §2 脚本口径）
+- [x] **Step 4: 抽样逐字对拍**（协议 §2 脚本口径）
 
 对 3 个目标 Id：`clause show <id>` 取 Text 落文件 → 在 `C:/Temp/cadagent-chm-unpack-2` 找 SourceFile → GB18030 解码剥标签去空白 → 检查 Text 去空白后是子串。Expected: 3/3 OK（含 `-说明` 条目与其 t 源文件对拍）。
 
-- [ ] **Step 5: 提交统计报告**
+- [x] **Step 5: 提交统计报告**
 
 ```bash
 git add docs/superpowers/specs/2026-12-22-clause-segment-truncation-design.md docs/superpowers/plans/2026-12-22-clause-segment-truncation.md docs/verification/spec-rag-protocol.md
@@ -380,7 +380,7 @@ git commit -m "docs(clause): 切分修复spec+计划+协议§4用户核定回填
 - Consumes: Task 4 的 `clause-index.json`；`clause embed`/`clause search`/`clause ask`。
 - Produces: 复测结论（Q1 引用是否命中完整条文）；协议数字刷新。
 
-- [ ] **Step 1: 重嵌入**（费用 ≈1.40 元上界估算，用户 2026-12-22 已同意）
+- [x] **Step 1: 重嵌入**（费用 ≈1.40 元上界估算，用户 2026-12-22 已同意）
 
 ```bash
 CADAGENT_LLM_API_KEY="$DASHSCOPE_API_KEY" ./src/CadAgent.Cli/bin/Release/net8.0/CadAgent.Cli.exe \
@@ -389,7 +389,7 @@ CADAGENT_LLM_API_KEY="$DASHSCOPE_API_KEY" ./src/CadAgent.Cli/bin/Release/net8.0/
 ```
 Expected: RC=0，0 失败批；向量数随条目数变化（如实报）。若报配额/积分不足：先查余额再提示充值（不代充）。
 
-- [ ] **Step 2: Q1 召回核对**
+- [x] **Step 2: Q1 召回核对**
 
 ```bash
 CADAGENT_LLM_API_KEY="$DASHSCOPE_API_KEY" ./src/CadAgent.Cli/bin/Release/net8.0/CadAgent.Cli.exe \
@@ -399,24 +399,24 @@ CADAGENT_LLM_API_KEY="$DASHSCOPE_API_KEY" ./src/CadAgent.Cli/bin/Release/net8.0/
 ```
 Expected: top-8 含内容完整的 `GB50052-2009#2.0.10`（TN 三型枚举）或 `GB55024-2022#7.2`/`GB50052-2009#2.0.11/12`；如实报（召回确定性，若仍未命中列为遗留项）。
 
-- [ ] **Step 3: 10 问复测**（问题集与命令口径=协议 §4；复用 `outputs/spec-rag-qa-check/run-ask.sh` 改 PROJ/OUT 为 reingest 目录）
+- [x] **Step 3: 10 问复测**（问题集与命令口径=协议 §4；复用 `outputs/spec-rag-qa-check/run-ask.sh` 改 PROJ/OUT 为 reingest 目录）
 
 Run: `bash outputs/spec-rag-reingest-20261222/run-ask.sh`
 Expected: 每问 exit 0/3 如实落 `ask-1.txt`…`ask-10.txt`；带引答案引用的原文须含实质内容（不再是「冒号截断只定位」）；拒答口径不变（集外引 fail-closed）。
 
-- [ ] **Step 4: 文档回填**
+- [x] **Step 4: 文档回填**
 
 - `docs/verification/spec-rag-protocol.md`：§4 表「是否带引/备注」列按复测刷新（两列人工核定留新一轮待用户复核，注明旧核定日期）；§7 增补修复披露（三缺陷修复行为、残余：≤20 字无标点短列举项仍可能收口、真拆块 Duplicate 仍在、GB14050-2008 未收录）。
 - `outputs/spec-rag-qa-check/review-sheet.md` 追加「复测对照（2026-12-22 修复后）」小节。
 
-- [ ] **Step 5: 全量门禁**
+- [x] **Step 5: 全量门禁**
 
 ```bash
 dotnet test CadAgent.sln --filter "FullyQualifiedName!~Zwcad" > outputs/spec-rag-reingest-20261222/gate.log 2>&1; echo DOTNET-TEST-RC=$?
 ```
 Expected: RC=0、0 失败、通过数 ≥3674。
 
-- [ ] **Step 6: 提交 + 收口汇报**
+- [x] **Step 6: 提交 + 收口汇报**
 
 ```bash
 git add docs/verification/spec-rag-protocol.md
