@@ -17,8 +17,30 @@ public static class ChmHtmlSegmenter
     static ChmHtmlSegmenter() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
     private static readonly Regex AAnchorRx = new(@"^\d+(?:\.\d+){1,3}$", RegexOptions.Compiled);
-    private static readonly Regex BAnchorRx = new(@"^\d+(?:[．.]\d+){1,3}[ \t\u3000]+\S", RegexOptions.Compiled);
+    // 修复②：数字段内允许空格（「7. 3. 1」→ 归一 7.3.1）；具名组 no/rest 供锚点拆分（首个空白切分会切错）。
+    private static readonly Regex BAnchorRx = new(
+        @"^(?<no>\d+(?:[ 　]*[．.][ 　]*\d+){1,3})[ \t\u3000]+(?<rest>\S.*)$", RegexOptions.Compiled);
     private static readonly Regex BChapterRx = new(@"^\d+[ \t\u3000]+\S", RegexOptions.Compiled);
+    private static readonly char[] SentenceEndChars =
+        { '。', '；', '：', '，', '、', '？', '！', '…', '）', ')', '』', '」', '》', '〉' };
+
+    /// <summary>标题/章标题形态：短（≤20 字）且不以句末标点结尾。
+    /// 修复①：列举项（「1 进出建筑物外墙处的金属管线；」）几乎都带句末标点或超长，不再被当章边界截断；
+    /// 残余风险（披露）：≤20 字且无句末标点的短列举项仍会被当章标题收口。</summary>
+    internal static bool LooksLikeHeading(string s) =>
+        s.Length is > 0 and <= 20 && Array.IndexOf(SentenceEndChars, s[^1]) < 0;
+
+    private static readonly Regex CommentaryNameRx = new(@"^t\d+\.", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>条文说明源（t073.htm / T31.htm / 条文说明7.htm）：Id 加 -说明 后缀与原文消歧（内容保留不失）。</summary>
+    internal static bool IsCommentarySource(string sourceFile)
+    {
+        string name = Path.GetFileName(sourceFile);
+        return name.Contains("条文说明") || CommentaryNameRx.IsMatch(name);
+    }
+
+    internal static bool IsChapterHeading(string line) =>
+        LooksLikeHeading(line) && BChapterRx.IsMatch(line);
     private static readonly Regex StandardNoRx = new(
         @"(?<no>(?:GB\s*/?\s*T?|DL\s*/?\s*T?|JGJ|CJJ|GBZ)\s*[0-9０-９]+(?:[.．][0-9０-９]+)*\s*[-－—–]\s*[0-9０-９]{4})",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -97,6 +119,7 @@ public static class ChmHtmlSegmenter
         bool hasTable = html.Contains("<table", StringComparison.OrdinalIgnoreCase)
                         || html.Contains("<img", StringComparison.OrdinalIgnoreCase);
         var flags = hasTable ? ClauseFlags.TablePresent : ClauseFlags.None;
+        bool commentary = IsCommentarySource(sourceFile);
 
         var lines = text.Split('\n');
         string? clause = null, title = null;
@@ -108,7 +131,7 @@ public static class ChmHtmlSegmenter
             string body = string.Join("\n", buffer).Trim();
             if (body.Length == 0) skipped.Add($"{sourceFile}: 条款 {clause} 无正文");
             else entries.Add(new ClauseRecord(
-                $"{standardKey}#{clause}", standardKey, standard, "pending-original",
+                $"{standardKey}#{clause}" + (commentary ? "-说明" : ""), standardKey, standard, "pending-original",
                 clause, title, body, null, null,
                 ClauseLayer.Verified, "source-text", null, null, sourceFile, flags));
             clause = null; title = null; buffer.Clear();
@@ -124,15 +147,19 @@ public static class ChmHtmlSegmenter
             }
             else
             {
-                if (BAnchorRx.IsMatch(line))
+                var m = BAnchorRx.Match(line);
+                if (m.Success)
                 {
                     Flush();
-                    int sp = line.IndexOfAny(new[] { ' ', '\t', '\u3000' });
-                    clause = NormalizeClauseNo(line[..sp]);
-                    title = line[sp..].Trim();
+                    clause = NormalizeClauseNo(m.Groups["no"].Value)
+                        .Replace(" ", "").Replace("\t", "").Replace("\u3000", "");
+                    // 修复②：余项按形态分流——短标题（≤20 字无句末标点）留 Title，整句条文落正文（绝不丢）。
+                    string rest = m.Groups["rest"].Value.Trim();
+                    if (rest.Length > 0 && LooksLikeHeading(rest)) title = rest;
+                    else if (rest.Length > 0) buffer.Add(rest);
                     continue;
                 }
-                if (clause is not null && BChapterRx.IsMatch(line)) { Flush(); continue; }
+                if (clause is not null && IsChapterHeading(line)) { Flush(); continue; }
                 if (clause is not null && line.Length > 0) buffer.Add(line);
             }
         }

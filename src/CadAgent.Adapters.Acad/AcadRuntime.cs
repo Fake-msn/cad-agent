@@ -454,12 +454,18 @@ public sealed partial class AcadRuntime : ICadRuntime
         // M1（微修复波E）：此处不再有 `catch (RotFilterExhaustedException)`——该类型只在
         // AttachByPidWithFallback 内部流转，包装为 CadRuntimeException 也发生在那里（回退边界），
         // 到本方法时已不可能以原类型出现（旧 catch 为不可达死代码）；通用 catch 照旧清理并 rethrow。
-        catch
+        catch (Exception ex)
         {
             // 清理前补关一次：模态框未关时优雅 Quit 会被卡住，留下孤儿进程。best-effort 吞异常，
-            // rethrow 保持原异常与堆栈，清理不掩盖根因。
+            // 清理不掩盖根因（原异常保留为 InnerException）。
             DismissInformationalDialogs(processId);
+            // 崩溃取证（处理意见 #2）：附着中止（本方进程崩溃退出）→ 取证行追加到消息进测试输出。
+            string forensics = proc is not null && AcadAttach.IsProcessExitedMessage(ex.Message)
+                ? StartupCrashForensics.CollectSafe(proc)
+                : "";
             CleanupTArchFailure(proc);
+            if (forensics.Length > 0)
+                throw new CadRuntimeException(ex.Message + "\n取证: " + forensics, ex);
             throw;
         }
         finally

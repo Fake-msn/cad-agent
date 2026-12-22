@@ -92,4 +92,178 @@ public class ChmHtmlSegmenterTests : IDisposable
         Assert.Contains(r2.Skipped, s => s.Contains("条文说明"));
         Assert.EndsWith("01.htm", r2.Entries[0].SourceFile.Replace('\\', '/'));
     }
+
+    [Fact]
+    public void Segment_FamilyB_ListItemWithTerminalPunct_NotChapterBoundary()
+    {
+        string html = "<p>7．3  等电位联结</p><p>建筑物内的接地导体应实施保护等电位联结：<br>1 进出建筑物外墙处的金属管线；<br>2 钢筋混凝土结构中的钢筋。</p>";
+        var r = ChmHtmlSegmenter.SegmentHtml(html, "s1", null, "dir/a.htm");
+        var c = Assert.Single(r.Entries);
+        Assert.Equal("7.3", c.Clause);
+        Assert.Contains("1 进出建筑物外墙处的金属管线；", c.Text);
+        Assert.Contains("2 钢筋混凝土结构中的钢筋。", c.Text);
+    }
+
+    [Fact]
+    public void Segment_FamilyB_ChapterHeadingStillFlushes()
+    {
+        string html = "<p>9．2．1  概述</p><p>脉冲效应正文。</p><p>5  特殊波形</p><p>章外文本不进上一条。</p>";
+        var r = ChmHtmlSegmenter.SegmentHtml(html, "s2", null, "dir/b.htm");
+        var c = Assert.Single(r.Entries);
+        Assert.Equal("9.2.1", c.Clause);
+        Assert.DoesNotContain("章外文本", c.Text);
+    }
+
+    [Fact]
+    public void Segment_FamilyB_LongListItemStays()
+    {
+        string html = "<p>6．1  小节标题</p><p>1 我国各工厂对采用树干式配电已有相当长时间，绝大部分车间的运行电工没有对此配电方式提出否定的意见</p><p>列举后文。</p>";
+        var r = ChmHtmlSegmenter.SegmentHtml(html, "s3", null, "dir/c.htm");
+        var c = Assert.Single(r.Entries);
+        Assert.Contains("1 我国各工厂", c.Text);
+        Assert.Contains("列举后文。", c.Text);
+    }
+
+    [Fact]
+    public void Segment_FamilyB_SpacedClauseNumber_Anchor_RestSentenceGoesToBody()
+    {
+        string html = "<p>7．3  等电位联结</p><p>7. 3. 1  建筑物内的接地导体、总接地端子和下列可导电部分应实施保护等电位联结：<br>1 进出建筑物外墙处的金属管线；<br>2 钢筋。</p><p>7. 3. 2  保护联结导体的截面面积应符合表7.3.2的规定。</p>";
+        var r = ChmHtmlSegmenter.SegmentHtml(html, "s1", null, "dir/a.htm");
+        Assert.Equal(2, r.Entries.Count);
+        Assert.Equal("7.3.1", r.Entries[0].Clause);
+        Assert.Null(r.Entries[0].Title);
+        Assert.StartsWith("建筑物内的接地导体、总接地端子和下列可导电部分应实施保护等电位联结：", r.Entries[0].Text);
+        Assert.Contains("2 钢筋。", r.Entries[0].Text);
+        Assert.Equal("7.3.2", r.Entries[1].Clause);
+        Assert.Equal("保护联结导体的截面面积应符合表7.3.2的规定。", r.Entries[1].Text);
+    }
+
+    [Fact]
+    public void Segment_FamilyB_ShortTitleLikeRest_StaysTitle()
+    {
+        string html = "<p>9．2．1  概述</p><p>脉冲效应正文。</p><p>2.0.10  TN系统 TN system</p><p>定义正文。</p>";
+        var r = ChmHtmlSegmenter.SegmentHtml(html, "s2", null, "dir/b.htm");
+        Assert.Equal(2, r.Entries.Count);
+        Assert.Equal("概述", r.Entries[0].Title);
+        Assert.Equal("TN系统 TN system", r.Entries[1].Title);
+        Assert.Equal("定义正文。", r.Entries[1].Text);
+    }
+
+    [Theory]
+    [InlineData("规范33/GB55024-2022/t073.htm", "GB55024-2022")]
+    [InlineData("规范/GB50052-2009/条文说明7.htm", "GB50052-2009")]
+    [InlineData("规范/GB50059-2011/T31.htm", "GB50059-2011")]   // 大小写不敏感
+    public void SegmentHtml_CommentaryFileName_GetsSuffixId(string sourceFile, string key)
+    {
+        string html = "<p>7. 3. 1  应实施保护等电位联结：<br>1 金属管线；</p>";
+        var com = ChmHtmlSegmenter.SegmentHtml(html, key, null, sourceFile);
+        var c = Assert.Single(com.Entries);
+        Assert.Equal($"{key}#7.3.1-说明", c.Id);
+    }
+
+    [Fact]
+    public void SegmentHtml_OriginalAndCommentary_SameClause_DistinctIds()
+    {
+        string html = "<p>7. 3. 1  应实施保护等电位联结：<br>1 金属管线；</p>";
+        var raw = ChmHtmlSegmenter.SegmentHtml(html, "GB55024-2022", null, "规范33/GB55024-2022/073.htm");
+        var com = ChmHtmlSegmenter.SegmentHtml(html, "GB55024-2022", null, "规范33/GB55024-2022/t073.htm");
+        var e1 = Assert.Single(raw.Entries);
+        var e2 = Assert.Single(com.Entries);
+        Assert.Equal("GB55024-2022#7.3.1", e1.Id);
+        Assert.Equal("GB55024-2022#7.3.1-说明", e2.Id);
+        Assert.Contains("应实施保护等电位联结", e1.Text);   // 内容不删不失
+        Assert.Contains("金属管线", e2.Text);
+    }
+
+    // —— ISTQB 补强（PR#58 审查 Important-1/Minor-1/2/4/Nit-2）：判据边界值与集合成员直测 ——
+
+    [Theory]
+    [InlineData(20, true)]    // 恰好 20 字无标点→标题形态（阈值下界）
+    [InlineData(21, false)]   // 21 字→正文形态（阈值上界）
+    public void LooksLikeHeading_LengthBoundary(int len, bool expected)
+    {
+        Assert.Equal(expected, ChmHtmlSegmenter.LooksLikeHeading(new string('电', len)));
+    }
+
+    [Theory]
+    [InlineData('。')][InlineData('；')][InlineData('：')][InlineData('，')][InlineData('、')][InlineData('？')]
+    [InlineData('！')][InlineData('…')][InlineData('）')][InlineData(')')][InlineData('』')][InlineData('」')]
+    [InlineData('》')][InlineData('〉')]
+    public void LooksLikeHeading_AnySentenceEndChar_NotHeading(char c)
+    {
+        Assert.False(ChmHtmlSegmenter.LooksLikeHeading("短语" + c));
+    }
+
+    [Theory]
+    [InlineData('.')][InlineData('．')]
+    public void LooksLikeHeading_DotIsNotSentenceEnd_DesignDecision(char c)
+    {
+        // 显式钉住设计决策：'.'/'．'（条款号用点）不在句末标点集合内
+        Assert.True(ChmHtmlSegmenter.LooksLikeHeading("短语" + c));
+    }
+
+    [Fact]
+    public void LooksLikeHeading_Empty_ReturnsFalse_NotThrow()
+    {
+        Assert.False(ChmHtmlSegmenter.LooksLikeHeading(""));
+    }
+
+    [Theory]
+    [InlineData(20, true)]    // 章标题行整行恰好 20 字→仍收口
+    [InlineData(21, false)]   // 21 字→不收口
+    public void IsChapterHeading_LengthBoundary(int lineLen, bool expected)
+    {
+        string line = "5 " + new string('波', lineLen - 2);
+        Assert.Equal(expected, ChmHtmlSegmenter.IsChapterHeading(line));
+    }
+
+    [Fact]
+    public void Segment_FamilyB_RestExactly20_NoPunct_StaysTitle()
+    {
+        string rest = new string('题', 20);
+        string html = $"<p>2.0.10  {rest}</p><p>后续正文。</p>";
+        var r = ChmHtmlSegmenter.SegmentHtml(html, "s1", null, "dir/a.htm");
+        var c = Assert.Single(r.Entries);
+        Assert.Equal(rest, c.Title);
+        Assert.Equal("后续正文。", c.Text);
+    }
+
+    [Fact]
+    public void Segment_FamilyB_LongRestNoPunct_GoesToBody_NotLost()
+    {
+        // 长度分支回归护栏：>20 字无标点整句余项必须落 Text——若被塞 Title 会走「无正文」整条静默丢失
+        string rest = new string('器', 25);
+        string html = $"<p>2.0.10  {rest}</p>";
+        var r = ChmHtmlSegmenter.SegmentHtml(html, "s2", null, "dir/b.htm");
+        var c = Assert.Single(r.Entries);
+        Assert.Equal("2.0.10", c.Clause);
+        Assert.Null(c.Title);
+        Assert.Equal(rest, c.Text);
+    }
+
+    [Fact]
+    public void Segment_FamilyB_ShortPunctlessListItem_IsChapterBoundary_KnownResidual()
+    {
+        // 已披露残余（协议 §7）：≤20 字且无句末标点的短列举项仍被当章标题收口——表征现状防静默漂移；
+        // 将来修复该残余时本用例应有意识变红并同步更新披露。
+        string html = "<p>9．2．1  概述</p><p>正文一。</p><p>1 金属管线</p><p>列举后文。</p>";
+        var r = ChmHtmlSegmenter.SegmentHtml(html, "s3", null, "dir/c.htm");
+        var c = Assert.Single(r.Entries);
+        Assert.DoesNotContain("1 金属管线", c.Text);
+        Assert.DoesNotContain("列举后文。", c.Text);
+    }
+
+    [Theory]
+    [InlineData("规范33/GB55024-2022/t073.htm", true)]
+    [InlineData("规范/GB50059-2011/T31.htm", true)]        // IgnoreCase 正例
+    [InlineData("规范/GB50052-2009/条文说明7.htm", true)]
+    [InlineData("规范33/GB55024-2022/073.htm", false)]
+    [InlineData("x/tab01.htm", false)]                     // 误报负例
+    [InlineData("x/text.htm", false)]
+    [InlineData("x/t.htm", false)]
+    [InlineData("条文说明/散件.htm", false)]               // 只按文件名匹配；目录级跳过是另一机制
+    public void IsCommentarySource_MatchesFileNameOnly(string sourceFile, bool expected)
+    {
+        Assert.Equal(expected, ChmHtmlSegmenter.IsCommentarySource(sourceFile));
+    }
 }

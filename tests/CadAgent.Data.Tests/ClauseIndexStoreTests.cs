@@ -162,6 +162,52 @@ public class ClauseIndexStoreTests : IDisposable
     }
 
     [Fact]
+    public void Build_CommentaryAndOriginal_SameClause_NotMarkedDuplicate()
+    {
+        string unpack = Path.Combine(_root, "unp");
+        string std = Path.Combine(unpack, "规范33", "GB55024-2022");
+        Directory.CreateDirectory(std);
+        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+        var gb = System.Text.Encoding.GetEncoding("gb18030");
+        File.WriteAllText(Path.Combine(std, "073.htm"),
+            "<p>7．3  等电位联结</p><p>7. 3. 1  应实施保护等电位联结：<br>1 金属管线；<br>此外还应将建筑物内的接地导体与总接地端子可靠连接，确保故障电压不危及人身安全。</p>", gb);
+        File.WriteAllText(Path.Combine(std, "t073.htm"),
+            "<p>7．3  等电位联结</p><p>7. 3. 1  本条说明了等电位联结的范围。<br>1 金属管线的解释；<br>条文说明进一步解释了保护等电位联结的设置目的与工程做法，用于辅助理解正文要求。</p>", gb);
+        string chm = Path.Combine(_root, "x.chm");
+        File.WriteAllBytes(chm, new byte[] { 1, 2, 3 });
+        var idx = ClauseIndexBuilder.Build(_repo, _proj, new ChmIngestInput(unpack, chm));
+        var pair = idx.Entries.Where(e => e.Clause == "7.3.1").ToList();
+        Assert.Equal(2, pair.Count);
+        var raw = pair.Single(e => e.Id == "GB55024-2022#7.3.1");
+        var com = pair.Single(e => e.Id == "GB55024-2022#7.3.1-说明");
+        Assert.All(pair, e => Assert.False(e.Flags.HasFlag(ClauseFlags.Duplicate)));
+        Assert.Contains("应实施保护等电位联结", raw.Text);   // 内容不删不失
+        Assert.Contains("本条说明了等电位联结的范围", com.Text);
+    }
+
+    [Fact]
+    public void Build_TwoOriginalFiles_SameClause_StillMarkedDuplicate()
+    {
+        // 真拆块配对回归（PR#58 审查 Minor-3）：Id 后缀逻辑只应作用于条文说明源，
+        // 两个原文文件同条款仍同 Id、仍打 Duplicate（与 md 层 Build_CrossFileDuplicateId 同语义）。
+        string unpack = Path.Combine(_root, "unp2");
+        string std = Path.Combine(unpack, "规范22", "50742");
+        Directory.CreateDirectory(std);
+        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+        var gb = System.Text.Encoding.GetEncoding("gb18030");
+        File.WriteAllText(Path.Combine(std, "01.htm"),
+            "<p>3.0.8</p><p>当需要在条状突出的山嘴进行建设时，尚应估计不利地段对设计地震动参数可能产生的影响，并按现行标准修正。</p>", gb);
+        File.WriteAllText(Path.Combine(std, "02.htm"),
+            "<p>3.0.8</p><p>设计为露天布置的锅炉钢架安装过程中应及时完成防雷接地施工，并经检测合格后方可继续。</p>", gb);
+        string chm = Path.Combine(_root, "y.chm");
+        File.WriteAllBytes(chm, new byte[] { 1, 2, 3 });
+        var idx = ClauseIndexBuilder.Build(_repo, _proj, new ChmIngestInput(unpack, chm));
+        var pair = idx.Entries.Where(e => e.Id == "50742#3.0.8").ToList();
+        Assert.Equal(2, pair.Count);
+        Assert.All(pair, e => Assert.True(e.Flags.HasFlag(ClauseFlags.Duplicate)));
+    }
+
+    [Fact]
     public void Current_BothSourcesMissing_ReturnsError()
     {
         var load = ClauseIndexStore.Current(_agent,
