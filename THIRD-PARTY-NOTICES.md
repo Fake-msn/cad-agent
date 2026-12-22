@@ -1,0 +1,37 @@
+# 第三方组件声明（THIRD-PARTY NOTICES）
+
+本产品包含以下第三方开源组件的代码。依其许可条款，现保留版权声明与许可全文如下。
+
+---
+
+## maiyulao-cad（卖鱼佬看图王）v11.7.0
+
+- 来源：https://github.com/daugf2527/maiyulao-cad
+- 取码基线：tag `v11.7.0`（commit `e0c34b0`），MIT 许可
+- 引入文件（移植至 C#）：
+  - `rust/crates/cad-kernel/src/scale_context.rs` → `src/CadAgent.Core/Cad/ScaleContext.cs`
+- 后续（如按取码清单继续引入 tarch_binary / dim_audit / shx_font 等，须在本文件追加对应条目）
+
+```
+MIT License
+
+Copyright (c) 2026 Maiyulao CAD (卖鱼佬看图王) Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

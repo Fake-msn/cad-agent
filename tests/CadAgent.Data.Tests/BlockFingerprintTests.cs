@@ -180,6 +180,35 @@ public class BlockFingerprintTests
         }));
     }
 
+    /// <summary>零长段容差随坐标量级放大（ScaleContext 派生）：GIS 量级（1e7）坐标下 5e-6 长度的
+    /// 线段是坐标圆整噪声，必须按零长段剔除、不进哈希；旧绝对 1e-6 阈值会把它当真实图元收进指纹。</summary>
+    [Fact]
+    public void Extract_GisScale_RoundOffNoiseSegment_Dropped()
+    {
+        var clean = new List<Entity>
+        {
+            new Line { StartPoint = new XYZ(1e7, 1e7, 0), EndPoint = new XYZ(1e7 + 500, 1e7, 0) },
+            new Circle { Center = new XYZ(1e7 + 250, 1e7 + 100, 0), Radius = 80 },
+        };
+        var noisy = new List<Entity>(clean)
+        {
+            new Line { StartPoint = new XYZ(1e7 + 250, 1e7 + 250, 0), EndPoint = new XYZ(1e7 + 250 + 5e-6, 1e7 + 250, 0) },
+        };
+        Assert.Equal(BlockFingerprint.Extract(clean)!.Hash, BlockFingerprint.Extract(noisy)!.Hash);
+    }
+
+    /// <summary>退化 bbox 判定随坐标量级放大：GIS 量级下 4e-6 尺度的"块"是圆整噪声（旧绝对 1e-6
+    /// 阈值会放行并产出噪声指纹）→ 必须按退化判 null。</summary>
+    [Fact]
+    public void Extract_GisScale_MicroBbox_DegenerateNull()
+    {
+        Assert.Null(BlockFingerprint.Extract(new List<Entity>
+        {
+            new Circle { Center = new XYZ(1e7, 1e7, 0), Radius = 2e-6 },
+            new Circle { Center = new XYZ(1e7, 1e7, 0), Radius = 2e-6 },
+        }));
+    }
+
     /// <summary>
     /// M5（边界择要）：Compatible |ΔAspect|=0.2 恰接受（&lt;= 口径）；恰超拒绝。
     /// 夹具纵横比 0.2（线 10×2，2.0/10.0 与字面量 0.2 同双精度）vs 0（横线）→ 差恰 0.2。

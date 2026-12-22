@@ -14,7 +14,7 @@ public enum BlockFingerprintFailure
 {
     /// <summary>无失败（提取成功）。</summary>
     None = 0,
-    /// <summary>无白名单几何，或几何退化（bbox 最长边 &lt; 1e-6）。</summary>
+    /// <summary>无白名单几何，或几何退化（bbox 最长边 &lt; max(1e-6, 量级×1e-12)）。</summary>
     NoGeometry = 1,
     /// <summary>候选实体全部被剔除（非有限坐标或零长度线；DroppedNonFinite&gt;0 且无剩余几何）。
     /// 名称沿用历史，实际含义为“剔除后无剩余几何”。</summary>
@@ -42,6 +42,11 @@ public static class BlockFingerprint
 {
     /// <summary>近似匹配阈值：几何距离 ≤ 0.15 视为近配（三级匹配第二档）。</summary>
     public const double NearThreshold = 0.15;
+
+    /// <summary>退化/零长段判定的噪声地板（DXF 写回量化噪声下限，2026-12-04 实测 1e-9 不够）。
+    /// 实际阈值 = max(地板, ScaleContext.SegmentZeroEps(端点))——毫米域恒 1e-6 零迁移，
+    /// GIS/微米极端量级随坐标圆整噪声放大。</summary>
+    public const double DegenerateFloor = 1e-6;
 
     /// <summary>总几何图元（线/圆/弧）段数上限；超限 fail-closed（CollectGeometry/Extract 返回 null）。</summary>
     public const int MaxSegments = 200_000;
@@ -97,7 +102,7 @@ public static class BlockFingerprint
     /// <summary>
     /// 提取块几何指纹。LINE/CIRCLE/ARC 原样入哈希；多段线（LwPolyline/Polyline2D/Polyline3D）/
     /// Hatch/Spline/Ellipse/Solid/Insert 按 FP-EXT 口径换算；NaN/∞ 坐标实体整条剔除；
-    /// 无几何或最长边 &lt; 1e-6（退化）→ null。旧签名逐字保持（委托失败原因重载）。
+    /// 无几何或最长边 &lt; max(1e-6, 量级×1e-12)（退化）→ null。旧签名逐字保持（委托失败原因重载）。
     /// </summary>
     public static Fingerprint? Extract(IEnumerable<Entity> entities) => Extract(entities, out _);
 
@@ -158,7 +163,11 @@ public static class BlockFingerprint
             return null;
         }
         double w = maxX - minX, h = maxY - minY, scale = Math.Max(w, h);
-        if (scale < 1e-6)
+        // 退化判定阈值 ScaleContext 派生：max(1e-6 写回噪声地板, 坐标量级×1e-12)。
+        // 毫米域（量级 ≤1e6）恒 1e-6 不变；GIS/微米极端量级下随坐标圆整噪声放大。
+        double degenerateEps = Math.Max(DegenerateFloor,
+            CadAgent.Core.Cad.ScaleContext.SegmentZeroEps((minX, minY), (maxX, maxY)));
+        if (scale < degenerateEps)
         {
             failure = BlockFingerprintFailure.NoGeometry; // 退化 bbox（点状几何）
             return null;
@@ -211,7 +220,9 @@ public static class BlockFingerprint
         var kept = new List<(double, double, double, double)>(c.Lines.Count);
         foreach (var l in c.Lines)
         {
-            if (Math.Abs(l.Item1 - l.Item3) < 1e-6 && Math.Abs(l.Item2 - l.Item4) < 1e-6) { c.Dropped++; continue; }
+            double zeroEps = Math.Max(DegenerateFloor,
+                CadAgent.Core.Cad.ScaleContext.SegmentZeroEps((l.Item1, l.Item2), (l.Item3, l.Item4)));
+            if (Math.Abs(l.Item1 - l.Item3) < zeroEps && Math.Abs(l.Item2 - l.Item4) < zeroEps) { c.Dropped++; continue; }
             kept.Add(l);
         }
         droppedNonFinite = c.Dropped;
@@ -365,7 +376,12 @@ public static class BlockFingerprint
             case Line l:
                 if (!Finite(l.StartPoint.X, l.StartPoint.Y, l.EndPoint.X, l.EndPoint.Y)) { c.Dropped++; return; }
                 // 零长度线为退化图元：不计入指纹并归类为 Dropped（用户裁定 2026-12-04）。
-                if (Math.Abs(l.StartPoint.X - l.EndPoint.X) < 1e-6 && Math.Abs(l.StartPoint.Y - l.EndPoint.Y) < 1e-6) { c.Dropped++; return; }
+                // 阈值 ScaleContext 派生（同集中过滤口径）。
+                {
+                    double zeroEps = Math.Max(DegenerateFloor,
+                        CadAgent.Core.Cad.ScaleContext.SegmentZeroEps((l.StartPoint.X, l.StartPoint.Y), (l.EndPoint.X, l.EndPoint.Y)));
+                    if (Math.Abs(l.StartPoint.X - l.EndPoint.X) < zeroEps && Math.Abs(l.StartPoint.Y - l.EndPoint.Y) < zeroEps) { c.Dropped++; return; }
+                }
                 {
                     var p1 = m.Apply(l.StartPoint.X, l.StartPoint.Y);
                     var p2 = m.Apply(l.EndPoint.X, l.EndPoint.Y);

@@ -50,6 +50,26 @@ public class PolygonNormalizerTests
                         PolygonNormalizer.Hash(Sq(0, 0, 1000.001)));
     }
 
+    /// <summary>毫米域量化步长保持 1e-6（金值钉住）：换 ScaleContext 派生公式后既有
+    /// PolygonHash 必须逐位不变，否则确认状态会在升级后被误判 stale（零迁移保证）。
+    /// 先跑取实测值再填入——此测试为特征化金值，改动前后都必须绿。</summary>
+    [Fact]
+    public void Hash_MmPolygon_MatchesLegacyPinnedHash()
+    {
+        Assert.Equal("96bab9dfd311e21de16bba4309150cc8475c82059e110321a26f7791582b55e4",
+            PolygonNormalizer.Hash(Sq(0, 0, 1000)));
+    }
+
+    /// <summary>GIS 量级（1e7）重扫噪声稳定：顶点抖动 2e-6（旧 1e-6 网格下会翻格）→ 哈希必须相同。
+    /// 量化步长须随坐标量级放大且吸附到十进制档位，网格不得随量级微抖整体漂移。</summary>
+    [Fact]
+    public void Hash_GisPolygon_RescanJitter_Stable()
+    {
+        var stable = new[] { 1e7, 1e7, 1e7 + 500, 1e7, 1e7 + 500, 1e7 + 500, 1e7, 1e7 + 500 };
+        var jittered = new[] { 1e7, 1e7, 1e7 + 500, 1e7, 1e7 + 500, 1e7 + 500, 1e7 + 2e-6, 1e7 + 500 };
+        Assert.Equal(PolygonNormalizer.Hash(stable), PolygonNormalizer.Hash(jittered));
+    }
+
     [Fact]
     public void Normalize_DegeneratePolygon_Throws()
     {
