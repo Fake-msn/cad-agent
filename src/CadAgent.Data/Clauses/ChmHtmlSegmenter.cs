@@ -30,6 +30,15 @@ public static class ChmHtmlSegmenter
     internal static bool LooksLikeHeading(string s) =>
         s.Length <= 20 && Array.IndexOf(SentenceEndChars, s[^1]) < 0;
 
+    private static readonly Regex CommentaryNameRx = new(@"^t\d+\.", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>条文说明源（t073.htm / T31.htm / 条文说明7.htm）：Id 加 -说明 后缀与原文消歧（内容保留不失）。</summary>
+    internal static bool IsCommentarySource(string sourceFile)
+    {
+        string name = Path.GetFileName(sourceFile);
+        return name.Contains("条文说明") || CommentaryNameRx.IsMatch(name);
+    }
+
     internal static bool IsChapterHeading(string line) =>
         LooksLikeHeading(line) && BChapterRx.IsMatch(line);
     private static readonly Regex StandardNoRx = new(
@@ -110,6 +119,7 @@ public static class ChmHtmlSegmenter
         bool hasTable = html.Contains("<table", StringComparison.OrdinalIgnoreCase)
                         || html.Contains("<img", StringComparison.OrdinalIgnoreCase);
         var flags = hasTable ? ClauseFlags.TablePresent : ClauseFlags.None;
+        bool commentary = IsCommentarySource(sourceFile);
 
         var lines = text.Split('\n');
         string? clause = null, title = null;
@@ -121,7 +131,7 @@ public static class ChmHtmlSegmenter
             string body = string.Join("\n", buffer).Trim();
             if (body.Length == 0) skipped.Add($"{sourceFile}: 条款 {clause} 无正文");
             else entries.Add(new ClauseRecord(
-                $"{standardKey}#{clause}", standardKey, standard, "pending-original",
+                $"{standardKey}#{clause}" + (commentary ? "-说明" : ""), standardKey, standard, "pending-original",
                 clause, title, body, null, null,
                 ClauseLayer.Verified, "source-text", null, null, sourceFile, flags));
             clause = null; title = null; buffer.Clear();

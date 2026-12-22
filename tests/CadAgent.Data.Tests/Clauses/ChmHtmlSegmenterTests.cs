@@ -140,4 +140,24 @@ public class ChmHtmlSegmenterTests : IDisposable
         Assert.Equal("TN系统 TN system", r.Entries[1].Title);
         Assert.Equal("定义正文。", r.Entries[1].Text);
     }
+
+    [Fact]
+    public void SegmentHtml_CommentaryFileName_GetsSuffixId()
+    {
+        string html = "<p>7. 3. 1  应实施保护等电位联结：<br>1 金属管线；</p>";
+        var com = ChmHtmlSegmenter.SegmentHtml(html, "GB55024-2022", null, "规范33/GB55024-2022/t073.htm");
+        Assert.Equal("GB55024-2022#7.3.1-说明", com.Entries[0].Id);
+        var com2 = ChmHtmlSegmenter.SegmentHtml(html, "GB50052-2009", null, "规范/GB50052-2009/条文说明7.htm");
+        Assert.Equal("GB50052-2009#7.3.1-说明", com2.Entries[0].Id);
+    }
+
+    [Fact]
+    public void SegmentHtml_OriginalAndCommentary_SameClause_DistinctIds()
+    {
+        string html = "<p>7. 3. 1  应实施保护等电位联结：<br>1 金属管线；</p>";
+        var raw = ChmHtmlSegmenter.SegmentHtml(html, "GB55024-2022", null, "规范33/GB55024-2022/073.htm");
+        var com = ChmHtmlSegmenter.SegmentHtml(html, "GB55024-2022", null, "规范33/GB55024-2022/t073.htm");
+        Assert.Equal("GB55024-2022#7.3.1", raw.Entries[0].Id);
+        Assert.Equal("GB55024-2022#7.3.1-说明", com.Entries[0].Id);
+    }
 }
