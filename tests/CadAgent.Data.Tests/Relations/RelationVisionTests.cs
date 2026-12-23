@@ -80,15 +80,15 @@ public class RelationVisionTests
     public void Gate_SymbolClass_OverTrust_AddsAnnotations_And_LabelAttachNeedsGtMatch()
     {
         var cands = new[] { new VisionBlockCandidate("BLK-X", 2, "I-1", "S0") };
-        var claims = new Dictionary<string, IReadOnlyList<VisionGraphicClaim>>
+        var claims = new Dictionary<string, ParsedGraphicBlock>
         {
-            ["BLK-X"] = new[]
+            ["BLK-X"] = new ParsedGraphicBlock(new[]
             {
                 new VisionGraphicClaim("symbol-class", "Equipment", "center", 0.9),
                 new VisionGraphicClaim("label-attach", "PF-1", "left", 0.85),
                 new VisionGraphicClaim("label-attach", "不存在的字", "right", 0.85),
                 new VisionGraphicClaim("symbol-class", "Unknown", "center", 0.9),
-            },
+            }, null),
         };
         var walked = new List<WalkedEntity>
         {
@@ -110,9 +110,9 @@ public class RelationVisionTests
     public void Gate_LowConfidence_Rejected()
     {
         var cands = new[] { new VisionBlockCandidate("BLK-X", 1, "I-1", "S0") };
-        var claims = new Dictionary<string, IReadOnlyList<VisionGraphicClaim>>
+        var claims = new Dictionary<string, ParsedGraphicBlock>
         {
-            ["BLK-X"] = new[] { new VisionGraphicClaim("symbol-class", "Equipment", "c", 0.79) },
+            ["BLK-X"] = new ParsedGraphicBlock(new[] { new VisionGraphicClaim("symbol-class", "Equipment", "c", 0.79) }, null),
         };
         var g = RelationVisionGate.Gate(cands, claims, new List<WalkedEntity> { WI("I-1", 0, 0, "BLK-X") });
         Assert.Empty(g.ExtraAnnotations);
@@ -126,7 +126,8 @@ public class RelationVisionTests
         var d = RelationVisionGate.ParseGraphicResults(
             "{\"results\":[{\"block\":\"BLK-X\",\"claims\":[{\"kind\":\"symbol-class\",\"text\":\"Device\",\"region\":\"c\",\"confidence\":0.9}],\"parseError\":null}]}");
         Assert.Single(d);
-        Assert.Equal("Device", d["BLK-X"][0].Text);
+        Assert.Equal("Device", d["BLK-X"].Claims[0].Text);
+        Assert.Null(d["BLK-X"].ParseError);
     }
 
     [Fact]
@@ -144,7 +145,7 @@ public class RelationVisionTests
             "{\"results\":[7,\"x\",null,{\"block\":\"BLK-A\",\"claims\":[\"scalar\",7," +
             "{\"kind\":\"symbol-class\",\"text\":\"Device\",\"region\":\"c\",\"confidence\":0.9}]}]}");
         Assert.Single(d);
-        Assert.Equal("Device", d["BLK-A"][0].Text);
+        Assert.Equal("Device", d["BLK-A"].Claims[0].Text);
     }
 
     [Fact]
@@ -157,7 +158,7 @@ public class RelationVisionTests
             "{\"kind\":\"symbol-class\",\"text\":\"Device\",\"region\":\"c\"}," +
             "{\"kind\":\"symbol-class\",\"text\":\"Device\",\"region\":\"c\",\"confidence\":\"high\"}," +
             "{\"kind\":\"symbol-class\",\"text\":\"Device\",\"region\":\"c\",\"confidence\":0.8}]}]}");
-        var claims = d["BLK-A"];
+        var claims = d["BLK-A"].Claims;
         Assert.Single(claims);
         Assert.Equal(0.8, claims[0].Confidence, 3);
     }
@@ -175,13 +176,13 @@ public class RelationVisionTests
     public void Gate_ConfidenceAt08_AcceptedBoundary()
     {
         var cands = new[] { new VisionBlockCandidate("BLK-X", 1, "I-1", "S0") };
-        var claims = new Dictionary<string, IReadOnlyList<VisionGraphicClaim>>
+        var claims = new Dictionary<string, ParsedGraphicBlock>
         {
-            ["BLK-X"] = new[]
+            ["BLK-X"] = new ParsedGraphicBlock(new[]
             {
                 new VisionGraphicClaim("symbol-class", "Equipment", "c", 0.8),
                 new VisionGraphicClaim("label-attach", "PF-1", "left", 0.8),
-            },
+            }, null),
         };
         var walked = new List<WalkedEntity>
         {
@@ -198,15 +199,32 @@ public class RelationVisionTests
     public void Gate_UnknownKind_FailClosed_VisionRejected()
     {
         var cands = new[] { new VisionBlockCandidate("BLK-X", 1, "I-1", "S0") };
-        var claims = new Dictionary<string, IReadOnlyList<VisionGraphicClaim>>
+        var claims = new Dictionary<string, ParsedGraphicBlock>
         {
-            ["BLK-X"] = new[] { new VisionGraphicClaim("bogus-kind", "x", "c", 0.99) },
+            ["BLK-X"] = new ParsedGraphicBlock(new[] { new VisionGraphicClaim("bogus-kind", "x", "c", 0.99) }, null),
         };
         var g = RelationVisionGate.Gate(cands, claims, new List<WalkedEntity> { WI("I-1", 0, 0, "BLK-X") });
         Assert.Empty(g.ExtraAnnotations);
         Assert.Empty(g.LabelHints);
         Assert.Single(g.Ambiguities);
         Assert.Equal("vision-rejected", g.Ambiguities[0].Kind);
+    }
+
+    [Fact]
+    public void Gate_ParseErrorBlock_ReasonCarriesFailure_NotGenericNoClaims()
+    {
+        // I-1/M1：带 parseError 的块（读图失败降级产物）→ fail-closed 仍 vision-rejected，
+        // 但 Reason 写明失败原因而非笼统「无视觉 claims」。
+        var d = RelationVisionGate.ParseGraphicResults(
+            "{\"results\":[{\"block\":\"BLK-X\",\"claims\":[],\"parseError\":\"LlmException\"}]}");
+        Assert.Equal("LlmException", d["BLK-X"].ParseError);
+        var cands = new[] { new VisionBlockCandidate("BLK-X", 1, "I-1", "S0") };
+        var g = RelationVisionGate.Gate(cands, d, new List<WalkedEntity> { WI("I-1", 0, 0, "BLK-X") });
+        Assert.Empty(g.ExtraAnnotations);
+        Assert.Single(g.Ambiguities);
+        Assert.Equal("vision-rejected", g.Ambiguities[0].Kind);
+        Assert.Contains("视觉输出解析/读图失败", g.Ambiguities[0].Reason);
+        Assert.Contains("LlmException", g.Ambiguities[0].Reason);
     }
 
     [Fact]

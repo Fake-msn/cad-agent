@@ -34,6 +34,10 @@ public class VisionGraphicModeTests : IDisposable
         var ins = new Insert(blk) { InsertPoint = new XYZ(500, 500, 0), Layer = layer };
         doc.Entities.Add(ins);
         doc.Entities.Add(new TextEntity { InsertPoint = new XYZ(520, 500, 0), Value = "PF-1", Height = 30, Layer = layer });
+        // 第二块（I-1 逐块降级测试用）：与 BLK-X 分开摆放，互不干扰瓦片。
+        var blkY = new BlockRecord("BLK-Y");
+        doc.BlockRecords.Add(blkY);
+        doc.Entities.Add(new Insert(blkY) { InsertPoint = new XYZ(3000, 3000, 0), Layer = layer });
         _drawing = Path.Combine(_project, "a.dxf");
         using var fs = File.Create(_drawing);
         ACadSharp.IO.DxfWriter.Write(fs, doc);
@@ -53,6 +57,22 @@ public class VisionGraphicModeTests : IDisposable
         public Task<ChatResponse> ChatAsync(ChatRequest request, CancellationToken ct = default)
         {
             Calls++;
+            return Task.FromResult(new ChatResponse(_content, new TokenUsage(100, 50), "fake-vl"));
+        }
+        public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<string>>(new[] { "fake-vl" });
+    }
+
+    /// <summary>fake VL 客户端：第 1 次调用抛 LlmException（网络/HTTP 失败模拟），其后正常返回。</summary>
+    private sealed class ThrowFirstFakeVisionClient : ILlmClient
+    {
+        private readonly string _content;
+        public int Calls;
+        public ThrowFirstFakeVisionClient(string content) => _content = content;
+        public Task<ChatResponse> ChatAsync(ChatRequest request, CancellationToken ct = default)
+        {
+            Calls++;
+            if (Calls == 1) throw new LlmException("simulated network failure");
             return Task.FromResult(new ChatResponse(_content, new TokenUsage(100, 50), "fake-vl"));
         }
         public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default) =>
@@ -84,7 +104,7 @@ public class VisionGraphicModeTests : IDisposable
         Assert.Equal(1, client.Calls);
         var dict = RelationVisionGate.ParseGraphicResults(outW.ToString());
         Assert.True(dict.ContainsKey("BLK-X"), $"stdout={outW}");
-        var claims = dict["BLK-X"];
+        var claims = dict["BLK-X"].Claims;
         Assert.Single(claims);
         Assert.Equal("symbol-class", claims[0].Kind);
         Assert.Equal("Equipment", claims[0].Text);
@@ -104,5 +124,42 @@ public class VisionGraphicModeTests : IDisposable
         Assert.Equal(1, code);
         Assert.Contains("用法", errW.ToString());
         Assert.Equal(0, client.Calls);
+    }
+
+    [AvaloniaFact]
+    public void VisionGraphic_FirstTileReadThrows_PerBlockDegrade_NotAbortBatch()
+    {
+        // I-1：第 1 块 ReadGraphicTileAsync 抛（网络/HTTP 失败）、第 2 块正常 →
+        // 不抛不中止整批，stdout 仍含 2 条 results；第 1 条 claims 空 + parseError 非空（脱敏=异常类型名）。
+        var d = DrawingSession.Load(_drawing);
+        var walked = BlockWalker.Walk(d.Doc, d.Sheets).ToList();
+        var byName = walked.Where(w => w.Entity is Insert)
+            .ToDictionary(w => ((Insert)w.Entity).Block!.Name, StringComparer.Ordinal);
+        string blocksPath = Path.Combine(_project, "vision-blocks-2.json");
+        File.WriteAllText(blocksPath, JsonSerializer.Serialize(new[]
+        {
+            new { block = "BLK-X", handle = byName["BLK-X"].HandlePath },
+            new { block = "BLK-Y", handle = byName["BLK-Y"].HandlePath },
+        }));
+
+        var client = new ThrowFirstFakeVisionClient("""{"claims":[{"kind":"symbol-class","text":"Equipment","region":"center","confidence":0.9}]}""");
+        var outW = new StringWriter(); var errW = new StringWriter();
+        int code = VisionGraphicMode.Run(new[]
+        {
+            "--vision-graphic", "--drawing", _drawing, "--project", _project,
+            "--blocks", blocksPath, "--confirm-egress",
+        }, outW, errW, client, FakeProfile());
+
+        Assert.Equal(0, code);
+        Assert.Equal(2, client.Calls);
+        using var jd = JsonDocument.Parse(outW.ToString());
+        var arr = jd.RootElement.GetProperty("results");
+        Assert.Equal(2, arr.GetArrayLength());
+        Assert.Equal("BLK-X", arr[0].GetProperty("block").GetString());
+        Assert.Equal(0, arr[0].GetProperty("claims").GetArrayLength());
+        Assert.Equal("LlmException", arr[0].GetProperty("parseError").GetString()); // 脱敏：只留异常类型名
+        Assert.Equal("BLK-Y", arr[1].GetProperty("block").GetString());
+        Assert.Equal(1, arr[1].GetProperty("claims").GetArrayLength());
+        Assert.Equal(JsonValueKind.Null, arr[1].GetProperty("parseError").ValueKind);
     }
 }

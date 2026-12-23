@@ -10,6 +10,9 @@ namespace CadAgent.Data.Relations;
 
 public sealed record VisionBlockCandidate(string BlockName, int Instances, string Handle, string? SheetId);
 
+/// <summary>单块读图解析结果（M1 收口）：claims + parseError（读图/解析失败的诚实降级标志，脱敏消息）。</summary>
+public sealed record ParsedGraphicBlock(IReadOnlyList<VisionGraphicClaim> Claims, string? ParseError);
+
 public sealed record VisionGateResult(
     IReadOnlyList<SemanticAnnotation> ExtraAnnotations,
     IReadOnlyList<RelationLabelHint> LabelHints,
@@ -42,7 +45,7 @@ public static class RelationVisionGate
 
     public static VisionGateResult Gate(
         IReadOnlyList<VisionBlockCandidate> candidates,
-        IReadOnlyDictionary<string, IReadOnlyList<VisionGraphicClaim>> claimsByBlock,
+        IReadOnlyDictionary<string, ParsedGraphicBlock> resultsByBlock,
         IReadOnlyList<WalkedEntity> walked)
     {
         var extra = new List<SemanticAnnotation>();
@@ -60,12 +63,17 @@ public static class RelationVisionGate
 
         foreach (var c in candidates)
         {
-            if (!claimsByBlock.TryGetValue(c.BlockName, out var claims) || claims.Count == 0)
+            if (!resultsByBlock.TryGetValue(c.BlockName, out var blk) || blk.Claims.Count == 0)
             {
-                amb.Add(new RelationAmbiguity("vision-rejected", c.Handle, c.SheetId, "无视觉 claims", ""));
+                // fail-closed 口径不变（一律 vision-rejected 不建边），原因诚实：无 claims 但有 parseError
+                // → 写明读图/解析失败原因，而非笼统「无视觉 claims」。
+                string reason = blk?.ParseError is { Length: > 0 } pe
+                    ? $"视觉输出解析/读图失败: {pe}"
+                    : "无视觉 claims";
+                amb.Add(new RelationAmbiguity("vision-rejected", c.Handle, c.SheetId, reason, ""));
                 continue;
             }
-            foreach (var cl in claims)
+            foreach (var cl in blk.Claims)
             {
                 if (cl.Kind == "symbol-class")
                 {
@@ -102,12 +110,13 @@ public static class RelationVisionGate
         return new VisionGateResult(extra, hints, amb);
     }
 
-    /// <summary>解析 View `--vision-graphic` 的 stdout JSON：{"results":[{"block","claims":[…]}]}。
+    /// <summary>解析 View `--vision-graphic` 的 stdout JSON：{"results":[{"block","claims":[…],"parseError":…}]}。
     /// 对齐 ParseGraphicClaims「任意输出不抛」口径：非 JSON→空字典（诚实降级）；根/元素非对象跳过；
-    /// confidence 缺失/非数字/越界 [0,1] 同通道跳过；kind 白名单（symbol-class|label-attach），未知跳过。</summary>
-    public static Dictionary<string, IReadOnlyList<VisionGraphicClaim>> ParseGraphicResults(string json)
+    /// confidence 缺失/非数字/越界 [0,1] 同通道跳过；kind 白名单（symbol-class|label-attach），未知跳过；
+    /// 每块 parseError 一并收集（M1 收口：读图失败块可回指失败原因）。</summary>
+    public static Dictionary<string, ParsedGraphicBlock> ParseGraphicResults(string json)
     {
-        var dict = new Dictionary<string, IReadOnlyList<VisionGraphicClaim>>(StringComparer.Ordinal);
+        var dict = new Dictionary<string, ParsedGraphicBlock>(StringComparer.Ordinal);
         JsonDocument doc;
         try
         {
@@ -142,7 +151,10 @@ public static class RelationVisionGate
                         list.Add(new VisionGraphicClaim(kind, t.GetString()!, rg.GetString()!, conf));
                     }
                 }
-                dict[b.GetString()!] = list;
+                string? parseError = r.TryGetProperty("parseError", out var pe) && pe.ValueKind == JsonValueKind.String
+                    ? pe.GetString()
+                    : null;
+                dict[b.GetString()!] = new ParsedGraphicBlock(list, parseError);
             }
         }
         return dict;

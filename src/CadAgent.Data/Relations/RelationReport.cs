@@ -50,6 +50,13 @@ public static class RelationReport
         sb.AppendLine();
         foreach (var w in f.Warnings) sb.AppendLine($"- {w}");
         if (f.Warnings.Count == 0) sb.AppendLine("（无）");
+        sb.AppendLine();
+        sb.AppendLine("## 源哈希");
+        sb.AppendLine();
+        // 三键口径与 RelationStore.ComputeSourceHashes 一致（semantic/archinfo/rules）：
+        // sha256 非敏感可入报告；缺失键显示 <absent>（不猜不隐）。
+        foreach (var key in new[] { "semantic", "archinfo", "rules" })
+            sb.AppendLine($"- {key}: {(f.SourceHashes.TryGetValue(key, out var h) ? h : "<absent>")}");
         return sb.ToString();
     }
 

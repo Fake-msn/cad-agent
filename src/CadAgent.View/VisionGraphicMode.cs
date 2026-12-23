@@ -113,8 +113,17 @@ internal static class VisionGraphicMode
             var list = new List<object>();
             foreach (var (block, png) in rendered)
             {
-                var read = await reader.ReadGraphicTileAsync(png).ConfigureAwait(false);
-                list.Add(new { block, claims = read.Claims, parseError = read.ParseError });
+                // spec §7：单块读图失败（网络/HTTP LlmException 等）→ 该块空 claims+parseError 降级，
+                // 不中断整批；parseError 只带异常类型名（脱敏：不带消息里的密钥/路径）。
+                try
+                {
+                    var read = await reader.ReadGraphicTileAsync(png).ConfigureAwait(false);
+                    list.Add(new { block, claims = read.Claims, parseError = read.ParseError });
+                }
+                catch (Exception ex)
+                {
+                    list.Add(new { block, claims = Array.Empty<VisionGraphicClaim>(), parseError = ex.GetType().Name });
+                }
             }
             return list;
         }).GetAwaiter().GetResult();

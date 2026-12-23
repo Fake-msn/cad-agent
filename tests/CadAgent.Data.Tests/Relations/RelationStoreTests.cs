@@ -51,6 +51,16 @@ public class RelationStoreTests : IDisposable
         Assert.Contains("lighting", md);
         Assert.Contains("变配电室", md);
         Assert.DoesNotMatch(@"[A-Za-z]:[\\/]", md);
+        // I-2：报告尾「## 源哈希」段——三键 kv（与 RelationStore.ComputeSourceHashes 口径一致）。
+        Assert.Contains("## 源哈希", md);
+        Assert.Contains("- semantic: s1", md);
+        Assert.Contains("- archinfo: <absent>", md);
+        Assert.Contains("- rules: r1", md);
+        // 缺失键显示 <absent>（不猜不隐）。
+        var missing = Sample() with { SourceHashes = new Dictionary<string, string> { ["semantic"] = "s1" } };
+        string md2 = RelationReport.Render(missing, "a.dwg");
+        Assert.Contains("- archinfo: <absent>", md2);
+        Assert.Contains("- rules: <absent>", md2);
     }
 
     [Fact]
