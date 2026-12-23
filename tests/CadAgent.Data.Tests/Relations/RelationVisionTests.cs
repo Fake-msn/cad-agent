@@ -49,11 +49,11 @@ public class RelationVisionTests
     }
 
     [Fact]
-    public void ReadGraphicTile_UsesGraphicPrompt_AndParsesClaims()
+    public async Task ReadGraphicTile_UsesGraphicPrompt_AndParsesClaims()
     {
         var llm = new FakeLlm { Reply = "{\"claims\":[{\"kind\":\"symbol-class\",\"text\":\"Lighting\",\"region\":\"c\",\"confidence\":0.9}]}" };
         var reader = new VisionReader(llm);
-        var read = reader.ReadGraphicTileAsync(new byte[] { 1, 2, 3 }).GetAwaiter().GetResult();
+        var read = await reader.ReadGraphicTileAsync(new byte[] { 1, 2, 3 });
         Assert.Single(read.Claims);
         Assert.Null(read.ParseError);
         Assert.Equal(VisionReader.GraphicPrompt, llm.LastPrompt);
@@ -127,5 +127,100 @@ public class RelationVisionTests
             "{\"results\":[{\"block\":\"BLK-X\",\"claims\":[{\"kind\":\"symbol-class\",\"text\":\"Device\",\"region\":\"c\",\"confidence\":0.9}],\"parseError\":null}]}");
         Assert.Single(d);
         Assert.Equal("Device", d["BLK-X"][0].Text);
+    }
+
+    [Fact]
+    public void ParseGraphicResults_DirtyInput_DoesNotThrow()
+    {
+        // 非 JSON 文本→空字典
+        Assert.Empty(RelationVisionGate.ParseGraphicResults("not json"));
+        Assert.Empty(RelationVisionGate.ParseGraphicResults("{bad json"));
+        // 根为数组/字符串→空字典（不抛 InvalidOperationException）
+        Assert.Empty(RelationVisionGate.ParseGraphicResults("[{\"block\":\"BLK-A\"}]"));
+        Assert.Empty(RelationVisionGate.ParseGraphicResults("\"just a string\""));
+        Assert.Empty(RelationVisionGate.ParseGraphicResults("{\"results\":42}"));
+        // results 元素为标量 / claims 元素为标量→跳过非法条目，合法条目保留
+        var d = RelationVisionGate.ParseGraphicResults(
+            "{\"results\":[7,\"x\",null,{\"block\":\"BLK-A\",\"claims\":[\"scalar\",7," +
+            "{\"kind\":\"symbol-class\",\"text\":\"Device\",\"region\":\"c\",\"confidence\":0.9}]}]}");
+        Assert.Single(d);
+        Assert.Equal("Device", d["BLK-A"][0].Text);
+    }
+
+    [Fact]
+    public void ParseGraphicResults_ConfidenceRange_SkipsOutOfBoundsAndMissing()
+    {
+        var d = RelationVisionGate.ParseGraphicResults(
+            "{\"results\":[{\"block\":\"BLK-A\",\"claims\":[" +
+            "{\"kind\":\"symbol-class\",\"text\":\"Device\",\"region\":\"c\",\"confidence\":1.01}," +
+            "{\"kind\":\"symbol-class\",\"text\":\"Device\",\"region\":\"c\",\"confidence\":-0.01}," +
+            "{\"kind\":\"symbol-class\",\"text\":\"Device\",\"region\":\"c\"}," +
+            "{\"kind\":\"symbol-class\",\"text\":\"Device\",\"region\":\"c\",\"confidence\":\"high\"}," +
+            "{\"kind\":\"symbol-class\",\"text\":\"Device\",\"region\":\"c\",\"confidence\":0.8}]}]}");
+        var claims = d["BLK-A"];
+        Assert.Single(claims);
+        Assert.Equal(0.8, claims[0].Confidence, 3);
+    }
+
+    [Fact]
+    public void ParseGraphicClaims_MissingClaimsArray_ReturnsParseError()
+    {
+        var (claims, err) = VisionReader.ParseGraphicClaims("{\"foo\":1}");
+        Assert.Empty(claims);
+        Assert.NotNull(err);
+        Assert.Contains("claims", err);
+    }
+
+    [Fact]
+    public void Gate_ConfidenceAt08_AcceptedBoundary()
+    {
+        var cands = new[] { new VisionBlockCandidate("BLK-X", 1, "I-1", "S0") };
+        var claims = new Dictionary<string, IReadOnlyList<VisionGraphicClaim>>
+        {
+            ["BLK-X"] = new[]
+            {
+                new VisionGraphicClaim("symbol-class", "Equipment", "c", 0.8),
+                new VisionGraphicClaim("label-attach", "PF-1", "left", 0.8),
+            },
+        };
+        var walked = new List<WalkedEntity>
+        {
+            WI("I-1", 0, 0, "BLK-X"),
+            WT("T-1", 10, 10, "PF-1"),
+        };
+        var g = RelationVisionGate.Gate(cands, claims, walked);
+        Assert.Single(g.ExtraAnnotations);
+        Assert.Single(g.LabelHints);
+        Assert.Empty(g.Ambiguities);
+    }
+
+    [Fact]
+    public void Gate_UnknownKind_FailClosed_VisionRejected()
+    {
+        var cands = new[] { new VisionBlockCandidate("BLK-X", 1, "I-1", "S0") };
+        var claims = new Dictionary<string, IReadOnlyList<VisionGraphicClaim>>
+        {
+            ["BLK-X"] = new[] { new VisionGraphicClaim("bogus-kind", "x", "c", 0.99) },
+        };
+        var g = RelationVisionGate.Gate(cands, claims, new List<WalkedEntity> { WI("I-1", 0, 0, "BLK-X") });
+        Assert.Empty(g.ExtraAnnotations);
+        Assert.Empty(g.LabelHints);
+        Assert.Single(g.Ambiguities);
+        Assert.Equal("vision-rejected", g.Ambiguities[0].Kind);
+    }
+
+    [Fact]
+    public void FindCandidates_MaxBlocks_Truncates()
+    {
+        var overlay = new SemanticOverlay();
+        var walked = new List<WalkedEntity>
+        {
+            WI("I-1", 0, 0, "BLK-C"),
+            WI("I-2", 100, 0, "BLK-A"),
+            WI("I-3", 200, 0, "BLK-B"),
+        };
+        var cs = RelationVisionGate.FindCandidates(overlay, walked, 2);
+        Assert.Equal(2, cs.Count);
+        Assert.Equal(new[] { "BLK-A", "BLK-B" }, cs.Select(c => c.BlockName));
     }
 }

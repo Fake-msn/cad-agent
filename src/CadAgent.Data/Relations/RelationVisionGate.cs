@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using ACadSharp.Entities;
 using CadAgent.Core;
@@ -72,7 +73,7 @@ public static class RelationVisionGate
                     if (!ok)
                     {
                         amb.Add(new RelationAmbiguity("vision-rejected", c.Handle, c.SheetId,
-                            $"symbol-class 不过信: {cl.Text}@{cl.Confidence}", cl.Region));
+                            $"symbol-class 不过信: {cl.Text}@{cl.Confidence.ToString("0.###", CultureInfo.InvariantCulture)}", cl.Region));
                         continue;
                     }
                     if (Enum.TryParse<SemanticClass>(cl.Text, true, out var cls) && Enum.IsDefined(typeof(SemanticClass), cls))
@@ -82,7 +83,7 @@ public static class RelationVisionGate
                                 $"视觉补盲: {cl.Text}", sheet));
                     }
                 }
-                else
+                else if (cl.Kind == "label-attach")
                 {
                     if (cl.Confidence >= MinConfidence && gtTexts.Contains(Norm(cl.Text)))
                         hints.Add(new RelationLabelHint(c.BlockName, cl.Text.Trim()));
@@ -90,34 +91,59 @@ public static class RelationVisionGate
                         amb.Add(new RelationAmbiguity("vision-rejected", c.Handle, c.SheetId,
                             $"label-attach 不过信(无 GT 命中或低置信): {cl.Text}", cl.Region));
                 }
+                else
+                {
+                    // fail-closed：未知 kind 不猜不吞，一律 vision-rejected（可回指 claim 文字）。
+                    amb.Add(new RelationAmbiguity("vision-rejected", c.Handle, c.SheetId,
+                        $"未知 kind 不入边: {cl.Kind}({cl.Text})", cl.Region));
+                }
             }
         }
         return new VisionGateResult(extra, hints, amb);
     }
 
-    /// <summary>解析 View `--vision-graphic` 的 stdout JSON：{"results":[{"block","claims":[…]}]}。</summary>
+    /// <summary>解析 View `--vision-graphic` 的 stdout JSON：{"results":[{"block","claims":[…]}]}。
+    /// 对齐 ParseGraphicClaims「任意输出不抛」口径：非 JSON→空字典（诚实降级）；根/元素非对象跳过；
+    /// confidence 缺失/非数字/越界 [0,1] 同通道跳过；kind 白名单（symbol-class|label-attach），未知跳过。</summary>
     public static Dictionary<string, IReadOnlyList<VisionGraphicClaim>> ParseGraphicResults(string json)
     {
         var dict = new Dictionary<string, IReadOnlyList<VisionGraphicClaim>>(StringComparer.Ordinal);
-        using var doc = JsonDocument.Parse(json);
-        if (!doc.RootElement.TryGetProperty("results", out var arr) || arr.ValueKind != JsonValueKind.Array) return dict;
-        foreach (var r in arr.EnumerateArray())
+        JsonDocument doc;
+        try
         {
-            if (!r.TryGetProperty("block", out var b) || b.ValueKind != JsonValueKind.String) continue;
-            var list = new List<VisionGraphicClaim>();
-            if (r.TryGetProperty("claims", out var cs) && cs.ValueKind == JsonValueKind.Array)
+            doc = JsonDocument.Parse(json);
+        }
+        catch (JsonException)
+        {
+            return dict;
+        }
+        using (doc)
+        {
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return dict;
+            if (!doc.RootElement.TryGetProperty("results", out var arr) || arr.ValueKind != JsonValueKind.Array) return dict;
+            foreach (var r in arr.EnumerateArray())
             {
-                foreach (var c in cs.EnumerateArray())
+                if (r.ValueKind != JsonValueKind.Object) continue;
+                if (!r.TryGetProperty("block", out var b) || b.ValueKind != JsonValueKind.String) continue;
+                var list = new List<VisionGraphicClaim>();
+                if (r.TryGetProperty("claims", out var cs) && cs.ValueKind == JsonValueKind.Array)
                 {
-                    string? kind = c.TryGetProperty("kind", out var k) && k.ValueKind == JsonValueKind.String ? k.GetString() : null;
-                    string? text = c.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
-                    string? region = c.TryGetProperty("region", out var rg) && rg.ValueKind == JsonValueKind.String ? rg.GetString() : null;
-                    if (kind is null || text is null || region is null) continue;
-                    double conf = c.TryGetProperty("confidence", out var cf) && cf.ValueKind == JsonValueKind.Number && cf.TryGetDouble(out var dv) ? dv : 0;
-                    list.Add(new VisionGraphicClaim(kind, text, region, conf));
+                    foreach (var c in cs.EnumerateArray())
+                    {
+                        if (c.ValueKind != JsonValueKind.Object) continue;
+                        if (!c.TryGetProperty("kind", out var k) || k.ValueKind != JsonValueKind.String) continue;
+                        if (!c.TryGetProperty("text", out var t) || t.ValueKind != JsonValueKind.String) continue;
+                        if (!c.TryGetProperty("region", out var rg) || rg.ValueKind != JsonValueKind.String) continue;
+                        if (!c.TryGetProperty("confidence", out var cf) || cf.ValueKind != JsonValueKind.Number) continue;
+                        // 与 ParseGraphicClaims 同口径（R5）：缺失/非数字/不可表示/越界置信度与缺字段同通道跳过，不静默取 0。
+                        if (!cf.TryGetDouble(out var conf) || conf < 0 || conf > 1) continue;
+                        string kind = k.GetString()!;
+                        if (kind is not ("symbol-class" or "label-attach")) continue;
+                        list.Add(new VisionGraphicClaim(kind, t.GetString()!, rg.GetString()!, conf));
+                    }
                 }
+                dict[b.GetString()!] = list;
             }
-            dict[b.GetString()!] = list;
         }
         return dict;
     }
