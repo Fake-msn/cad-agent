@@ -17,6 +17,7 @@
   - `rust/cadpeek_rs/src/domains/tarch_binary.rs` → `src/CadAgent.Core/Cad/Tarch/TchPointScan.cs`（含 `rust/crates/cad-kernel/src/curves/bulge.rs`、`curves/policy.rs`、`curves/shallow.rs` 的弧细分助手移植，同基线）
   - `rust/cadpeek_rs/src/domains/tarch_binary.rs` → `src/CadAgent.Core/Cad/Tarch/TchDimension2.cs`
   - `rust/cadpeek_rs/src/domains/tarch_binary.rs` → `src/CadAgent.Core/Cad/Tarch/TchBinaryDecoder.cs`
+  - `rust/cadpeek_rs/src/domains/tarch.rs` → `src/CadAgent.Core/Cad/Tarch/TarchAssembler.cs`
 - 后续（如按取码清单继续引入 tarch_binary / dim_audit / shx_font 等，须在本文件追加对应条目）
 
 ```
