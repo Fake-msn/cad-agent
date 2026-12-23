@@ -1,0 +1,67 @@
+using CadAgent.Core;
+using CadAgent.Data.Relations;
+
+namespace CadAgent.Data.Tests;
+
+public class RelationStoreTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "relstore-" + Guid.NewGuid().ToString("N"));
+    public RelationStoreTests() => Directory.CreateDirectory(_dir);
+    public void Dispose() { try { Directory.Delete(_dir, true); } catch { } }
+
+    private static RelationFacts Sample() => new(1, "a.dwg",
+        new Dictionary<string, string> { ["semantic"] = "s1", ["archinfo"] = "<absent>", ["rules"] = "r1" },
+        new[] { new ComponentFact("comp:S0:H1", "H1", "S0", SemanticClass.Lighting, "照明配电箱", "AL1", 100, 100, Provenance.LayerInference, 0.8, "照明层") },
+        new[] { new SystemEdge("rel-sys:S0:H1", "comp:S0:H1", "lighting", "lighting/codePrefix/AL", Provenance.RuleInference, 0.95, "matched:lighting/codePrefix/AL") },
+        new[] { new RoomEdge("rel-room:S0:H1", "comp:S0:H1", "R1", "变配电室", true, 1.0, "point-in-polygon(confirmed=true)") },
+        new[] { new FloorEdge("rel-floor:S0:H1", "comp:S0:H1", "S0", "floor:1", 1, FloorKind.Upper, 0.95, "图名") },
+        Array.Empty<RelationAmbiguity>(),
+        new RelationResiduals(Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>()),
+        Array.Empty<string>());
+
+    [Fact]
+    public void Json_RoundTrip_IsCamelCase_EnumString_AndNoTimestamps()
+    {
+        string json = RelationJson.Serialize(Sample());
+        Assert.Contains("\"drawingName\": \"a.dwg\"", json);
+        Assert.Contains("\"class\": \"Lighting\"", json);
+        Assert.DoesNotContain("Timestamp", json);
+        var back = RelationJson.Deserialize(json)!;
+        Assert.Equal("comp:S0:H1", back.Components[0].FactId);
+        Assert.Equal("lighting", back.SystemEdges[0].System);
+        Assert.Equal(FloorKind.Upper, back.FloorEdges[0].Kind);
+    }
+
+    [Fact]
+    public void Store_SaveLoad_RoundTrip_AndReport_NoAbsolutePath()
+    {
+        string path = RelationStore.PathFor(Path.Combine(_dir, ".cadagent"));
+        RelationStore.Save(path, Sample());
+        var back = RelationStore.Load(path)!;
+        Assert.Single(back.Components);
+        string md = RelationReport.Render(back, "a.dwg");
+        Assert.Contains("a.dwg", md);
+        Assert.Contains("lighting", md);
+        Assert.Contains("变配电室", md);
+        Assert.DoesNotMatch(@"[A-Za-z]:[\\/]", md);
+    }
+
+    [Fact]
+    public void ComputeSourceHashes_And_CheckStale()
+    {
+        string agent = Path.Combine(_dir, ".cadagent");
+        Directory.CreateDirectory(agent);
+        File.WriteAllText(Path.Combine(agent, "semantic.json"), "{}");
+        var w = new List<string>();
+        var h = RelationStore.ComputeSourceHashes(agent, null, w);
+        Assert.Equal("semantic", h.First(kv => kv.Value == RelationStore.Sha256Hex(Path.Combine(agent, "semantic.json"))).Key);
+        Assert.Equal("<absent>", h["archinfo"]);
+
+        var facts = Sample() with { SourceHashes = h };
+        Assert.Null(RelationStore.CheckStale(facts, h));
+
+        File.WriteAllText(Path.Combine(agent, "semantic.json"), "{\"x\":1}");
+        var h2 = RelationStore.ComputeSourceHashes(agent, null, w);
+        Assert.Equal("关系事实已过期，请重新 relate extract", RelationStore.CheckStale(facts, h2));
+    }
+}
