@@ -27,6 +27,8 @@ public static class RelationExtractor
 {
     public const int Version = 1;
     public const double LabelRadius = 1000.0;
+    // 与 RoomCandidateFlags.AreaMismatch「偏差>20% 只披露」同口径。
+    private const double AreaMismatchTolerance = 0.2;
     private static readonly Regex CodeRx = new(@"^[A-Z]{1,4}-?[0-9]+[A-Za-z]?$", RegexOptions.Compiled);
 
     public static RelationFacts Extract(RelationInput input)
@@ -40,6 +42,8 @@ public static class RelationExtractor
         var noSystem = new List<string>();
         var noRoom = new List<string>();
         var noFloor = new List<string>();
+        // NoFloor 幅面聚合披露（spec §5.4）：SheetId + StoreyRecord 存在但 Floors 空（=楼层未解析）。
+        var noFloorSheets = new List<(string? SheetId, bool StoreyUnparsed)>();
 
         var walkedByHandle = new Dictionary<string, WalkedEntity>(StringComparer.Ordinal);
         foreach (var w in input.Walked) walkedByHandle[w.HandlePath] = w;
@@ -111,8 +115,9 @@ public static class RelationExtractor
             if (!hasAnchor) noRoom.Add(compId);
             else
             {
+                // Rejected=true 是人工裁定「非房间」（RoomCandidate 注释）：事实断言层不得把已驳回候选硬塞为 RoomEdge。
                 var hitRooms = input.Overlay.RoomCandidates
-                    .Where(r => string.Equals(r.SheetId, a.SheetId, StringComparison.Ordinal) && PointInPolygon(r.Polygon, x, y))
+                    .Where(r => !r.Rejected && string.Equals(r.SheetId, a.SheetId, StringComparison.Ordinal) && PointInPolygon(r.Polygon, x, y))
                     .OrderBy(r => r.Id, StringComparer.Ordinal).ToList();
                 if (hitRooms.Count == 1)
                 {
@@ -130,12 +135,29 @@ public static class RelationExtractor
             }
 
             var storey = input.Overlay.Storeys.FirstOrDefault(s => string.Equals(s.SheetId, a.SheetId, StringComparison.Ordinal));
-            if (storey is null || storey.Floors.Count == 0) noFloor.Add(compId);
+            if (storey is null || storey.Floors.Count == 0)
+            {
+                noFloor.Add(compId);
+                noFloorSheets.Add((a.SheetId, storey is not null));
+            }
             else
-                foreach (int f in storey.Floors)
+                // Distinct：防重复楼号产生重复 FloorEdge FactId。
+                foreach (int f in storey.Floors.Distinct())
                     floorEdges.Add(new FloorEdge(
                         storey.Floors.Count == 1 ? $"rel-floor:{sheet}:{a.TargetHandle}" : $"rel-floor:{sheet}:{a.TargetHandle}:{f}",
                         compId, a.SheetId ?? "-", $"floor:{f}", f, storey.Kind, storey.Confidence, storey.Evidence));
+        }
+
+        // spec §5.4 披露：NoFloor 按幅面聚合一条 warning（指引先 semantic storeys）；
+        // 同幅面 StoreyRecord 存在但 Floors 空=楼层未解析。幅面按 Ordinal 排序保证同输入同输出。
+        foreach (var g in noFloorSheets.GroupBy(t => t.SheetId, StringComparer.Ordinal)
+                     .OrderBy(g => g.Key ?? "", StringComparer.Ordinal))
+        {
+            string disp = g.Key ?? "-";
+            int n = g.Count();
+            warnings.Add(g.First().StoreyUnparsed
+                ? $"幅面 {disp} 楼层未解析（NoFloor {n} 个构件），指引先 semantic storeys"
+                : $"幅面 {disp} 无楼层归属（NoFloor {n} 个构件），指引先 semantic storeys");
         }
 
         if (input.ArchInfo is not null)
@@ -143,16 +165,19 @@ public static class RelationExtractor
             foreach (var re in roomEdges)
             {
                 if (string.IsNullOrEmpty(re.RoomName)) continue;
-                var arch = input.ArchInfo.Rooms.FirstOrDefault(r => string.Equals(r.Name, re.RoomName, StringComparison.Ordinal));
+                var rc = input.Overlay.RoomCandidates.FirstOrDefault(c => string.Equals(c.Id, re.RoomId, StringComparison.Ordinal));
+                // 对账首配 Name + SheetId（SheetId 取该 RoomEdge 对应 RoomCandidate）：防跨层同名误报；
+                // rc 缺失（找不到候选）时退回仅按名匹配。
+                var arch = rc is not null
+                    ? input.ArchInfo.Rooms.FirstOrDefault(r => string.Equals(r.Name, re.RoomName, StringComparison.Ordinal)
+                        && string.Equals(r.SheetId, rc.SheetId, StringComparison.Ordinal))
+                    : input.ArchInfo.Rooms.FirstOrDefault(r => string.Equals(r.Name, re.RoomName, StringComparison.Ordinal));
                 if (arch is null)
                     warnings.Add($"arch-info 对账：房间 '{re.RoomName}' 未在 ArchFacts.Rooms 找到（不调和）");
-                else
-                {
-                    var rc = input.Overlay.RoomCandidates.FirstOrDefault(c => string.Equals(c.Id, re.RoomId, StringComparison.Ordinal));
-                    if (rc is not null && arch.AreaM2 is { } aa && Math.Max(aa, rc.AreaM2) > 0
-                        && Math.Abs(aa - rc.AreaM2) / Math.Max(aa, rc.AreaM2) > 0.2)
-                        warnings.Add($"arch-info 对账：房间 '{re.RoomName}' 面积不一致 candidate={rc.AreaM2:0.##} arch={aa:0.##}（不调和）");
-                }
+                else if (rc is not null && arch.AreaM2 is { } aa && Math.Max(aa, rc.AreaM2) > 0
+                    && Math.Abs(aa - rc.AreaM2) / Math.Max(aa, rc.AreaM2) > AreaMismatchTolerance)
+                    warnings.Add(FormattableString.Invariant(
+                        $"arch-info 对账：房间 '{re.RoomName}' 面积不一致 candidate={rc.AreaM2:0.##} arch={aa:0.##}（不调和）"));
             }
         }
 
