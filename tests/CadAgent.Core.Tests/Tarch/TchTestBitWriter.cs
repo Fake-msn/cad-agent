@@ -4,8 +4,8 @@
 // 对应 Rust tests::BitWriter。
 //
 // 移植目的：为天正位流解码测试提供 MSB-first 合成负载写入助手（Bit/Bits/BitShort8/
-// InlineStr/Utf16Str/U16Le/BitDoubleRaw/RawDouble/BitDoubleZero，外加 PadTo(bit) 供
-// 后续任务按位对齐布点）。
+// InlineStr/Utf16Str/U16Le/BitDoubleRaw/RawDouble/BitDoubleZero/BitDouble/BitLong8/
+// BitLongZero，外加 PadTo(bit) 供按位对齐布点）。
 
 namespace CadAgent.Core.Tests.Tarch;
 
@@ -99,6 +99,36 @@ public sealed class TchTestBitWriter
 
     /// <summary>BitDouble 精确零：选择子 10，仅 2 位，无后续。</summary>
     public void BitDoubleZero()
+    {
+        Bits(0b10, 2);
+    }
+
+    /// <summary>规范 BitDouble：1.0→选择子 01，0.0→10，否则 00+原始（Rust tests 布点助手）。</summary>
+    public void BitDouble(double v)
+    {
+        if (v == 1.0)
+        {
+            Bits(0b01, 2);
+        }
+        else if (v == 0.0)
+        {
+            Bits(0b10, 2);
+        }
+        else
+        {
+            BitDoubleRaw(v);
+        }
+    }
+
+    /// <summary>BitLong 的选择子-01 八位形式（Rust tests bit_long8）。</summary>
+    public void BitLong8(byte n)
+    {
+        Bits(0b01, 2);
+        Bits(n, 8);
+    }
+
+    /// <summary>BitLong 精确零：选择子 10（Rust tests bit_long_zero）。</summary>
+    public void BitLongZero()
     {
         Bits(0b10, 2);
     }
