@@ -6,6 +6,13 @@ using YamlDotNet.Serialization.NamingConventions;
 
 namespace CadAgent.Core;
 
+/// <summary>系统词表条目。</summary>
+/// <param name="Code">系统代码（层内唯一，合并时按 OrdinalIgnoreCase 覆盖）。</param>
+/// <param name="Label">展示名；空则回退为 Code。</param>
+/// <param name="Classes">类档命中（匹配档位③）。</param>
+/// <param name="NameKeywords">名称关键词命中（匹配档位②）。</param>
+/// <param name="CodePrefix">编号前缀命中（匹配档位①）。</param>
+/// <param name="Confidence">非 null 时覆盖该系统所有匹配档位的置信（含 codePrefix）。</param>
 public sealed record RelationSystemSpec(
     string Code, string Label,
     IReadOnlyList<SemanticClass> Classes,
@@ -96,7 +103,8 @@ public static class RelationRuleLoader
     }
 }
 
-/// <summary>三层来源（默认 ← <agentDir>/relations.yaml ← --rules）：同 code 覆盖、新 code 追加；返回生效哈希。</summary>
+/// <summary>三层来源（默认 ← <agentDir>/relations.yaml ← --rules）：同 code 覆盖、新 code 追加；返回生效哈希。
+/// componentClasses 后层非空即整体替换（不并集）。</summary>
 public static class RelationRuleSources
 {
     public static RelationRuleSet Load(string agentDir, string? rulesPath, List<string> warnings, out string effectiveHash)
@@ -106,14 +114,14 @@ public static class RelationRuleSources
         if (File.Exists(projectPath))
         {
             try { layers.Add(File.ReadAllText(projectPath)); }
-            catch (Exception ex) { warnings.Add($"项目 relations.yaml 忽略: {ex.Message}"); }
+            catch (Exception ex) { warnings.Add($"项目 relations.yaml 忽略: {ex.GetType().Name}"); }
         }
         if (!string.IsNullOrWhiteSpace(rulesPath))
         {
             if (File.Exists(rulesPath))
             {
                 try { layers.Add(File.ReadAllText(rulesPath)); }
-                catch (Exception ex) { warnings.Add($"--rules 忽略: {ex.Message}"); }
+                catch (Exception ex) { warnings.Add($"--rules 忽略: {ex.GetType().Name}"); }
             }
             else warnings.Add($"--rules 文件不存在，已忽略: {Path.GetFileName(rulesPath)}");
         }

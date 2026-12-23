@@ -65,6 +65,75 @@ public class RelationRulesTests
     }
 
     [Fact]
+    public void LoadYaml_EmptyDocument_Throws()
+    {
+        // 空字符串 / 空文档（仅文档标记）→ dto 为 null → 守卫抛 InvalidRuleException
+        Assert.Throws<InvalidRuleException>(() => RelationRuleLoader.LoadYaml(""));
+        Assert.Throws<InvalidRuleException>(() => RelationRuleLoader.LoadYaml("---"));
+    }
+
+    [Fact]
+    public void LoadYaml_NullSystemItem_Throws()
+    {
+        Assert.Throws<InvalidRuleException>(() => RelationRuleLoader.LoadYaml("version: 1\nsystems: [~]\n"));
+        Assert.Throws<InvalidRuleException>(() => RelationRuleLoader.LoadYaml("version: 1\nsystems:\n  - null\n"));
+    }
+
+    [Fact]
+    public void LoadYaml_BlankCode_Throws()
+    {
+        Assert.Throws<InvalidRuleException>(() => RelationRuleLoader.LoadYaml("version: 1\nsystems:\n  - { code: \"\" }\n"));
+        Assert.Throws<InvalidRuleException>(() => RelationRuleLoader.LoadYaml("version: 1\nsystems:\n  - { code: \"   \" }\n"));
+    }
+
+    [Fact]
+    public void LoadYaml_ConfidenceOutOfRange_Throws()
+    {
+        Assert.Throws<InvalidRuleException>(() => RelationRuleLoader.LoadYaml("version: 1\nsystems:\n  - { code: a, confidence: 0 }\n"));
+        Assert.Throws<InvalidRuleException>(() => RelationRuleLoader.LoadYaml("version: 1\nsystems:\n  - { code: a, confidence: 1.5 }\n"));
+    }
+
+    [Fact]
+    public void Match_SameSystemMultiplePrefixRules_TakesFirst_NotAmbiguous()
+    {
+        // 同 code 两条不同 codePrefix（AL、AL1 都能命中 "AL12"）→ 取首条、不歧义，RuleId 用首个 prefix
+        var rules = RelationRuleLoader.LoadYaml("version: 1\nsystems:\n  - { code: lighting, label: 照明, codePrefix: [\"AL\", \"AL1\"] }\n");
+        var (m, amb) = RelationSystemMatcher.Match(rules, "AL12", Array.Empty<string>(), SemanticClass.Auxiliary);
+        Assert.NotNull(m);
+        Assert.Empty(amb);
+        Assert.Equal("lighting/codePrefix/AL", m!.RuleId);
+    }
+
+    [Fact]
+    public void Match_PerSystemConfidence_OverridesTierDefault()
+    {
+        // per-system confidence 覆写该系统所有档位（含 codePrefix）：0.6 ≠ 档位默认 0.95
+        var rules = RelationRuleLoader.LoadYaml("version: 1\nsystems:\n  - { code: lighting, codePrefix: [\"AL\"], confidence: 0.6 }\n");
+        var (m, amb) = RelationSystemMatcher.Match(rules, "AL1", Array.Empty<string>(), SemanticClass.Auxiliary);
+        Assert.NotNull(m);
+        Assert.Empty(amb);
+        Assert.Equal("lighting/codePrefix/AL", m!.RuleId);
+        Assert.Equal(0.6, m.Confidence, 3);
+    }
+
+    [Fact]
+    public void Merge_ComponentClasses_UpperNonEmptyReplacesNotUnion()
+    {
+        var lower = new RelationRuleSet(
+            new[] { SemanticClass.Lighting, SemanticClass.Equipment },
+            new[] { new RelationSystemSpec("lighting", "照明", new[] { SemanticClass.Lighting }, Array.Empty<string>(), new[] { "AL" }) });
+        // 上层显式给 classes → 整体替换（不与下层并集）
+        var upper = new RelationRuleSet(
+            new[] { SemanticClass.Device },
+            Array.Empty<RelationSystemSpec>());
+        var merged = RelationRuleSources.Merge(lower, upper);
+        Assert.Equal(new[] { SemanticClass.Device }, merged.ComponentClasses);
+        // 上层为空 → 保留下层
+        var merged2 = RelationRuleSources.Merge(lower, RelationRuleSet.Empty);
+        Assert.Equal(lower.ComponentClasses, merged2.ComponentClasses);
+    }
+
+    [Fact]
     public void Sources_Merge_LaterSameCodeOverrides_AndHashChanges()
     {
         var dir = Path.Combine(Path.GetTempPath(), "relrules-" + Guid.NewGuid().ToString("N"));
@@ -80,6 +149,8 @@ public class RelationRulesTests
         Assert.Contains(r2.Systems, s => s.Code == "lighting" && s.CodePrefix.Contains("LGT") && !s.CodePrefix.Contains("AL"));
         Assert.Contains(r2.Systems, s => s.Code == "hvac");
         Assert.Equal(5, r2.Systems.Count);
-        Directory.Delete(dir, true);
+        Assert.Empty(w); // 零 warning 约束：合法三层来源不应产生任何告警
+        try { Directory.Delete(dir, true); }
+        catch (Exception) { /* 清理失败（如句柄占用）不掩测试结果 */ }
     }
 }
