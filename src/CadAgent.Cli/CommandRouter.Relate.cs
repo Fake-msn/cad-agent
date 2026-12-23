@@ -50,6 +50,29 @@ public static partial class CommandRouter
     /// </summary>
     internal static Action? RelateExtractProbeForTests;
 
+    /// <summary>测试缝：--vision 图形读图 relay（生产 null → 拉起 View dll 进程）。</summary>
+    internal static Func<string[], (int Code, string Stdout, string Stderr)>? VisionGraphicRunnerForTests;
+
+    private static (int Code, string Stdout, string Stderr) RunVisionGraphic(string[] gargs)
+    {
+        if (VisionGraphicRunnerForTests is { } fake) return fake(gargs);
+        string viewDll = Path.Combine(AppContext.BaseDirectory, "CadAgent.View.dll");
+        if (!File.Exists(viewDll)) return (1, "", "未找到视图程序集");
+        var psi = new System.Diagnostics.ProcessStartInfo("dotnet", BuildVisionScanArgs(viewDll, gargs))
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
+            StandardErrorEncoding = System.Text.Encoding.UTF8,
+        };
+        using var proc = System.Diagnostics.Process.Start(psi)!;
+        var o = proc.StandardOutput.ReadToEndAsync();
+        var e = proc.StandardError.ReadToEndAsync();
+        proc.WaitForExit();
+        return (proc.ExitCode, o.GetAwaiter().GetResult(), e.GetAwaiter().GetResult());
+    }
+
     /// <summary>relate extract <图纸> [--project] [--rules]：纯读原件→work copy→提取→落盘→审计。</summary>
     private static int RelateExtract(string[] args, string[] positional, string agentDir, string session,
         TextWriter stdout, TextWriter stderr)
@@ -114,8 +137,41 @@ public static partial class CommandRouter
             ["rules"] = rulesHash,
         };
 
+        IReadOnlyList<SemanticAnnotation>? extraAnn = null;
+        IReadOnlyList<RelationLabelHint>? labelHints = null;
+        List<RelationAmbiguity>? visionAmb = null;
+        if (args.Contains("--vision"))
+        {
+            if (!args.Contains("--confirm-egress"))
+            {
+                stderr.WriteLine("--vision 需 --confirm-egress 明确确认首次云端出境");
+                return 1;
+            }
+            int maxBlocks = 20;
+            if (GetOption(args, "--vision-max-blocks") is { Length: > 0 } mb && (!int.TryParse(mb, out maxBlocks) || maxBlocks <= 0))
+            { stderr.WriteLine($"--vision-max-blocks 须为正整数: {mb}"); return 1; }
+            var candidates = RelationVisionGate.FindCandidates(overlay, walked, maxBlocks);
+            if (candidates.Count == 0) warnings.Add("--vision：无认不出块（候选 0），跳过视觉补盲");
+            else
+            {
+                string blocksPath = Path.Combine(dir, "vision-blocks.json");
+                File.WriteAllText(blocksPath, JsonSerializer.Serialize(candidates.Select(c => new { block = c.BlockName, handle = c.Handle })));
+                var gargs = new List<string> { "--vision-graphic", "--drawing", workCopy,
+                    "--project", Path.GetDirectoryName(Path.GetFullPath(agentDir))!, "--blocks", blocksPath, "--confirm-egress" };
+                if (GetOption(args, "--profile") is { Length: > 0 } vp) { gargs.Add("--name"); gargs.Add(vp); }
+                var (vrc, vout, verr) = RunVisionGraphic(gargs.ToArray());
+                if (vrc != 0) { stderr.WriteLine($"视觉补盲读图失败（exit {vrc}）: {verr.Trim()}"); return 1; }
+                var gated = RelationVisionGate.Gate(candidates, RelationVisionGate.ParseGraphicResults(vout), walked);
+                extraAnn = gated.ExtraAnnotations;
+                labelHints = gated.LabelHints;
+                visionAmb = gated.Ambiguities.ToList();
+            }
+        }
         var facts = RelationExtractor.Extract(new RelationInput(overlay, walked, archInfo, rules,
-            Path.GetFileName(source), hashes));
+            Path.GetFileName(source), hashes, ExtraAnnotations: extraAnn, LabelHints: labelHints));
+        if (visionAmb is { Count: > 0 }) facts = facts with { Ambiguities = facts.Ambiguities.Concat(visionAmb).ToList() };
+        // 拼接顺序沿 T4 修复轮 Minor 7（先 facts 后 CLI，对齐 CommandRouter.ArchInfo 先例）——
+        // 计划原文 warnings 先序为修复前旧口径，不回退。
         facts = facts with { Warnings = facts.Warnings.Concat(warnings).ToList() };
 
         RelateExtractProbeForTests?.Invoke();   // 测试缝：生产恒 null 不调用（Extract 后、SHA-after 核对前）

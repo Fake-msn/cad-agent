@@ -25,6 +25,18 @@ internal static class Program
                 CadAgent.View.Rendering.RenderOptions.Load(
                     Environment.GetEnvironmentVariable("CADAGENT_RENDER_CONFIG")).Options);
         }
+        // 视觉补盲 T8：--vision-graphic headless 入口（--vision-scan 同口径先于窗口分支；
+        // CLI relate extract --vision 经独立进程 relay 拉起，stdout UTF-8 供 relay 读取）。
+        if (args.Contains("--vision-graphic"))
+        {
+            Console.OutputEncoding = System.Text.Encoding.UTF8;
+            // I-1（VisionScanMode 同口径）：headless 入口与 MainViewModel 同口径读 env CADAGENT_RENDER_CONFIG
+            // （未设 → 默认零变化；载入 fail-open），注入瓦片快照 provider。
+            return VisionGraphicMode.Run(args, Console.Out, Console.Error,
+                null, null,
+                CadAgent.View.Rendering.RenderOptions.Load(
+                    Environment.GetEnvironmentVariable("CADAGENT_RENDER_CONFIG")).Options);
+        }
         string? drawing = GetOption(args, "--drawing");
         if (drawing is null)
         {
