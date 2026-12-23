@@ -78,4 +78,18 @@ public class RelateVisionCliTests : IDisposable
         Assert.Equal(1, rc);
         Assert.Contains("--confirm-egress", ew.ToString());
     }
+
+    /// <summary>I5：relay 非 0（读图进程失败）→ exit 1 + stderr 含「视觉补盲读图失败」+ relations.json 未落盘。</summary>
+    [Fact]
+    public void Extract_Vision_RelayFailsNonZero_ExitOne_ReadFailureMessage()
+    {
+        string dxf = MakeDxf(out _);
+        SeedProject(dxf);
+        CommandRouter.VisionGraphicRunnerForTests = gargs => (1, "", "relay boom");
+        var sw = new StringWriter(); var ew = new StringWriter();
+        int rc = CommandRouter.Run(new[] { "relate", "extract", dxf, "--vision", "--confirm-egress", "--project", _dir }, sw, ew);
+        Assert.Equal(1, rc);
+        Assert.Contains("视觉补盲读图失败", ew.ToString());
+        Assert.False(File.Exists(Path.Combine(_dir, ".cadagent", "relations", "relations.json")));
+    }
 }

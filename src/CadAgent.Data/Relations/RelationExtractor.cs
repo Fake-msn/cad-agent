@@ -167,11 +167,8 @@ public static class RelationExtractor
                 if (string.IsNullOrEmpty(re.RoomName)) continue;
                 var rc = input.Overlay.RoomCandidates.FirstOrDefault(c => string.Equals(c.Id, re.RoomId, StringComparison.Ordinal));
                 // 对账首配 Name + SheetId（SheetId 取该 RoomEdge 对应 RoomCandidate）：防跨层同名误报；
-                // rc 缺失（找不到候选）时退回仅按名匹配。
-                var arch = rc is not null
-                    ? input.ArchInfo.Rooms.FirstOrDefault(r => string.Equals(r.Name, re.RoomName, StringComparison.Ordinal)
-                        && string.Equals(r.SheetId, rc.SheetId, StringComparison.Ordinal))
-                    : input.ArchInfo.Rooms.FirstOrDefault(r => string.Equals(r.Name, re.RoomName, StringComparison.Ordinal));
+                // rc 缺失（找不到候选）时退回仅按名匹配（MatchArchRoom，行为与原内联三元一致）。
+                var arch = MatchArchRoom(input.ArchInfo.Rooms, re.RoomName, rc);
                 if (arch is null)
                     warnings.Add($"arch-info 对账：房间 '{re.RoomName}' 未在 ArchFacts.Rooms 找到（不调和）");
                 else if (rc is not null && arch.AreaM2 is { } aa && Math.Max(aa, rc.AreaM2) > 0
@@ -184,6 +181,16 @@ public static class RelationExtractor
         return new RelationFacts(Version, input.DrawingName, input.SourceHashes, comps, sysEdges, roomEdges, floorEdges,
             amb, new RelationResiduals(noSystem, noRoom, noFloor), warnings);
     }
+
+    /// <summary>arch-info 房间对账首配：Name + SheetId（SheetId 取 RoomEdge 对应 RoomCandidate，防跨层同名误报）；
+    /// rc 缺失（找不到候选）回退仅按名匹配。internal 测试缝（RelateExtractProbeForTests 先例）：
+    /// rc 缺失分支经 Extract 公开面不可达（RoomEdge 必派生自 overlay 候选），供 Data.Tests 直测——
+    /// 与原内联三元逐字同义，无行为改动。</summary>
+    internal static RoomDetailFact? MatchArchRoom(IEnumerable<RoomDetailFact> archRooms, string roomName, RoomCandidate? rc) =>
+        rc is not null
+            ? archRooms.FirstOrDefault(r => string.Equals(r.Name, roomName, StringComparison.Ordinal)
+                && string.Equals(r.SheetId, rc.SheetId, StringComparison.Ordinal))
+            : archRooms.FirstOrDefault(r => string.Equals(r.Name, roomName, StringComparison.Ordinal));
 
     /// <summary>点在多边形内（含边界；poly 为 [x1,y1,x2,y2,…] 平铺世界坐标）。</summary>
     public static bool PointInPolygon(IReadOnlyList<double> poly, double x, double y)

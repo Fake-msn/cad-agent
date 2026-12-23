@@ -284,4 +284,68 @@ public class RelationExtractorTests
         Assert.Contains(facts.Warnings, w => w.Contains("幅面 SB") && w.Contains("楼层未解析") && w.Contains("NoFloor 1 个构件") && w.Contains("semantic storeys"));
         Assert.Equal(new[] { "comp:SA:H1", "comp:SA:H2", "comp:SB:H3" }, facts.Residuals.NoFloor);
     }
+
+    [Fact]
+    public void Extract_ArchInfoReconcile_AreaMismatchOver20Percent_Warns()
+    {
+        // I3 正例：candidate=20 vs arch=9（偏差 55% > 20% 容差）→ 披露「面积不一致」warning，且只披露不调和
+        // （RoomEdge 保留）；配对负锚：偏差 ≤20%（20 vs 18）不披露。
+        static ArchFacts Arch(double area) => new(Array.Empty<StoreyRecord>(), Array.Empty<FloorEvidence>(),
+            Array.Empty<ElevationFact>(), Array.Empty<StoreyHeightFact>(),
+            new[] { new RoomDetailFact("room:1", "配电室", area, RoomFunction.ElectricalRoom, true, "S0", "h", null, null, "e", 0.9, Provenance.GeometryInference) },
+            Array.Empty<AxisFact>(), Array.Empty<EnvelopeFact>(), Array.Empty<LegendDefFact>(), Array.Empty<LegendInstanceFact>(),
+            Array.Empty<string>(), Array.Empty<string>(),
+            new ArchResiduals(0, 0, Array.Empty<ArchResidualClass>()), ArchCoverage.Exploded, Array.Empty<string>());
+        var walked = new List<WalkedEntity> { W(new Line(), "H1", 100, 100) };
+        var over = RelationExtractor.Extract(Input(
+            Overlay(new SemanticAnnotation("H1", SemanticClass.Lighting, Provenance.LayerInference, 0.8, "照明层", "S0")),
+            walked, new[] { Room("R1", "配电室", "S0", 20.0) }, new[] { Storey("S0", 1) }, Arch(9.0)));
+        Assert.Contains(over.Warnings, w => w.Contains("面积不一致") && w.Contains("配电室")
+            && w.Contains("candidate=20") && w.Contains("arch=9"));
+        Assert.Single(over.RoomEdges);   // 不调和：RoomEdge 不因对账差异被改写/丢弃
+
+        var within = RelationExtractor.Extract(Input(
+            Overlay(new SemanticAnnotation("H1", SemanticClass.Lighting, Provenance.LayerInference, 0.8, "照明层", "S0")),
+            walked, new[] { Room("R1", "配电室", "S0", 20.0) }, new[] { Storey("S0", 1) }, Arch(18.0)));
+        Assert.DoesNotContain(within.Warnings, w => w.Contains("面积不一致"));
+    }
+
+    [Fact]
+    public void MatchArchRoom_RcMissing_FallsBackToNameOnlyMatch()
+    {
+        // I3：对账首配 Name+SheetId（防跨层同名），rc 缺失（找不到候选）回退仅按名匹配（正例）。
+        // rc 缺失分支经 Extract 公开面不可达（RoomEdge 必派生自 overlay 候选）——经 internal 缝直测，
+        // 两支正例 + 名不中负例锚一并钉住。
+        var archRooms = new[]
+        {
+            new RoomDetailFact("room:1", "配电室", 20.0, RoomFunction.ElectricalRoom, true, "S1", "h1", null, null, "e", 0.9, Provenance.GeometryInference),
+            new RoomDetailFact("room:2", "配电室", 9.0, RoomFunction.ElectricalRoom, true, "S2", "h2", null, null, "e", 0.9, Provenance.GeometryInference),
+        };
+        // 回退支（rc=null）：仅按名匹配能命中（正例——不落「未找到」）。
+        Assert.NotNull(RelationExtractor.MatchArchRoom(archRooms, "配电室", null));
+        // 首配支（rc 在）：Name+SheetId 各配本层那间（跨层同名不互串）。
+        Assert.Equal("room:1", RelationExtractor.MatchArchRoom(archRooms, "配电室", Room("R1", "配电室", "S1"))?.FactId);
+        Assert.Equal("room:2", RelationExtractor.MatchArchRoom(archRooms, "配电室", Room("R2", "配电室", "S2"))?.FactId);
+        // 名不中 → null（负例锚）。
+        Assert.Null(RelationExtractor.MatchArchRoom(archRooms, "厨房", null));
+    }
+
+    [Fact]
+    public void Extract_NonSeedClass_Wall_ProducesNoComponentFact()
+    {
+        // I3：非种子类（Wall 不在 componentClasses [Lighting, Equipment, Device]）→ 不建 ComponentFact，
+        // 也不进残差/歧义（关系面种子三类过滤，非种子类整条不收）。
+        var walked = new List<WalkedEntity> { W(new Line(), "H1", 100, 100) };
+        var facts = RelationExtractor.Extract(Input(
+            Overlay(new SemanticAnnotation("H1", SemanticClass.Wall, Provenance.LayerInference, 0.8, "墙层", "S0")),
+            walked, new[] { Room("R1", "房1", "S0") }, new[] { Storey("S0", 1) }));
+        Assert.Empty(facts.Components);
+        Assert.Empty(facts.SystemEdges);
+        Assert.Empty(facts.RoomEdges);
+        Assert.Empty(facts.FloorEdges);
+        Assert.Empty(facts.Ambiguities);
+        Assert.Empty(facts.Residuals.NoSystem);
+        Assert.Empty(facts.Residuals.NoRoom);
+        Assert.Empty(facts.Residuals.NoFloor);
+    }
 }

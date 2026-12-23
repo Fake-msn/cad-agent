@@ -162,4 +162,50 @@ public class VisionGraphicModeTests : IDisposable
         Assert.Equal(1, arr[1].GetProperty("claims").GetArrayLength());
         Assert.Equal(JsonValueKind.Null, arr[1].GetProperty("parseError").ValueKind);
     }
+
+    /// <summary>C1 出境三态①：local-only 硬约束（&lt;project&gt;/.cadagent/local-only.txt）→ exit 1，
+    /// 带 --confirm-egress 也必须拒绝（确认通道不得覆盖硬约束），且零读图（client.Calls==0）。</summary>
+    [AvaloniaFact]
+    public void Run_LocalOnly_HardBlocked_ExitOne_ZeroReads_EvenWithConfirm()
+    {
+        string agent = Path.Combine(_project, ".cadagent");
+        Directory.CreateDirectory(agent);
+        File.WriteAllText(Path.Combine(agent, "local-only.txt"), "本项目禁止数据出境\n");
+        string blocksPath = Path.Combine(_project, "vision-blocks-localonly.json");
+        File.WriteAllText(blocksPath, "[]");
+        var client = new FakeVisionClient("{}");
+        var outW = new StringWriter(); var errW = new StringWriter();
+        int code = VisionGraphicMode.Run(new[]
+        {
+            "--vision-graphic", "--drawing", _drawing, "--project", _project,
+            "--blocks", blocksPath, "--confirm-egress",   // 即使带确认也须拒
+        }, outW, errW, client, FakeProfile());
+
+        Assert.Equal(1, code);
+        Assert.Contains("出境", errW.ToString());
+        Assert.Contains("local-only", errW.ToString());
+        Assert.Equal(0, client.Calls);                    // 零读图调用
+    }
+
+    /// <summary>C1 出境三态②：云端 profile 首次出境（NeedsFirstCloudConsent）且无 --confirm-egress →
+    /// exit 1 + 零读图；文案须回指 --confirm-egress 确认通道。</summary>
+    [AvaloniaFact]
+    public void Run_NeedsFirstCloudConsent_WithoutConfirm_ExitOne_ZeroReads()
+    {
+        // FakeProfile：CloudAllowed + 非 localhost 端点；project 下无 cloud-consent.json → 首次云端出境。
+        string blocksPath = Path.Combine(_project, "vision-blocks-consent.json");
+        File.WriteAllText(blocksPath, "[]");
+        var client = new FakeVisionClient("{}");
+        var outW = new StringWriter(); var errW = new StringWriter();
+        int code = VisionGraphicMode.Run(new[]
+        {
+            "--vision-graphic", "--drawing", _drawing, "--project", _project,
+            "--blocks", blocksPath,                       // 无 --confirm-egress
+        }, outW, errW, client, FakeProfile());
+
+        Assert.Equal(1, code);
+        Assert.Contains("--confirm-egress", errW.ToString());
+        Assert.Contains("出境", errW.ToString());
+        Assert.Equal(0, client.Calls);                    // 零读图调用
+    }
 }

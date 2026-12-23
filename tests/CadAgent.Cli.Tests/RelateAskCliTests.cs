@@ -119,4 +119,62 @@ public class RelateAskCliTests : IDisposable
         Assert.Contains("出境", ew.ToString());
         Assert.Equal(0, _llm.Calls);
     }
+
+    /// <summary>I1①：无聊天 profile（llm-profiles.json 缺失 → 无活动档案）→ exit 1 + 指引文案 + 零 LLM 调用。</summary>
+    [Fact]
+    public void Ask_NoChatProfile_ExitOne_ZeroLlmCalls()
+    {
+        File.Delete(Path.Combine(_dir, ".cadagent", "llm-profiles.json"));
+        _llm.Reply = "有一台 [fact:comp:S0:H1]。";
+        var sw = new StringWriter(); var ew = new StringWriter();
+        int rc = CommandRouter.Run(new[] { "relate", "ask", "照明配电箱", "--project", _dir }, sw, ew);
+        Assert.Equal(1, rc);
+        Assert.Contains("未配置聊天 profile", ew.ToString());
+        Assert.Equal(0, _llm.Calls);
+    }
+
+    /// <summary>I1②：无密钥（无 DPAPI store 无 CADAGENT_LLM_API_KEY）→ exit 1 + 档案密钥文案 + 零 LLM 调用。</summary>
+    [Fact]
+    public void Ask_NoKey_ExitOne_ZeroLlmCalls()
+    {
+        Environment.SetEnvironmentVariable("CADAGENT_LLM_API_KEY", null);   // 构造器注入的假 key 撤掉
+        _llm.Reply = "有一台 [fact:comp:S0:H1]。";
+        var sw = new StringWriter(); var ew = new StringWriter();
+        int rc = CommandRouter.Run(new[] { "relate", "ask", "照明配电箱", "--confirm-egress", "--project", _dir }, sw, ew);
+        Assert.Equal(1, rc);
+        Assert.Contains("未找到档案 chat 的密钥", ew.ToString());
+        Assert.Equal(0, _llm.Calls);
+    }
+
+    /// <summary>I1③：召回为空（问题词与 facts 零交集）→ exit 1 + 拒答文案 + 零 LLM 调用。</summary>
+    [Fact]
+    public void Ask_EmptyRecall_ExitOne_ZeroLlmCalls()
+    {
+        _llm.Reply = "有一台 [fact:comp:S0:H1]。";
+        var sw = new StringWriter(); var ew = new StringWriter();
+        int rc = CommandRouter.Run(new[] { "relate", "ask", "量子隧穿效应", "--confirm-egress", "--project", _dir }, sw, ew);
+        Assert.Equal(1, rc);
+        Assert.Contains("召回为空，拒答", ew.ToString());   // CLI 层文案（服务层兜底文案是「拒答: 召回为空」，串形不同）
+        Assert.Equal(0, _llm.Calls);
+    }
+
+    /// <summary>I4：首次云端出境确认（--confirm-egress 触发 NeedsFirstCloudConsent 通道）→
+    /// 审计含 egress-consent 条目，载荷携 profile 相关字段（profile/endpoint），与 relate-ask 条目并存。</summary>
+    [Fact]
+    public void Ask_WithConfirm_Success_AuditHasEgressConsentEntry()
+    {
+        _llm.Reply = "有一台 [fact:comp:S0:H1]。";
+        var sw = new StringWriter(); var ew = new StringWriter();
+        int rc = CommandRouter.Run(new[] { "relate", "ask", "照明配电箱", "--confirm-egress", "--project", _dir }, sw, ew);
+        Assert.Equal(0, rc);
+        var entries = new SqliteAuditStore(Path.Combine(_dir, ".cadagent", "audit.db")).ReadAll()
+            .Select(r => r.Entry).ToList();
+        var consent = entries.Single(e => e.Kind == "egress-consent");
+        Assert.Equal("relate", consent.Source);
+        Assert.Equal("chat", consent.Target);
+        using var pd = JsonDocument.Parse(consent.ParamsJson);
+        Assert.Equal("chat", pd.RootElement.GetProperty("profile").GetString());
+        Assert.Equal("https://example.test/v1", pd.RootElement.GetProperty("endpoint").GetString());
+        Assert.Single(entries.Where(e => e.Kind == "relate-ask"));
+    }
 }

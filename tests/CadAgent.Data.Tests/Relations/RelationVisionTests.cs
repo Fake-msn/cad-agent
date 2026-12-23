@@ -241,4 +241,27 @@ public class RelationVisionTests
         Assert.Equal(2, cs.Count);
         Assert.Equal(new[] { "BLK-A", "BLK-B" }, cs.Select(c => c.BlockName));
     }
+
+    [Fact]
+    public void Gate_SymbolClass_EmptyRegion_Rejected_NotInEdges()
+    {
+        // I8：symbol-class claim Region 空/空白 → 不过信（Region 为空的认读不可定位）→
+        // vision-rejected，不建 ExtraAnnotations（不入边），回指 claim 文字。
+        var cands = new[] { new VisionBlockCandidate("BLK-X", 1, "I-1", "S0") };
+        var claims = new Dictionary<string, ParsedGraphicBlock>
+        {
+            ["BLK-X"] = new ParsedGraphicBlock(new[]
+            {
+                new VisionGraphicClaim("symbol-class", "Equipment", "", 0.9),
+                new VisionGraphicClaim("symbol-class", "Lighting", "   ", 0.9),
+            }, null),
+        };
+        var g = RelationVisionGate.Gate(cands, claims, new List<WalkedEntity> { WI("I-1", 0, 0, "BLK-X") });
+        Assert.Empty(g.ExtraAnnotations);
+        Assert.Empty(g.LabelHints);
+        Assert.Equal(2, g.Ambiguities.Count);
+        Assert.All(g.Ambiguities, a => Assert.Equal("vision-rejected", a.Kind));
+        Assert.Contains(g.Ambiguities, a => a.Reason.Contains("Equipment"));
+        Assert.Contains(g.Ambiguities, a => a.Reason.Contains("Lighting"));
+    }
 }

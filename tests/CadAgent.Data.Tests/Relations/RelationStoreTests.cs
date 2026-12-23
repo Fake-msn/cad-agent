@@ -108,4 +108,48 @@ public class RelationStoreTests : IDisposable
     {
         Assert.Null(RelationStore.Load(Path.Combine(_dir, "no-such-relations.json")));
     }
+
+    [Fact]
+    public void Report_FloorNumbers_SortNumeric_NotStringOrder()
+    {
+        // I6：楼层 1/2/10/11 按数值序渲染 1,2,10,11——字符串 Ordinal 序会成 1,10,11,2；
+        // 输入乱序（11,1,10,2）也不得按插入序。钉 i2 < i10（字符串序下恰好相反）。
+        var facts = Sample() with
+        {
+            FloorEdges = new[]
+            {
+                new FloorEdge("rel-floor:S0:H1:11", "comp:S0:H1", "S0", "floor:11", 11, FloorKind.Upper, 0.95, "e"),
+                new FloorEdge("rel-floor:S0:H1:1", "comp:S0:H1", "S0", "floor:1", 1, FloorKind.Upper, 0.95, "e"),
+                new FloorEdge("rel-floor:S0:H1:10", "comp:S0:H1", "S0", "floor:10", 10, FloorKind.Upper, 0.95, "e"),
+                new FloorEdge("rel-floor:S0:H1:2", "comp:S0:H1", "S0", "floor:2", 2, FloorKind.Upper, 0.95, "e"),
+            },
+        };
+        string md = RelationReport.Render(facts, "a.dwg");
+        int sectionStart = md.IndexOf("## 按楼层", StringComparison.Ordinal);
+        int sectionEnd = md.IndexOf("## 歧义", StringComparison.Ordinal);
+        Assert.True(sectionStart >= 0 && sectionEnd > sectionStart, "报告缺「## 按楼层」段");
+        string section = md[sectionStart..sectionEnd];
+        int i1 = section.IndexOf("\n| 1 |", StringComparison.Ordinal);
+        int i2 = section.IndexOf("\n| 2 |", StringComparison.Ordinal);
+        int i10 = section.IndexOf("\n| 10 |", StringComparison.Ordinal);
+        int i11 = section.IndexOf("\n| 11 |", StringComparison.Ordinal);
+        Assert.True(i1 >= 0 && i2 >= 0 && i10 >= 0 && i11 >= 0, "楼层行缺失");
+        Assert.True(i1 < i2 && i2 < i10 && i10 < i11,
+            $"楼层行非数值序（要求 1,2,10,11）: 1@{i1} 2@{i2} 10@{i10} 11@{i11}");
+    }
+
+    [Fact]
+    public void Report_MdEscapesPipe_InTableCells()
+    {
+        // I6：Markdown 表格单元 | → \| 脱义（房间名/RoomId/系统码），表格不被竖线切断。
+        var facts = Sample() with
+        {
+            SystemEdges = new[] { new SystemEdge("rel-sys:S0:H1", "comp:S0:H1", "pow|er", "r", Provenance.RuleInference, 0.95, "m") },
+            RoomEdges = new[] { new RoomEdge("rel-room:S0:H1", "comp:S0:H1", "R|1", "A|B 房", true, 1.0, "pip") },
+        };
+        string md = RelationReport.Render(facts, "a.dwg");
+        Assert.Contains(@"A\|B 房 (R\|1)", md);
+        Assert.Contains(@"pow\|er", md);
+        Assert.DoesNotContain("A|B 房", md);   // 原文竖线不得裸奔
+    }
 }

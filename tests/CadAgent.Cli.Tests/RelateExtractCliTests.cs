@@ -76,6 +76,48 @@ public class RelateExtractCliTests : IDisposable
         Assert.Empty(sw.ToString());
     }
 
+    /// <summary>守卫前置夹具：semantic.json 存在但 RoomCandidates/Storeys 按开关裁剪（spec §7 错误契约）。</summary>
+    private void SeedGuards(bool withRooms, bool withStoreys)
+    {
+        var agent = Path.Combine(_dir, ".cadagent");
+        Directory.CreateDirectory(agent);
+        var overlay = new SemanticOverlay();
+        if (withRooms)
+            overlay.RoomCandidates.Add(new RoomCandidate("R1", "变配电室", "S0",
+                new double[] { 0, 0, 1000, 0, 1000, 1000, 0, 1000 }, null, 1.0, 0.9, Provenance.GeometryInference,
+                Array.Empty<string>(), RoomCandidateFlags.None, "ph", true, null, null));
+        if (withStoreys)
+            overlay.Storeys.Add(new StoreyRecord("S0", "1F", new[] { 1 }, FloorKind.Upper, "图名", 0.95,
+                Provenance.LayerInference, false, false, null, null));
+        overlay.Save(Path.Combine(agent, "semantic.json"));
+    }
+
+    /// <summary>C2 错误契约①：semantic 存在但 RoomCandidates 空 → exit 1 + stderr 指引 semantic rooms + 未落盘。</summary>
+    [Fact]
+    public void Extract_RoomCandidatesEmpty_Exit1_GuidanceSemanticRooms_NoRelationsFile()
+    {
+        string dxf = MakeDxf();
+        SeedGuards(withRooms: false, withStoreys: true);
+        var sw = new StringWriter(); var ew = new StringWriter();
+        int rc = CommandRouter.Run(new[] { "relate", "extract", dxf, "--project", _dir }, sw, ew);
+        Assert.Equal(1, rc);
+        Assert.Contains("semantic rooms", ew.ToString());
+        Assert.False(File.Exists(Path.Combine(_dir, ".cadagent", "relations", "relations.json")));
+    }
+
+    /// <summary>C2 错误契约②：Storeys 空（RoomCandidates 在）→ exit 1 + stderr 指引 semantic storeys + 未落盘。</summary>
+    [Fact]
+    public void Extract_StoreysEmpty_Exit1_GuidanceSemanticStoreys_NoRelationsFile()
+    {
+        string dxf = MakeDxf();
+        SeedGuards(withRooms: true, withStoreys: false);
+        var sw = new StringWriter(); var ew = new StringWriter();
+        int rc = CommandRouter.Run(new[] { "relate", "extract", dxf, "--project", _dir }, sw, ew);
+        Assert.Equal(1, rc);
+        Assert.Contains("semantic storeys", ew.ToString());
+        Assert.False(File.Exists(Path.Combine(_dir, ".cadagent", "relations", "relations.json")));
+    }
+
     [Fact]
     public void Extract_SourceMutatedMidRun_Exit1NoRelations()
     {
