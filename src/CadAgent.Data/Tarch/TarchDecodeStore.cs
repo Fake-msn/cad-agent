@@ -1,0 +1,105 @@
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text.Json;
+using CadAgent.Core.Cad.Tarch;
+
+namespace CadAgent.Data.Tarch;
+
+/// <summary>
+/// 天正解码侧车（<projectDir>/.cadagent/tarch-decoded.json）：working copy 丢失 TCH 负载后
+/// 二次加载仍可见解码记录。形态镜像 <see cref="UnparsedCensusStore"/>（SourcePath+SourceHash
+/// 失配/损坏一律 fail-closed 空；Save 尽力写 + 原子落盘）。
+/// <para>
+/// <b>已知限制（同 UnparsedCensusStore 单文件多源互斥）</b>：一个项目一份 sidecar——第二源
+/// Save 覆盖第一源，Load 靠 SourcePath+SourceHash 诚实返回空；多源场景记录仅最近源有效。
+/// </para>
+/// <para>
+/// <b>脱敏口径</b>：记录载荷（handle/dxfClass/…）内无绝对路径；envelope 的 SourcePath 是
+/// 校验用实现细节（镜像 UnparsedCensusStore 约定），不进 stdout/报告。
+/// </para>
+/// </summary>
+public static class TarchDecodeStore
+{
+    private sealed record Sidecar(string SourcePath, string SourceHash,
+        IReadOnlyList<TarchDecodedRecord> Records, string? Producer = null);
+
+    /// <summary>写入侧车标（"CadAgent/<版本>"）：仅可观测；载入忽略，不参与信任判定。</summary>
+    private static readonly string ProducerId =
+        "CadAgent/" + (typeof(TarchDecodeStore).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? typeof(TarchDecodeStore).Assembly.GetName().Version?.ToString() ?? "unknown");
+
+    private static string SidecarPath(string projectDir) =>
+        Path.Combine(projectDir, ".cadagent", "tarch-decoded.json");
+
+    private static string HashOf(string sourcePath)
+    {
+        using var fs = File.OpenRead(sourcePath);
+        return Convert.ToHexString(SHA256.HashData(fs));
+    }
+
+    /// <summary>
+    /// 载入（fail-closed）：SourcePath+SourceHash 全匹配才返回记录；sidecar 缺失/损坏/
+    /// 源变化/记录 null → 一律空列表（调用方回退重新解码）。
+    /// </summary>
+    public static IReadOnlyList<TarchDecodedRecord> Load(string projectDir, string sourcePath)
+    {
+        string p = SidecarPath(projectDir);
+        if (!File.Exists(p) || !File.Exists(sourcePath)) return Array.Empty<TarchDecodedRecord>();
+        try
+        {
+            var sc = JsonSerializer.Deserialize<Sidecar>(File.ReadAllText(p), TarchJson.Opts);
+            if (sc == null || sc.SourcePath != Path.GetFullPath(sourcePath) || sc.SourceHash != HashOf(sourcePath)
+                || sc.Records == null)
+                return Array.Empty<TarchDecodedRecord>();
+            return sc.Records;
+        }
+        catch
+        {
+            return Array.Empty<TarchDecodedRecord>();   // 损坏 sidecar 降级空（调用方重解码）
+        }
+    }
+
+    /// <summary>
+    /// 写 sidecar（幂等复写）：记录序列化 camelCase + 枚举字符串 + WhenWritingNull（同
+    /// <see cref="TarchJson.Opts"/>，往返对称）。尽力写：只读项目/占用/路径不支持 → false
+    /// 不抛（同 <see cref="UnparsedCensusStore.Save"/>——侧车是性能证据，不得阻断只读流程）。
+    /// </summary>
+    /// <returns>true=已落盘；false=尽力写失败（权限/占用/不支持），sidecar 保持原状。</returns>
+    public static bool Save(string projectDir, string sourcePath, IReadOnlyList<TarchDecodedRecord> records)
+    {
+        try
+        {
+            string p = SidecarPath(projectDir);
+            string dir = Path.GetDirectoryName(p)!;
+            Directory.CreateDirectory(dir);
+            CleanupOrphanTemps(dir);
+            // 快照：调用方后续改动列表不影响已落盘语义（镜像 UnparsedCensusStore 快照口径）。
+            var sc = new Sidecar(Path.GetFullPath(sourcePath), HashOf(sourcePath), records.ToArray(), ProducerId);
+            // 原子写：先写 tmp 再 Move——写中途崩溃不损既有 sidecar。
+            string tmp = p + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(sc, TarchJson.Opts));
+            File.Move(tmp, p, overwrite: true);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>尽力清理崩溃遗留的写临时文件（>1 天）：失败不影响保存（镜像 UnparsedCensusStore）。</summary>
+    private static void CleanupOrphanTemps(string dir)
+    {
+        try
+        {
+            DateTime cutoff = DateTime.UtcNow.AddDays(-1);
+            foreach (string orphan in Directory.EnumerateFiles(dir, "tarch-decoded.json.*.tmp"))
+                if (File.GetLastWriteTimeUtc(orphan) < cutoff) File.Delete(orphan);
+        }
+        catch
+        {
+            // 清理属尽力而为（权限/占用/枚举竞态）：不得因清理失败阻断 sidecar 写入。
+        }
+    }
+}

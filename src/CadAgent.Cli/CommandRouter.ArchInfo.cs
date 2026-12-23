@@ -1,8 +1,11 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using CadAgent.Adapters.Acad;
 using CadAgent.Core;
+using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data;
 using CadAgent.Data.ArchInfo;
+using CadAgent.Data.Tarch;
 
 namespace CadAgent.Cli;
 
@@ -12,12 +15,16 @@ public static partial class CommandRouter
     /// archinfo extract <图纸> [--project <目录>] [--rules <yaml>] [--no-explode]
     /// 原件只读：SHA 记账 → 副本入 <project>/.cadagent/archinfo/ → 炸开（可 --no-explode 跳过）→
     /// 离线抽取 → JSON stdout + arch-info-report.md。炸开失败只降级（Coverage=Degraded）。
+    /// archinfo tarch <图纸>：天正位流解码只读查看口（T6）——不落任何 sidecar，JSON 出记录。
     /// </summary>
     private static int ArchInfo(string[] args, string[] positional, string agentDir, TextWriter stdout, TextWriter stderr)
     {
+        if (positional.Length >= 3 && positional[1] == "tarch")
+            return ArchInfoTarch(positional[2], stdout, stderr);
         if (positional.Length < 3 || positional[1] != "extract")
         {
-            stderr.WriteLine("用法: archinfo extract <图纸路径> [--project <目录>] [--rules <yaml>] [--no-explode]");
+            stderr.WriteLine("用法: archinfo extract <图纸路径> [--project <目录>] [--rules <yaml>] [--no-explode]"
+                + " | archinfo tarch <图纸路径>");
             return 1;
         }
 
@@ -61,16 +68,69 @@ public static partial class CommandRouter
             exploded = DrawingSession.Load(workCopy);
         }
 
-        var facts = ArchInfoService.Run(exploded, original, rules);
+        // T6：tarch 解码接线——先侧车（SourcePath+SourceHash 校验，镜像 UnparsedCensusStore
+        // fail-closed），空则从 workCopy 解码回写；projectDir 约定镜像 LoadWithCensus。
+        string projectDir = Path.GetDirectoryName(Path.GetFullPath(agentDir))!;
+        IReadOnlyList<TarchDecodedRecord> tarchRecords = TarchDecodeStore.Load(projectDir, workCopy);
+        if (tarchRecords.Count == 0)
+        {
+            try
+            {
+                tarchRecords = TarchDecodeService.DecodeFile(workCopy);
+                _ = TarchDecodeStore.Save(projectDir, workCopy, tarchRecords);
+            }
+            catch (Exception ex)
+            {
+                // 解码层失败只降级（记录空 + 证据上浮 warnings），不杀抽取主流程。
+                tarchRecords = Array.Empty<TarchDecodedRecord>();
+                warnings.Add($"天正解码不可用: {ex.GetType().Name}");
+            }
+        }
+
+        var facts = ArchInfoService.Run(exploded, original, rules, tarchRecords);
         facts = facts with { Warnings = facts.Warnings.Concat(warnings).ToList() };
         var name = Path.GetFileName(source);
         // I-4（R-P）：产物名对齐 spec §3（arch-info.json / arch-info-report.md）
-        File.WriteAllText(Path.Combine(outDir, "arch-info.json"), ArchInfoJson.Serialize(facts));
+        // stdout 与报告文件同带顶层 "tarch" 段（R1 输出面；既有键/键序/值字节不变）。
+        File.WriteAllText(Path.Combine(outDir, "arch-info.json"), ArchInfoJson.Serialize(facts, tarchRecords));
         File.WriteAllText(Path.Combine(outDir, "arch-info-report.md"), ArchInfoReport.Render(facts, name));
 
         if (Sha256(source) != shaBefore) { stderr.WriteLine("原件 SHA 变化——中止（违反不变量 1）"); return 1; }
 
-        stdout.WriteLine(ArchInfoJson.Serialize(facts));
+        stdout.WriteLine(ArchInfoJson.Serialize(facts, tarchRecords));
+        return 0;
+    }
+
+    /// <summary>
+    /// archinfo tarch <图纸>（T6 查看口）：只读解码——直接 <see cref="TarchDecodeService.DecodeFile"/>
+    /// 读源，不走 DrawingSession、不落 working sidecar、不写解码侧车（源旁/项目侧皆无副作用）。
+    /// 输出 JSON { "count": N, "records": [...] }（camelCase 10 键投影；脱敏无路径）。
+    /// 非 DWG 源（DXF 等）→ 空记录 + "tarchDecode": "unavailable"（本切片不解码 DXF，不造假记录）；
+    /// 缺文件 → stderr + exit 1；损坏 DWG 读失败 → stderr + exit 1。
+    /// </summary>
+    private static int ArchInfoTarch(string source, TextWriter stdout, TextWriter stderr)
+    {
+        if (!File.Exists(source)) { stderr.WriteLine($"图纸不存在: {Path.GetFileName(source)}"); return 1; }
+
+        bool isDwg = string.Equals(Path.GetExtension(source), ".dwg", StringComparison.OrdinalIgnoreCase);
+        IReadOnlyList<TarchDecodedRecord> records;
+        if (isDwg)
+        {
+            try { records = TarchDecodeService.DecodeFile(source); }
+            catch (Exception ex) { stderr.WriteLine($"天正解码失败: {ex.GetType().Name}"); return 1; }
+        }
+        else
+        {
+            records = Array.Empty<TarchDecodedRecord>();
+        }
+
+        var view = new
+        {
+            count = records.Count,
+            records = records.Select(TarchJson.Project).ToList(),
+            tarchDecode = isDwg ? null : "unavailable",
+        };
+        stdout.WriteLine(JsonSerializer.Serialize(view, TarchJson.Opts));
         return 0;
     }
 

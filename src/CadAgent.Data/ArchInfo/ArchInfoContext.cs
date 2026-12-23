@@ -1,5 +1,6 @@
 using ACadSharp.Entities;
 using CadAgent.Core;
+using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data.Semantic;
 
 namespace CadAgent.Data.ArchInfo;
@@ -21,9 +22,18 @@ public sealed record ArchInfoContext(
     public const double PartialResidualRatio = 0.10;
     private const int MaxWarningLayers = 10;
 
-    /// <summary>censusOverride 仅供测试注入计数（生产从两个 session 的 Unparsed 读）。</summary>
+    /// <summary>
+    /// 天正解码记录（T8/T9 边界 R1：本任务仅透传，提取器消费在 Task 9）。缺省空。
+    /// </summary>
+    public IReadOnlyList<TarchDecodedRecord> TarchDecoded { get; init; } = Array.Empty<TarchDecodedRecord>();
+
+    /// <summary>
+    /// censusOverride 仅供测试注入计数（生产从两个 session 的 Unparsed 读）。
+    /// tarchDecoded（R1）：可选天正解码记录，仅透传进 <see cref="TarchDecoded"/>；
+    /// 省略/ null → 行为与既有调用点完全一致（空）。
+    /// </summary>
     public static ArchInfoContext Build(DrawingSession exploded, DrawingSession? original, ArchRuleSet rules,
-        ArchResiduals? censusOverride = null)
+        ArchResiduals? censusOverride = null, IReadOnlyList<TarchDecodedRecord>? tarchDecoded = null)
     {
         var walked = BlockWalker.Walk(exploded.Doc, exploded.Sheets).ToList();
         var residuals = censusOverride ?? ReadResiduals(exploded, original);
@@ -49,7 +59,10 @@ public sealed record ArchInfoContext(
             warnings.Add($"另有 {rest.Count} 层（{rest.Sum(g => g.Count())} 实体）未列出");
         }
 
-        return new ArchInfoContext(exploded, walked, exploded.Sheets, rules, residuals, coverage, warnings);
+        return new ArchInfoContext(exploded, walked, exploded.Sheets, rules, residuals, coverage, warnings)
+        {
+            TarchDecoded = tarchDecoded ?? Array.Empty<TarchDecodedRecord>(),
+        };
     }
 
     private static ArchResiduals ReadResiduals(DrawingSession exploded, DrawingSession? original)
