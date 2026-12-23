@@ -145,10 +145,21 @@ public class TchTextCodecTests
     }
 
     [Fact]
-    public void DecodeByteString_Utf16LeBom_SniffedAndStripped()
+    public void DecodeByteString_Utf16LeBom_ByteTrim_EatsHighZero_OddRemainderIsNull()
     {
-        // FF FE → 按 UTF-16LE 解码余部并剥离 BOM（锁住另一条嗅探分支）。
-        Assert.Equal("AB", TchTextCodec.DecodeByteString(new byte[] { 0xFF, 0xFE, 0x41, 0x00, 0x42, 0x00 }));
+        // R10 钉死「trim 陷阱」：上游 decode_byte_string 先做字节粒度 trim_zero_bytes，
+        // FF FE 41 00 42 00 尾 0x00（'B' 的高字节数据）被当作补零吃掉 → 余部
+        // FF FE 41 00 42 → UTF-16LE 余部 41 00 42 奇数长度 → had_errors → None（null）。
+        Assert.Null(TchTextCodec.DecodeByteString(new byte[] { 0xFF, 0xFE, 0x41, 0x00, 0x42, 0x00 }));
+    }
+
+    [Fact]
+    public void DecodeByteString_Utf16LeBom_SurvivesByteTrim_DecodesU0143()
+    {
+        // 结尾 0x01 非零 → 字节 trim 不误伤；余部 41 00 42 00 43 01 → "AB" + U+0143。
+        // 注意：U+0143 字形是 Ń（N with acute）；R10 文字写作 "Ň" 实为 U+0147（caron）之笔误，
+        // 以码位 U+0143（字节 43 01）为准，用 (char)0x0143 钉死避免字形/编码歧义。
+        Assert.Equal("AB" + (char)0x0143, TchTextCodec.DecodeByteString(new byte[] { 0xFF, 0xFE, 0x41, 0x00, 0x42, 0x00, 0x43, 0x01 }));
     }
 
     [Fact]
