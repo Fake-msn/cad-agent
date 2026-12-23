@@ -1,0 +1,135 @@
+{
+ "name": "arch-s3",
+ "matchedTotal": 2000,
+ "truncated": true,
+ "samples": [
+  {
+   "handle": "12",
+   "dxfClass": null,
+   "tarchKind": null,
+   "rawBytesLen": 67,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "51",
+   "dxfClass": null,
+   "tarchKind": null,
+   "rawBytesLen": 236,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "57",
+   "dxfClass": null,
+   "tarchKind": null,
+   "rawBytesLen": 86,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "5E",
+   "dxfClass": null,
+   "tarchKind": null,
+   "rawBytesLen": 152,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "5F",
+   "dxfClass": null,
+   "tarchKind": null,
+   "rawBytesLen": 86,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "60",
+   "dxfClass": null,
+   "tarchKind": null,
+   "rawBytesLen": 152,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "61",
+   "dxfClass": null,
+   "tarchKind": null,
+   "rawBytesLen": 249,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "62",
+   "dxfClass": null,
+   "tarchKind": null,
+   "rawBytesLen": 86,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "63",
+   "dxfClass": null,
+   "tarchKind": null,
+   "rawBytesLen": 160,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "64",
+   "dxfClass": null,
+   "tarchKind": null,
+   "rawBytesLen": 86,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "65",
+   "dxfClass": null,
+   "tarchKind": null,
+   "rawBytesLen": 160,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "1EA",
+   "dxfClass": null,
+   "tarchKind": null,
+   "rawBytesLen": 154,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "1EF",
+   "dxfClass": null,
+   "tarchKind": null,
+   "rawBytesLen": 154,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "1F0",
+   "dxfClass": null,
+   "tarchKind": null,
+   "rawBytesLen": 154,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "1F1",
+   "dxfClass": null,
+   "tarchKind": null,
+   "rawBytesLen": 154,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "1F2",
+   "dxfClass": null,
+   "tarchKind": null,
+   "rawBytesLen": 154,
+   "label": null,
+   "textItems": []
+  }
+ ]
+}
