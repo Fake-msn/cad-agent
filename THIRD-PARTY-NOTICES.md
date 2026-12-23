@@ -56,11 +56,12 @@ SOFTWARE.
   - `src/CSUtilities/` → `src/third-party/ACadSharp/CSUtilities/`
   - `src/ACadSharp.snk` → `src/third-party/ACadSharp/ACadSharp.snk`
   - `LICENSE` → `src/third-party/ACadSharp/LICENSE`
+- 注：版权年以 vendored 上游 `LICENSE` 原文为准（2021）；子模块 CSUtilities `LICENSE` 原文为 2020。上游 `ACadSharp.csproj` 的 `<Copyright>` 标 2026，与 LICENSE 原文年份不一致（上游不一致，如实记录，不改 LICENSE 原文）。
 
 ```
 MIT License
 
-Copyright (c) 2026 Albert Domenech
+Copyright (c) 2021 Albert Domenech
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

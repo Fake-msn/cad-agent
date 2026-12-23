@@ -153,6 +153,17 @@ public class TarchDecodeStoreTests
             // 3) 混入（合法+坏元素同列表）→ 同样整体空（不做部分信任）。
             File.WriteAllText(sidecar, Envelope(srcPathJson, hash, "[" + validRecord + ", null]"));
             Assert.Empty(TarchDecodeStore.Load(dir, src));
+
+            // 4) 列表缺字段（textItems/properties/warnings 省略）→ 同判损坏（终审 Fix 4）：
+            //    旧闸放行后 rec.TextItems.Where(...) NRE 杀 extract——corrupt → empty，绝不炸下游。
+            File.WriteAllText(sidecar, Envelope(srcPathJson, hash,
+                """[{"handle":"AC","dxfClass":"TCH_SPACE","kind":"Space"}]"""));
+            Assert.Empty(TarchDecodeStore.Load(dir, src));
+
+            // 5) 显式 null 列表 → 同判损坏（JSON null 与缺字段同门）。
+            File.WriteAllText(sidecar, Envelope(srcPathJson, hash,
+                """[{"handle":"AD","dxfClass":"TCH_SPACE","kind":"Space","textItems":null,"properties":null,"warnings":null}]"""));
+            Assert.Empty(TarchDecodeStore.Load(dir, src));
         }
         finally
         {

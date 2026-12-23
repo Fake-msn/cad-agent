@@ -40,7 +40,7 @@ public static class TarchDecodeStore
 
     /// <summary>
     /// 载入（fail-closed）：SourcePath+SourceHash 全匹配且元素全合法才返回记录；sidecar 缺失/
-    /// 损坏/源变化/记录 null/元素损坏（null 元素或 Handle/DxfClass 缺失）→ 一律空列表
+    /// 损坏/源变化/记录 null/元素损坏（null 元素、Handle/DxfClass 缺失或列表字段 null）→ 一律空列表
     /// （调用方回退重新解码）。
     /// </summary>
     public static IReadOnlyList<TarchDecodedRecord> Load(string projectDir, string sourcePath)
@@ -68,15 +68,17 @@ public static class TarchDecodeStore
     /// <summary>
     /// 元素级有效性闸（镜像 <see cref="UnparsedCensus"/> 校验级联的失败模式：「JSON 合法 +
     /// 路径/哈希匹配但载荷非法 → 下游 NRE」）：null 元素或必填 Handle/DxfClass 为 null/空 →
-    /// throw（由 <see cref="Load"/> 的 catch 降级空）。不过度校验：正文/属性（TextItems/…
-    /// Warnings）允许为空，仅钉住会让投影/序列化炸掉的必填身份字段。
+    /// throw（由 <see cref="Load"/> 的 catch 降级空）。终审 Fix 4：TextItems/Properties/Warnings
+    /// 列表必须非 null（手改侧车缺字段/显式 null 会令 extract 的 rec.TextItems.Where(...) NRE），
+    /// 同判损坏——允许空列表，不允许 null。仅钉住会让投影/枚举炸掉的必填字段，不过度校验。
     /// </summary>
     private static void ValidateRecords(IReadOnlyList<TarchDecodedRecord> records)
     {
         foreach (var r in records)
-            if (r is null || string.IsNullOrEmpty(r.Handle) || string.IsNullOrEmpty(r.DxfClass))
+            if (r is null || string.IsNullOrEmpty(r.Handle) || string.IsNullOrEmpty(r.DxfClass)
+                || r.TextItems is null || r.Properties is null || r.Warnings is null)
                 throw new InvalidOperationException(
-                    "Invalid tarch sidecar record: handle/dxfClass must be non-null and non-empty");
+                    "Invalid tarch sidecar record: handle/dxfClass must be non-null and non-empty, textItems/properties/warnings must be non-null");
     }
 
     /// <summary>

@@ -129,4 +129,45 @@ roomKeywords:
         Assert.Contains("tarch 轴号 B（2F）无法定位", r.AmbiguousLabels);                // Label 源同规则
         Assert.Equal(2, r.AmbiguousLabels.Count);                                       // 不多造不重复
     }
+
+    [Fact]
+    public void AxisFromTarch_HyphenatedLabel_Disclosed()
+    {
+        // 终审 Fix 1：连字符轴号（"1-A"/"1-1"/"2-B"/"3-4"…）不合 LabelRx——不得静默蒸发
+        // （真实语料 s1 15/20 条 TCH_AXIS_LABEL 记录共 26 条此类文本曾整体消失），
+        // 走「格式未识别」兄弟句披露；合 LabelRx 的仍保留 plan 逐字形状（上一测试）。
+        var rec = Rec("2H", "TCH_AXIS", TarchEntityKind.Axis, "1-A");
+        var r = AxisGridExtractor.Extract(Ctx(new[] { rec }));
+
+        Assert.Empty(r.Axes);                                                           // R-6：不造位置
+        Assert.Contains("tarch 轴号 1-A（2H）格式未识别，无法定位", r.AmbiguousLabels);
+    }
+
+    [Fact]
+    public void AxisFromTarch_PaddedLabel_TrimmedToValidLabel()
+    {
+        // 终审 Fix 1：tarch 候选 Trim() 后匹配——" A " 按合法轴号 "A" 走 plan 逐字句
+        // （" A " 不再因空白蒸发），Trim 后单条披露不重复。
+        var rec = Rec("2I", "TCH_AXIS", TarchEntityKind.Axis, " A ");
+        var r = AxisGridExtractor.Extract(Ctx(new[] { rec }));
+
+        Assert.Empty(r.Axes);
+        // Trim 后单条披露不重复，逐字 plan 形状
+        Assert.Equal("tarch 轴号 A（2I）无法定位", Assert.Single(r.AmbiguousLabels));
+    }
+
+    [Fact]
+    public void RoomFromTarch_BareInteger_NotPaired()
+    {
+        // 终审 Fix 2：裸整数（无单位无小数点）不作面积候选——房号 "101" 不得被当面积
+        // 伪造 RoomDetailFact(AreaM2=101)（语料 TCH_SPACE 房号 1001–1046）。
+        // 零事实、原文进 UnassignedTexts + 警示行（房号/面积未分，不吞不猜）；
+        // 小数面积仍有效（RoomFromTarch_PairsNameAndArea 钉 ["配电间","12.5"]）。
+        var rec = Rec("2G", "TCH_SPACE", TarchEntityKind.Space, "配电间", "101");
+        var r = RoomDetailExtractor.Extract(Ctx(new[] { rec }));
+
+        Assert.Empty(r.Rooms);
+        Assert.Contains("101", r.UnassignedTexts);
+        Assert.Contains("tarch 房间数值存疑（房号/面积未分）: '101'（2G）", r.Warnings);
+    }
 }

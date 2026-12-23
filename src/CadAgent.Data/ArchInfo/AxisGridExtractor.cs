@@ -80,16 +80,30 @@ public static class AxisGridExtractor
         }
 
         // T8（R-6）：天正轴号记录无坐标定位依据（TCH_DECODED 不载轴线坐标）——TextItems/Label
-        // 中合 LabelRx 的文本逐条进 AmbiguousLabels（plan 逐字形状），绝不造 AxisFact 位置
-        // （不变量 3：无几何定位依据不造位置）。候选去重沿用 SnapLabel 的 Distinct 纪律。
+        // 候选逐条进 AmbiguousLabels，绝不造 AxisFact 位置（不变量 3：无几何定位依据不造位置）。
+        // 候选去重沿用 SnapLabel 的 Distinct 纪律；候选先 Trim 再匹配（" A " 按 "A" 走）。
+        // 终审 Fix 1：合 LabelRx 的保留 plan 逐字形状；不合的（连字符轴号 "1-A"/"1-1" 等）
+        // 不得静默蒸发——走「格式未识别」兄弟句同披露（真实语料 26 条此类文本曾整体消失）。
         foreach (var rec in ctx.TarchDecoded.Where(r => r.Kind == TarchEntityKind.Axis))
         {
-            var candidates = rec.TextItems.Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
-            if (!string.IsNullOrWhiteSpace(rec.Label) && !candidates.Contains(rec.Label))
-                candidates.Add(rec.Label);
+            var candidates = rec.TextItems
+                .Where(t => !string.IsNullOrWhiteSpace(t))
+                .Select(t => t.Trim())
+                .ToList();
+            if (!string.IsNullOrWhiteSpace(rec.Label))
+            {
+                var trimmedLabel = rec.Label.Trim();
+                if (!candidates.Contains(trimmedLabel))
+                    candidates.Add(trimmedLabel);
+            }
 
-            foreach (var label in candidates.Distinct(StringComparer.Ordinal).Where(t => LabelRx.IsMatch(t)))
-                ambiguous.Add($"tarch 轴号 {label}（{rec.Handle}）无法定位");
+            foreach (var label in candidates.Distinct(StringComparer.Ordinal))
+            {
+                if (LabelRx.IsMatch(label))
+                    ambiguous.Add($"tarch 轴号 {label}（{rec.Handle}）无法定位");
+                else
+                    ambiguous.Add($"tarch 轴号 {label}（{rec.Handle}）格式未识别，无法定位");
+            }
         }
 
         return new AxisGridResult(axes, ambiguous, warnings);
