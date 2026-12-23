@@ -18,21 +18,22 @@ public static class RelationReport
         sb.AppendLine("| 系统 | 构件数 |");
         sb.AppendLine("|---|---|");
         foreach (var g in f.SystemEdges.GroupBy(e => e.System).OrderBy(g => g.Key, StringComparer.Ordinal))
-            sb.AppendLine($"| {g.Key} | {g.Count()} |");
+            sb.AppendLine($"| {Md(g.Key)} | {g.Count()} |");
         sb.AppendLine();
         sb.AppendLine("## 按房间");
         sb.AppendLine();
         sb.AppendLine("| 房间 | 构件数 | 已确认 |");
         sb.AppendLine("|---|---|---|");
         foreach (var g in f.RoomEdges.GroupBy(e => (e.RoomId, e.RoomName)).OrderBy(g => g.Key.RoomId, StringComparer.Ordinal))
-            sb.AppendLine($"| {g.Key.RoomName ?? g.Key.RoomId} ({g.Key.RoomId}) | {g.Count()} | {g.All(x => x.RoomConfirmed)} |");
+            sb.AppendLine($"| {Md(g.Key.RoomName ?? g.Key.RoomId)} ({Md(g.Key.RoomId)}) | {g.Count()} | {g.All(x => x.RoomConfirmed)} |");
         sb.AppendLine();
         sb.AppendLine("## 按楼层");
         sb.AppendLine();
         sb.AppendLine("| 楼层 | 构件数 |");
         sb.AppendLine("|---|---|");
-        foreach (var g in f.FloorEdges.GroupBy(e => e.FloorNumber?.ToString() ?? "-").OrderBy(g => g.Key, StringComparer.Ordinal))
-            sb.AppendLine($"| {g.Key} | {g.Count()} |");
+        // 楼层按 FloorNumber 数值排序，null（未知楼层）归末；不按字符串 Ordinal。
+        foreach (var g in f.FloorEdges.GroupBy(e => e.FloorNumber).OrderBy(g => !g.Key.HasValue).ThenBy(g => g.Key))
+            sb.AppendLine($"| {Md(g.Key?.ToString() ?? "-")} | {g.Count()} |");
         sb.AppendLine();
         sb.AppendLine("## 歧义");
         sb.AppendLine();
@@ -51,4 +52,8 @@ public static class RelationReport
         if (f.Warnings.Count == 0) sb.AppendLine("（无）");
         return sb.ToString();
     }
+
+    /// <summary>Markdown 表格单元脱义：null→""；|→\|；\r/\n→空格。</summary>
+    private static string Md(string? s) =>
+        (s ?? string.Empty).Replace("|", "\\|").Replace("\r", " ").Replace("\n", " ");
 }

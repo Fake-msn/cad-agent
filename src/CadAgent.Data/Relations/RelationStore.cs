@@ -1,12 +1,11 @@
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CadAgent.Core;
 
 namespace CadAgent.Data.Relations;
 
-/// <summary>relations.json 序列化（沿 ArchInfoJson 口径：camelCase + 枚举字符串 + WhenWritingNull + 中文不转义）。</summary>
+/// <summary>relations.json 序列化（同 ArchInfoJson 的 camelCase/枚举字符串/WhenWritingNull，另加中文不转义（改进））。</summary>
 public static class RelationJson
 {
     private static readonly JsonSerializerOptions Opts = new()
@@ -44,15 +43,20 @@ public static class RelationStore
     public static RelationFacts? Load(string path)
     {
         if (!File.Exists(path)) return null;
-        var f = RelationJson.Deserialize(File.ReadAllText(path));
-        if (f is null) throw new InvalidDataException("relations.json 为空或无法解析");
+        RelationFacts? f;
+        try { f = RelationJson.Deserialize(File.ReadAllText(path)); }
+        catch (JsonException ex) { throw new InvalidDataException($"relations.json 无法解析: {ex.Message}"); }
+        if (f is null
+            || f.SourceHashes is null || f.Components is null || f.SystemEdges is null || f.RoomEdges is null
+            || f.FloorEdges is null || f.Ambiguities is null || f.Residuals is null || f.Warnings is null)
+            throw new InvalidDataException("relations.json 为空或无法解析");
         return f;
     }
 
     public static string Sha256Hex(string path) =>
         Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
 
-    /// <summary>当前源哈希（stale 比较基准）：semantic / archinfo（无则 &lt;absent&gt;）/ rules（生效规则 sha256）。</summary>
+    /// <summary>当前源哈希（stale 比较基准）：semantic / archinfo（无则 &lt;absent&gt;）/ rules = 规则层原文拼接哈希（解析失败层亦计入，保守误报 stale）。</summary>
     public static Dictionary<string, string> ComputeSourceHashes(string agentDir, string? rulesPath, List<string> warnings)
     {
         string semanticPath = Path.Combine(agentDir, "semantic.json");
@@ -66,12 +70,14 @@ public static class RelationStore
         };
     }
 
+    public const string StaleMessage = "关系事实已过期，请重新 relate extract";
+
     public static string? CheckStale(RelationFacts facts, IReadOnlyDictionary<string, string> current)
     {
-        if (facts.SourceHashes.Count != current.Count) return "关系事实已过期，请重新 relate extract";
+        if (facts.SourceHashes.Count != current.Count) return StaleMessage;
         foreach (var kv in current)
             if (!facts.SourceHashes.TryGetValue(kv.Key, out var old) || !string.Equals(old, kv.Value, StringComparison.Ordinal))
-                return "关系事实已过期，请重新 relate extract";
+                return StaleMessage;
         return null;
     }
 }

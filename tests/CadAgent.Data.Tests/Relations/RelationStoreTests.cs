@@ -25,11 +25,18 @@ public class RelationStoreTests : IDisposable
         string json = RelationJson.Serialize(Sample());
         Assert.Contains("\"drawingName\": \"a.dwg\"", json);
         Assert.Contains("\"class\": \"Lighting\"", json);
+        Assert.Contains("\"照明配电箱\"", json); // 中文不转义
         Assert.DoesNotContain("Timestamp", json);
         var back = RelationJson.Deserialize(json)!;
         Assert.Equal("comp:S0:H1", back.Components[0].FactId);
         Assert.Equal("lighting", back.SystemEdges[0].System);
         Assert.Equal(FloorKind.Upper, back.FloorEdges[0].Kind);
+
+        var noName = Sample() with
+        {
+            RoomEdges = new[] { new RoomEdge("rel-room:S0:H1", "comp:S0:H1", "R1", null, true, 1.0, "point-in-polygon(confirmed=true)") },
+        };
+        Assert.DoesNotContain("\"roomName\"", RelationJson.Serialize(noName)); // WhenWritingNull
     }
 
     [Fact]
@@ -60,8 +67,35 @@ public class RelationStoreTests : IDisposable
         var facts = Sample() with { SourceHashes = h };
         Assert.Null(RelationStore.CheckStale(facts, h));
 
+        // 键集变化（Count 不等）→ StaleMessage
+        var fewerKeys = Sample() with { SourceHashes = new Dictionary<string, string> { ["semantic"] = "s1" } };
+        Assert.Equal(RelationStore.StaleMessage, RelationStore.CheckStale(fewerKeys, h));
+
         File.WriteAllText(Path.Combine(agent, "semantic.json"), "{\"x\":1}");
         var h2 = RelationStore.ComputeSourceHashes(agent, null, w);
-        Assert.Equal("关系事实已过期，请重新 relate extract", RelationStore.CheckStale(facts, h2));
+        Assert.Equal(RelationStore.StaleMessage, RelationStore.CheckStale(facts, h2));
+    }
+
+    [Fact]
+    public void Load_CorruptFile_ThrowsInvalidDataException()
+    {
+        string path = Path.Combine(_dir, "relations.json");
+        File.WriteAllText(path, "{");
+        var ex = Assert.Throws<InvalidDataException>(() => RelationStore.Load(path));
+        Assert.StartsWith("relations.json 无法解析", ex.Message);
+    }
+
+    [Fact]
+    public void Load_EmptyShell_ThrowsInvalidDataException()
+    {
+        string path = Path.Combine(_dir, "relations.json");
+        File.WriteAllText(path, "{}");
+        Assert.Throws<InvalidDataException>(() => RelationStore.Load(path));
+    }
+
+    [Fact]
+    public void Load_MissingFile_ReturnsNull()
+    {
+        Assert.Null(RelationStore.Load(Path.Combine(_dir, "no-such-relations.json")));
     }
 }
