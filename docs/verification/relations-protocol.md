@@ -20,7 +20,7 @@
 
 | 图 | annotations | ambiguous | sheets | 深读(native/explode) | roomCandidates | storeys（幅面→楼层） |
 |---|---|---|---|---|---|---|
-| 低碳中心 | 3,921 | 184 | 3 | ok 82/82 | 9（均为「楼梯间」0.00m² 退化环，Unassigned conf 0.40） | 3（1522→1、1920→2、1953→[] Roof 未解析） |
+| 低碳中心 | 3,921 | 184 | 3 | ok 82/82 | 9（8 楼梯间 + 1 消防控制室（room-3120:6273），0.00m² 退化环，Unassigned conf 0.40） | 3（1522→1、1920→2、1953→[] Roof 未解析） |
 | 公交停车楼 | 29,187 | 159 | 5 | ok 503/503 | 0 | 5（383771→-1、87→1、2502→2、3274→3、3894→[] Roof 未解析） |
 | 电气总平面 | 78 | 33 | 1 | census-zero（图纸无天正自定义类，无需深读） | 0 | 1（13375→[] Unknown，待确认） |
 
@@ -85,12 +85,13 @@ DOTNET-TEST-RC=0
 
 - 关系证据来源＝文字/符号规则优先；系统图/回路拓扑未读（spec §1 不做）。
 - 系统词表默认是 project-local 种子（非规范条文，rules/relations-default.yaml：lighting/power/fire/weak 4 系统×类档/名称关键词/编号前缀三档匹配），命中率取决于编号/名称与词表是否对得上——空系统如实列为 0，不造数。本批实测：三图合并 4 系统全 0（「交流电动机/单相二、三级电源插座/屏、台、箱、柜」均不命中种子；「动力照明配电箱」同时命中动力+照明关键词→system-ambiguous 并列不硬塞）；`--vision` 补盲挂名后才有 lighting/power 命中（§4）——词表命中率本身即如实披露点，扩词表属后续（`<agentDir>/relations.yaml` ← `--rules` 覆写通道已具备）。
-- 房间边三图全 0：低碳中心 9 候选均为「楼梯间」0.00m² 退化环（Unassigned conf 0.40），54 个构件均不在多边形内（含边界口径）；余两图 0 候选（N1）。房间重建以「闭合墙环＋词表房名锚点」为前提——本批电气平面图以电气专业图元为主（TDbECabletry/TDbSymbMultiLeader/TDbEFitting/TDbText），墙体/房名多在建筑底图（本轮未炸背景块；弧墙剔除 0）。
+- 房间边三图全 0：低碳中心 9 候选为 8 楼梯间 + 1 消防控制室（room-3120:6273）0.00m² 退化环（Unassigned conf 0.40），54 个构件均不在多边形内（含边界口径）；余两图 0 候选（N1）。房间重建以「闭合墙环＋词表房名锚点」为前提——本批电气平面图以电气专业图元为主（TDbECabletry/TDbSymbMultiLeader/TDbEFitting/TDbText），墙体/房名多在建筑底图（本轮未炸背景块；弧墙剔除 0）。
 - 楼层边 NoFloor 9＝幅面 1953「屋面层电气平面图」StoreyParser 未解析出层号（floors=[] Roof）——指引 semantic storeys/confirm-storey，不硬猜（同理电气总平面幅面 floors=[] Unknown）。
 - `relate extract` 对 0 RoomCandidates fail-closed exit 1 的契约在本批真数据上被触发 2/3（N1）——错误契约按设计工作，但「无闭合墙环的电气图出不了关系事实」的可用性边界如实记录；放宽房间前提属后续产品口径决策，不在本轮验收门禁内。
 - 视觉补盲 fail-closed 观测：无 claims（读图未出）与低置信（0.3/0.6<0.8）一律 vision-rejected 不入边（9/20）；LabelHint 归一命中后挂 Name/Code 会覆盖同块名全部构件（如 *X18 组多实例同挂「动力照明配电箱」）——同块名同名属既定口径，块内个体差异不区分（残余边界）。
 - ask 抽检 5 问 1 拒答（引用链 fail-closed：模型自造「1, 2, 3…」序号不在召回集）；拒答形态是守卫按设计工作；Q5 内容对题性存疑点已在 §3 备注披露，两列人工核定待用户填。
 - 深读链环境依赖如实披露：本机 AutoCAD 2014 + 天正电气 TElec20V5 profile（桥 NETLOAD 走 TRUSTEDPATHS 信任目录）；字体门 6 个 SHX 缺失经记录在案的「忽略缺失 SHX」人工决定跳过（缺失清单照常披露、内容抽取零影响）；跑批前清掉 1 个外来 `/Automation -Embedding` 无窗口孤儿实例（仅默认 Drawing1 无存盘内容，Close(false)+Quit，不动他方真实会话）。
+- 深读链（semantic scan 深读路径）副作用：在图纸目录留下 3 个 `<图>.dwg.working.dxf` sidecar（各约 15/20/27MB）；原件 mtime/SHA 未动、relate 关系产物均落 project 目录；relate/archinfo 路径按代码约定清理自己的工作副本。
 - 成本口径：`--vision` 读图 20 瓦调用＋ask 5 问（qwen3-vl-plus / DashScope）；token/usage 未从响应回读，无账单实数——不造估算数（先例③同口径）。
 - 其余跑批中发现的问题：无。
 
