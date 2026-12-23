@@ -255,6 +255,7 @@ internal abstract class DxfSectionReaderBase
 			default:
 				DxfMap map = DxfMap.Create<Entity>();
 				CadUnknownEntityTemplate unknownEntityTemplate = null;
+				string dxfClassName = this._reader.ValueAsString;
 				if (this._builder.DocumentToBuild.Classes.TryGetByName(this._reader.ValueAsString, out Classes.DxfClass dxfClass))
 				{
 					this._builder.Notify($"Entity not supported read as an UnknownEntity: {this._reader.ValueAsString}", NotificationType.NotImplemented);
@@ -267,8 +268,14 @@ internal abstract class DxfSectionReaderBase
 
 				this._reader.ReadNext();
 
+				// 天正未列实体组码对最小捕获（CadAgent 补丁，非上游代码；本切片不解码，只作证据）
+				List<TchDxfCode> captured = TchRawPayloadCapture.IsTarchLike(dxfClassName) ? new List<TchDxfCode>() : null;
+
 				do
 				{
+					if (captured != null && this._reader.DxfCode != DxfCode.Start)
+						captured.Add(new TchDxfCode((int)this._reader.Code, this._reader.ValueAsString));
+
 					if (unknownEntityTemplate != null && this._builder.KeepUnknownEntities)
 					{
 						this.readCommonEntityCodes(unknownEntityTemplate, out bool isExtendedData, map);
@@ -279,6 +286,9 @@ internal abstract class DxfSectionReaderBase
 					this._reader.ReadNext();
 				}
 				while (this._reader.DxfCode != DxfCode.Start);
+
+				if (captured != null)
+					this._builder.TchPayloads.Add(new TchDxfPayload(dxfClassName, captured));
 
 				return unknownEntityTemplate;
 		}

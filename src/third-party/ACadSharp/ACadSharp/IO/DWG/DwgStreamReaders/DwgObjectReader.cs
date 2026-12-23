@@ -46,6 +46,11 @@ namespace ACadSharp.IO.DWG
 	{
 		public override string SectionName { get { return DwgSectionDefinition.AcDbObjects; } }
 
+		/// <summary>
+		/// 天正未列实体原始负载捕获（CadAgent 补丁，非上游代码）；null 时不捕获。
+		/// </summary>
+		public TchRawPayloadCapture TchCapture { get; set; }
+
 		private readonly Dictionary<short, DxfClass> _classes;
 
 		/// <summary>
@@ -74,6 +79,11 @@ namespace ACadSharp.IO.DWG
 		private IDwgStreamReader _handlesReader;
 
 		private long _handleSectionOffset = -1;
+
+		/// <summary>
+		/// Handle of the object being read（CadAgent 补丁：负载捕获用）。
+		/// </summary>
+		private ulong _currentHandle;
 
 		private IDwgStreamReader _mergedReaders;
 
@@ -141,6 +151,7 @@ namespace ACadSharp.IO.DWG
 			while (this._handles.Any())
 			{
 				ulong handle = this._handles.Dequeue();
+				this._currentHandle = handle;
 
 				//Check if the handle has already been read
 				if (!this._map.TryGetValue(handle, out long offset) ||
@@ -6052,6 +6063,7 @@ namespace ACadSharp.IO.DWG
 			{
 				template = this.readUnknownEntity(c);
 				this._builder.Notify($"Unlisted object with DXF name {c.DxfName} has been read as an UnknownEntity", NotificationType.Warning);
+				this.captureTchPayload(c, template);
 			}
 			else if (template == null && !c.IsAnEntity)
 			{
@@ -6065,6 +6077,36 @@ namespace ACadSharp.IO.DWG
 			}
 
 			return template;
+		}
+
+		/// <summary>
+		/// 天正（TCH_*/TDb*）未列图元原始负载捕获（CadAgent 补丁，非上游代码）。
+		/// 对象数据从 <see cref="_objectInitialPos"/> 起、<see cref="_size"/> 字节（sizeInBits = _size &lt;&lt; 3）。
+		/// 捕获范围仅限图元（金标 matchedTotal 是 TCH 图元总体；非图元 TCH 对象不入捕获）。
+		/// 捕获失败不得中断对象读取。
+		/// </summary>
+		private void captureTchPayload(DxfClass c, CadTemplate template)
+		{
+			try
+			{
+				if (this.TchCapture == null || this._size == 0 || !TchRawPayloadCapture.IsTarchLike(c.DxfName))
+					return;
+
+				// 仅捕获图元（golden 总体口径）；LayerHandle 亦仅图元模板携带
+				if (!(template is CadEntityTemplate entityTemplate))
+					return;
+
+				var sr = DwgStreamReaderBase.GetStreamHandler(this._version,
+					HugeMemoryStream.Clone(this._memoryStream), this._reader.Encoding);
+				sr.SetPositionInBits(this._objectInitialPos);
+				byte[] raw = sr.ReadBytes((int)this._size);
+
+				this.TchCapture.Add(new TchRawPayload(this._currentHandle, c.DxfName, raw, entityTemplate.LayerHandle));
+			}
+			catch
+			{
+				// 单对象捕获失败静默跳过，绝不影响上游读取流程
+			}
 		}
 
 		private CadTemplate readVertex2D()

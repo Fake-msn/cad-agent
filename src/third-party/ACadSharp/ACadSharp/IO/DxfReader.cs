@@ -27,6 +27,12 @@ public class DxfReader : CadReaderBase<DxfReaderConfiguration>
 	private ACadVersion _version;
 
 	/// <summary>
+	/// 天正未列实体组码对最小捕获（CadAgent 补丁，非上游代码；本切片不解码，只作证据）。
+	/// </summary>
+	public IReadOnlyList<TchDxfPayload> TchPayloads =>
+		this._builder == null ? (IReadOnlyList<TchDxfPayload>)Array.Empty<TchDxfPayload>() : this._builder.TchPayloads;
+
+	/// <summary>
 	/// Initializes a new instance of the <see cref="DxfReader"/> class
 	/// </summary>
 	/// <param name="filename">The file to open.</param>

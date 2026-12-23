@@ -1,0 +1,42 @@
+using ACadSharp.IO;
+
+namespace CadAgent.Data.Tests.Tarch;
+
+public class TchPayloadCaptureTests
+{
+    [SkippableFact]
+    public void DwgReader_Captures_TchPayloads_Matching_Golden()
+    {
+        var path = TarchSpecimens.ElecTdbe01();
+        Skip.If(path is null, "elec-tdbe-01.dwg 标本不在场");
+        using var reader = new DwgReader(path);
+        reader.Read();
+        var golden = TarchGolden.Load("elec-tdbe-01");
+        Assert.Equal(golden.MatchedTotal, reader.TchPayloads.Items.Count);
+        foreach (var s in golden.Samples.Where(x => x.RawBytesLen is not null))
+        {
+            var rec = reader.TchPayloads.Items.Single(x => x.Handle.ToString("X") == s.Handle);
+            Assert.Equal(s.DxfClass, rec.DxfClassName);
+            Assert.Equal(s.RawBytesLen!.Value, rec.RawBytes.Length);   // 118F1 = 225
+            Assert.NotNull(rec.LayerHandle);
+        }
+    }
+
+    [SkippableFact]
+    public void DwgReader_Captures_TchPayloads_Matching_Golden_Elec02()
+    {
+        var path = TarchSpecimens.ElecTdbe02();
+        Skip.If(path is null, "elec-tdbe-02.dwg 标本不在场");
+        using var reader = new DwgReader(path);
+        reader.Read();
+        var golden = TarchGolden.Load("elec-tdbe-02");
+        Assert.Equal(golden.MatchedTotal, reader.TchPayloads.Items.Count);
+        foreach (var s in golden.Samples.Where(x => x.RawBytesLen is not null))
+        {
+            var rec = reader.TchPayloads.Items.Single(x => x.Handle.ToString("X") == s.Handle);
+            Assert.Equal(s.DxfClass, rec.DxfClassName);
+            Assert.Equal(s.RawBytesLen!.Value, rec.RawBytes.Length);   // 42950 = 280 / 42953 = 288
+            Assert.NotNull(rec.LayerHandle);
+        }
+    }
+}

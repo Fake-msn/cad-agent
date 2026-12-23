@@ -24,6 +24,11 @@ public class DwgReader : CadReaderBase<DwgReaderConfiguration>
 	private DwgFileHeader _fileHeader;
 
 	/// <summary>
+	/// 天正（TCH_*/TDb*）未列实体读取期原始负载捕获（CadAgent 补丁，非上游代码）。
+	/// </summary>
+	public TchRawPayloadCapture TchPayloads { get; } = new();
+
+	/// <summary>
 	/// Initializes a new instance of the <see cref="DwgReader"/> class.
 	/// </summary>
 	/// <param name="filename">The filename of the file to open.</param>
@@ -1205,6 +1210,8 @@ public class DwgReader : CadReaderBase<DwgReaderConfiguration>
 			objectHandles,
 			handles,
 			this._document.Classes);
+
+		sectionReader.TchCapture = this.TchPayloads;
 
 		sectionReader.Read();
 	}

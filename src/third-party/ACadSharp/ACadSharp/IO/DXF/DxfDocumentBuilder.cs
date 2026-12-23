@@ -23,6 +23,11 @@ internal class DxfDocumentBuilder : CadDocumentBuilder
 
 	public List<CadTemplate> OrphanTemplates { get; set; } = new();
 
+	/// <summary>
+	/// 天正未列实体组码对最小捕获（CadAgent 补丁，非上游代码；本切片不解码，只作证据）。
+	/// </summary>
+	public List<TchDxfPayload> TchPayloads { get; } = new();
+
 	public DxfDocumentBuilder(ACadVersion version, CadDocument document, DxfReaderConfiguration configuration) : base(version, document)
 	{
 		this.Configuration = configuration;
