@@ -32,6 +32,8 @@
     <!-- LogicalName 必须精确为 cadagent.arch.default.yaml（ArchRuleLoader.LoadDefault 按此名取流；
          默认命名空间前缀会静默失配 → LoadDefault 恒抛）。 -->
     <EmbeddedResource Include="..\..\rules\arch-default.yaml" LogicalName="cadagent.arch.default.yaml" />
+    <!-- LogicalName 必须精确为 cadagent.relations.default.yaml（RelationRuleLoader.LoadDefault 按此名取流）。 -->
+    <EmbeddedResource Include="..\..\rules\relations-default.yaml" LogicalName="cadagent.relations.default.yaml" />
   </ItemGroup>
 
 </Project>
