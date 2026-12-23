@@ -12,6 +12,8 @@
   - `rust/crates/cad-kernel/src/scale_context.rs` → `src/CadAgent.Core/Cad/ScaleContext.cs`
   - `rust/cadpeek_rs/src/domains/tarch_binary.rs` → `src/CadAgent.Core/Cad/Tarch/TchBitReader.cs`
   - `rust/cadpeek_rs/src/domains/tarch_binary.rs` → `src/CadAgent.Core/Cad/Tarch/TchStringStream.cs`
+  - `rust/cadpeek_rs/src/domains/tarch_binary.rs` → `src/CadAgent.Core/Cad/Tarch/TchTextCodec.cs`
+  - `rust/cadpeek_rs/src/domains/tarch_binary.rs` → `src/CadAgent.Core/Cad/Tarch/TchInlineScan.cs`
 - 后续（如按取码清单继续引入 tarch_binary / dim_audit / shx_font 等，须在本文件追加对应条目）
 
 ```

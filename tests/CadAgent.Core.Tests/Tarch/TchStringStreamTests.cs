@@ -1,6 +1,7 @@
-// TchStringStream 移植验证——移植自 maiyulao-cad v11.7.0（MIT）
-// rust/cadpeek_rs/src/domains/tarch_binary.rs tests（尾部 UTF-16 流构造）@ e0c34b0
+// TchStringStream 移植验证
+// 移植自 maiyulao-cad v11.7.0（MIT）rust/cadpeek_rs/src/domains/tarch_binary.rs @ e0c34b0
 // Copyright (c) 2026 Maiyulao CAD (卖鱼佬看图王) Contributors（MIT，见 THIRD-PARTY-NOTICES.md）
+// 对应 Rust tests（尾部 UTF-16 流构造）。
 //
 // 移植目的：钉死尾部字符串流的「40 个前导 0 bit + 两条 UTF-16LE 条目 + u16le 位长哨兵 +
 // 流存在标志位」定位与条目解码（find_string_stream / read_string_stream）。

@@ -1,6 +1,7 @@
-// 测试位写入器（TchTestBitWriter）——移植自 maiyulao-cad v11.7.0（MIT）
-// rust/cadpeek_rs/src/domains/tarch_binary.rs tests::BitWriter @ e0c34b0
+// 测试位写入器（TchTestBitWriter）
+// 移植自 maiyulao-cad v11.7.0（MIT）rust/cadpeek_rs/src/domains/tarch_binary.rs @ e0c34b0
 // Copyright (c) 2026 Maiyulao CAD (卖鱼佬看图王) Contributors（MIT，见 THIRD-PARTY-NOTICES.md）
+// 对应 Rust tests::BitWriter。
 //
 // 移植目的：为天正位流解码测试提供 MSB-first 合成负载写入助手（Bit/Bits/BitShort8/
 // InlineStr/Utf16Str/U16Le/BitDoubleRaw/RawDouble/BitDoubleZero，外加 PadTo(bit) 供

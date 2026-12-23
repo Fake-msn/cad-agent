@@ -1,6 +1,7 @@
-// TchBitReader 移植验证——移植自 maiyulao-cad v11.7.0（MIT）
-// rust/cadpeek_rs/src/domains/tarch_binary.rs tests::test_bitreader_msb_order_and_bitshort @ e0c34b0
+// TchBitReader 移植验证
+// 移植自 maiyulao-cad v11.7.0（MIT）rust/cadpeek_rs/src/domains/tarch_binary.rs @ e0c34b0
 // Copyright (c) 2026 Maiyulao CAD (卖鱼佬看图王) Contributors（MIT，见 THIRD-PARTY-NOTICES.md）
+// 对应 Rust tests::test_bitreader_msb_order_and_bitshort。
 //
 // 移植目的：钉死位序（MSB-first）与 BitShort 选择子表（00→u16le / 01→8bit / 10→0 / 11→256）。
 
