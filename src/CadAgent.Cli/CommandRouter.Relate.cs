@@ -26,6 +26,10 @@ public static partial class CommandRouter
         return positional[1] switch
         {
             "extract" => RelateExtract(args, positional, agentDir, session, stdout, stderr),
+            "list" => RelateList(args, agentDir, stdout, stderr),
+            "room" => RelateRoomOrSystem(args, positional, agentDir, stdout, stderr, byRoom: true),
+            "system" => RelateRoomOrSystem(args, positional, agentDir, stdout, stderr, byRoom: false),
+            "show" => RelateShow(args, positional, agentDir, stdout, stderr),
             _ => UnknownRelateSubcommand(positional[1], stderr),
         };
     }
@@ -136,6 +140,117 @@ public static partial class CommandRouter
                 }), "", "", "", ""));
         }
         stdout.WriteLine(RelationJson.Serialize(facts));
+        return 0;
+    }
+
+    private sealed record RelateRow(string FactId, string Handle, string? SheetId, string Class,
+        string? Name, string? Code, string System, string? RoomId, string? RoomName, int? FloorNumber, string? Kind);
+
+    private static (RelationFacts? Facts, int Code) LoadRelationsOrFail(string[] args, string agentDir, TextWriter stderr)
+    {
+        string path = RelationStore.PathFor(agentDir);
+        if (!File.Exists(path)) { stderr.WriteLine("关系事实未建：请先 relate extract <图纸>"); return (null, 1); }
+        RelationFacts? facts;
+        try { facts = RelationStore.Load(path); }
+        catch (Exception ex) { stderr.WriteLine($"relations.json 损坏: {ex.Message}"); return (null, 1); }
+        var current = RelationStore.ComputeSourceHashes(agentDir, GetOption(args, "--rules"), new List<string>());
+        var stale = RelationStore.CheckStale(facts!, current);
+        if (stale is not null) { stderr.WriteLine(stale); return (null, 1); }
+        return (facts, 0);
+    }
+
+    private static List<RelateRow> BuildRelateRows(RelationFacts f, string? system, string? roomId, int? floor, string? cls)
+    {
+        var rows = new List<RelateRow>();
+        foreach (var c in f.Components)
+        {
+            string sy = f.SystemEdges.FirstOrDefault(e => e.ComponentId == c.FactId)?.System ?? "";
+            var rm = f.RoomEdges.FirstOrDefault(e => e.ComponentId == c.FactId);
+            var fls = f.FloorEdges.Where(e => e.ComponentId == c.FactId).ToList();
+            if (fls.Count == 0) rows.Add(new RelateRow(c.FactId, c.Handle, c.SheetId, c.Class.ToString(), c.Name, c.Code, sy, rm?.RoomId, rm?.RoomName, null, null));
+            else foreach (var fe in fls)
+                rows.Add(new RelateRow(c.FactId, c.Handle, c.SheetId, c.Class.ToString(), c.Name, c.Code, sy, rm?.RoomId, rm?.RoomName, fe.FloorNumber, fe.Kind?.ToString()));
+        }
+        return rows
+            .Where(r => system is null || string.Equals(r.System, system, StringComparison.OrdinalIgnoreCase))
+            .Where(r => roomId is null || string.Equals(r.RoomId, roomId, StringComparison.Ordinal))
+            .Where(r => floor is null || r.FloorNumber == floor)
+            .Where(r => cls is null || string.Equals(r.Class, cls, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(r => r.System, StringComparer.Ordinal).ThenBy(r => r.RoomId ?? "", StringComparer.Ordinal)
+            .ThenBy(r => r.Handle, StringComparer.Ordinal).ThenBy(r => r.FloorNumber ?? 0)
+            .ToList();
+    }
+
+    private static string RelateLine(RelateRow r) =>
+        $"{r.FactId}\t{r.System}\t{r.RoomName ?? "-"}\t{r.FloorNumber?.ToString() ?? "-"}\t{r.Class}\t{r.Name ?? ""}";
+
+    private static int RelateList(string[] args, string agentDir, TextWriter stdout, TextWriter stderr)
+    {
+        int? floor = null;
+        if (GetOption(args, "--floor") is { Length: > 0 } fl)
+        {
+            if (!int.TryParse(fl, out int fv)) { stderr.WriteLine($"--floor 不是整数: {fl}"); return 1; }
+            floor = fv;
+        }
+        var load = LoadRelationsOrFail(args, agentDir, stderr);
+        if (load.Facts is null) return 1;
+        var rows = BuildRelateRows(load.Facts, GetOption(args, "--system"), GetOption(args, "--room"), floor, GetOption(args, "--class"));
+        if (rows.Count == 0) { stdout.WriteLine("无命中"); return 2; }
+        if (args.Contains("--json"))
+        {
+            stdout.WriteLine(JsonSerializer.Serialize(new
+            {
+                rows = rows.Select(r => new
+                {
+                    factId = r.FactId, handle = r.Handle, sheetId = r.SheetId, @class = r.Class,
+                    name = r.Name, code = r.Code, system = r.System, roomId = r.RoomId,
+                    roomName = r.RoomName, floorNumber = r.FloorNumber, kind = r.Kind,
+                }),
+                count = rows.Count,
+            }, SemanticJsonOpts));
+            return 0;
+        }
+        foreach (var r in rows) stdout.WriteLine(RelateLine(r));
+        return 0;
+    }
+
+    private static int RelateRoomOrSystem(string[] args, string[] positional, string agentDir,
+        TextWriter stdout, TextWriter stderr, bool byRoom)
+    {
+        if (positional.Length < 3)
+        {
+            stderr.WriteLine(byRoom ? "用法: cadagent relate room <roomId>" : "用法: cadagent relate system <系统code>");
+            return 1;
+        }
+        var load = LoadRelationsOrFail(args, agentDir, stderr);
+        if (load.Facts is null) return 1;
+        var rows = byRoom
+            ? BuildRelateRows(load.Facts, null, positional[2], null, null)
+            : BuildRelateRows(load.Facts, positional[2], null, null, null);
+        if (rows.Count == 0) { stdout.WriteLine("无命中"); return 2; }
+        foreach (var r in rows) stdout.WriteLine(RelateLine(r));
+        stdout.WriteLine($"计数: {rows.Count}");
+        return 0;
+    }
+
+    private static int RelateShow(string[] args, string[] positional, string agentDir, TextWriter stdout, TextWriter stderr)
+    {
+        if (positional.Length < 3) { stderr.WriteLine("用法: cadagent relate show <factId>"); return 1; }
+        var load = LoadRelationsOrFail(args, agentDir, stderr);
+        if (load.Facts is null) return 1;
+        var f = load.Facts;
+        var c = f.Components.FirstOrDefault(x => string.Equals(x.FactId, positional[2], StringComparison.Ordinal));
+        if (c is null) { stdout.WriteLine("无命中"); return 2; }
+        var sy = f.SystemEdges.FirstOrDefault(e => e.ComponentId == c.FactId);
+        var rm = f.RoomEdges.FirstOrDefault(e => e.ComponentId == c.FactId);
+        var fls = f.FloorEdges.Where(e => e.ComponentId == c.FactId).ToList();
+        stdout.WriteLine($"Id: {c.FactId}");
+        stdout.WriteLine($"Handle: {c.Handle}  Sheet: {c.SheetId ?? "-"}  Class: {c.Class}");
+        stdout.WriteLine($"Name: {c.Name ?? ""}  Code: {c.Code ?? ""}");
+        stdout.WriteLine($"X,Y: {c.X:0.###},{c.Y:0.###}  Confidence: {c.Confidence}  Provenance: {c.Provenance}  Evidence: {c.Evidence}");
+        if (sy is not null) stdout.WriteLine($"System: {sy.System}  Rule: {sy.RuleId}  Confidence: {sy.Confidence}  Evidence: {sy.Evidence}");
+        if (rm is not null) stdout.WriteLine($"Room: {rm.RoomId} {rm.RoomName ?? ""}  Confirmed: {rm.RoomConfirmed}  Evidence: {rm.Evidence}");
+        foreach (var fe in fls) stdout.WriteLine($"Floor: {fe.FloorNumber?.ToString() ?? "-"} {fe.Kind}  Confidence: {fe.Confidence}  Evidence: {fe.Evidence}");
         return 0;
     }
 }
