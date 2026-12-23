@@ -73,6 +73,36 @@ public class RelateExtractCliTests : IDisposable
         int rc = CommandRouter.Run(new[] { "relate", "extract", dxf, "--project", _dir }, sw, ew);
         Assert.Equal(1, rc);
         Assert.Contains("semantic.json", ew.ToString());
+        Assert.Empty(sw.ToString());
+    }
+
+    [Fact]
+    public void Extract_SourceMutatedMidRun_Exit1NoRelations()
+    {
+        string dxf = MakeDxf();
+        SeedProject(dxf);
+        var sw = new StringWriter(); var ew = new StringWriter();
+        CommandRouter.RelateExtractProbeForTests = () => File.AppendAllText(dxf, "\nGARBAGE");
+        int rc;
+        try
+        {
+            rc = CommandRouter.Run(new[] { "relate", "extract", dxf, "--project", _dir }, sw, ew);
+        }
+        finally { CommandRouter.RelateExtractProbeForTests = null; }
+        Assert.Equal(1, rc);
+        Assert.Contains("原件 SHA 变化", ew.ToString());
+        Assert.False(File.Exists(Path.Combine(_dir, ".cadagent", "relations", "relations.json")));
+    }
+
+    [Fact]
+    public void Extract_MissingDrawingAndSemantic_GuardOrderReportsDrawingFirst()
+    {
+        string missing = Path.Combine(_dir, "no-such.dxf");
+        var sw = new StringWriter(); var ew = new StringWriter();
+        int rc = CommandRouter.Run(new[] { "relate", "extract", missing, "--project", _dir }, sw, ew);
+        Assert.Equal(1, rc);
+        Assert.Contains("图纸不存在", ew.ToString());
+        Assert.DoesNotContain("semantic.json", ew.ToString());
     }
 
     [Fact]
