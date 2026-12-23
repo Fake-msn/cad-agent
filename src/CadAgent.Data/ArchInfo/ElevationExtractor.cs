@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using CadAgent.Core;
+using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data.Semantic;
 
 namespace CadAgent.Data.ArchInfo;
@@ -61,6 +62,43 @@ public static class ElevationExtractor
                     $"相邻标高差 {upper.Text} - {lower.Text}",
                     ArchConfidence.Inferred, Provenance.GeometryInference));
             }
+        }
+
+        // T7（R-6）：天正解码记录属性级——Elevation（或 DxfClass 含 ELEVATION）记录从
+        // TextItems/Label 用同一 ValueRx 解析数值；解不出进 Warnings，不进事实（不变量 3）。
+        // 无几何定位依据：SheetId=null（不造精度），不进层高推断（不发明推断事实）。
+        foreach (var rec in ctx.TarchDecoded.Where(r =>
+                     r.Kind == TarchEntityKind.Elevation
+                     || r.DxfClass.Contains("ELEVATION", StringComparison.OrdinalIgnoreCase)))
+        {
+            var candidates = rec.TextItems.Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
+            if (!string.IsNullOrWhiteSpace(rec.Label) && !candidates.Contains(rec.Label))
+                candidates.Add(rec.Label);
+
+            string? text = null;
+            var value = 0.0;
+            foreach (var c in candidates)
+            {
+                var m = ValueRx.Match(c);
+                var raw = m.Success ? m.Groups["v"].Value.Replace("±", "").Replace(" ", "") : null;
+                if (raw is not null && double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out value))
+                {
+                    text = c;
+                    break;
+                }
+            }
+
+            if (text is null)
+            {
+                warnings.Add(candidates.Count == 0
+                    ? $"tarch 标高记录无可读文本（{rec.Handle}）"
+                    : $"tarch 标高文字无法解析: '{string.Join(" / ", candidates)}'（{rec.Handle}）");
+                continue;
+            }
+
+            elevations.Add(new ElevationFact(
+                ArchFactId.For("elevation", null, rec.Handle, ordinal++),
+                null, text, value, rec.Handle, ArchConfidence.Rule, Provenance.NativeObject));
         }
 
         return new ElevationResult(elevations, heights, warnings);

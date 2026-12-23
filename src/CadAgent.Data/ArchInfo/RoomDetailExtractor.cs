@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using ACadSharp.Entities;
 using CadAgent.Core;
+using CadAgent.Core.Cad.Tarch;
 
 namespace CadAgent.Data.ArchInfo;
 
@@ -102,6 +103,32 @@ public static class RoomDetailExtractor
 
         foreach (var numeric in numericLabels)
             unassigned.Add(numeric);
+
+        // T7（R-6）：天正解码记录属性级——Kind==Space 记录内配对房名（非纯数字/非面积）与
+        // 面积（AreaRx）。无几何定位依据：SheetId/Centroid/Bbox 一律 null（不造精度）。
+        // 配对仅在无歧义（恰一房名候选+恰一面积候选）时成立；歧义/缺边不发明配对规则
+        // （spec §9），条目原文进 UnassignedTexts（不吞，不变量 3）。
+        foreach (var rec in ctx.TarchDecoded.Where(r => r.Kind == TarchEntityKind.Space))
+        {
+            var items = rec.TextItems.Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
+            var nameItems = items.Where(t => !AreaRx.IsMatch(t)).ToList();
+            var areaItems = items.Where(t => AreaRx.IsMatch(t)).ToList();
+
+            if (nameItems.Count == 1 && areaItems.Count == 1
+                && double.TryParse(AreaRx.Match(areaItems[0]).Groups["v"].Value,
+                    NumberStyles.Float, CultureInfo.InvariantCulture, out var areaM2))
+            {
+                var (fn, electrical) = Classify(ctx.Rules, nameItems[0]);
+                rooms.Add(new RoomDetailFact(
+                    ArchFactId.For("room", null, rec.Handle, ordinal++),
+                    nameItems[0], areaM2, fn, electrical, null, rec.Handle,
+                    null, null, $"tarch 解码 {rec.DxfClass}",
+                    ArchConfidence.Rule, Provenance.NativeObject));
+                continue;
+            }
+
+            unassigned.AddRange(items);
+        }
 
         return new RoomDetailResult(rooms, unassigned, warnings);
     }
