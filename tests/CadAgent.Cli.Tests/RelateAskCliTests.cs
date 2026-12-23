@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CadAgent.Cli;
 using CadAgent.Core;
 using CadAgent.Core.Audit;
@@ -62,14 +63,25 @@ public class RelateAskCliTests : IDisposable
     [Fact]
     public void Ask_WithConfirm_CitedAnswer_Audit()
     {
-        _llm.Reply = "有一个照明配电箱 [fact:comp:S0:H1]。";
+        const string question = "照明配电箱";   // 问题原文（脱敏钉：审计载荷与 stdout 均不得出现）
+        _llm.Reply = "有一台 [fact:comp:S0:H1]。";
         var sw = new StringWriter(); var ew = new StringWriter();
-        int rc = CommandRouter.Run(new[] { "relate", "ask", "照明配电箱", "--confirm-egress", "--project", _dir }, sw, ew);
+        int rc = CommandRouter.Run(new[] { "relate", "ask", question, "--confirm-egress", "--project", _dir }, sw, ew);
         Assert.Equal(0, rc);
         Assert.Contains("派生回答，非原文", sw.ToString());
         Assert.Contains("comp:S0:H1", sw.ToString());
-        var audit = new SqliteAuditStore(Path.Combine(_dir, ".cadagent", "audit.db")).ReadAll();
-        Assert.Contains(audit, r => r.Entry.Kind == "relate-ask");
+        Assert.Equal(1, _llm.Calls);
+        var ask = new SqliteAuditStore(Path.Combine(_dir, ".cadagent", "audit.db")).ReadAll()
+            .Select(r => r.Entry).Single(e => e.Kind == "relate-ask");
+        using var pd = JsonDocument.Parse(ask.ParamsJson);
+        Assert.False(string.IsNullOrEmpty(pd.RootElement.GetProperty("questionHash").GetString()));
+        Assert.False(pd.RootElement.GetProperty("refused").GetBoolean());
+        Assert.Contains("comp:S0:H1", pd.RootElement.GetProperty("recalled").EnumerateArray().Select(x => x.GetString()));
+        Assert.Contains("comp:S0:H1", pd.RootElement.GetProperty("cited").EnumerateArray().Select(x => x.GetString()));
+        Assert.DoesNotContain(question, ask.ParamsJson);
+        Assert.DoesNotContain("sk-test", ask.ParamsJson);
+        Assert.DoesNotContain(question, sw.ToString());
+        Assert.DoesNotContain("sk-test", sw.ToString());
     }
 
     [Fact]
@@ -80,5 +92,31 @@ public class RelateAskCliTests : IDisposable
         int rc = CommandRouter.Run(new[] { "relate", "ask", "照明配电箱", "--confirm-egress", "--project", _dir }, sw, ew);
         Assert.Equal(3, rc);
         Assert.Contains("拒答", ew.ToString());
+    }
+
+    /// <summary>派生层不回写：relate ask 前后 relations.json 字节 SHA256 相等。</summary>
+    [Fact]
+    public void Ask_WithConfirm_DoesNotRewriteRelationsJson()
+    {
+        _llm.Reply = "有一台 [fact:comp:S0:H1]。";
+        string relPath = RelationStore.PathFor(Path.Combine(_dir, ".cadagent"));
+        string before = RelationStore.Sha256Hex(relPath);
+        var sw = new StringWriter(); var ew = new StringWriter();
+        int rc = CommandRouter.Run(new[] { "relate", "ask", "照明配电箱", "--confirm-egress", "--project", _dir }, sw, ew);
+        Assert.Equal(0, rc);
+        Assert.Equal(before, RelationStore.Sha256Hex(relPath));
+    }
+
+    /// <summary>EgressDecision.BlockedLocalOnly（local-only 硬约束）→ exit 1 且零 LLM 调用。</summary>
+    [Fact]
+    public void Ask_LocalOnly_Blocked_ExitOne_ZeroLlmCalls()
+    {
+        File.WriteAllText(Path.Combine(_dir, ".cadagent", "local-only.txt"), "本项目禁止数据出境\n");
+        _llm.Reply = "有一台 [fact:comp:S0:H1]。";
+        var sw = new StringWriter(); var ew = new StringWriter();
+        int rc = CommandRouter.Run(new[] { "relate", "ask", "照明配电箱", "--confirm-egress", "--project", _dir }, sw, ew);
+        Assert.Equal(1, rc);
+        Assert.Contains("出境", ew.ToString());
+        Assert.Equal(0, _llm.Calls);
     }
 }
