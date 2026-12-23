@@ -73,4 +73,60 @@ roomKeywords:
         Assert.Empty(r.Elevations);                                  // 解不出不进事实（不变量 3）
         Assert.Contains(r.Warnings, w => w.Contains("标高见说明") && w.Contains("2D"));
     }
+
+    [Fact]
+    public void EnvelopeFromTarch_Wall_Opening_Mapped()
+    {
+        // T8（R-6）：Kind∈{Wall,Opening,Column} 进围护；TCH_DOOR/TCH_WINDOW/TCH_OPENING 经
+        // ClassifyTarchClass 合类为 Kind=Opening（R-3：合类后 DOOR/WINDOW 之分保留在 DxfClass）
+        // → 按 DxfClass 细分 Door/Window/Opening。无几何定位依据：SheetId/Bbox 一律 null（不造精度）。
+        var recs = new[]
+        {
+            Rec("30", "TCH_WALL", TarchEntityKind.Wall) with { Layer = "A-WALL", Label = "W1" },
+            Rec("31", "TCH_DOOR", TarchEntityKind.Opening) with { Label = "M1" },
+            Rec("32", "TCH_WINDOW", TarchEntityKind.Opening),
+            Rec("33", "TCH_OPENING", TarchEntityKind.Opening),
+            Rec("34", "TCH_COLUMN", TarchEntityKind.Column),
+        };
+        var r = EnvelopeExtractor.Extract(Ctx(recs));
+
+        Assert.Equal(5, r.Items.Count);
+        var wall = r.Items.Single(i => i.Handle == "30");
+        Assert.Equal(ArchElementKind.Wall, wall.Kind);
+        Assert.Equal("A-WALL", wall.Layer);                        // rec.Layer 透传
+        Assert.Equal("tarch 解码 TCH_WALL:W1", wall.Evidence);      // 模板 $\"…{DxfClass}:{Label}\"
+        Assert.Equal("envelope:-:30", wall.FactId);
+
+        Assert.Equal(ArchElementKind.Door, r.Items.Single(i => i.Handle == "31").Kind);     // DxfClass 含 DOOR
+        Assert.Equal("tarch 解码 TCH_DOOR:M1", r.Items.Single(i => i.Handle == "31").Evidence);
+        Assert.Equal(ArchElementKind.Window, r.Items.Single(i => i.Handle == "32").Kind);   // 含 WINDOW
+        Assert.Equal("tarch 解码 TCH_WINDOW:", r.Items.Single(i => i.Handle == "32").Evidence); // Label null→空串
+        Assert.Equal(ArchElementKind.Opening, r.Items.Single(i => i.Handle == "33").Kind);  // 否则 Opening
+        Assert.Equal(ArchElementKind.Column, r.Items.Single(i => i.Handle == "34").Kind);
+        Assert.Equal("", r.Items.Single(i => i.Handle == "31").Layer);                      // rec.Layer ?? ""
+
+        Assert.All(r.Items, f =>
+        {
+            Assert.Null(f.SheetId);                              // R-6：无幅面定位依据不造
+            Assert.Null(f.Bbox);                                 // R-6：无几何不造包围盒
+            Assert.Equal(Provenance.NativeObject, f.Provenance); // R-6
+            Assert.Equal(ArchConfidence.Rule, f.Confidence);     // R-6
+        });
+    }
+
+    [Fact]
+    public void AxisFromTarch_Unlocatable_GoesToAmbiguous()
+    {
+        // T8（R-6）：TCH_DECODED 无轴坐标——合 LabelRx 的轴号无几何定位依据，逐条进
+        // AmbiguousLabels（plan 逐字形状），绝不造 AxisFact 位置（不变量 3）。
+        // TextItems 与 Label 两源同规则（含空 Label 不吞没 TextItems 候选）。
+        var textRec = Rec("2E", "TCH_AXIS", TarchEntityKind.Axis, "A");
+        var labelRec = Rec("2F", "TCH_AXIS", TarchEntityKind.Axis) with { Label = "B" };
+        var r = AxisGridExtractor.Extract(Ctx(new[] { textRec, labelRec }));
+
+        Assert.Empty(r.Axes);                                                           // R-6：不造位置
+        Assert.Contains("tarch 轴号 A（2E）无法定位", r.AmbiguousLabels);                // plan 逐字
+        Assert.Contains("tarch 轴号 B（2F）无法定位", r.AmbiguousLabels);                // Label 源同规则
+        Assert.Equal(2, r.AmbiguousLabels.Count);                                       // 不多造不重复
+    }
 }

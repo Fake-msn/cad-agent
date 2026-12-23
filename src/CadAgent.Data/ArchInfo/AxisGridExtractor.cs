@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using ACadSharp.Entities;
 using CadAgent.Core;
+using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data.Semantic;
 
 namespace CadAgent.Data.ArchInfo;
@@ -76,6 +77,19 @@ public static class AxisGridExtractor
                     evidence.Count > 0 ? ArchConfidence.Rule : ArchConfidence.Inferred,
                     Provenance.LayerInference));
             }
+        }
+
+        // T8（R-6）：天正轴号记录无坐标定位依据（TCH_DECODED 不载轴线坐标）——TextItems/Label
+        // 中合 LabelRx 的文本逐条进 AmbiguousLabels（plan 逐字形状），绝不造 AxisFact 位置
+        // （不变量 3：无几何定位依据不造位置）。候选去重沿用 SnapLabel 的 Distinct 纪律。
+        foreach (var rec in ctx.TarchDecoded.Where(r => r.Kind == TarchEntityKind.Axis))
+        {
+            var candidates = rec.TextItems.Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
+            if (!string.IsNullOrWhiteSpace(rec.Label) && !candidates.Contains(rec.Label))
+                candidates.Add(rec.Label);
+
+            foreach (var label in candidates.Distinct(StringComparer.Ordinal).Where(t => LabelRx.IsMatch(t)))
+                ambiguous.Add($"tarch 轴号 {label}（{rec.Handle}）无法定位");
         }
 
         return new AxisGridResult(axes, ambiguous, warnings);
