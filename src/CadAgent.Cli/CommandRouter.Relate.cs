@@ -1,9 +1,12 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CadAgent.Core;
+using CadAgent.Core.Llm;
 using CadAgent.Data;
+using CadAgent.Data.Clauses;
 using CadAgent.Data.Relations;
 using CadAgent.Data.Semantic;
+using CadAgent.Llm;
 
 namespace CadAgent.Cli;
 
@@ -30,6 +33,7 @@ public static partial class CommandRouter
             "room" => RelateRoomOrSystem(args, positional, agentDir, stdout, stderr, byRoom: true),
             "system" => RelateRoomOrSystem(args, positional, agentDir, stdout, stderr, byRoom: false),
             "show" => RelateShow(args, positional, agentDir, stdout, stderr),
+            "ask" => RelateAsk(args, positional, agentDir, session, stdout, stderr),
             _ => UnknownRelateSubcommand(positional[1], stderr),
         };
     }
@@ -251,6 +255,81 @@ public static partial class CommandRouter
         if (sy is not null) stdout.WriteLine($"System: {sy.System}  Rule: {sy.RuleId}  Confidence: {sy.Confidence}  Evidence: {sy.Evidence}");
         if (rm is not null) stdout.WriteLine($"Room: {rm.RoomId} {rm.RoomName ?? ""}  Confirmed: {rm.RoomConfirmed}  Evidence: {rm.Evidence}");
         foreach (var fe in fls) stdout.WriteLine($"Floor: {fe.FloorNumber?.ToString() ?? "-"} {fe.Kind}  Confidence: {fe.Confidence}  Evidence: {fe.Evidence}");
+        return 0;
+    }
+
+    private static int RelateAsk(string[] args, string[] positional, string agentDir, string session,
+        TextWriter stdout, TextWriter stderr)
+    {
+        if (positional.Length < 3)
+        {
+            stderr.WriteLine("用法: cadagent relate ask <问题> [--top-k 16] [--profile <name>] [--confirm-egress] [--rules <yaml>]");
+            return 1;
+        }
+        string question = positional[2];
+        int topK = 16;
+        if (GetOption(args, "--top-k") is { Length: > 0 } tk && (!int.TryParse(tk, out topK) || topK <= 0))
+        { stderr.WriteLine($"--top-k 须为正整数: {tk}"); return 1; }
+
+        var load = LoadRelationsOrFail(args, agentDir, stderr);
+        if (load.Facts is null) return 1;
+
+        var store = LlmConfigStore.Load(Path.Combine(agentDir, "llm-profiles.json"));
+        string? chatName = GetOption(args, "--profile") ?? store.ActiveProfileName;
+        var chatProfile = chatName is null ? null
+            : store.Profiles.FirstOrDefault(p => string.Equals(p.Name, chatName, StringComparison.OrdinalIgnoreCase));
+        if (chatProfile is null) { stderr.WriteLine("未配置聊天 profile（llm add/llm use，或 --profile <name>）"); return 1; }
+        var egress = new EgressPolicy(agentDir);
+        var decision = egress.Evaluate(chatProfile, drawingData: true);
+        if (decision == EgressDecision.BlockedLocalOnly)
+        { stderr.WriteLine($"数据出境被本地约束阻止（local-only 或 profile 仅限 localhost，profile={chatProfile.Name}）"); return 1; }
+        if (decision == EgressDecision.NeedsFirstCloudConsent)
+        {
+            if (!args.Contains("--confirm-egress"))
+            { stderr.WriteLine($"LLM 出境未确认（profile={chatProfile.Name}, policy={chatProfile.DataPolicy}）：加 --confirm-egress 确认"); return 1; }
+            egress.ConfirmCloudConsent();
+            using (var consentAudit = OpenAudit(agentDir))
+            {
+                var op = Identity(agentDir).Current;
+                consentAudit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
+                    "relate", "egress-consent", chatProfile.Name,
+                    JsonSerializer.Serialize(new { profile = chatProfile.Name, endpoint = chatProfile.Endpoint }), "", "", "", ""));
+            }
+        }
+        var protector = new DpapiKeyProtector(Path.Combine(agentDir, "keys"));
+        string? chatKey = DpapiKeyProtector.ResolveKey(protector, chatProfile.Name);
+        if (string.IsNullOrEmpty(chatKey)) { stderr.WriteLine($"未找到档案 {chatProfile.Name} 的密钥（<agentDir>/keys/ 或 CADAGENT_LLM_API_KEY）"); return 1; }
+
+        var hits = RelationRecall.Search(load.Facts!, question, topK);
+        if (hits.Count == 0) { stderr.WriteLine("召回为空，拒答"); return 1; }
+
+        RelationAskResult result;
+        ILlmClient client = LlmClientFactory?.Invoke(chatProfile, chatKey) ?? new OpenAiClient(chatProfile, chatKey);
+        try { result = RelationAskService.Ask(question, hits, client); }
+        finally { (client as IDisposable)?.Dispose(); }
+
+        string qHash = ClauseAskService.HashQuestion(question);
+        var recalledIds = hits.Select(h => h.FactId).ToList();
+        using (var audit = OpenAudit(agentDir))
+        {
+            var op = Identity(agentDir).Current;
+            audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), session,
+                "relate", "relate-ask", qHash,
+                JsonSerializer.Serialize(new
+                {
+                    questionHash = qHash, recalled = recalledIds, cited = result.CitedIds,
+                    model = result.Model ?? chatProfile.Model, refused = !result.Ok, reason = result.RefusalReason,
+                }), "", "", "", ""));
+        }
+        if (!result.Ok)
+        {
+            int code = result.Answer is null ? 1 : 3;
+            stderr.WriteLine(code == 3 ? $"拒答（引用链 fail-closed）: {result.RefusalReason}" : $"拒答: {result.RefusalReason}");
+            return code;
+        }
+        stdout.WriteLine("派生回答，非原文（仅供参考，[fact:ID] 回指关系事实）：");
+        stdout.WriteLine(result.Answer);
+        stdout.WriteLine($"引用: {string.Join(", ", result.CitedIds)}");
         return 0;
     }
 }
