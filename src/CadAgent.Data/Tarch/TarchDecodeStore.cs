@@ -39,8 +39,9 @@ public static class TarchDecodeStore
     }
 
     /// <summary>
-    /// 载入（fail-closed）：SourcePath+SourceHash 全匹配才返回记录；sidecar 缺失/损坏/
-    /// 源变化/记录 null → 一律空列表（调用方回退重新解码）。
+    /// 载入（fail-closed）：SourcePath+SourceHash 全匹配且元素全合法才返回记录；sidecar 缺失/
+    /// 损坏/源变化/记录 null/元素损坏（null 元素或 Handle/DxfClass 缺失）→ 一律空列表
+    /// （调用方回退重新解码）。
     /// </summary>
     public static IReadOnlyList<TarchDecodedRecord> Load(string projectDir, string sourcePath)
     {
@@ -52,12 +53,30 @@ public static class TarchDecodeStore
             if (sc == null || sc.SourcePath != Path.GetFullPath(sourcePath) || sc.SourceHash != HashOf(sourcePath)
                 || sc.Records == null)
                 return Array.Empty<TarchDecodedRecord>();
+            // Fix Round 1：JSON 合法 + 路径/哈希匹配但元素非法（[null]、缺必填的 {} 等）→ 整体
+            // 拒绝，绝不把坏记录递给下游（TarchJson.Project 取 r.Handle 会 NRE 杀掉 extract）。
+            // 校验级联镜像 UnparsedCensusStore：逐元素校验 throw → 下面 catch → 空。
+            ValidateRecords(sc.Records);
             return sc.Records;
         }
         catch
         {
             return Array.Empty<TarchDecodedRecord>();   // 损坏 sidecar 降级空（调用方重解码）
         }
+    }
+
+    /// <summary>
+    /// 元素级有效性闸（镜像 <see cref="UnparsedCensus"/> 校验级联的失败模式：「JSON 合法 +
+    /// 路径/哈希匹配但载荷非法 → 下游 NRE」）：null 元素或必填 Handle/DxfClass 为 null/空 →
+    /// throw（由 <see cref="Load"/> 的 catch 降级空）。不过度校验：正文/属性（TextItems/…
+    /// Warnings）允许为空，仅钉住会让投影/序列化炸掉的必填身份字段。
+    /// </summary>
+    private static void ValidateRecords(IReadOnlyList<TarchDecodedRecord> records)
+    {
+        foreach (var r in records)
+            if (r is null || string.IsNullOrEmpty(r.Handle) || string.IsNullOrEmpty(r.DxfClass))
+                throw new InvalidOperationException(
+                    "Invalid tarch sidecar record: handle/dxfClass must be non-null and non-empty");
     }
 
     /// <summary>

@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data.Tarch;
@@ -98,6 +99,60 @@ public class TarchDecodeStoreTests
             }));
             File.Delete(src);
             Assert.Empty(TarchDecodeStore.Load(dir, src));   // 源缺失 → 空
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Load_CorruptRecordElements_ReturnsEmpty()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "tarch-store-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string src = Path.Combine(dir, "a.dwg");
+            File.WriteAllText(src, "v1");
+            // 自含夹具：手写侧车字节 + 与 store 同法取指纹（SHA-256 全大写 hex + GetFullPath），
+            // 确保 SourcePath+SourceHash 命中——空结果只能来自元素闸，不可能是哈希失配。
+            string hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(src)));
+            string cadagent = Path.Combine(dir, ".cadagent");
+            Directory.CreateDirectory(cadagent);
+            string sidecar = Path.Combine(cadagent, "tarch-decoded.json");
+
+            static string Envelope(string srcPathJson, string hash, string recordsJson) =>
+                $$"""
+                {
+                  "sourcePath": {{srcPathJson}},
+                  "sourceHash": "{{hash}}",
+                  "producer": "test",
+                  "records": {{recordsJson}}
+                }
+                """;
+
+            const string validRecord =
+                """{"handle":"AB","dxfClass":"TCH_WALL","kind":"Wall","textItems":[],"properties":{},"pointTriples":[],"generation":"none","rawBytesLen":3,"warnings":[]}""";
+            string srcPathJson = JsonSerializer.Serialize(Path.GetFullPath(src));
+
+            // 正控：路径+哈希匹配 + 合法元素 → 正常载入（钉住夹具指纹确实命中）。
+            File.WriteAllText(sidecar, Envelope(srcPathJson, hash, "[" + validRecord + "]"));
+            var ok = TarchDecodeStore.Load(dir, src);
+            Assert.Equal("AB", Assert.Single(ok).Handle);
+
+            // 元素闸（Fix Round 1）：JSON 合法 + 指纹命中但元素损坏 → 整体空。
+            // 1) null 元素——旧实现原样返回 1 条 null，下游 TarchJson.Project(r.Handle) NRE 杀 extract。
+            File.WriteAllText(sidecar, Envelope(srcPathJson, hash, "[null]"));
+            Assert.Empty(TarchDecodeStore.Load(dir, src));
+
+            // 2) {} 元素（缺 Handle/DxfClass 等必填）→ 同判损坏。
+            File.WriteAllText(sidecar, Envelope(srcPathJson, hash, "[{}]"));
+            Assert.Empty(TarchDecodeStore.Load(dir, src));
+
+            // 3) 混入（合法+坏元素同列表）→ 同样整体空（不做部分信任）。
+            File.WriteAllText(sidecar, Envelope(srcPathJson, hash, "[" + validRecord + ", null]"));
+            Assert.Empty(TarchDecodeStore.Load(dir, src));
         }
         finally
         {
