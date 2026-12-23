@@ -1,0 +1,86 @@
+using System.Text.Json;
+using CadAgent.Cli;
+using CadAgent.Core;
+using CadAgent.Core.Audit;
+using CadAgent.Data;
+using CadAgent.Data.Semantic;
+
+namespace CadAgent.Cli.Tests;
+
+public class RelateExtractCliTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("relate-extract-").FullName;
+
+    public void Dispose()
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        try { Directory.Delete(_dir, true); } catch { }
+    }
+
+    private string MakeDxf()
+    {
+        var doc = new ACadSharp.CadDocument();
+        // CadDocument 自带默认层 "0"，再 Add 同名层会撞表（ACadSharp 表按名字典）——取既有默认层（LineHandlers 先例）。
+        var layer = doc.Layers.First(l => l.Name == "0");
+        doc.Entities.Add(new ACadSharp.Entities.Circle { Center = (CSMath.XYZ)new CSMath.XY(100, 100), Radius = 50, Layer = layer });
+        doc.Entities.Add(new ACadSharp.Entities.TextEntity { InsertPoint = (CSMath.XYZ)new CSMath.XY(120, 100), Value = "AL1", Height = 30, Layer = layer });
+        var path = Path.Combine(_dir, "a.dxf");
+        using var fs = File.Create(path);
+        ACadSharp.IO.DxfWriter.Write(fs, doc);
+        return path;
+    }
+
+    private void SeedProject(string dxf)
+    {
+        var agent = Path.Combine(_dir, ".cadagent");
+        Directory.CreateDirectory(agent);
+        var d = DrawingSession.Load(dxf);
+        var walked = BlockWalker.Walk(d.Doc, d.Sheets).ToList();
+        var comp = walked.First(w => w.Entity is ACadSharp.Entities.Circle);
+        var overlay = new SemanticOverlay();
+        overlay.Annotations.Add(new SemanticAnnotation(comp.HandlePath, SemanticClass.Lighting, Provenance.LayerInference, 0.8, "照明层", comp.SheetId));
+        overlay.RoomCandidates.Add(new RoomCandidate("R1", "变配电室", comp.SheetId,
+            new double[] { 0, 0, 1000, 0, 1000, 1000, 0, 1000 }, null, 1.0, 0.9, Provenance.GeometryInference,
+            Array.Empty<string>(), RoomCandidateFlags.None, "ph", true, null, null));
+        overlay.Storeys.Add(new StoreyRecord(comp.SheetId!, "1F", new[] { 1 }, FloorKind.Upper, "图名", 0.95,
+            Provenance.LayerInference, false, false, null, null));
+        overlay.Save(Path.Combine(agent, "semantic.json"));
+    }
+
+    [Fact]
+    public void Extract_WritesRelations_Report_Audit_NoAbsolutePaths()
+    {
+        string dxf = MakeDxf();
+        SeedProject(dxf);
+        var sw = new StringWriter(); var ew = new StringWriter();
+        int rc = CommandRouter.Run(new[] { "relate", "extract", dxf, "--project", _dir }, sw, ew);
+        Assert.Equal(0, rc);
+        using var jd = JsonDocument.Parse(sw.ToString());
+        Assert.Equal(1, jd.RootElement.GetProperty("components").GetArrayLength());
+        Assert.Equal("lighting", jd.RootElement.GetProperty("systemEdges")[0].GetProperty("system").GetString());
+        Assert.True(File.Exists(Path.Combine(_dir, ".cadagent", "relations", "relations.json")));
+        Assert.True(File.Exists(Path.Combine(_dir, ".cadagent", "relations", "relations-report.md")));
+        Assert.DoesNotMatch(@"[A-Za-z]:[\\/]", sw.ToString());
+        var audit = new SqliteAuditStore(Path.Combine(_dir, ".cadagent", "audit.db")).ReadAll();
+        Assert.Contains(audit, r => r.Entry.Kind == "relate-extract");
+    }
+
+    [Fact]
+    public void Extract_MissingSemantic_Exit1WithGuidance()
+    {
+        string dxf = MakeDxf();
+        var sw = new StringWriter(); var ew = new StringWriter();
+        int rc = CommandRouter.Run(new[] { "relate", "extract", dxf, "--project", _dir }, sw, ew);
+        Assert.Equal(1, rc);
+        Assert.Contains("semantic.json", ew.ToString());
+    }
+
+    [Fact]
+    public void Extract_Usage_Exit1()
+    {
+        var sw = new StringWriter(); var ew = new StringWriter();
+        int rc = CommandRouter.Run(new[] { "relate", "extract" }, sw, ew);
+        Assert.Equal(1, rc);
+        Assert.Contains("用法", ew.ToString());
+    }
+}
