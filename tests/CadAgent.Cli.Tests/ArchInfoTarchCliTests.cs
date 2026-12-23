@@ -1,7 +1,9 @@
 using System.Text.Json;
 using CadAgent.Cli;
 using CadAgent.Core;
+using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data.ArchInfo;
+using CadAgent.Data.Tarch;
 using CadAgent.Data.Tests.Tarch;
 
 namespace CadAgent.Cli.Tests;
@@ -128,5 +130,48 @@ public class ArchInfoTarchCliTests : IDisposable
         Assert.Equal(new[] { "tarch" }, names2.Skip(names1.Length).ToArray());   // 仅追加 tarch
         foreach (var p in w1.RootElement.EnumerateObject())
             Assert.Equal(p.Value.GetRawText(), w2.RootElement.GetProperty(p.Name).GetRawText());
+    }
+
+    [Fact]
+    public void Cli_Extract_PreseededSidecar_ShortCircuitsRedecode()
+    {
+        // 侧车链非空回路：预置 <project>/.cadagent/tarch-decoded.json（SourcePath+Hash 对准
+        // workCopy）后跑 extract --no-explode——侧车优先短路重解码，输出 tarch 段恰为预置的
+        // N 条异柄记录（异柄 FEEDFACE* 不可能来自合成 DXF；若回路失效重解码，DXF 源 → 空段）。
+        var path = MakeDxf();
+        try
+        {
+            var outDir = Path.Combine(_dir, ".cadagent", "archinfo");
+            Directory.CreateDirectory(outDir);
+            var workCopy = Path.Combine(outDir,
+                Path.GetFileNameWithoutExtension(path) + ".work" + Path.GetExtension(path));
+            File.Copy(path, workCopy, overwrite: true);
+            TarchDecodedRecord[] records =
+            {
+                new("FEEDFACE1", "TCH_SPACE", TarchEntityKind.Space, null, "侧车标注1",
+                    new[] { "文本1" }, new Dictionary<string, string?>(), Array.Empty<TchPointTriple>(), "stream", 11, Array.Empty<string>()),
+                new("FEEDFACE2", "TCH_WALL", TarchEntityKind.Wall, "A-WALL", null,
+                    Array.Empty<string>(), new Dictionary<string, string?>(), Array.Empty<TchPointTriple>(), "inline", 22, Array.Empty<string>()),
+                new("FEEDFACE3", "TCH_ELEVATION", TarchEntityKind.Elevation, null, "±0.000",
+                    new[] { "±0.000" }, new Dictionary<string, string?>(), Array.Empty<TchPointTriple>(), "none", 33, new[] { "样例告警" }),
+            };
+            Assert.True(TarchDecodeStore.Save(_dir, workCopy, records));
+
+            var sw = new StringWriter(); var ew = new StringWriter();
+            var rc = CommandRouter.Run(new[] { "archinfo", "extract", path, "--project", _dir, "--no-explode" }, sw, ew);
+            Assert.Equal(0, rc);
+            using var doc = JsonDocument.Parse(sw.ToString());
+            var tarch = doc.RootElement.GetProperty("tarch");
+            Assert.Equal(3, tarch.GetProperty("count").GetInt32());
+            var recs = tarch.GetProperty("records").EnumerateArray().ToList();
+            Assert.Equal(new[] { "FEEDFACE1", "FEEDFACE2", "FEEDFACE3" },
+                recs.Select(r => r.GetProperty("handle").GetString()).ToArray());
+            Assert.Equal("侧车标注1", recs[0].GetProperty("label").GetString());
+            Assert.Equal("Space", recs[0].GetProperty("kind").GetString());
+            Assert.Equal("Wall", recs[1].GetProperty("kind").GetString());
+            Assert.Equal("A-WALL", recs[1].GetProperty("layer").GetString());
+            Assert.Equal("样例告警", recs[2].GetProperty("warnings").EnumerateArray().Single().GetString());
+        }
+        finally { File.Delete(path); }
     }
 }

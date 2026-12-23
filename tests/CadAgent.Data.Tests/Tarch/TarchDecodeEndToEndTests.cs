@@ -68,6 +68,12 @@ public class TarchDecodeEndToEndTests
                 $"金标样本句柄 {s.Handle} 不在我方解码输出");
             if (s.DxfClass is not null) Assert.Equal(s.DxfClass, rec!.DxfClass);
             if (s.RawBytesLen is not null) Assert.Equal(s.RawBytesLen, rec!.RawBytesLen);
+            // 金标 label/tarchKind 逐值对拍（R-2：本样本文本断言大小写不敏感；金标 label 全空
+            // 时不造断言）。
+            if (s.Label is not null)
+                Assert.True(rec!.Label is not null && string.Equals(s.Label, rec.Label, StringComparison.OrdinalIgnoreCase),
+                    $"句柄 {s.Handle} Label 不合金标：want {s.Label}, got {rec!.Label}");
+            if (s.TarchKind is not null) Assert.Equal(s.TarchKind, rec!.Kind.ToString());
             foreach (var t in s.TextItems)
             {
                 Assert.True(rec!.TextItems.Any(x => x.Equals(t, StringComparison.OrdinalIgnoreCase)),
@@ -120,7 +126,9 @@ public class TarchDecodeEndToEndTests
 
     /// <summary>
     /// 样本级诚实对拍（truncated 金标唯一口径）：逐金标样本断言「金标有的必须在我方输出里对上」——
-    /// 句柄在场；dxfClass/rawBytesLen 非空才比（金标大量 null 不造断言）；TextItems 全含。
+    /// 句柄在场；dxfClass/rawBytesLen/label/tarchKind 非空才比（金标大量 null 不造断言）；
+    /// TextItems 全含。label 逐值等值（MULTILEADER join "\n"+上标记归一 / ChooseBinaryLabel
+    /// 精确复现）；tarchKind 按同名映射到 TarchEntityKind（Text/Dimension/Equipment/…）。
     /// </summary>
     private static void AssertSampleLevel(IReadOnlyList<TarchDecodedRecord> records, TarchGolden golden)
     {
@@ -131,6 +139,8 @@ public class TarchDecodeEndToEndTests
                 $"金标样本句柄 {s.Handle} 不在我方解码输出");
             if (s.DxfClass is not null) Assert.Equal(s.DxfClass, rec!.DxfClass);
             if (s.RawBytesLen is not null) Assert.Equal(s.RawBytesLen, rec!.RawBytesLen);
+            if (s.Label is not null) Assert.Equal(s.Label, rec!.Label);
+            if (s.TarchKind is not null) Assert.Equal(s.TarchKind, rec!.Kind.ToString());
             foreach (var t in s.TextItems)
                 Assert.Contains(t, rec!.TextItems);
         }

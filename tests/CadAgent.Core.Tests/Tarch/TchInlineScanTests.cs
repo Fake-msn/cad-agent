@@ -45,4 +45,19 @@ public class TchInlineScanTests
         Assert.Single(props);
         Assert.Equal("污水", props["PIPE_SYSTEM_NAME"]);
     }
+
+    [Fact]
+    public void InlineScan_LengthBoundary_64In_65Out()
+    {
+        // MAX_INLINE_STRING_LEN=64（含结尾 null）边界分区：63 字符 + null（长度前缀 64）
+        // 恰上界收；64 字符 + null（长度前缀 65）刚越界拒（len > 上界 → 候选不成立）。
+        var w = new TchTestBitWriter();
+        w.InlineStr(Encoding.ASCII.GetBytes(new string('A', 63)));
+        w.InlineStr(Encoding.ASCII.GetBytes(new string('B', 64)));
+        byte[] payload = w.ToArray();
+
+        var entries = TchInlineScan.ScanByteStrings(payload);
+        Assert.Contains(entries, e => e.Text == new string('A', 63));
+        Assert.DoesNotContain(entries, e => e.Text == new string('B', 64));
+    }
 }

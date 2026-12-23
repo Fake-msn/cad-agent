@@ -100,6 +100,21 @@ public class TchPointScanTests
     }
 
     [Fact]
+    public void PipeRunNanElevation_DoesNotPanic_QuietlyRejected()
+    {
+        // Rust test_extract_pipe_run_nan_elevation_does_not_panic：扫描噪声可携带非有限
+        // bit-double；提取必须安静拒绝（不得在标高比较里崩），不得把 NaN 标高链解成管线。
+        static TchPointTriple Triple(long startBit, long endBit, double x, double y, double z) =>
+            new(startBit, endBit, new[] { x, y, z }, null);
+        var triples = new List<TchPointTriple>
+        {
+            Triple(0, 100, 30000.0, 40000.0, double.NaN),
+            Triple(100, 200, 30100.0, 40000.0, double.NaN),
+        };
+        Assert.Null(TchPointScan.ExtractInlinePipeRun(triples));
+    }
+
+    [Fact]
     public void ScanOutlinePolygon_Recovers_Rectangle()
     {
         // Rust test_scan_outline_polygon_recovers_rectangle：flags/count 字节 + 4 顶点
@@ -206,6 +221,55 @@ public class TchPointScanTests
                 $"midpoint x drift for bulge={bulge}: got {midX}");
             Assert.True(Math.Abs((midY - oy) - expectedDy) < 1e-10,
                 $"midpoint sagitta cancellation for bulge={bulge}: got {midY - oy}, want {expectedDy}");
+        }
+    }
+
+    [Theory]
+    [InlineData(1.0, false)]     // |v| 恰 1.0：不满足 |v| > 1.0 → 拒
+    [InlineData(1.0001, true)]   // 刚进界：收
+    [InlineData(1e8, false)]     // |v| 恰 1e8：不满足 |v| < 1e8 → 拒
+    public void PlausibleHorizontal_Boundary_1_And_1e8(double x, bool expectTriple)
+    {
+        // plausible_horizontal（有限且 1 < |v| < 1e8，两端开）边界分区：经宽松三元组扫描的
+        // 首槽门钉住——恰界 1.0/1e8 拒、刚进界 1.0001 收（形状其余部分全同）。
+        var w = new TchTestBitWriter();
+        w.BitDoubleRaw(x);
+        w.BitDoubleRaw(30000.0);
+        w.BitDoubleZero();
+        byte[] payload = w.ToArray();
+
+        bool found = TchPointScan.ScanPointTriplesBefore(payload, (long)payload.Length * 8)
+            .Any(t => t.StartBit == 0);
+        Assert.Equal(expectTriple, found);
+    }
+
+    [Theory]
+    [InlineData(0.5, true)]     // 下界含端点
+    [InlineData(50.0, true)]    // 上界含端点
+    [InlineData(0.49, false)]   // 刚出下界
+    [InlineData(50.01, false)]  // 刚出上界
+    public void HeightProbe_Band_Closed(double h, bool expectCaptured)
+    {
+        // 注释高度带 [MinAnnotationHeight, MaxAnnotationHeight] 闭（对应 Rust
+        // MIN..=MAX）：三元组尾随 BitDouble 探针落带内取值、带外丢弃；字高只探针不否决
+        // 位置——四例三元组均在场，只 HeightAfter 有别。
+        var w = new TchTestBitWriter();
+        w.BitDoubleRaw(30000.0);
+        w.BitDoubleRaw(40000.0);
+        w.BitDoubleZero();
+        w.BitDoubleRaw(h);
+        byte[] payload = w.ToArray();
+
+        TchPointTriple triple = Assert.Single(
+            TchPointScan.ScanPointTriplesBefore(payload, (long)payload.Length * 8)
+                .Where(t => t.StartBit == 0));
+        if (expectCaptured)
+        {
+            Assert.Equal(h, triple.HeightAfter);
+        }
+        else
+        {
+            Assert.Null(triple.HeightAfter);
         }
     }
 }

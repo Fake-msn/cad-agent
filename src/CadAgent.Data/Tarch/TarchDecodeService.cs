@@ -39,18 +39,27 @@ public static class TarchDecodeService
             string? layer = payload.LayerHandle is ulong lh && layerNames.TryGetValue(lh, out var name)
                 ? name
                 : null;
-            // 单对象容错（spec §6）：try/catch 每条 payload——一个坏对象不杀整图解码。
-            try
-            {
-                var record = TarchAssembler.Decode(handle, payload.DxfClassName, layer, payload.RawBytes);
-                records.Add(record ?? Fallback(payload, handle, layer, "decode-error: NotDecodable"));
-            }
-            catch (Exception ex)
-            {
-                records.Add(Fallback(payload, handle, layer, "decode-error: " + ex.GetType().Name));
-            }
+            records.Add(DecodeOne(payload, handle, layer));
         }
         return records;
+    }
+
+    /// <summary>
+    /// 单对象解码 + 兜底（spec §6 单对象容错）：一条 payload 解码异常/不可解码 → 兜底记录
+    /// + 继续，绝不把异常抛给批次（一个坏对象不杀整图解码）。internal 缝供测试直钉兜底形态
+    /// （行为与 <see cref="DecodeFile"/> 逐条 try/catch 语义逐字一致）。
+    /// </summary>
+    internal static TarchDecodedRecord DecodeOne(TchRawPayload payload, string handle, string? layer)
+    {
+        try
+        {
+            var record = TarchAssembler.Decode(handle, payload.DxfClassName, layer, payload.RawBytes);
+            return record ?? Fallback(payload, handle, layer, "decode-error: NotDecodable");
+        }
+        catch (Exception ex)
+        {
+            return Fallback(payload, handle, layer, "decode-error: " + ex.GetType().Name);
+        }
     }
 
     /// <summary>兜底记录（R5 字面形态）：Other/空正文/空属性/"none" 代际 + decode-error 告警。</summary>

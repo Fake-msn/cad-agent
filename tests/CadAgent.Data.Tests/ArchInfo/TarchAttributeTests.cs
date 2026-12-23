@@ -170,4 +170,38 @@ roomKeywords:
         Assert.Contains("101", r.UnassignedTexts);
         Assert.Contains("tarch 房间数值存疑（房号/面积未分）: '101'（2G）", r.Warnings);
     }
+
+    [Theory]
+    [InlineData("12㎡")]
+    [InlineData("12m2")]
+    [InlineData("12m²")]
+    public void RoomFromTarch_UnitIntegerArea_PairsWithRoomName(string areaText)
+    {
+        // 面积防伪造边界（a）：带显式单位（㎡/m2/m²）的整数是合法面积候选（IsTarchArea：
+        // 单位豁免裸整数门）——与房名恰一配一成 RoomDetailFact(AreaM2=12)，不落未归属、
+        // 不发房号/面积未分警示。
+        var rec = Rec("2J", "TCH_SPACE", TarchEntityKind.Space, "配电间", areaText);
+        var r = RoomDetailExtractor.Extract(Ctx(new[] { rec }));
+
+        var room = Assert.Single(r.Rooms);
+        Assert.Equal("配电间", room.Name);
+        Assert.Equal(12.0, room.AreaM2!.Value, 2);
+        Assert.Empty(r.UnassignedTexts);
+        Assert.Empty(r.Warnings);
+    }
+
+    [Fact]
+    public void RoomFromTarch_TwoDecimalAreaCandidates_ZeroForgery()
+    {
+        // 面积防伪造边界（b）：双小数面积候选 → 配对歧义（面积候选 ≠ 恰一）→ 零 rooms、
+        // 三条原文全进 UnassignedTexts（不吞）、零伪造（不挑一个候选造 AreaM2、也不发
+        // 房号/面积未分警示——12.5/13.5 是带小数的面积形而非裸整数，按最终修复语义不伪造
+        // 警示行）。
+        var rec = Rec("2K", "TCH_SPACE", TarchEntityKind.Space, "配电间", "12.5", "13.5");
+        var r = RoomDetailExtractor.Extract(Ctx(new[] { rec }));
+
+        Assert.Empty(r.Rooms);
+        Assert.Equal(new[] { "配电间", "12.5", "13.5" }, r.UnassignedTexts);
+        Assert.Empty(r.Warnings);
+    }
 }

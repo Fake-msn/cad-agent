@@ -35,4 +35,16 @@ public class TchBitReaderTests
         var reader = new TchBitReader(writer.ToArray());
         Assert.Equal(300L, reader.ReadBitShort());
     }
+
+    [Fact]
+    public void ReadBitShort_CompressedSelectors_10Zero_11Sentinel()
+    {
+        // 选择子表压缩分支边界：10 → 精确 0（2 位即止）、11 → 哨兵 256。
+        var writer = new TchTestBitWriter();
+        writer.Bits(0b10, 2);
+        writer.Bits(0b11, 2);
+        var reader = new TchBitReader(writer.ToArray());
+        Assert.Equal(0L, reader.ReadBitShort());
+        Assert.Equal(256L, reader.ReadBitShort());
+    }
 }

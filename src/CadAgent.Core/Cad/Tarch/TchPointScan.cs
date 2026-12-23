@@ -429,7 +429,10 @@ public static class TchPointScan
             bool zConsistent = true;
             for (int k = 0; k + 1 < chainZs.Count; k++)
             {
-                if (Math.Abs(chainZs[k] - chainZs[k + 1]) >= 1e-9)
+                // 上游 keep 谓词 |Δz| < 1e-9 的正向形（tarch_binary.rs:1306 `zs.windows(2)
+                // .all(|w| (w[0]-w[1]).abs() < 1e-9)`，R14 裁定）：NaN 差值比较恒假 → 视为
+                // 不一致弃链，NaN/∞ 扫描噪声安静拒绝；否定形 >= 1e-9 会把 NaN 链误判一致。
+                if (!(Math.Abs(chainZs[k] - chainZs[k + 1]) < 1e-9))
                 {
                     zConsistent = false;
                     break;

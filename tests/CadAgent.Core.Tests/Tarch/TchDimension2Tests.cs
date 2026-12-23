@@ -119,4 +119,87 @@ public class TchDimension2Tests
         Assert.Equal(50.0, run.ObjectScale);
         Assert.Equal(Dimension2ScaleSource.Raw, run.ObjectScaleSource);
     }
+
+    /// <summary>
+    /// 流代合成负载（镜像 Rust tests::write_dimension2_stream_payload / Dim2StreamSpec）：
+    /// prefix 255 bit（fill 可选）+ 对象比例 50.0 + 32bit 固定后缀 + [x,y,z=0,dir,F5,
+    /// BitLong n,n×段] + 12bit 尾 + UTF-16 尾部流 + u16le 位长 + 哨兵。
+    /// </summary>
+    private static byte[] WriteDimension2StreamPayload(IReadOnlyList<double> segments,
+        bool prefixFill, long countOverride = -1)
+    {
+        var w = new TchTestBitWriter();
+        for (int i = 0; i < 255; i++)
+        {
+            w.Bit(prefixFill);
+        }
+        w.BitDouble(50.0); // 对象比例（原始）
+        w.Bits(0x8024_1501, 32); // DIMENSION2_SCALE_SUFFIX_LONG
+        w.BitDouble(123456.75);
+        w.BitDouble(98765.25);
+        w.BitDouble(0.0); // z：压缩零
+        w.BitDouble(Math.PI / 2);
+        w.BitDouble(7.5);
+        w.BitLong8((byte)(countOverride >= 0 ? countOverride : segments.Count));
+        foreach (double seg in segments)
+        {
+            w.BitDouble(seg);
+        }
+        for (int i = 0; i < 12; i++)
+        {
+            w.Bit(false); // trailer
+        }
+        long streamStartBit = w.BitPosition;
+        foreach (string s in new[]
+        {
+            "TDBXDATAMAP_BLOCK_BEGIN_", "T20d3", "TDBXDATAMAP_BLOCK_END_", "{00000000-0000-0000-0000-000000000000}",
+        })
+        {
+            w.Utf16Str(s);
+        }
+        w.U16Le((ushort)(w.BitPosition - streamStartBit));
+        w.Bit(true); // 哨兵
+        return w.ToArray();
+    }
+
+    [Theory]
+    [InlineData(new[] { 3e8 }, false)]
+    [InlineData(new[] { 3e8 }, true)]
+    [InlineData(new[] { 1200.0, 3e8, 3600.0 }, false)]
+    [InlineData(new[] { 1200.0, 3e8, 3600.0 }, true)]
+    public void Dimension2Stream_SegmentValueCeiling_Rejected(double[] segments, bool prefixFill)
+    {
+        // Rust test_dimension2_stream_segment_max_rejected 逐字语义：raw 段长须 < 2e8
+        // （DIMENSION2_SEGMENT_MAX，段门），3e8 越顶 → 结构谓词不成立、无回退读法。
+        // 两形状（单段越顶 / 中段越顶）× prefix_fill 双相皆 NotFound。
+        byte[] data = WriteDimension2StreamPayload(segments, prefixFill);
+        long streamStartBit = TchStringStreamReader.ReadStringStream(data)!.StartBit;
+
+        (TchDimension2StreamRun? run, Dimension2StreamFailure? failure) =
+            TchDimension2.ExtractRunStream(data, streamStartBit);
+        Assert.Null(run);
+        Assert.Equal(Dimension2StreamFailure.NotFound, failure);
+    }
+
+    [Fact]
+    public void Dimension2Stream_SegmentCountBoundary_64In_65Out()
+    {
+        // 计数门 1..=DIMENSION2_MAX_SEGMENTS(64) 边界分区：恰 64 段解出全长串；
+        // 65 段计数越界 → 无回退读法 NotFound。
+        double[] segs64 = Enumerable.Range(1, 64).Select(i => 1200.0 * i).ToArray();
+        byte[] data = WriteDimension2StreamPayload(segs64, prefixFill: false);
+        long streamStartBit = TchStringStreamReader.ReadStringStream(data)!.StartBit;
+        (TchDimension2StreamRun? run, Dimension2StreamFailure? failure) =
+            TchDimension2.ExtractRunStream(data, streamStartBit);
+        Assert.Null(failure);
+        Assert.NotNull(run);
+        Assert.Equal(segs64, run!.Segments);
+
+        double[] segs65 = Enumerable.Range(1, 65).Select(i => 1200.0 * i).ToArray();
+        data = WriteDimension2StreamPayload(segs65, prefixFill: false);
+        streamStartBit = TchStringStreamReader.ReadStringStream(data)!.StartBit;
+        (run, failure) = TchDimension2.ExtractRunStream(data, streamStartBit);
+        Assert.Null(run);
+        Assert.Equal(Dimension2StreamFailure.NotFound, failure);
+    }
 }
