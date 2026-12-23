@@ -17,6 +17,15 @@ public static class TchTextCodec
 {
     private static readonly Encoding Gb18030;
 
+    // encoding_rs::GB18030.decode 是 BOM 嗅探 API：命中 BOM 时按 BOM 指定编码解码余部
+    // 并剥离 BOM，故需与 had_errors 对齐的严格解码器（非法序列抛 DecoderFallbackException）。
+    private static readonly Encoding Utf8Strict = new UTF8Encoding(
+        encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    private static readonly Encoding Utf16LeStrict = new UnicodeEncoding(
+        bigEndian: false, byteOrderMark: false, throwOnInvalidBytes: true);
+    private static readonly Encoding Utf16BeStrict = new UnicodeEncoding(
+        bigEndian: true, byteOrderMark: false, throwOnInvalidBytes: true);
+
     static TchTextCodec()
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
@@ -357,7 +366,9 @@ public static class TchTextCodec
     /// <summary>
     /// 解码单字节代内联字节串（对应 Rust decode_byte_string）：ASCII 可见段直读；
     /// 密文形状段仅当解出数字文本时按密文保留（GBK 明文可具同形——喷淋 c5e7c1dc——
-    /// 形状本身不是证据）；否则回退 GB18030，解码失败返回 null（Rust had_errors）。
+    /// 形状本身不是证据）；否则回退 encoding_rs::GB18030.decode——该 API 先嗅探 BOM
+    /// （EF BB BF→UTF-8、FF FE→UTF-16LE、FE FF→UTF-16BE，解余部并剥离 BOM），
+    /// 无 BOM 才走 GB18030；解码失败（had_errors）返回 null。
     /// </summary>
     public static string? DecodeByteString(byte[] bytes)
     {
@@ -407,6 +418,29 @@ public static class TchTextCodec
         {
             try
             {
+                // BOM 嗅探对齐 encoding_rs::GB18030.decode（BOM 嗅探 API）：EF BB BF→UTF-8、
+                // FF FE→UTF-16LE、FE FF→UTF-16BE，剥离 BOM 解余部；无 BOM 才走 GB18030。
+                // 余部起点跳过前导 0 补位（与 core 对齐）；UTF-8 余部即修剪后 core 段
+                // （对齐 Rust trim→decode）；UTF-16 余部取原始尾段并按码元剥除结尾补 0——
+                // 尾 0x00 常是 ASCII 高字节数据（钉死 FF FE 41 00 42 00 → "AB"），字节粒度
+                // trim 会误伤成奇数长度余部。非法序列（had_errors）→ null。
+                int start = 0;
+                while (start < bytes.Length && bytes[start] == 0)
+                {
+                    start++;
+                }
+                if (core.Length >= 3 && core[0] == 0xEF && core[1] == 0xBB && core[2] == 0xBF)
+                {
+                    return Utf8Strict.GetString(bytes, start + 3, core.Length - 3);
+                }
+                if (core.Length >= 2 && core[0] == 0xFF && core[1] == 0xFE)
+                {
+                    return Utf16LeStrict.GetString(bytes, start + 2, BomRemainderLen(bytes, start + 2, 2));
+                }
+                if (core.Length >= 2 && core[0] == 0xFE && core[1] == 0xFF)
+                {
+                    return Utf16BeStrict.GetString(bytes, start + 2, BomRemainderLen(bytes, start + 2, 2));
+                }
                 return Gb18030.GetString(core);
             }
             catch (DecoderFallbackException)
@@ -415,5 +449,29 @@ public static class TchTextCodec
             }
         }
         return null;
+    }
+
+    /// <summary>BOM 余部长度：from 至字节串末尾，按码元粒度剥除结尾补 0（UTF-16 的尾 0x00 可为数据）。</summary>
+    private static int BomRemainderLen(byte[] bytes, int from, int codeUnitSize)
+    {
+        int end = bytes.Length;
+        while (end - from >= codeUnitSize)
+        {
+            bool allZero = true;
+            for (int i = end - codeUnitSize; i < end; i++)
+            {
+                if (bytes[i] != 0)
+                {
+                    allZero = false;
+                    break;
+                }
+            }
+            if (!allZero)
+            {
+                break;
+            }
+            end -= codeUnitSize;
+        }
+        return end - from;
     }
 }

@@ -137,6 +137,21 @@ public class TchTextCodecTests
     }
 
     [Fact]
+    public void DecodeByteString_Utf8Bom_SniffedAndStripped()
+    {
+        // 上游 encoding_rs::GB18030.decode 是 BOM 嗅探 API：EF BB BF → 按 UTF-8 解码余部
+        // 并剥离 BOM（"AB"），而非把 EF BB/BF 41 按 GBK 解成乱码。
+        Assert.Equal("AB", TchTextCodec.DecodeByteString(new byte[] { 0xEF, 0xBB, 0xBF, 0x41, 0x42 }));
+    }
+
+    [Fact]
+    public void DecodeByteString_Utf16LeBom_SniffedAndStripped()
+    {
+        // FF FE → 按 UTF-16LE 解码余部并剥离 BOM（锁住另一条嗅探分支）。
+        Assert.Equal("AB", TchTextCodec.DecodeByteString(new byte[] { 0xFF, 0xFE, 0x41, 0x00, 0x42, 0x00 }));
+    }
+
+    [Fact]
     public void IsGuid_Requires_38_Byte_Brace_Shape()
     {
         Assert.True(TchTextCodec.IsGuid("{209943AA-4212-4AFA-BB0C-AB88470D5E81}"));
