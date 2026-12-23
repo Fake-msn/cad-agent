@@ -10,6 +10,8 @@
 - 取码基线：tag `v11.7.0`（commit `e0c34b0`），MIT 许可
 - 引入文件（移植至 C#）：
   - `rust/crates/cad-kernel/src/scale_context.rs` → `src/CadAgent.Core/Cad/ScaleContext.cs`
+  - `rust/cadpeek_rs/src/domains/tarch_binary.rs` → `src/CadAgent.Core/Cad/Tarch/TchBitReader.cs`
+  - `rust/cadpeek_rs/src/domains/tarch_binary.rs` → `src/CadAgent.Core/Cad/Tarch/TchStringStream.cs`
 - 后续（如按取码清单继续引入 tarch_binary / dim_audit / shx_font 等，须在本文件追加对应条目）
 
 ```
