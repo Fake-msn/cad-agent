@@ -1,0 +1,8 @@
+# 构件关系面默认系统词表（project-local 种子，非规范条文；项目可在 <.cadagent>/relations.yaml 覆写）
+version: 1
+componentClasses: [Lighting, Equipment, Device]
+systems:
+  - { code: lighting, label: 照明, classes: [Lighting], nameKeywords: [照明, 灯具], codePrefix: ["AL", "ZM"] }
+  - { code: power,    label: 动力, nameKeywords: [动力, 风机, 水泵], codePrefix: ["AP", "DL"] }
+  - { code: fire,     label: 消防, nameKeywords: [消防, 应急, 火灾], codePrefix: ["XF", "ALE"] }
+  - { code: weak,     label: 弱电, nameKeywords: [弱电, 通信, 网络, 监控], codePrefix: ["RD"] }
