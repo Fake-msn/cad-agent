@@ -40,7 +40,8 @@
    ↓
 [归类] 有 LLM：模型输出带 schema 的路由结果
        （route=查询/写图/权限动作/反问/帮助 + 能力名 + 参数 + 反问文本）
-       schema 校验不过 → fail-closed 回“没听懂”+常用命令清单，绝不猜着执行
+       schema 校验不过 → 把校验错误文本+可用能力清单回给模型**纠错重试 1 次**（H-1，有界，不执行动作）
+       仍不过 → fail-closed 回“没听懂”+常用命令清单，绝不猜着执行
        无 LLM：只认 /斜杠命令；自由文字回“需先配置模型（llm add）”
    ↓
 [分发] 查询类 → 直接跑现有查询逻辑，结果以清单/表格回对话，不弹确认
@@ -89,11 +90,15 @@
 
 ## 3. 对话持久化与续聊
 
-- **落盘**：每轮结束写一条记录到 `.cadagent/chat/<会话名>.jsonl`，追加式、只加不改。一行字段：`ts`、`role`、`text`、`reqId`、`drawingHash`；归类后的助手行再带 `route`（类别+能力名+参数），执行过的行带 `txId`。API key 等密钥永不入行——写入前过现有审计脱敏闸。示例：
+- **落盘**：每轮结束写一条记录到 `.cadagent/chat/<会话名>.jsonl`，追加式、只加不改。一行字段：`ts`、`kind`（事件类型）、`text`、`reqId`、`drawingHash`；归类后的助手行再带 `route`（类别+能力名+参数），执行过的行带 `txId`；`compacted` 行带 `shadowed`（被摘要替换的条数）。API key 等密钥永不入行——写入前过现有审计脱敏闸。示例：
 
 ```json
-{"ts":"2026-12-24T10:00:00+08:00","role":"user","text":"给一层商铺布灯，间距3米","reqId":"c1a2...","drawingHash":"3f9e..."}
+{"ts":"2026-12-24T10:00:00+08:00","kind":"user_message","text":"给一层商铺布灯，间距3米","reqId":"c1a2...","drawingHash":"3f9e..."}
 ```
+
+- **事件类型（H-2）**：`user_message` / `assistant_message` / `turn_cancelled` / `compacted`。会话文件是对话历史的**唯一来源**（内存消息列表由它派生）；喂给 LLM 的历史由事件重放得到（`turn_cancelled` 的轮整轮剔除；`compacted` 之前的消息用摘要替换）。
+- **中断轮恢复（H-2）**：续聊读取时检测“悬空轮”——存在 `user_message` 但其 `reqId` 没有对应的 `assistant_message`/`turn_cancelled`（进程中途退出或取消未落盘）→ 视为中断，补写一条 `turn_cancelled` 记录并从给模型的上下文里剔除该轮，界面披露“上一轮未完成，已按中断处理”。
+- **上下文压缩（H-3）**：token 估算按 CJK 1 字 = 1 token、其余 4 字符 = 1 token（向上取整）；历史估算超过阈值（默认 6000，可测可配）→ 保留最近一段原文，把更早的消息交 LLM 生成摘要（提示词明确“不许调用任何工具，只输出摘要”）；摘要落 `compacted` 记录（含被替换条数）；之后喂给路由模型的历史 = 摘要 + 保留段；续聊恢复按同一口径重建；压缩失败记故障日志并不压缩继续。
 
 - **查看入口**：对话页顶部列出历史会话（按时间倒序）——日常查看入口；排障直接开 jsonl 文件看（纯文本）。
 - **续聊**：点开历史会话，把 jsonl 读回铺进消息流接着聊。归类时带全历史给模型做指代补全（“东边那几间也布”能接上前面说的商铺 1-3）。
@@ -150,7 +155,8 @@
 
 | 故障 | 行为 |
 |---|---|
-| 归类 JSON 校验不过 / LLM 超时或报错 | 回“没听懂/助手暂不可用”+常用命令清单，不猜路由不执行；对话记录里留失败条目 |
+| 归类 JSON 校验不过 | 错误文本+可用能力清单回给模型纠错重试 1 次（H-1）；仍不过 → 回“没听懂”+常用命令清单；全程不猜路由不执行，故障日志记 attempts |
+| 归类 LLM 超时或报错 | 回“助手暂不可用：{msg}”并记故障日志(llm)；不重试 |
 | 查询 0 命中 | 不硬答，报检索用过的词+反问澄清 |
 | 写图预览后图纸被改 | 确认按钮禁用+“图纸已变，重新生成”，不静默重放 |
 | 执行 step-failed | 按现有口径逐条披露成功/失败，不回滚已成步骤，tx_id 照常落审计 |
@@ -158,6 +164,9 @@
 | MinerU 解析失败 | 按 §4.3 四坑口径报（缺 layout.json / 零条目+原因 / 兜底来源），不造条目 |
 | 对话落盘失败 | 本轮结果照常在界面呈现但标注“未留存”，重试一次仍败则提示，不吞对话 |
 | 续聊读到坏行 | 跳过并披露条数，不整文件报废 |
+| 续聊遇悬空轮（H-2） | 补写 `turn_cancelled`，该轮不喂给模型，界面披露“上一轮未完成，已按中断处理” |
+| 压缩失败（H-3） | 记故障日志(llm/compact)，不压缩照常继续（不阻断本轮） |
+| 用户取消当前轮（H-4） | 落 `turn_cancelled` 记录；该轮不进后续 LLM 上下文；界面回“（已取消该轮）” |
 
 ### 5.2 故障日志（与审计分工明确）
 
@@ -195,3 +204,47 @@
 
 - 全量测试绿（既有 4124 + 新增）。
 - 合并前派 Csharp 测试 ISTQB 审查（既定流程），findings 先补强再请合并指令。
+
+## 7. Agent Harness 对齐（2026-12-24 增补）
+
+依据《从0到1手搓一个 Agent Harness》（腾讯技术工程）的骨架（messages 数组 + 有界 while 循环 + 工具清单 + 事件化 session + 上下文压缩），对本切片的 agent 链路做四条增补；其余文章概念不引入（见 §7.5）。
+
+### 7.1 H-1 路由纠错轮（有界 1 次）
+
+- 触发：`ChatRouter.Parse` 抛 `InvalidChatRouteException`（JSON 非法 / capability 不在白名单 / 缺必填项 / 缺 question 等）。
+- 动作：把校验错误文本 + 可用能力清单（`ChatCapabilities.QuerySet`/`AdminSet` + 常量）作为下一条 user 消息回给模型：“上次输出不合法：{error}。可用能力：…。请只重新输出一个合法 JSON。”
+- 有界：同一轮最多 2 次路由调用（初次 + 纠错 1 次）；仍失败 → `ChatRouter.FailClosedText`。**纠错期间不执行任何动作**。
+- 仅对 schema 类错误重试；`LlmException`（超时/网络/鉴权）不重试，直接“助手暂不可用”。
+- 可观测：故障日志记 `component=router, op=route-retry`, detail 含 attempt 与错误；对话行 `route` 仍记最终结果。
+
+### 7.2 H-2 会话事件化 + 中断轮恢复
+
+- 记录字段 `role` 改为 `kind`：`user_message | assistant_message | turn_cancelled | compacted`（见 §3）。
+- 会话文件是唯一来源：喂给 LLM 的历史由事件重放（`ChatHistory.Build`）——`turn_cancelled` 的轮整轮剔除；`compacted` 之前的消息以摘要（一条 user 角色消息「[此前对话摘要]\n…」）替换。
+- 悬空轮判定（`ChatHistory.FindIncompleteReqId`）：某 `reqId` 有 `user_message` 但无对应 `assistant_message` 也无 `turn_cancelled` → 视为中断；`LoadSession` 时补写 `turn_cancelled`、披露“上一轮未完成，已按中断处理”，并从给模型的上下文剔除该轮。
+
+### 7.3 H-3 上下文压缩
+
+- token 估算（`ChatTokens.Estimate`）：CJK（`[\u3000-\u303F\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]`）每字 1 token，其余字符每 4 字符 1 token（向上取整）。
+- 触发：每轮路由前对当前历史（重放后）估算；> 阈值（实例属性 `CompactionThresholdTokens`，默认 6000，测试可调小）→ 压缩。
+- 压缩：从最新往前按 token 保留预算（默认 2000，`CompactionKeepTokens`）保留最近原文；更早的消息 + 压缩指令（**明确“不许调用任何工具，只输出摘要”**）交当前 LLM 生成摘要 → 写 `compacted` 记录（`shadowed` = 被替换条数，`text` = 摘要）。
+- 之后喂给路由模型的历史 = 摘要 + 保留段（`ChatHistory.Build` 自然重建）；续聊恢复同口径。
+- 失败（LLM 异常/超时）→ 记故障日志 `component=llm, op=compact`，不压缩、照常继续本轮。
+
+### 7.4 H-4 轮级取消
+
+- `ChatViewModel.Cancel()`：取消当前轮的 `CancellationTokenSource`（在途的路由 LLM / 查询执行 / 写图预览）；写图线同时调 `PlanPreviewViewModel.Cancel()`。
+- 取消 → 落 `turn_cancelled` 记录（同 reqId），界面回助手行“（已取消该轮）”，该轮从后续 LLM 上下文剔除。
+- 约定：取消不清空会话、不影响已落盘的历史轮次与审计。
+
+### 7.5 不引入（明确 out of scope）
+
+| 文章概念 | 原因 |
+|---|---|
+| MCP | 无外部工具进程需求；`HandlerRegistry` + `ChatQueryService`/`adminExecutor` 即本产品的工具面 |
+| subagent | 写图链已由有界 `AgentOrchestrator`（计划→执行→读回验证）承担，无独立子上下文需求 |
+| 插件容器（依赖重排） | 能力面为编译期静态注册（白名单 `ChatCapabilities`），无依赖图 |
+| 对外协议改造 | CLI 已是协议面（`agent`/`repl` 原样保留） |
+| 流式输出 / 思考回填 | 本切片不需要；思考内容不入会话历史（只留最终路由结果） |
+
+**术语映射**：文章「工具清单」= `ChatCapabilities` 白名单 + `HandlerRegistry`；「工具注册表代理执行」= `StepPlanParser` 校验 + `StepEngine`；「审批阀门」= 预览确认 + `RoleChecker` + `GateDetector` 准入闸 + 出境同意（已有，不新增）；「工具出错变字符串回模型」= H-1 纠错轮。

@@ -28,7 +28,7 @@
 - **R-2（ChatRoute 模型）**：`ChatRouteKind { Query, Draw, Admin, Ask, Help }`；`ChatRoute(Kind, Capability, Terms, Question, Intent, Params)`；`ChatCapabilities` 常量 + `QuerySet = {rooms, storeys, building, clause-search, clause-ask, check}`、`AdminSet = {adjudicate, signoff, export}`、`Plan = "plan"`。
 - **R-3（LLM 路由 JSON schema）**：`{"route":"query|draw|admin|ask|help","capability":"...","terms":["..."],"question":"...","intent":"...","params":{}}`。校验：query 的 capability 必须 ∈ QuerySet，clause-search/clause-ask 必须 terms 非空；draw 必须 intent 非空；admin 的 capability ∈ AdminSet 且 params 必填项齐（adjudicate: ruleId+reason+(force∈{mandatory,recommended,informational} 或 exempt="true")；signoff: txId + approved∈{true,false}；export: 无）；ask 必须 question 非空；help 无要求。违者 `InvalidChatRouteException`。
 - **R-4（斜杠命令）**：`/help` `/rooms` `/storeys` `/building` `/check` `/clause <词...>`；未知或空词返回 null → 调用方回 fail-closed 文案。斜杠只走查询线（写图/权限动作必须 LLM 归类）。
-- **R-5（会话文件）**：`.cadagent/chat/<sessionId>.jsonl`，`sessionId = yyyyMMdd-HHmmss-<6hex>`（字典序≈时间序）；`ListSessions` 倒序且排除 `faults.jsonl`；行字段 `ts, role, text, reqId, drawingHash, route, txId`（camelCase，null 省略）。
+- **R-5（会话文件）**：`.cadagent/chat/<sessionId>.jsonl`，`sessionId = yyyyMMdd-HHmmss-<6hex>`（字典序≈时间序）；`ListSessions` 倒序且排除 `faults.jsonl`；行字段 `ts, kind, text, reqId, drawingHash, route, txId, shadowed`（camelCase，null 省略；`kind` = 事件类型，见 R-13）。
 - **R-6（故障日志）**：`.cadagent/chat/faults.jsonl`，行 `{ts, reqId, component, op, error, detail, session}`；`component ∈ {router, store, llm, mineru, executor}`；`detail`/`error` 过 `ClauseLog.Redact`；写失败不抛。
 - **R-7（reqId 与审计）**：每轮 `reqId = Guid.NewGuid().ToString("N")`；ChatViewModel 若 `audit != null` 追加 `chat-turn` 审计（`Source="chat", Kind="chat-turn", Target=sessionId, ParamsJson={reqId, route, capability, txId, status}`），不改动既有 `AgentOrchestrator`/`StepEngine` 审计 payload。
 - **R-8（写图线复用）**：ChatViewModel 持有 `PlanPreviewViewModel`（MainWindow 既有装配，测试注入）；Draw 路由 → `PlanPreview.Intent = route.Intent; await PlanPreview.GenerateAsync();` 预览/确认/出境同意 UI 原样保留（搬到对话 Tab 内）。不新建编排器。
@@ -36,6 +36,7 @@
 - **R-10（设置面板）**：直接读写既有 `llm-profiles.json` + `DpapiKeyProtector`（键按档案名，含 `mineru`）+ `.cadagent/mineru.json`；key 输入掩码，保存后只显示“已配置（尾 xxxx）”/“未配置”，从不回显明文。
 - **R-11（MinerU ingest）**：`MineruClient` 走 `https://mineru.net/api/v4`（`POST /file-urls/batch` → PUT 上传 → `GET /extract-results/batch/{id}` 轮询 → 下 zip → 只认 `*layout.json`）；产物 `standards-src/MinerU_<名>__<yyyyMMddHHmmss>.json`，写前删同标准名旧戳文件（去戳替换）；零条目报原因 + 兜底提示；不猜条目。
 - **R-12（MainWindow 变更范围）**：「计划」Tab → 「对话」Tab（index 3，Tab 数 6→7，末尾加「设置」）；删 `PlanIntentInput`/`FillIntentButton`/`GeneratePlanButton` 属性，保留 `PlanPreview` 与预览区控件（`PlanPreviewList`/`PlanPreviewSection`/`ConfirmPlanButton`/`RejectPlanButton`/`Egress*`/`PlanStatusText`/`PlanError`）；问题清单加「发到对话」按钮（`SendToChatButton`，逻辑沿用原 `OnFillIntentFromIssues`，写入 `ChatInput`）。
+- **R-13（Agent Harness 增补 H-1~H-4，spec §7）**：`ChatRecord` 改用 `kind` 事件（`user_message`/`assistant_message`/`turn_cancelled`/`compacted`）+ `shadowed`；`ChatTokens`（Core）与 `ChatHistory`（Data）承载 token 估算与事件重放（`turn_cancelled` 轮剔除、`compacted` 摘要替换、悬空轮检测 `FindIncompleteReqId`）；`ChatRouter` 校验失败时把错误文本+可用能力回给模型再试 1 次（上限 2 次，仍败 fail-closed）；压缩阈值默认 6000 / 保留预算 2000（`ChatViewModel.CompactionThresholdTokens/CompactionKeepTokens` 实例可配）；`ChatViewModel.Cancel()`（CTS + PlanPreview.Cancel）做轮级取消。MCP / subagent / 插件容器 / 协议改造明确不做（spec §7.5）。
 
 ---
 
@@ -429,19 +430,25 @@ GIT_AUTHOR_NAME=Fake-msn GIT_AUTHOR_EMAIL=Fake-msn@users.noreply.github.com GIT_
 
 ---
 
-### Task 2: Data — ChatSessionStore + ChatFaultLog（JSONL 持久化 / 坏行披露 / 脱敏闸 / 故障日志）
+### Task 2: Data — ChatSessionStore + ChatFaultLog + ChatTokens/ChatHistory（JSONL 事件化 / 坏行披露 / 脱敏闸 / 故障日志 / 中断轮+压缩重放）
 
 **Files:**
+- Create: `src/CadAgent.Core/Chat/ChatTokens.cs`（token 估算，H-3）
 - Create: `src/CadAgent.Data/Chat/ChatSessionStore.cs`
 - Create: `src/CadAgent.Data/Chat/ChatFaultLog.cs`
+- Create: `src/CadAgent.Data/Chat/ChatHistory.cs`（事件重放 / 悬空轮检测，H-2/H-3）
 - Test: `tests/CadAgent.Data.Tests/Chat/ChatSessionStoreTests.cs`
+- Test: `tests/CadAgent.Data.Tests/Chat/ChatHistoryTests.cs`
 
 **Interfaces:**
-- Consumes: `ClauseLog.Redact(string)`（`CadAgent.Data.Clauses`，既有脱敏闸）。
+- Consumes: `ClauseLog.Redact(string)`（`CadAgent.Data.Clauses`，既有脱敏闸）；`ChatMessage`（Core）。
 - Produces（后续任务消费）:
-  - `ChatRecord(string Ts, string Role, string Text, string ReqId, string DrawingHash, string? Route = null, string? TxId = null)`
+  - `ChatRecordKinds` 常量：`UserMessage="user_message"`, `AssistantMessage="assistant_message"`, `TurnCancelled="turn_cancelled"`, `Compacted="compacted"`。
+  - `ChatRecord(string Ts, string Kind, string Text, string ReqId, string DrawingHash, string? Route = null, string? TxId = null, int? Shadowed = null)`（`Kind` 替代原 `Role`，H-2）
   - `ChatSessionStore`：`ChatSessionStore(string agentDir, string sessionId)`、`SessionId`、`FilePath`、静态 `NewSessionId(DateTimeOffset now)`、静态 `ListSessions(string agentDir)`、`Append(ChatRecord)`、`(IReadOnlyList<ChatRecord> Records, int BadLines) Load()`、静态 `IsStale(IReadOnlyList<ChatRecord> records, string currentDrawingHash)`。
   - `ChatFaultLog`：`static string PathFor(string agentDir)`、`static void Write(string agentDir, string reqId, string component, string op, string error, string? detail, string session)`。
+  - `ChatTokens`（`CadAgent.Core.Chat`）：`static int Estimate(string text)`（CJK 每字 1 token，其余每 4 字符 1 token，向上取整）。
+  - `ChatHistory`（`CadAgent.Data.Chat`）：`static string? FindIncompleteReqId(IReadOnlyList<ChatRecord> records)`、`static IReadOnlyList<ChatMessage> Build(IReadOnlyList<ChatRecord> records)`（`compacted` 之前用摘要替换、`turn_cancelled` 的轮整轮剔除）。
 
 - [ ] **Step 1: 写失败测试**
 
@@ -468,13 +475,14 @@ public class ChatSessionStoreTests
         try
         {
             var store = new ChatSessionStore(dir, "s1");
-            store.Append(new ChatRecord("2026-12-24T10:00:00+08:00", "user", "给一层商铺布灯", "req1", "hash1"));
-            store.Append(new ChatRecord("2026-12-24T10:00:01+08:00", "assistant", "已生成计划", "req1", "hash1", "draw:plan", "tx1"));
+            store.Append(new ChatRecord("2026-12-24T10:00:00+08:00", ChatRecordKinds.UserMessage, "给一层商铺布灯", "req1", "hash1"));
+            store.Append(new ChatRecord("2026-12-24T10:00:01+08:00", ChatRecordKinds.AssistantMessage, "已生成计划", "req1", "hash1", "draw:plan", "tx1"));
             var (records, bad) = store.Load();
             Assert.Equal(2, records.Count);
             Assert.Equal(0, bad);
             Assert.Equal("draw:plan", records[1].Route);
             Assert.Equal("tx1", records[1].TxId);
+            Assert.Equal("user_message", records[0].Kind);
         }
         finally { Directory.Delete(dir, true); }
     }
@@ -486,7 +494,7 @@ public class ChatSessionStoreTests
         try
         {
             var store = new ChatSessionStore(dir, "s1");
-            store.Append(new ChatRecord("t", "user", "ok", "r", "h"));
+            store.Append(new ChatRecord("t", ChatRecordKinds.UserMessage, "ok", "r", "h"));
             File.AppendAllText(store.FilePath, "{not valid json\n");
             File.AppendAllText(store.FilePath, "null\n");
             var (records, bad) = store.Load();
@@ -503,7 +511,7 @@ public class ChatSessionStoreTests
         try
         {
             var store = new ChatSessionStore(dir, "s1");
-            store.Append(new ChatRecord("t", "user", "key=sk-abcdef1234567890", "r", "h"));
+            store.Append(new ChatRecord("t", ChatRecordKinds.UserMessage, "key=sk-abcdef1234567890", "r", "h"));
             string raw = File.ReadAllText(store.FilePath);
             Assert.DoesNotContain("sk-abcdef1234567890", raw);
             Assert.Contains("sk-***", raw);
@@ -517,8 +525,8 @@ public class ChatSessionStoreTests
         string dir = TempDir();
         try
         {
-            new ChatSessionStore(dir, "20261224-090000-aaaaaa").Append(new ChatRecord("t", "user", "a", "r", "h"));
-            new ChatSessionStore(dir, "20261224-100000-bbbbbb").Append(new ChatRecord("t", "user", "b", "r", "h"));
+            new ChatSessionStore(dir, "20261224-090000-aaaaaa").Append(new ChatRecord("t", ChatRecordKinds.UserMessage, "a", "r", "h"));
+            new ChatSessionStore(dir, "20261224-100000-bbbbbb").Append(new ChatRecord("t", ChatRecordKinds.UserMessage, "b", "r", "h"));
             ChatFaultLog.Write(dir, "r", "router", "parse", "err", "d", "s");
             var sessions = ChatSessionStore.ListSessions(dir);
             Assert.Equal(new[] { "20261224-100000-bbbbbb", "20261224-090000-aaaaaa" }, sessions);
@@ -529,7 +537,7 @@ public class ChatSessionStoreTests
     [Fact]
     public void IsStale_ComparesLastRecordDrawingHash()
     {
-        var recs = new[] { new ChatRecord("t", "user", "x", "r", "hashA") };
+        var recs = new[] { new ChatRecord("t", ChatRecordKinds.UserMessage, "x", "r", "hashA") };
         Assert.False(ChatSessionStore.IsStale(recs, "hashA"));
         Assert.True(ChatSessionStore.IsStale(recs, "hashB"));
         Assert.False(ChatSessionStore.IsStale(Array.Empty<ChatRecord>(), "hashB"));
@@ -557,6 +565,79 @@ public class ChatSessionStoreTests
 }
 ```
 
+`tests/CadAgent.Data.Tests/Chat/ChatHistoryTests.cs`（H-2/H-3 重放与悬空轮 + ChatTokens）：
+
+```csharp
+using CadAgent.Core.Chat;
+using CadAgent.Data.Chat;
+
+namespace CadAgent.Data.Tests.Chat;
+
+public class ChatHistoryTests
+{
+    [Fact]
+    public void Tokens_CjkCountsOne_AsciiFourPerToken()
+    {
+        Assert.Equal(5, ChatTokens.Estimate("现在几点？"));   // 5 CJK
+        Assert.Equal(1, ChatTokens.Estimate("abcd"));        // 4 ascii → 1
+        Assert.Equal(2, ChatTokens.Estimate("abcde"));       // ceil(5/4)=2
+    }
+
+    [Fact]
+    public void Build_SkipsCancelledTurn()
+    {
+        var recs = new[]
+        {
+            new ChatRecord("t", ChatRecordKinds.UserMessage, "u1", "r1", "h"),
+            new ChatRecord("t", ChatRecordKinds.AssistantMessage, "a1", "r1", "h"),
+            new ChatRecord("t", ChatRecordKinds.UserMessage, "u2", "r2", "h"),
+            new ChatRecord("t", ChatRecordKinds.TurnCancelled, "cancelled", "r2", "h"),
+            new ChatRecord("t", ChatRecordKinds.UserMessage, "u3", "r3", "h"),
+            new ChatRecord("t", ChatRecordKinds.AssistantMessage, "a3", "r3", "h"),
+        };
+        var msgs = ChatHistory.Build(recs);
+        Assert.Equal(4, msgs.Count);
+        Assert.DoesNotContain(msgs, m => m.Content == "u2");
+        Assert.Equal("u1", msgs[0].Content);
+        Assert.Equal("a3", msgs[^1].Content);
+    }
+
+    [Fact]
+    public void Build_CompactedReplacesEarlierHistoryWithSummary()
+    {
+        var recs = new[]
+        {
+            new ChatRecord("t", ChatRecordKinds.UserMessage, "u1", "r1", "h"),
+            new ChatRecord("t", ChatRecordKinds.AssistantMessage, "a1", "r1", "h"),
+            new ChatRecord("t", ChatRecordKinds.Compacted, "摘要内容", "r2", "h", Shadowed: 2),
+            new ChatRecord("t", ChatRecordKinds.UserMessage, "u3", "r3", "h"),
+            new ChatRecord("t", ChatRecordKinds.AssistantMessage, "a3", "r3", "h"),
+        };
+        var msgs = ChatHistory.Build(recs);
+        Assert.Equal(3, msgs.Count);
+        Assert.Contains("摘要内容", msgs[0].Content);
+        Assert.Equal("user", msgs[0].Role);
+        Assert.Equal("u3", msgs[1].Content);
+    }
+
+    [Fact]
+    public void FindIncompleteReqId_DetectsDanglingUserTurn()
+    {
+        var recs = new[]
+        {
+            new ChatRecord("t", ChatRecordKinds.UserMessage, "u1", "r1", "h"),
+            new ChatRecord("t", ChatRecordKinds.AssistantMessage, "a1", "r1", "h"),
+            new ChatRecord("t", ChatRecordKinds.UserMessage, "u2", "r2", "h"),
+        };
+        Assert.Equal("r2", ChatHistory.FindIncompleteReqId(recs));
+        var ok = recs.Concat(new[] { new ChatRecord("t", ChatRecordKinds.AssistantMessage, "a2", "r2", "h") }).ToList();
+        Assert.Null(ChatHistory.FindIncompleteReqId(ok));
+        var cancelled = recs.Concat(new[] { new ChatRecord("t", ChatRecordKinds.TurnCancelled, "c", "r2", "h") }).ToList();
+        Assert.Null(ChatHistory.FindIncompleteReqId(cancelled));
+    }
+}
+```
+
 - [ ] **Step 2: 跑测试确认失败**
 
 Run: `dotnet test tests/CadAgent.Data.Tests/CadAgent.Data.Tests.csproj --filter "FullyQualifiedName~ChatSessionStoreTests" -v minimal`
@@ -572,10 +653,19 @@ using CadAgent.Data.Clauses;
 
 namespace CadAgent.Data.Chat;
 
-/// <summary>对话记录一行（JSONL，camelCase；Route 形如 "query:clause-search" / "draw:plan"；TxId 仅执行后有）。</summary>
+/// <summary>事件类型（H-2：spec §3/§7.2）。</summary>
+public static class ChatRecordKinds
+{
+    public const string UserMessage = "user_message";
+    public const string AssistantMessage = "assistant_message";
+    public const string TurnCancelled = "turn_cancelled";
+    public const string Compacted = "compacted";
+}
+
+/// <summary>对话事件一行（JSONL，camelCase；Route 形如 "query:clause-search" / "draw:plan"；TxId 仅执行后有；Shadowed 仅 compacted 行）。</summary>
 public sealed record ChatRecord(
-    string Ts, string Role, string Text, string ReqId, string DrawingHash,
-    string? Route = null, string? TxId = null);
+    string Ts, string Kind, string Text, string ReqId, string DrawingHash,
+    string? Route = null, string? TxId = null, int? Shadowed = null);
 
 /// <summary>
 /// 对话逐条落 <agentDir>/chat/<sessionId>.jsonl（追加式、只加不改，spec §3）。
@@ -708,16 +798,100 @@ public static class ChatFaultLog
 
 > 备注：`ClauseLog.Redact` 对 `sk-` token 与 authorization 字段打码（既有实现，见 `src/CadAgent.Data/Clauses/ClauseLog.cs:30`）。
 
+- [ ] **Step 4b: 实现 `ChatTokens.cs`（Core）与 `ChatHistory.cs`（Data）——H-2/H-3**
+
+`src/CadAgent.Core/Chat/ChatTokens.cs`：
+
+```csharp
+using System.Text.RegularExpressions;
+
+namespace CadAgent.Core.Chat;
+
+/// <summary>token 粗估（H-3，文章口径）：CJK 每字 1 token，其余字符每 4 字符 1 token（向上取整）。</summary>
+public static class ChatTokens
+{
+    private static readonly Regex Cjk = new(
+        @"[\u3000-\u303F\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]",
+        RegexOptions.Compiled);
+
+    public static int Estimate(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return 0;
+        int cjk = Cjk.Matches(text).Count;
+        int rest = text.Length - cjk;
+        return cjk + (rest + 3) / 4;
+    }
+}
+```
+
+`src/CadAgent.Data/Chat/ChatHistory.cs`：
+
+```csharp
+using CadAgent.Core;
+
+namespace CadAgent.Data.Chat;
+
+/// <summary>
+/// 会话事件重放（H-2/H-3，spec §3/§7.2）：会话文件是唯一来源——
+/// compacted 之前的消息用摘要（一条 user 消息「[此前对话摘要]」）替换；
+/// turn_cancelled 的轮整轮剔除；FindIncompleteReqId 检测悬空轮（有 user_message 无回复）。
+/// </summary>
+public static class ChatHistory
+{
+    /// <summary>悬空轮：某 reqId 有 user_message，但既无 assistant_message 也无 turn_cancelled。返回 reqId 或 null。</summary>
+    public static string? FindIncompleteReqId(IReadOnlyList<ChatRecord> records)
+    {
+        string? open = null;
+        foreach (var r in records)
+        {
+            switch (r.Kind)
+            {
+                case ChatRecordKinds.UserMessage: open = r.ReqId; break;
+                case ChatRecordKinds.AssistantMessage:
+                case ChatRecordKinds.TurnCancelled:
+                    if (open == r.ReqId) open = null;
+                    break;
+            }
+        }
+        return open;
+    }
+
+    /// <summary>重放为 LLM 消息列表：summary 替换更早历史；取消的轮剔除。</summary>
+    public static IReadOnlyList<ChatMessage> Build(IReadOnlyList<ChatRecord> records)
+    {
+        int start = -1;
+        for (int i = records.Count - 1; i >= 0; i--)
+            if (records[i].Kind == ChatRecordKinds.Compacted) { start = i; break; }
+
+        var msgs = new List<ChatMessage>();
+        if (start >= 0)
+            msgs.Add(new ChatMessage("user", "[此前对话摘要]\n" + records[start].Text));
+
+        var cancelled = records.Where(r => r.Kind == ChatRecordKinds.TurnCancelled)
+            .Select(r => r.ReqId).ToHashSet(StringComparer.Ordinal);
+
+        for (int i = start + 1; i < records.Count; i++)
+        {
+            var r = records[i];
+            if (cancelled.Contains(r.ReqId)) continue;
+            if (r.Kind == ChatRecordKinds.UserMessage) msgs.Add(new ChatMessage("user", r.Text));
+            else if (r.Kind == ChatRecordKinds.AssistantMessage) msgs.Add(new ChatMessage("assistant", r.Text));
+        }
+        return msgs;
+    }
+}
+```
+
 - [ ] **Step 5: 跑测试至全绿**
 
-Run: `dotnet test tests/CadAgent.Data.Tests/CadAgent.Data.Tests.csproj --filter "FullyQualifiedName~ChatSessionStoreTests" -v minimal`
+Run: `dotnet test tests/CadAgent.Data.Tests/CadAgent.Data.Tests.csproj --filter "FullyQualifiedName~ChatSessionStoreTests|FullyQualifiedName~ChatHistoryTests" -v minimal`
 Expected: PASS。
 
 - [ ] **Step 6: 提交**
 
 ```bash
-git add src/CadAgent.Data/Chat/ChatSessionStore.cs src/CadAgent.Data/Chat/ChatFaultLog.cs tests/CadAgent.Data.Tests/Chat/ChatSessionStoreTests.cs
-GIT_AUTHOR_NAME=Fake-msn GIT_AUTHOR_EMAIL=Fake-msn@users.noreply.github.com GIT_COMMITTER_NAME=Fake-msn GIT_COMMITTER_EMAIL=Fake-msn@users.noreply.github.com git commit -m "feat(chat): T2 ChatSessionStore 持久化 + ChatFaultLog 故障日志"
+git add src/CadAgent.Core/Chat/ChatTokens.cs src/CadAgent.Data/Chat/ChatSessionStore.cs src/CadAgent.Data/Chat/ChatFaultLog.cs src/CadAgent.Data/Chat/ChatHistory.cs tests/CadAgent.Data.Tests/Chat/ChatSessionStoreTests.cs tests/CadAgent.Data.Tests/Chat/ChatHistoryTests.cs
+GIT_AUTHOR_NAME=Fake-msn GIT_AUTHOR_EMAIL=Fake-msn@users.noreply.github.com GIT_COMMITTER_NAME=Fake-msn GIT_COMMITTER_EMAIL=Fake-msn@users.noreply.github.com git commit -m "feat(chat): T2 ChatSessionStore 事件化持久化 + ChatFaultLog + ChatTokens/ChatHistory（H-2/H-3）"
 ```
 
 ---
@@ -2195,25 +2369,27 @@ GIT_AUTHOR_NAME=Fake-msn GIT_AUTHOR_EMAIL=Fake-msn@users.noreply.github.com GIT_
 
 ---
 
-### Task 7: View — ChatViewModel（多轮状态机：路由 → 分发 → 落盘 → 续聊/stale → 故障日志）
+### Task 7: View — ChatViewModel（多轮状态机：路由+纠错轮 → 分发 → 落盘 → 续聊/stale → 压缩/取消 → 故障日志）
 
 **Files:**
 - Create: `src/CadAgent.View/ViewModels/ChatViewModel.cs`（`ChatMessageRow`、`ChatViewModel`）
 - Test: `tests/CadAgent.View.Tests/ChatViewModelTests.cs`
 
 **Interfaces:**
-- Consumes: T1 `ChatRoute/ChatRouter/ChatCapabilities`；T2 `ChatSessionStore/ChatRecord/ChatFaultLog`；T5 `ChatQueryService/ChatQueryOutcome`；既有 `PlanPreviewViewModel`（Draw 线）、`LlmConfigStore`/`DpapiKeyProtector`/`OpenAiClient`（Llm）、`IAuditStore`/`IIdentityProvider`/`AuditEntry`（Core）。
+- Consumes: T1 `ChatRoute/ChatRouter/ChatCapabilities`；T2 `ChatSessionStore/ChatRecord/ChatRecordKinds/ChatFaultLog/ChatHistory/ChatTokens`；T5 `ChatQueryService/ChatQueryOutcome`；既有 `PlanPreviewViewModel`（Draw 线）、`LlmConfigStore`/`DpapiKeyProtector`/`OpenAiClient`（Llm）、`IAuditStore`/`IIdentityProvider`/`AuditEntry`（Core）。
 - Produces（MainWindow 消费）:
-  - `ChatMessageRow(string Role, string Text, string? Route = null, string? TxId = null)`
+  - `ChatMessageRow(string Role, string Text, string? Route = null, string? TxId = null)`（Role 由事件 kind 派生：user_message→user、assistant_message→assistant、turn_cancelled→system）
   - `ChatViewModel(DrawingSession session, string projectDir, IReadOnlyList<string> skillDirs, IAuditStore? audit = null, IIdentityProvider? identity = null, PlanPreviewViewModel? planPreview = null, ILlmClient? clientOverride = null, ProviderProfile? profileOverride = null, Func<ChatRoute, Task<string>>? adminExecutor = null)`
-  - 属性 `Messages`、`SessionId`、`IsBusy`、`IsStale`、`StaleNotice`、`ErrorMessage`；事件 `MessagesChanged`
-  - `Task SendAsync(string text)`、`void NewSession()`、`void LoadSession(string sessionId)`、静态 `ListSessions(string projectDir)`
+  - 属性 `Messages`、`SessionId`、`IsBusy`、`IsStale`、`StaleNotice`、`ErrorMessage`、`AdminExecutor`、`CompactionThresholdTokens`（默认 6000）、`CompactionKeepTokens`（默认 2000）；事件 `MessagesChanged`
+  - `Task SendAsync(string text)`、`void Cancel()`、`void NewSession()`、`void LoadSession(string sessionId)`、静态 `ListSessions(string projectDir)`
 
-**状态机口径**：
-- 输入以 `/` 开头 → `ChatRouter.TryParseSlash`（null → `FailClosedText`）；否则需 LLM：`ResolveLlm()`（override 或 `llm-profiles.json` 活动档案 + DPAPI key）无 → `NoLlmText`；有 → `ChatRouter.BuildRouterPrompt()` 作 system + 最近 20 条消息作 history + 用户文字 → `client.ChatAsync` → `ChatRouter.Parse`；`InvalidChatRouteException` → `FailClosedText` + fault log(router)；`LlmException` → 错误文案 + fault log(llm)。
-- 分发：Query → `new ChatQueryService(session, projectDir, skillDirs, client).ExecuteAsync(route)`；Draw → `_planPreview.Intent = route.Intent ?? text; await _planPreview.GenerateAsync();` 回复按 `Status` 生成（`Executed`/`RejectedByHuman`/…），`TxId = LastTxId`；Admin → `adminExecutor(route)`（未装配→固定文案）；Ask → `route.Question`；Help → `ChatRouter.HelpText`。
-- 每回合：先追加 user 行（`ChatSessionStore.Append` + `Messages`），再追加 assistant 行（带 `route="<kind>:<capability>"` 与 `txId`），append 失败重试一次、仍败标 `ErrorMessage`（未留存）；`audit != null` 追加 `chat-turn` 审计（payload 含 reqId/route/capability/txId）。
-- 续聊：`LoadSession` 读回 records 铺 `Messages`；`IsStale = ChatSessionStore.IsStale(records, session.ComputeHash())`；坏行数 → `ErrorMessage`。
+**状态机口径（含 harness H-1~H-4）**：
+- **H-3 压缩**：每轮路由前 `ChatHistory.Build(_records)` 估算 token（`ChatTokens.Estimate`）> `CompactionThresholdTokens` → 保留最近 `CompactionKeepTokens` 预算原文，把更早消息 + 指令“不许调用任何工具，只输出摘要文本”交当前 LLM → 追加 `compacted` 记录（`shadowed`=被替换条数）**先于**本轮 `user_message` 落盘；失败记 fault log(`llm/compact`) 不压缩继续。
+- **输入**：以 `/` 开头 → `ChatRouter.TryParseSlash`（null → `FailClosedText`）；否则 `ResolveLlm()`（override 或 `llm-profiles.json` 活动档案 + DPAPI key）无 → `NoLlmText`；有 → **H-1 有界纠错轮**：system=`ChatRouter.BuildRouterPrompt()` + `ChatHistory.Build(_records)`（含本轮 user 消息）→ `client.ChatAsync` → `ChatRouter.Parse`；`InvalidChatRouteException` → 追加一条 user 消息（错误文本 + 可用能力清单）再试 1 次；仍不过 → fault log(`router/route-retry`, attempts) + `FailClosedText`。`LlmException` → 错误文案 + fault log(llm)，不重试。`OperationCanceledException` → `turn_cancelled` 记录。
+- **分发**：Query → `new ChatQueryService(session, projectDir, skillDirs, client).ExecuteAsync(route, ct)`；Draw → `_planPreview.Intent = route.Intent ?? text; await _planPreview.GenerateAsync(); ct.ThrowIfCancellationRequested();` 回复按 `Status` 生成，`TxId = LastTxId`；Admin → `AdminExecutor(route)`；Ask → `route.Question`；Help → `ChatRouter.HelpText`。
+- **落盘（H-2 事件化）**：每回合 append 事件记录（user_message / assistant_message / turn_cancelled / compacted）并同步 `_records`（事件镜像，LLM 历史的来源）与 `_rows`（UI 行）；assistant 行带 `route="<kind>:<capability>"` 与 `txId`；append 失败重试一次、仍败标 `ErrorMessage`（未留存）；`audit != null` 对 user/assistant 记录 `chat-turn` 审计。
+- **续聊（H-2）**：`LoadSession` 读 records → `ChatHistory.FindIncompleteReqId` 检悬空轮 → 有则补写 `turn_cancelled` 并披露“上一轮未完成，已按中断处理”；`_rows` 由事件派生（compacted 行不显示）；`IsStale = ChatSessionStore.IsStale(records, session.ComputeHash())`；坏行数 → `ErrorMessage`。
+- **H-4 取消**：`Cancel()` 置位本轮 CTS 并调 `_planPreview?.Cancel()`；在途 LLM/查询/写图预览收到取消 → 外层 `catch (OperationCanceledException)` 落 `turn_cancelled` 记录。
 
 - [ ] **Step 1: 写失败测试**
 
@@ -2369,19 +2545,89 @@ public class ChatViewModelTests
     }
 
     [Fact]
+    public async Task RouteInvalid_RetriedOnce_ThenSuccess()
+    {
+        // H-1：第一次输出非法 JSON → 错误回给模型再试 1 次 → 成功
+        using var f = new Fixture();
+        var vm = f.MakeVm(client: new SequencedLlm(new[]
+        {
+            "不是JSON",
+            """{"route":"ask","question":"哪几间房？"}""",
+        }), profile: LocalProfile);
+        await vm.SendAsync("帮我布灯");
+        Assert.Equal("哪几间房？", vm.Messages[^1].Text);
+    }
+
+    [Fact]
+    public async Task RouteInvalid_TwiceFails_FailClosed_AndRetryLogged()
+    {
+        using var f = new Fixture();
+        var vm = f.MakeVm(client: new SequencedLlm(new[] { "垃圾1", "垃圾2" }), profile: LocalProfile);
+        await vm.SendAsync("帮我布灯");
+        Assert.Equal(ChatRouter.FailClosedText, vm.Messages[^1].Text);
+        Assert.Contains("route-retry", File.ReadAllText(ChatFaultLog.PathFor(f.AgentDir)));
+    }
+
+    [Fact]
+    public async Task Cancel_RecordsTurnCancelled()
+    {
+        // H-4：在途路由被取消 → turn_cancelled 记录
+        using var f = new Fixture();
+        var blocking = new BlockingLlm();
+        var vm = f.MakeVm(client: blocking, profile: LocalProfile);
+        var send = vm.SendAsync("算一下");
+        await blocking.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        vm.Cancel();
+        await send;
+        var (records, _) = new ChatSessionStore(f.AgentDir, vm.SessionId).Load();
+        Assert.Contains(records, r => r.Kind == ChatRecordKinds.TurnCancelled);
+        Assert.True(blocking.Cancelled);
+    }
+
+    [Fact]
+    public async Task Compaction_TriggersOverThreshold_WritesCompactedRecord()
+    {
+        // H-3：阈值调小 → 第二轮命中压缩，写 compacted 记录（压缩请求被 ClassifierLlm 用“压缩”识别）
+        using var f = new Fixture();
+        var vm = f.MakeVm(client: new ClassifierLlm(), profile: LocalProfile);
+        vm.CompactionThresholdTokens = 5;
+        vm.CompactionKeepTokens = 1;
+        await vm.SendAsync("第一句很长很长的话");
+        await vm.SendAsync("第二句也很长很长的话");
+        var (records, _) = new ChatSessionStore(f.AgentDir, vm.SessionId).Load();
+        Assert.Contains(records, r => r.Kind == ChatRecordKinds.Compacted);
+    }
+
+    [Fact]
+    public void LoadSession_IncompleteTurn_AppendsTurnCancelled_AndDiscloses()
+    {
+        // H-2：悬空轮（只有 user_message 无回复）→ LoadSession 补写 turn_cancelled + 披露
+        using var f = new Fixture();
+        var store = new ChatSessionStore(f.AgentDir, "20261224-100000-aaaaaa");
+        store.Append(new ChatRecord("t", ChatRecordKinds.UserMessage, "旧需求", "r1", "h"));
+        var vm = f.MakeVm();
+        vm.LoadSession("20261224-100000-aaaaaa");
+        var (records, _) = store.Load();
+        Assert.Contains(records, r => r.Kind == ChatRecordKinds.TurnCancelled && r.ReqId == "r1");
+        Assert.Contains("上一轮未完成", vm.ErrorMessage ?? "");
+    }
+
+    [Fact]
     public void LoadSession_StaleFlag_And_BadLineReport()
     {
         using var f = new Fixture();
         var store = new ChatSessionStore(f.AgentDir, "20261224-100000-aaaaaa");
-        store.Append(new ChatRecord("t", "user", "旧需求", "r1", "old-hash"));
+        store.Append(new ChatRecord("t", ChatRecordKinds.UserMessage, "旧需求", "r1", "old-hash"));
+        store.Append(new ChatRecord("t", ChatRecordKinds.AssistantMessage, "旧回复", "r1", "old-hash"));
         var vm = f.MakeVm();
         vm.LoadSession("20261224-100000-aaaaaa");
         Assert.True(vm.IsStale);
         Assert.Contains("图纸已变化", vm.StaleNotice ?? "");
-        Assert.Single(vm.Messages);
+        Assert.Equal(2, vm.Messages.Count);
 
         var fresh = new ChatSessionStore(f.AgentDir, "20261224-100001-bbbbbb");
-        fresh.Append(new ChatRecord("t", "user", "新需求", "r2", f.Session.ComputeHash()));
+        fresh.Append(new ChatRecord("t", ChatRecordKinds.UserMessage, "新需求", "r2", f.Session.ComputeHash()));
+        fresh.Append(new ChatRecord("t", ChatRecordKinds.AssistantMessage, "新回复", "r2", f.Session.ComputeHash()));
         File.AppendAllText(fresh.FilePath, "garbage-line\n");
         vm.LoadSession("20261224-100001-bbbbbb");
         Assert.False(vm.IsStale);
@@ -2397,6 +2643,50 @@ public class ChatViewModelTests
         vm.NewSession();
         Assert.Empty(vm.Messages);
         Assert.False(vm.IsStale);
+    }
+
+    private sealed class SequencedLlm : ILlmClient
+    {
+        private readonly string[] _responses;
+        private int _i;
+        public SequencedLlm(string[] responses) => _responses = responses;
+        public Task<ChatResponse> ChatAsync(ChatRequest request, CancellationToken ct = default)
+        {
+            string s = _responses[Math.Min(_i++, _responses.Length - 1)];
+            return Task.FromResult(new ChatResponse(s, new TokenUsage(1, 1), "fake"));
+        }
+        public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<string>>(new[] { "fake" });
+    }
+
+    private sealed class BlockingLlm : ILlmClient
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool Cancelled { get; private set; }
+        public async Task<ChatResponse> ChatAsync(ChatRequest request, CancellationToken ct = default)
+        {
+            Entered.TrySetResult();
+            try { await Task.Delay(Timeout.Infinite, ct); }
+            catch (OperationCanceledException) { Cancelled = true; throw; }
+            return new ChatResponse("", new TokenUsage(0, 0), "fake");
+        }
+        public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<string>>(new[] { "fake" });
+    }
+
+    /// <summary>按最后一条消息是否含“压缩”区分：压缩请求回摘要；路由请求回 ask 路由。</summary>
+    private sealed class ClassifierLlm : ILlmClient
+    {
+        public Task<ChatResponse> ChatAsync(ChatRequest request, CancellationToken ct = default)
+        {
+            string last = request.Messages[^1].Content;
+            string body = last.Contains("压缩")
+                ? "SUMMARY 摘要"
+                : """{"route":"ask","question":"继续"}""";
+            return Task.FromResult(new ChatResponse(body, new TokenUsage(1, 1), "fake"));
+        }
+        public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<string>>(new[] { "fake" });
     }
 }
 ```
@@ -2437,10 +2727,17 @@ public sealed class ChatViewModel
     private readonly ILlmClient? _clientOverride;
     private readonly ProviderProfile? _profileOverride;
     private readonly List<ChatMessageRow> _rows = new();
+    private readonly List<ChatRecord> _records = new();   // 事件镜像：LLM 历史的唯一来源（H-2）
     private ChatSessionStore _store;
+    private CancellationTokenSource? _cts;
 
     /// <summary>权限动作执行器（MainWindow 接既有 Adjudication/Signoff/Export；测试注入 fake）。</summary>
     public Func<ChatRoute, Task<string>>? AdminExecutor { get; set; }
+
+    /// <summary>H-3 压缩触发 token 阈值（默认 6000；测试可调小）。</summary>
+    public int CompactionThresholdTokens { get; set; } = 6000;
+    /// <summary>H-3 保留最近原文的 token 预算（默认 2000）。</summary>
+    public int CompactionKeepTokens { get; set; } = 2000;
 
     public ChatViewModel(DrawingSession session, string projectDir, IReadOnlyList<string> skillDirs,
         IAuditStore? audit = null, IIdentityProvider? identity = null,
@@ -2471,10 +2768,18 @@ public sealed class ChatViewModel
     public static IReadOnlyList<string> ListSessions(string projectDir) =>
         ChatSessionStore.ListSessions(Path.Combine(projectDir, ".cadagent"));
 
+    /// <summary>H-4：取消当前轮（在途路由 LLM / 查询 / 写图预览）；该轮落 turn_cancelled 不进后续上下文。</summary>
+    public void Cancel()
+    {
+        _cts?.Cancel();
+        _planPreview?.Cancel();
+    }
+
     public void NewSession()
     {
         _store = new ChatSessionStore(_agentDir, ChatSessionStore.NewSessionId(DateTimeOffset.Now));
         _rows.Clear();
+        _records.Clear();
         IsStale = false;
         ErrorMessage = null;
         MessagesChanged?.Invoke();
@@ -2484,13 +2789,40 @@ public sealed class ChatViewModel
     {
         var store = new ChatSessionStore(_agentDir, sessionId);
         var (records, bad) = store.Load();
+        var notes = new List<string>();
+        string? incomplete = ChatHistory.FindIncompleteReqId(records);
+        if (incomplete is not null)
+        {
+            var cancel = new ChatRecord(DateTimeOffset.Now.ToString("O"), ChatRecordKinds.TurnCancelled,
+                "上一轮未完成，已按中断处理", incomplete,
+                records.LastOrDefault(r => r.ReqId == incomplete)?.DrawingHash ?? "");
+            store.Append(cancel);                       // H-2：补写 turn_cancelled（后续重放剔除该轮）
+            records = records.Append(cancel).ToList();
+            notes.Add("上一轮未完成，已按中断处理");
+        }
+        if (bad > 0) notes.Add($"对话文件有 {bad} 行损坏已跳过");
+
         _store = store;
         _rows.Clear();
-        foreach (var r in records) _rows.Add(new ChatMessageRow(r.Role, r.Text, r.Route, r.TxId));
+        _records.Clear();
+        _records.AddRange(records);
+        foreach (var r in records)
+        {
+            var row = RowOf(r);
+            if (row is not null) _rows.Add(row);
+        }
         IsStale = ChatSessionStore.IsStale(records, _session.ComputeHash());
-        ErrorMessage = bad > 0 ? $"对话文件有 {bad} 行损坏已跳过" : null;
+        ErrorMessage = notes.Count > 0 ? string.Join("；", notes) : null;
         MessagesChanged?.Invoke();
     }
+
+    private static ChatMessageRow? RowOf(ChatRecord r) => r.Kind switch
+    {
+        ChatRecordKinds.UserMessage => new ChatMessageRow("user", r.Text, r.Route, r.TxId),
+        ChatRecordKinds.AssistantMessage => new ChatMessageRow("assistant", r.Text, r.Route, r.TxId),
+        ChatRecordKinds.TurnCancelled => new ChatMessageRow("system", r.Text, r.Route, r.TxId),
+        _ => null,   // compacted 不进消息流
+    };
 
     private (ILlmClient? Client, ProviderProfile? Profile) ResolveLlm()
     {
@@ -2520,20 +2852,20 @@ public sealed class ChatViewModel
         if (IsBusy || text.Length == 0) return;
         IsBusy = true;
         ErrorMessage = null;
+        string reqId = Guid.NewGuid().ToString("N");
+        string hash = _session.ComputeHash();
+        using var cts = new CancellationTokenSource();
+        _cts = cts;
         try
         {
-            string reqId = Guid.NewGuid().ToString("N");
-            string hash = _session.ComputeHash();
-            var history = _rows.TakeLast(20).Select(r => new ChatMessage(r.Role, r.Text)).ToList();
-            AppendRow("user", text, reqId, hash, null, null);
-
             ChatRoute? route;
             if (text.StartsWith('/'))
             {
+                AppendUser(text, reqId, hash);
                 route = ChatRouter.TryParseSlash(text);
                 if (route is null)
                 {
-                    AppendRow("assistant", ChatRouter.FailClosedText, reqId, hash, null, null);
+                    AppendAssistant(ChatRouter.FailClosedText, reqId, hash, null, null);
                     return;
                 }
             }
@@ -2542,35 +2874,25 @@ public sealed class ChatViewModel
                 var (client, profile) = ResolveLlm();
                 if (client is null || profile is null)
                 {
-                    AppendRow("assistant", ChatRouter.NoLlmText, reqId, hash, null, null);
+                    AppendUser(text, reqId, hash);
+                    AppendAssistant(ChatRouter.NoLlmText, reqId, hash, null, null);
                     return;
                 }
-                var msgs = new List<ChatMessage> { new("system", ChatRouter.BuildRouterPrompt()) };
-                msgs.AddRange(history);
-                msgs.Add(new ChatMessage("user", text));
-                try
-                {
-                    ChatResponse resp = await client.ChatAsync(
-                        new ChatRequest(msgs, profile.Limits.MaxTokensPerCall));
-                    route = ChatRouter.Parse(resp.Content);
-                }
-                catch (InvalidChatRouteException ex)
-                {
-                    ChatFaultLog.Write(_agentDir, reqId, "router", "parse-route", ex.GetType().Name, ex.Message, SessionId);
-                    AppendRow("assistant", ChatRouter.FailClosedText, reqId, hash, null, null);
-                    return;
-                }
-                catch (LlmException ex)
-                {
-                    ChatFaultLog.Write(_agentDir, reqId, "llm", "route", ex.GetType().Name, ex.Message, SessionId);
-                    AppendRow("assistant", $"助手暂不可用：{ex.Message}", reqId, hash, null, null);
-                    return;
-                }
+                await MaybeCompactAsync(client, profile, reqId, cts.Token);   // H-3：压缩记录先于本轮 user_message
+                AppendUser(text, reqId, hash);
+                var history = ChatHistory.Build(_records);
+                route = await RouteAsync(client, profile, history, reqId, hash, cts.Token);
+                if (route is null) return;   // 内部已落 FailClosed / 错误记录
             }
 
-            var (reply, txId) = await DispatchAsync(route, reqId, hash, text);
+            var (reply, txId) = await DispatchAsync(route, reqId, hash, text, cts.Token);
             string tag = $"{route.Kind.ToString().ToLowerInvariant()}:{route.Capability}";
-            AppendRow("assistant", reply, reqId, hash, tag, txId);
+            AppendAssistant(reply, reqId, hash, tag, txId);
+        }
+        catch (OperationCanceledException)
+        {
+            AppendRecord(new ChatRecord(DateTimeOffset.Now.ToString("O"), ChatRecordKinds.TurnCancelled,
+                "已取消该轮", reqId, hash));   // H-4：该轮不进后续上下文
         }
         catch (Exception ex)
         {
@@ -2578,12 +2900,84 @@ public sealed class ChatViewModel
         }
         finally
         {
+            _cts = null;
             IsBusy = false;
             MessagesChanged?.Invoke();
         }
     }
 
-    private async Task<(string Text, string? TxId)> DispatchAsync(ChatRoute route, string reqId, string hash, string text)
+    /// <summary>H-1：路由归类（有界纠错 1 次）——schema 校验错误回给模型再试；仍败 fail-closed。</summary>
+    private async Task<ChatRoute?> RouteAsync(ILlmClient client, ProviderProfile profile,
+        IReadOnlyList<ChatMessage> history, string reqId, string hash, CancellationToken ct)
+    {
+        var msgs = new List<ChatMessage> { new("system", ChatRouter.BuildRouterPrompt()) };
+        msgs.AddRange(history);
+        string? lastError = null;
+        for (int attempt = 1; attempt <= 2; attempt++)
+        {
+            try
+            {
+                ChatResponse resp = await client.ChatAsync(
+                    new ChatRequest(msgs, profile.Limits.MaxTokensPerCall), ct);
+                return ChatRouter.Parse(resp.Content);
+            }
+            catch (InvalidChatRouteException ex)
+            {
+                lastError = ex.Message;
+                if (attempt == 1)
+                {
+                    string caps = string.Join(", ", ChatCapabilities.QuerySet.Concat(ChatCapabilities.AdminSet)
+                        .Append(ChatCapabilities.Plan));
+                    msgs.Add(new ChatMessage("user",
+                        $"上次输出不合法：{ex.Message}。可用能力：{caps}。请只重新输出一个合法 JSON。"));
+                }
+            }
+            catch (LlmException ex)
+            {
+                ChatFaultLog.Write(_agentDir, reqId, "llm", "route", ex.GetType().Name, ex.Message, SessionId);
+                AppendAssistant($"助手暂不可用：{ex.Message}", reqId, hash, null, null);
+                return null;
+            }
+        }
+        ChatFaultLog.Write(_agentDir, reqId, "router", "route-retry", "InvalidChatRouteException",
+            $"{lastError}（attempts=2）", SessionId);
+        AppendAssistant(ChatRouter.FailClosedText, reqId, hash, null, null);
+        return null;
+    }
+
+    /// <summary>H-3：历史 token 超阈值时把更早消息交 LLM 摘要（禁调工具），写 compacted 记录。</summary>
+    private async Task MaybeCompactAsync(ILlmClient client, ProviderProfile profile, string reqId, CancellationToken ct)
+    {
+        var history = ChatHistory.Build(_records);
+        int tokens = history.Sum(m => ChatTokens.Estimate(m.Content));
+        if (tokens <= CompactionThresholdTokens) return;
+
+        int keepFrom = history.Count;   // 默认不保留原文（全部进摘要）
+        int budget = 0;
+        for (int i = history.Count - 1; i >= 0; i--)
+        {
+            int t = ChatTokens.Estimate(history[i].Content);
+            if (budget + t > CompactionKeepTokens) break;
+            budget += t;
+            keepFrom = i;
+        }
+        if (keepFrom <= 0) return;      // 没有可压缩的早段
+
+        var prompt = history.Take(keepFrom).ToList();
+        prompt.Add(new ChatMessage("user", "请把以上对话压缩成给下一个模型的交接摘要。不许调用任何工具，只输出摘要文本。"));
+        try
+        {
+            ChatResponse r = await client.ChatAsync(new ChatRequest(prompt, profile.Limits.MaxTokensPerCall), ct);
+            AppendRecord(new ChatRecord(DateTimeOffset.Now.ToString("O"), ChatRecordKinds.Compacted,
+                r.Content, reqId, _session.ComputeHash(), Shadowed: keepFrom));
+        }
+        catch (Exception ex) when (ex is LlmException or JsonException)
+        {
+            ChatFaultLog.Write(_agentDir, reqId, "llm", "compact", ex.GetType().Name, ex.Message, SessionId);
+        }
+    }
+
+    private async Task<(string Text, string? TxId)> DispatchAsync(ChatRoute route, string reqId, string hash, string text, CancellationToken ct)
     {
         switch (route.Kind)
         {
@@ -2591,7 +2985,7 @@ public sealed class ChatViewModel
             {
                 var client = ResolveLlm().Client;
                 var svc = new ChatQueryService(_session, _projectDir, _skillDirs, client);
-                var outcome = await svc.ExecuteAsync(route);
+                var outcome = await svc.ExecuteAsync(route, ct);
                 return (outcome.Text, null);
             }
             case ChatRouteKind.Draw:
@@ -2599,6 +2993,7 @@ public sealed class ChatViewModel
                 if (_planPreview is null) return ("计划预览未装配（PlanPreview 不可用）。", null);
                 _planPreview.Intent = route.Intent ?? text;
                 await _planPreview.GenerateAsync();
+                ct.ThrowIfCancellationRequested();   // H-4：Cancel() → PlanPreview.Cancel() → 视为取消该轮
                 string reply = _planPreview.Status switch
                 {
                     "Executed" => $"已执行计划（tx {_planPreview.LastTxId}）。",
@@ -2621,10 +3016,15 @@ public sealed class ChatViewModel
         }
     }
 
-    private void AppendRow(string role, string text, string reqId, string hash, string? routeTag, string? txId)
+    private void AppendUser(string text, string reqId, string hash) =>
+        AppendRecord(new ChatRecord(DateTimeOffset.Now.ToString("O"), ChatRecordKinds.UserMessage, text, reqId, hash));
+
+    private void AppendAssistant(string text, string reqId, string hash, string? routeTag, string? txId) =>
+        AppendRecord(new ChatRecord(DateTimeOffset.Now.ToString("O"), ChatRecordKinds.AssistantMessage, text, reqId, hash, routeTag, txId));
+
+    /// <summary>事件落盘（重试一次，失败标未留存）+ 同步内存镜像 _records/_rows + chat-turn 审计。</summary>
+    private void AppendRecord(ChatRecord record)
     {
-        _rows.Add(new ChatMessageRow(role, text, routeTag, txId));
-        var record = new ChatRecord(DateTimeOffset.Now.ToString("O"), role, text, reqId, hash, routeTag, txId);
         bool persisted = false;
         for (int attempt = 0; attempt < 2 && !persisted; attempt++)
         {
@@ -2633,15 +3033,19 @@ public sealed class ChatViewModel
             {
                 if (attempt == 1)
                 {
-                    ChatFaultLog.Write(_agentDir, reqId, "store", "append", ex.GetType().Name, ex.Message, SessionId);
+                    ChatFaultLog.Write(_agentDir, record.ReqId, "store", "append", ex.GetType().Name, ex.Message, SessionId);
                     ErrorMessage = $"对话落盘失败（本轮未留存）：{ex.Message}";
                 }
             }
         }
-        AuditTurn(reqId, role, routeTag, txId);
+        var row = RowOf(record);
+        if (row is not null) _rows.Add(row);
+        if (persisted) _records.Add(record);
+        if (record.Kind is ChatRecordKinds.UserMessage or ChatRecordKinds.AssistantMessage)
+            AuditTurn(record.ReqId, record.Kind, record.Route, record.TxId);
     }
 
-    private void AuditTurn(string reqId, string role, string? routeTag, string? txId)
+    private void AuditTurn(string reqId, string kind, string? routeTag, string? txId)
     {
         if (_audit is null || _identity is null) return;
         try
@@ -2649,7 +3053,7 @@ public sealed class ChatViewModel
             var op = _identity.Current;
             _audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), SessionId,
                 "chat", "chat-turn", SessionId,
-                JsonSerializer.Serialize(new { reqId, role, route = routeTag, txId }),
+                JsonSerializer.Serialize(new { reqId, kind, route = routeTag, txId }),
                 "", "", "", ""));
         }
         catch (Exception ex)
@@ -2669,7 +3073,7 @@ Expected: PASS。
 
 ```bash
 git add src/CadAgent.View/ViewModels/ChatViewModel.cs tests/CadAgent.View.Tests/ChatViewModelTests.cs
-GIT_AUTHOR_NAME=Fake-msn GIT_AUTHOR_EMAIL=Fake-msn@users.noreply.github.com GIT_COMMITTER_NAME=Fake-msn GIT_COMMITTER_EMAIL=Fake-msn@users.noreply.github.com git commit -m "feat(chat): T7 ChatViewModel 多轮状态机——路由/分发/落盘/fault log/续聊 stale"
+GIT_AUTHOR_NAME=Fake-msn GIT_AUTHOR_EMAIL=Fake-msn@users.noreply.github.com GIT_COMMITTER_NAME=Fake-msn GIT_COMMITTER_EMAIL=Fake-msn@users.noreply.github.com git commit -m "feat(chat): T7 ChatViewModel 多轮状态机 + Harness H-1..H-4（路由纠错轮/事件化落盘/压缩/轮级取消）"
 ```
 
 ---
@@ -2930,6 +3334,10 @@ Expected: 全绿；与 main 基线 4124/0/40 对照：失败 0，跳过不劣化
 2. `ChatSessionStore.Append` 去掉 `ClauseLog.Redact` → `Append_RedactsSecrets_ViaClauseLogGate` 必红 → 还原。
 3. `ClauseIngestService.Write` 去掉去戳删除旧文件循环 → `Service_RerunSameStandard_ReplacesOldStampedFile` 必红 → 还原。
 4. `ChatViewModel.SendAsync` 的 fail-closed 分支改回不写 fault log → `FreeText_InvalidRoute_FailClosed_AndFaultLogged` 必红 → 还原。
+5. `ChatViewModel.RouteAsync` 的纠错重试循环上限改回 1（删掉 attempt==1 的追加提示）→ `RouteInvalid_RetriedOnce_ThenSuccess` 必红 → 还原。
+6. `ChatHistory.Build` 去掉 `turn_cancelled` 剔除 → `Build_SkipsCancelledTurn` 必红 → 还原。
+7. `ChatViewModel.LoadSession` 去掉悬空轮检测（`FindIncompleteReqId`）→ `LoadSession_IncompleteTurn_AppendsTurnCancelled_AndDiscloses` 必红 → 还原。
+8. `ChatViewModel.MaybeCompactAsync` 去掉阈值比较（永不压缩）→ `Compaction_TriggersOverThreshold_WritesCompactedRecord` 必红 → 还原。
 
 - [ ] **Step 3: 验收（真机 + 真实标本双证据）**
 
