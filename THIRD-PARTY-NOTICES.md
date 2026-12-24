@@ -19,6 +19,20 @@
   - `rust/cadpeek_rs/src/domains/tarch_binary.rs` → `src/CadAgent.Core/Cad/Tarch/TchBinaryDecoder.cs`
   - `rust/cadpeek_rs/src/domains/tarch.rs` → `src/CadAgent.Core/Cad/Tarch/TarchAssembler.cs`（含 `rust/crates/cad-enablers/src/enablers_impl.rs` ≈26-33 `is_tarch_class_name` 判别口径移植，同基线）
   - `rust/cadpeek_rs/src/domains/tarch_binary.rs` → `tests/CadAgent.Core.Tests/Tarch/TchTestBitWriter.cs`（测试助手 `tests::BitWriter` 移植，同基线）
+- 引入文件（dim_audit 尺寸审计切片，移植至 C#，同基线 v11.7.0 @ `e0c34b0`）：
+  - `rust/cadpeek_rs/src/dim_audit.rs` → `src/CadAgent.Core/Cad/DimAudit/DimAudit.cs`、`src/CadAgent.Core/Cad/DimAudit/DimAuditModels.cs`（判据/结构体/常量逐函数移植）
+  - `rust/cadpeek_rs/src/scene_ir/types.rs`（SceneEntity/NormalizedScene 子集）→ `src/CadAgent.Core/Cad/Scene/SceneEntity.cs`、`src/CadAgent.Core/Cad/Scene/NormalizedScene.cs`
+  - `rust/cadpeek_rs/src/scene_ir/mat2d.rs`（PolyCurveSeg 枚举 + bulge 段构建公式）→ `src/CadAgent.Core/Cad/Scene/PolyCurveSeg.cs`、`src/CadAgent.Data/DimAudit/SceneBuilder.cs`（`BulgeSegments`/`BulgeArc`/`UseChord`）
+  - `rust/crates/cad-kernel/src/transform.rs`（`ProjectedArc`）→ `src/CadAgent.Core/Cad/Scene/ProjectedArc.cs`
+  - `rust/crates/cad-kernel/src/entity_geom/dimension.rs`（尺寸几何提取口径参考）→ `src/CadAgent.Data/DimAudit/DimGeomAdapter.cs`
+  - `rust/cadpeek_rs/src/geometry_core.rs`（`nearest_segment_point`/`dist_pt_seg`/`MATCH_MIN_LEN_SQ`）→ `src/CadAgent.Core/Cad/Scene/GeometryCore.cs`
+  - `rust/cadpeek_rs/src/cad_protocol.rs`（`parse_dim_physical_value` 闭包）→ `src/CadAgent.Core/Cad/DimAudit/DimTextParse.cs`
+  - `rust/cadpeek_rs/src/topology.rs`（`parse_first_number`/`is_standard_dim_annotation`/`is_descriptive_or_range_dim`）→ `src/CadAgent.Core/Cad/DimAudit/DimTextParse.cs`
+  - `rust/crates/cad-kernel/src/format_units.rs`（`is_standard_dim_annotation_token` 词表）→ `src/CadAgent.Core/Cad/DimAudit/DimTextParse.cs`
+  - `rust/cadpeek_rs/src/dimensions_scale.rs`（`format_dimension_number`/覆盖文本 `<>` 替换）→ `src/CadAgent.Core/Cad/DimAudit/DimTextParse.cs`
+  - `rust/crates/cad-kernel/src/curves/bulge.rs`、`curves/shallow.rs`（`bulge_arc`/`use_chord`）→ `src/CadAgent.Data/DimAudit/SceneBuilder.cs`
+  - `rust/crates/cad-plugin-api/src/rule_pack.rs`（`insertion_unit` INSUNITS→mm 表）→ `src/CadAgent.Data/DimAudit/ScaleContextBuilder.cs`
+  - `rust/cadpeek_rs/src/text_decode.rs`（`DrawingScaleContext` 口径参考）→ `src/CadAgent.Data/DimAudit/ScaleContextBuilder.cs`
 - 后续（如按取码清单继续引入 tarch_binary / dim_audit / shx_font 等，须在本文件追加对应条目）
 
 ```
