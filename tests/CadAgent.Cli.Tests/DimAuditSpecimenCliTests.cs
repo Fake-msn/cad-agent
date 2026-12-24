@@ -46,8 +46,8 @@ public class DimAuditSpecimenCliTests : IDisposable
             Assert.Equal(golden.ChainTruncated, root.GetProperty("chainTruncated").GetBoolean());
             var sources = root.GetProperty("dimensionSources");
             Assert.Equal(golden.DimensionSources.Ordinary, sources.GetProperty("ordinary").GetInt32());
-            // 已知缺口（见 DimAuditGoldenTests 文件头对账口径）：s1 tarchDimension2 实测 0（golden 同值），
-            // spec 锚点 ≥32 待上游 TCH_DIMENSION2 量测串解码修复后重生成 golden 再收紧。
+            // T8 实测：5 标本 TCH_DIMENSION2 量测串均未解出（上游启发式提取器能力边界，见 DimAuditGoldenTests
+            // 文件头）→ tarchDimension2 实测 0（golden 同值）；上游提取器修复后重生成 golden 时一并更新此口径。
             Assert.Equal(golden.DimensionSources.TarchDimension2, sources.GetProperty("tarchDimension2").GetInt32());
             Assert.Equal(golden.DimensionSources.Deduped, sources.GetProperty("deduped").GetInt32());
             Assert.Equal(golden.DimensionSources.SkippedNonLinear, sources.GetProperty("skippedNonLinear").GetInt32());

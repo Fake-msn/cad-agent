@@ -180,6 +180,45 @@ public class DimAuditAnchorTests
     }
 
     [Fact]
+    public void NormBbox_ExpandedPad_KeepsNearWitness_ExcludesBeyondPad()
+    {
+        // Ctx(1000,1000) insunits=4(mm)：diag≈1414.21，directSearch=250，marginExtMin=1500，
+        // marginExtCap=max(diag*0.35≈494.97, 1500)=1500 → pad=max(min(1500, diag*0.25≈353.55), 250)≈353.55。
+        // normBbox y 上限 1100 → 扩展后 y 上限 ≈1453.55（原始 bbox 不含 y=1400 见证线，扩展后含）。
+        var ctx = DimAuditTestKit.Ctx(1000, 1000);
+        var bbox = new Aabb(-100, 900, 100, 1100);
+        var dims = new[] { DimAuditTestKit.VDim(0, 0, 1000, -200) };
+
+        // 近框见证线 y=1400：不在原始 bbox（1400>1100）但在扩展 pad 内（1400<=1453.55）→ 保留可审计几何。
+        var nearScene = DimAuditTestKit.Scene(DimAuditTestKit.Line(0, 1400, 1000, 1400));
+        var (nearAnoms, nearTotal, nearTruncated) = DimAuditEngine.AuditDimAnchors(
+            dims, nearScene, Space, bbox, ctx);
+        Assert.NotEmpty(nearAnoms);
+        Assert.True(nearTotal >= 1);
+        Assert.False(nearTruncated);
+        var nearDefpoint2 = nearAnoms.FirstOrDefault(a => a.AnchorWhich == "defpoint2");
+        Assert.NotNull(nearDefpoint2);
+        Assert.Equal(1000.0, nearDefpoint2!.AnchorPoint.Y, 6);
+
+        // 无 bbox 路径同场景给同一 defpoint2 异常（bbox 只做保留，不改变判据）。
+        var (fullAnoms, fullTotal, fullTruncated) = DimAuditEngine.AuditDimAnchors(
+            dims, nearScene, Space, null, ctx);
+        Assert.Equal(fullAnoms.Count, nearAnoms.Count);
+        Assert.Equal(fullTotal, nearTotal);
+        Assert.Equal(fullTruncated, nearTruncated);
+        Assert.Equal(fullAnoms.Count(a => a.AnchorWhich == "defpoint2"),
+            nearAnoms.Count(a => a.AnchorWhich == "defpoint2"));
+
+        // 超 pad 见证线 y=2000：超出扩展上限（2000>1453.55）→ 被排除 → 无可审计几何 → 空结果。
+        var farScene = DimAuditTestKit.Scene(DimAuditTestKit.Line(0, 2000, 1000, 2000));
+        var (farAnoms, farTotal, farTruncated) = DimAuditEngine.AuditDimAnchors(
+            dims, farScene, Space, bbox, ctx);
+        Assert.Empty(farAnoms);
+        Assert.Equal(0, farTotal);
+        Assert.False(farTruncated);
+    }
+
+    [Fact]
     public void Truncation_AnchorsOver200_CapsAt200WithFlag()
     {
         var scene = DimAuditTestKit.Scene(DimAuditTestKit.Line(1e9, 1e9, 1e9 + 1, 1e9));

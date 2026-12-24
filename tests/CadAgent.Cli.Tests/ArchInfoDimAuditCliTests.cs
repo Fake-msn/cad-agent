@@ -197,6 +197,59 @@ public class ArchInfoDimAuditCliTests : IDisposable
     }
 
     [Fact]
+    public void Cli_DimAudit_BboxIncludesDim_AndReversedCornersEquivalent()
+    {
+        var srcDir = Directory.CreateTempSubdirectory("dim-audit-src").FullName;
+        CommandRouter.TryExplodeOverrideForTests = IdentityCopyExplode;
+        try
+        {
+            var dwg = WriteContractDwg(Path.Combine(srcDir, "dim.dwg"));
+
+            static (int Rc, int DimCount, int AnchorTotal, string Kind, string Which, string Severity) RunBbox(
+                string dwgPath, string projectDir, string bbox)
+            {
+                var sw = new StringWriter(); var ew = new StringWriter();
+                var rc = CommandRouter.Run(
+                    new[] { "archinfo", "dimaudit", dwgPath, "--project", projectDir, "--bbox", bbox }, sw, ew);
+                Assert.Equal(0, rc);
+                using var doc = JsonDocument.Parse(sw.ToString());
+                var root = doc.RootElement;
+                var anomalies = root.GetProperty("anchorAnomalies").EnumerateArray().ToList();
+                Assert.NotEmpty(anomalies);
+                return (rc,
+                    root.GetProperty("dimensionCount").GetInt32(),
+                    root.GetProperty("anchorTotal").GetInt32(),
+                    anomalies[0].GetProperty("kind").GetString()!,
+                    anomalies[0].GetProperty("anchorWhich").GetString()!,
+                    anomalies[0].GetProperty("severity").GetString()!);
+            }
+
+            // 包含路径：--bbox 覆盖尺寸几何（defpoint1 (75,0)、defpoint2 (75,1207.5)、定义点 (-500,1207.5)）
+            // → DimGeomBbox 相交过滤保留该尺寸 → 锚点审计照常出 defpoint2 漂移。
+            var normal = RunBbox(dwg, _dir, "-600,0,100,1300");
+            Assert.Equal(1, normal.DimCount);
+            Assert.True(normal.AnchorTotal >= 1);
+            Assert.Equal("AnchorSnapDrift", normal.Kind);
+            Assert.Equal("defpoint2", normal.Which);
+            Assert.Equal("High", normal.Severity);
+
+            // 反向角点（x1>x2、y1>y2）→ 逐轴 min/max 归一 → 审计语义与正序角点一致。
+            var reversed = RunBbox(dwg, _dir, "100,1300,-600,0");
+            Assert.Equal(1, reversed.DimCount);
+            Assert.True(reversed.AnchorTotal >= 1);
+            Assert.Equal("AnchorSnapDrift", reversed.Kind);
+            Assert.Equal("defpoint2", reversed.Which);
+            Assert.Equal("High", reversed.Severity);
+            Assert.Equal(normal, reversed);
+        }
+        finally
+        {
+            CommandRouter.TryExplodeOverrideForTests = null;
+            Directory.Delete(srcDir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Cli_DimAudit_DxfSource_TarchDecodeUnavailable()
     {
         // PF-1：DXF 源不得走恒等复制炸开（DXF 字节落到 .exploded.dwg 会被 DWG reader 拒）——

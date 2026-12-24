@@ -267,7 +267,7 @@ public static class TarchAssembler
             warnings.Add(offsetReason);
         }
         var dimensionRun = fields.DimensionRun
-            ?? (string.Equals(dxfClass, "TCH_DIMENSION2", StringComparison.Ordinal)
+            ?? (string.Equals(dxfClass, "TCH_DIMENSION2", StringComparison.OrdinalIgnoreCase)
                 ? new TchDimensionRunView(null, null, null, null, null, null, Array.Empty<double>(), Array.Empty<string>(), "not_found")
                 : null);
         return new TarchDecodedRecord(

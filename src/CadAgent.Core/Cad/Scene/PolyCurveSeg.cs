@@ -24,6 +24,6 @@ public abstract record PolyCurveSeg
     /// </summary>
     public sealed record Shallow(ProjectedArc Arc, Vec2 A, Vec2 B) : PolyCurveSeg
     {
-        public ProjectedArc Arc { get; init; } = Arc;
+        public new ProjectedArc Arc { get; init; } = Arc;
     }
 }
