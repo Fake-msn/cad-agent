@@ -1,18 +1,104 @@
 {
   "name": "arch-s1",
   "explode": "identity-override",
-  "dimensionCount": 12,
+  "dimensionCount": 2020,
   "dimensionSources": {
     "ordinary": 12,
-    "tarchDimension2": 0,
+    "tarchDimension2": 2008,
     "deduped": 0,
     "skippedNonLinear": 0,
     "skippedAnnotationText": 0
   },
-  "anchorTotal": 0,
-  "anchorTruncated": false,
-  "chainTotal": 0,
-  "chainTruncated": false,
-  "anchorSamples": [],
-  "chainSamples": []
+  "anchorTotal": 835,
+  "anchorTruncated": true,
+  "chainTotal": 926,
+  "chainTruncated": true,
+  "anchorSamples": [
+    {
+      "handle": "1D4F",
+      "anchorWhich": "defpoint1",
+      "kind": "AnchorOrphaned",
+      "severity": "High",
+      "shown": "",
+      "measuredCad": 44580,
+      "axisDriftCad": null
+    },
+    {
+      "handle": "1D4F",
+      "anchorWhich": "defpoint2",
+      "kind": "AnchorOrphaned",
+      "severity": "High",
+      "shown": "",
+      "measuredCad": 44580,
+      "axisDriftCad": null
+    },
+    {
+      "handle": "1D50",
+      "anchorWhich": "defpoint1",
+      "kind": "AnchorOrphaned",
+      "severity": "High",
+      "shown": "",
+      "measuredCad": 3480,
+      "axisDriftCad": null
+    }
+  ],
+  "chainSamples": [
+    {
+      "totalHandle": "1F82",
+      "kind": "ChainOverlap",
+      "severity": "High",
+      "totalShown": "",
+      "geometricDiffCad": -20530,
+      "subHandles": [
+        "1FA8",
+        "22F0",
+        "1FA8",
+        "22F0",
+        "1FA8",
+        "1FA8",
+        "22F0",
+        "1FA8",
+        "1FA8",
+        "1FA8"
+      ]
+    },
+    {
+      "totalHandle": "1F84",
+      "kind": "ChainOverlap",
+      "severity": "High",
+      "totalShown": "",
+      "geometricDiffCad": -20530,
+      "subHandles": [
+        "1FA8",
+        "22F0",
+        "1FA8",
+        "22F0",
+        "1FA8",
+        "1FA8",
+        "22F0",
+        "1FA8",
+        "1FA8",
+        "1FA8"
+      ]
+    },
+    {
+      "totalHandle": "22F1",
+      "kind": "ChainOverlap",
+      "severity": "High",
+      "totalShown": "",
+      "geometricDiffCad": -20530,
+      "subHandles": [
+        "1FA8",
+        "22F0",
+        "1FA8",
+        "22F0",
+        "1FA8",
+        "1FA8",
+        "22F0",
+        "1FA8",
+        "1FA8",
+        "1FA8"
+      ]
+    }
+  ]
 }

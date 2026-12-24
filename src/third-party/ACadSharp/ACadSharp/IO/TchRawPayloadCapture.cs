@@ -7,7 +7,7 @@ namespace ACadSharp.IO;
 /// <param name="DxfClassName">DXF 类名原文（如 TCH_DRAWINGNAME）。</param>
 /// <param name="RawBytes">对象数据区原始字节（口径由金标 rawBytesLen 校准）。</param>
 /// <param name="LayerHandle">图层句柄（图元才有；非图元为 null）。</param>
-public sealed record TchRawPayload(ulong Handle, string DxfClassName, byte[] RawBytes, ulong? LayerHandle);
+public sealed record TchRawPayload(ulong Handle, string DxfClassName, byte[] RawBytes, ulong? LayerHandle, byte[]? TextBytes = null, byte[]? HandleBytes = null, byte[]? ClassBytes = null);
 
 /// <summary>天正原始负载捕获容器（读取期收集，随 <see cref="DwgReader.TchPayloads"/> 暴露）。</summary>
 public sealed class TchRawPayloadCapture

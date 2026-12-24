@@ -54,12 +54,59 @@ public static class TarchDecodeService
         try
         {
             var record = TarchAssembler.Decode(handle, payload.DxfClassName, layer, payload.RawBytes);
+            if (record is not null)
+            {
+                record = OverlayEncryptedDimension2(payload, record);
+            }
             return record ?? FallbackWithDimensionRun(payload, handle, layer, "decode-error: NotDecodable");
         }
         catch (Exception ex)
         {
             return FallbackWithDimensionRun(payload, handle, layer, "decode-error: " + ex.GetType().Name);
         }
+    }
+
+    /// <summary>
+    /// 加密路（V8/V10, AC1027）TCH_DIMENSION2 覆盖：解出的量测串/文本表覆盖旧启发式 DimensionRun。
+    /// 未解出（旧格式 AC1018、无文本流、结构不符）→ 原样返回。
+    /// </summary>
+    private static TarchDecodedRecord OverlayEncryptedDimension2(TchRawPayload payload, TarchDecodedRecord record)
+    {
+        if (!string.Equals(payload.DxfClassName, "TCH_DIMENSION2", StringComparison.OrdinalIgnoreCase))
+        {
+            return record;
+        }
+        if (payload.TextBytes is not { Length: > 0 } textBytes
+            || payload.ClassBytes is not { Length: > 0 } classBytes)
+        {
+            return record;
+        }
+        TchEncDim2Result? enc;
+        try
+        {
+            IReadOnlyList<string> strs = TchEncDim2Decoder.ReadTextStrings(textBytes);
+            enc = TchEncDim2Decoder.Decode(classBytes, strs);
+        }
+        catch
+        {
+            return record;
+        }
+        if (enc is null)
+        {
+            return record;
+        }
+        List<string> labels = enc.TextEntries.Select(t => t.Text).ToList();
+        var run = new TchDimensionRunView(
+            enc.Origin.X,
+            enc.Origin.Y,
+            enc.D168,
+            enc.D170,
+            null,
+            null,
+            enc.Segments,
+            labels,
+            null);
+        return record with { DimensionRun = run };
     }
 
     /// <summary>

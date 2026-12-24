@@ -89,6 +89,9 @@ namespace ACadSharp.IO.DWG
 
 		private long _objectInitialPos = 0;
 
+		/// <summary>类专有数据起点（公共段结束处）比特位点；供天正载荷捕获使用。</summary>
+		private long _classDataStartPos = -1;
+
 		/// <summary>
 		/// Reader to handle the object data.
 		/// </summary>
@@ -6098,10 +6101,83 @@ namespace ACadSharp.IO.DWG
 
 				var sr = DwgStreamReaderBase.GetStreamHandler(this._version,
 					HugeMemoryStream.Clone(this._memoryStream), this._reader.Encoding);
+				// RawBytes 口径固定为对象数据起点起 _size 字节（金标 rawBytesLen 基准，R-9）。
 				sr.SetPositionInBits(this._objectInitialPos);
 				byte[] raw = sr.ReadBytes((int)this._size);
 
-				this.TchCapture.Add(new TchRawPayload(this._currentHandle, c.DxfName, raw, entityTemplate.LayerHandle));
+				// 类专有数据起点（公共段结束处）原始字节：天正 dwgInFields 的真正起点（加密路/原生解码用）。
+				byte[] classRaw = null;
+				try
+				{
+					long endBits = this._objectInitialPos + ((long)this._size * 8);
+					long startBits = this._classDataStartPos >= 0 ? this._classDataStartPos : this._objectInitialPos;
+					int classLen = (int)((endBits - startBits) / 8);
+					if (classLen > 0)
+					{
+						var csr = DwgStreamReaderBase.GetStreamHandler(this._version,
+							HugeMemoryStream.Clone(this._memoryStream), this._reader.Encoding);
+						csr.SetPositionInBits(startBits);
+						classRaw = csr.ReadBytes(classLen);
+					}
+				}
+				catch { }
+
+				// 文本流（R2010+ 三流分离）：从当前 textReader 位置到 handle 段起点。
+				// 未知实体不解析类专有数据 → 文本从未被读，位置仍在文本段起点。
+				byte[] textRaw = null;
+				try
+				{
+					if (this.R2010Plus && this._textReader != null && this._handleSectionOffset > 0)
+					{
+						long tStart = this._textReader.PositionInBits();
+						long tEnd = this._handleSectionOffset;
+						if (tEnd > tStart)
+						{
+							var tr = DwgStreamReaderBase.GetStreamHandler(this._version,
+								HugeMemoryStream.Clone(this._memoryStream), this._reader.Encoding);
+							tr.SetPositionInBits(tStart);
+							int tLen = (int)((tEnd - tStart + 7) / 8);
+							textRaw = tr.ReadBytes(tLen);
+						}
+					}
+				}
+				catch { }
+
+				// 句柄流（R2010+ 三流分离）：从 handleSectionOffset 到对象数据区末尾。
+				byte[] handleRaw = null;
+				try
+				{
+					if (this.R2010Plus && this._handlesReader != null && this._handleSectionOffset > 0)
+					{
+						long hStart = this._handleSectionOffset;
+						long hEnd = this._objectInitialPos + ((long)this._size * 8);
+						if (hEnd > hStart)
+						{
+							var hr = DwgStreamReaderBase.GetStreamHandler(this._version,
+								HugeMemoryStream.Clone(this._memoryStream), this._reader.Encoding);
+							hr.SetPositionInBits(hStart);
+							int hLen = (int)((hEnd - hStart + 7) / 8);
+							handleRaw = hr.ReadBytes(hLen);
+						}
+					}
+					else if (!this.R2010Plus && this._handlesReader != null)
+					{
+						// AC1018 等旧版：句柄区在对象数据末尾（updateHandleReader 定位）
+						long hStart = this._handlesReader.PositionInBits();
+						long hEnd = this._objectInitialPos + ((long)this._size * 8);
+						if (hEnd > hStart)
+						{
+							var hr = DwgStreamReaderBase.GetStreamHandler(this._version,
+								HugeMemoryStream.Clone(this._memoryStream), this._reader.Encoding);
+							hr.SetPositionInBits(hStart);
+							int hLen = (int)((hEnd - hStart + 7) / 8);
+							handleRaw = hr.ReadBytes(hLen);
+						}
+					}
+				}
+				catch { }
+
+				this.TchCapture.Add(new TchRawPayload(this._currentHandle, c.DxfName, raw, entityTemplate.LayerHandle, textRaw, handleRaw, classRaw));
 			}
 			catch
 			{
@@ -7200,6 +7276,8 @@ namespace ACadSharp.IO.DWG
 			CadUnknownEntityTemplate template = new CadUnknownEntityTemplate(entity);
 
 			this.readCommonEntityData(template);
+			// 公共段结束 = 类专有数据起点（天正 TCH_*/TDb* 的 dwgInFields 从这里开始读）
+			this._classDataStartPos = this._objectReader.PositionInBits();
 
 			return template;
 		}

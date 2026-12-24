@@ -5,10 +5,12 @@
 //   + TarchDecodeService.DecodeFile(copy) → DimAuditService.Run(exploded, tarch, ArchRuleSet.Empty, null,
 //   "ok", false, [])；样本取排序后前 3 条。
 // - 守恒：dimensionCount == ordinary + tarchDimension2 − deduped（5 标本全成立）。
-// - TCH_DIMENSION2 量测串：T8 实测 5 标本的 TCH_DIMENSION2 量测串均未解出（上游启发式提取器能力边界，
-//   见 spec §3.3/§7 与 plan R-13 T8 修订）→ tarchDimension2 实测 0（5/5 golden 一致，并非手工填写）。
-//   Golden_Fixtures_SelfCheck 以实测钉断言 == 0；若上游提取器日后修复，重生成 golden 时此断言应随 golden
-//   一并更新。
+// - TCH_DIMENSION2 量测串：加密路解码器（TchEncDim2Decoder）已解出 AC1027 标本的 TCH_DIMENSION2
+//   量测串——arch-s1（AC1027，V8 ver18=0x11）668 条 dim2 全解（segSum=2008）→ tarchDimension2=2008；
+//   arch-s2/elec-tdbe-02 无 TCH_DIMENSION2；arch-s3（136 条）/elec-tdbe-01（6 条）为 AC1018（V5 旧格式）
+//   payload，加密路解码器未覆盖 → 仍为 0。golden 已按新实测重生成。
+//   Golden_Fixtures_SelfCheck 以实测量测钉（ExpectedTarchDimension2）；后续补 V5 路径时重生成 golden 并
+//   同步更新该表（不手改数字）。
 using CadAgent.Core;
 using CadAgent.Core.Cad.DimAudit;
 using CadAgent.Data;
@@ -27,6 +29,21 @@ public class DimAuditGoldenTests
         ("arch-s3", CadAgent.Data.Tests.Tarch.TarchSpecimens.ArchS3),
         ("elec-tdbe-01", CadAgent.Data.Tests.Tarch.TarchSpecimens.ElecTdbe01),
         ("elec-tdbe-02", CadAgent.Data.Tests.Tarch.TarchSpecimens.ElecTdbe02),
+    };
+
+    /// <summary>
+    /// 实测钉：各标本 tarchDimension2 期望值（golden 同值）。
+    /// arch-s1（AC1027）668 条 TCH_DIMENSION2 经加密路解码逐段展开 2008 段；arch-s3/elec-tdbe-01
+    /// 是 AC1018（V5 旧格式）payload，加密路解码器未覆盖；arch-s2/elec-tdbe-02 无 TCH_DIMENSION2。
+    /// 后续补 V5 路径时，重生成 golden 并同步更新本表（不手改数字）。
+    /// </summary>
+    private static readonly Dictionary<string, int> ExpectedTarchDimension2 = new()
+    {
+        ["arch-s1"] = 2008,
+        ["arch-s2"] = 0,
+        ["arch-s3"] = 0,
+        ["elec-tdbe-01"] = 0,
+        ["elec-tdbe-02"] = 0,
     };
 
     [Fact]
@@ -49,10 +66,8 @@ public class DimAuditGoldenTests
             Assert.Equal(
                 g.DimensionCount,
                 g.DimensionSources.Ordinary + g.DimensionSources.TarchDimension2 - g.DimensionSources.Deduped);
-            // 实测钉（全 5 个 golden）：T8 实测 5 标本 TCH_DIMENSION2 量测串均未解出（上游启发式提取器能力边界，
-            // 见 spec §3.3/§7 与 plan R-13 T8 修订）→ tarchDimension2 实测 0。
-            // 若上游提取器日后修复，重生成 golden 时此断言应随 golden 一并更新（不手改数字）。
-            Assert.Equal(0, g.DimensionSources.TarchDimension2);
+            // 实测钉：tarchDimension2 与 golden/期望表一致（见 ExpectedTarchDimension2 注释）。
+            Assert.Equal(ExpectedTarchDimension2[name], g.DimensionSources.TarchDimension2);
         }
     }
 

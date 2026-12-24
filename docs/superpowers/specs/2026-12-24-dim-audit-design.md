@@ -94,6 +94,29 @@ DWG 原件 ──┬─► [提取层A 普通 DIMENSION] 炸开件读 DIMENSION 
 - 非有限值（NaN/∞）的段丢弃 + warning，不拖累整条记录。
 - `text_xy` 对 TCH 侧未解码（文本位置不在量测串内）：取该段 `dim_line_point` 沿线中点并向输出契约披露该语义（§4 注记），不标称「文本位置」。
 
+### 3.3.1 加密路解码落地（2026-12-25 closure）
+
+T8 之后天正 `TCH_DIMENSION2` 加密路已完成逆向并接入（`TchEncDim2Decoder`，Core）：
+主数据流 + 文本流三流分离捕获 → 配对加密数值串解密（V8 `ver18=0x11` / V10 `ver18=0x12`）→
+量测串/文本表（`flags & 4` 原文直读）解出，`TarchDecodeService` 用解出结果覆盖 `DimensionRun`。
+实测（与 T8 口径同链，golden 按新实测重生成）：
+
+| 标本 | TCH_DIMENSION2 条数 | 解出 | tarchDimension2（逐段展开） |
+|---|---|---|---|
+| arch-s1（AC1027） | 668 | 668/668 | **2008** |
+| arch-s2 / elec-tdbe-02 | 0 | — | 0 |
+| arch-s3（AC1018） | 136 | 0（V5 旧格式未覆盖） | 0 |
+| elec-tdbe-01（AC1018） | 6 | 0（V5 旧格式未覆盖） | 0 |
+
+- arch-s1 新实测：`dimensionCount=2020`（ordinary 12 + tarchDimension2 2008 − deduped 0）、
+  `anchorTotal=835`（Truncated）、`chainTotal=926`（Truncated）、`warnings=21`
+  （21 条 `dim2 标注文本与段数不匹配`：23 条带文本记录中仅 2 条标签数与段数相等）。
+- 坐标帧：主数据流 origin 三点位流内顺序为 (Y, Z, X)（实测：与 exploded DXF 坐标集对拍，
+  第 1 值 ∈ Y 值集 480/668、第 3 值 ∈ X 值集 367/668；按 `X=第3, Y=第1` 映射段端点精确命中 DXF 坐标对）。
+- 披露：arch-s1 锚点/链异常量大（835/926，均截断）主要来自 TCH 尺寸锚点落在非原生几何上
+  （TCH 自定义实体不在 ACadSharp 场景内）——为当前切片实测真相，是否后续补 TCH 几何入场景另议。
+- 遗留：AC1018（V5 旧格式）的 s3 136 条 / elec-01 6 条尚未走加密路解码，仍为 0。
+
 ### 3.4 去重与合并
 
 - 去重键：`handle`（规范化大写十六进制，与上游 handle 口径一致）。
