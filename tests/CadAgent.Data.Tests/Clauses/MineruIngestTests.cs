@@ -49,6 +49,29 @@ public class MineruIngestTests
             new(System.Net.HttpStatusCode.OK) { Content = new StringContent(s, System.Text.Encoding.UTF8, "application/json") };
     }
 
+    private static HttpResponseMessage Json(string s) =>
+        new(System.Net.HttpStatusCode.OK) { Content = new StringContent(s, System.Text.Encoding.UTF8, "application/json") };
+
+    private sealed class ScriptHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, HttpResponseMessage> _respond;
+        public ScriptHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) => _respond = respond;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            => Task.FromResult(_respond(request));
+    }
+
+    /// <summary>建批+上传成功，轮询响应由 pollRespond 生成（钉轮询错误分支）。</summary>
+    private static Func<HttpRequestMessage, HttpResponseMessage> BatchOkPoll(Func<HttpResponseMessage> pollRespond) =>
+        req =>
+        {
+            string url = req.RequestUri!.ToString();
+            if (req.Method == HttpMethod.Post && url.EndsWith("/file-urls/batch"))
+                return Json("""{"code":0,"data":{"batch_id":"b1","file_urls":["https://upload/x"]}}""");
+            if (req.Method == HttpMethod.Put) return new HttpResponseMessage(System.Net.HttpStatusCode.OK);
+            if (req.Method == HttpMethod.Get && url.EndsWith("/extract-results/batch/b1")) return pollRespond();
+            return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+        };
+
     [Fact]
     public async Task Client_PollsAndExtractsLayoutJson()
     {
@@ -116,5 +139,81 @@ public class MineruIngestTests
             Assert.Contains(r.Warnings, w => w.Contains("兜底"));
         }
         finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public async Task Client_CreateBatchMissingMsg_ThrowsCleanError()
+    {
+        // 建批错误分支缺 msg 字段 → 干净 InvalidOperationException（含 code），而非 KeyNotFoundException
+        var handler = new ScriptHandler(_ => Json("""{"code":1002}"""));
+        using var client = new MineruClient("tok", handler) { PollInterval = TimeSpan.Zero };
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.ExtractLayoutJsonAsync("a.pdf", new byte[] { 1 }, new CadAgent.Core.MineruOptions()));
+        Assert.Contains("建批失败", ex.Message);
+        Assert.Contains("code=1002", ex.Message);
+    }
+
+    [Fact]
+    public async Task Client_PollHttpError_ThrowsCleanError()
+    {
+        // 轮询非 2xx → 干净「轮询失败 HTTP …」，而非 JsonException
+        var handler = new ScriptHandler(BatchOkPoll(() =>
+            new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError)));
+        using var client = new MineruClient("tok", handler) { PollInterval = TimeSpan.Zero };
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.ExtractLayoutJsonAsync("a.pdf", new byte[] { 1 }, new CadAgent.Core.MineruOptions()));
+        Assert.Contains("轮询失败", ex.Message);
+        Assert.Contains("500", ex.Message);
+    }
+
+    [Fact]
+    public async Task Client_PollErrorCode_ThrowsCleanError()
+    {
+        // 轮询 2xx 但 code != 0 → 干净「轮询失败 code=… msg=…」
+        var handler = new ScriptHandler(BatchOkPoll(() =>
+            Json("""{"code":1002,"msg":"quota exceeded"}""")));
+        using var client = new MineruClient("tok", handler) { PollInterval = TimeSpan.Zero };
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.ExtractLayoutJsonAsync("a.pdf", new byte[] { 1 }, new CadAgent.Core.MineruOptions()));
+        Assert.Contains("轮询失败", ex.Message);
+        Assert.Contains("code=1002", ex.Message);
+        Assert.Contains("quota exceeded", ex.Message);
+    }
+
+    [Fact]
+    public async Task Client_PollEmptyExtractResult_ThrowsCleanError()
+    {
+        // extract_result 空数组 → 干净「轮询返回空结果」，而非 IndexOutOfRangeException
+        var handler = new ScriptHandler(BatchOkPoll(() =>
+            Json("""{"code":0,"data":{"extract_result":[]}}""")));
+        using var client = new MineruClient("tok", handler) { PollInterval = TimeSpan.Zero };
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.ExtractLayoutJsonAsync("a.pdf", new byte[] { 1 }, new CadAgent.Core.MineruOptions()));
+        Assert.Contains("空结果", ex.Message);
+    }
+
+    [Fact]
+    public async Task Client_PollInvalidJson_ThrowsCleanError()
+    {
+        // 轮询 2xx 但非 JSON 错误形 → 干净「轮询响应非法 JSON」，而非 JsonException
+        var handler = new ScriptHandler(BatchOkPoll(() =>
+            new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            { Content = new StringContent("<html>bad gateway</html>", System.Text.Encoding.UTF8, "text/html") }));
+        using var client = new MineruClient("tok", handler) { PollInterval = TimeSpan.Zero };
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.ExtractLayoutJsonAsync("a.pdf", new byte[] { 1 }, new CadAgent.Core.MineruOptions()));
+        Assert.Contains("非法 JSON", ex.Message);
+    }
+
+    [Fact]
+    public async Task Client_PollDoneMissingZipUrl_ThrowsCleanError()
+    {
+        // state=done 但缺 full_zip_url → 干净报错，而非 KeyNotFoundException
+        var handler = new ScriptHandler(BatchOkPoll(() =>
+            Json("""{"code":0,"data":{"extract_result":[{"data_id":"1","state":"done"}]}}""")));
+        using var client = new MineruClient("tok", handler) { PollInterval = TimeSpan.Zero };
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.ExtractLayoutJsonAsync("a.pdf", new byte[] { 1 }, new CadAgent.Core.MineruOptions()));
+        Assert.Contains("full_zip_url", ex.Message);
     }
 }

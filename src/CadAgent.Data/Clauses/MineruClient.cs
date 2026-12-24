@@ -58,8 +58,14 @@ public sealed class MineruClient : IMineruClient, IDisposable
         if (!postResp.IsSuccessStatusCode)
             throw new InvalidOperationException($"MinerU 建批失败 HTTP {(int)postResp.StatusCode}");
         using var d = JsonDocument.Parse(postJson);
-        if (d.RootElement.GetProperty("code").GetInt32() != 0)
-            throw new InvalidOperationException($"MinerU 建批失败 code={d.RootElement.GetProperty("code").GetInt32()} msg={d.RootElement.GetProperty("msg").GetString()}");
+        int code = d.RootElement.GetProperty("code").GetInt32();
+        if (code != 0)
+        {
+            // msg 可能缺省——TryGetProperty 给固定文案，不抛 KeyNotFoundException（错误诊断如实报 code）
+            string msg = d.RootElement.TryGetProperty("msg", out var bm) ? bm.GetString() ?? "" : "";
+            throw new InvalidOperationException(
+                $"MinerU 建批失败 code={code} msg={(msg.Length > 0 ? msg : "（响应无 msg 字段）")}");
+        }
         string batchId = d.RootElement.GetProperty("data").GetProperty("batch_id").GetString()!;
         string uploadUrl = d.RootElement.GetProperty("data").GetProperty("file_urls")[0].GetString()!;
 
@@ -76,20 +82,43 @@ public sealed class MineruClient : IMineruClient, IDisposable
             poll.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
             using var pollResp = await _http.SendAsync(poll, ct);
             string pj = await pollResp.Content.ReadAsStringAsync(ct);
-            using var pd = JsonDocument.Parse(pj);
-            var item = pd.RootElement.GetProperty("data").GetProperty("extract_result")[0];
-            string state = item.TryGetProperty("state", out var st) ? st.GetString() ?? "" : "";
-            if (state == "done")
+            // 轮询响应全面体检：非 2xx / 非法 JSON / 缺 code / code != 0 / extract_result 空 → 干净 InvalidOperationException
+            if (!pollResp.IsSuccessStatusCode)
+                throw new InvalidOperationException($"MinerU 轮询失败 HTTP {(int)pollResp.StatusCode}");
+            JsonDocument pd;
+            try { pd = JsonDocument.Parse(pj); }
+            catch (JsonException je) { throw new InvalidOperationException("MinerU 轮询响应非法 JSON", je); }
+            using (pd)
             {
-                string zipUrl = item.GetProperty("full_zip_url").GetString()!;
-                using var zipResp = await _http.GetAsync(zipUrl, ct);
-                byte[] zipBytes = await zipResp.Content.ReadAsByteArrayAsync(ct);
-                return ExtractLayoutJsonFromZip(zipBytes);
+                var root = pd.RootElement;
+                if (!root.TryGetProperty("code", out var pc) || !pc.TryGetInt32(out int pollCode))
+                    throw new InvalidOperationException("MinerU 轮询失败：响应缺 code 字段");
+                if (pollCode != 0)
+                {
+                    string pmsg = root.TryGetProperty("msg", out var pm) ? pm.GetString() ?? "" : "";
+                    throw new InvalidOperationException(
+                        $"MinerU 轮询失败 code={pollCode} msg={(pmsg.Length > 0 ? pmsg : "（响应无 msg 字段）")}");
+                }
+                if (!root.TryGetProperty("data", out var dataEl) || dataEl.ValueKind != JsonValueKind.Object
+                    || !dataEl.TryGetProperty("extract_result", out var arr) || arr.ValueKind != JsonValueKind.Array
+                    || arr.GetArrayLength() == 0)
+                    throw new InvalidOperationException("MinerU 轮询返回空结果");
+                var item = arr[0];
+                string state = item.TryGetProperty("state", out var st) ? st.GetString() ?? "" : "";
+                if (state == "done")
+                {
+                    if (!item.TryGetProperty("full_zip_url", out var zu) || zu.ValueKind != JsonValueKind.String)
+                        throw new InvalidOperationException("MinerU 轮询结果缺 full_zip_url");
+                    string zipUrl = zu.GetString()!;
+                    using var zipResp = await _http.GetAsync(zipUrl, ct);
+                    byte[] zipBytes = await zipResp.Content.ReadAsByteArrayAsync(ct);
+                    return ExtractLayoutJsonFromZip(zipBytes);
+                }
+                if (state == "failed")
+                    throw new InvalidOperationException(
+                        $"MinerU 解析失败: {(item.TryGetProperty("err_msg", out var em) ? em.GetString() : "")}");
+                await Task.Delay(PollInterval, ct);
             }
-            if (state == "failed")
-                throw new InvalidOperationException(
-                    $"MinerU 解析失败: {(item.TryGetProperty("err_msg", out var em) ? em.GetString() : "")}");
-            await Task.Delay(PollInterval, ct);
         }
         throw new InvalidOperationException($"MinerU 轮询超时（{MaxPolls} 次）");
     }
