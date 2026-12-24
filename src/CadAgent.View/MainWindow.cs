@@ -943,9 +943,15 @@ public sealed class MainWindow : Window
         var chatSend = new Button { Content = "发送", Margin = new Thickness(4, 2) };
         chatSend.Click += OnChatSendClick;
         ChatSendButton = chatSend;
+        // T8 修复轮 1（发现 2）：取消当前轮按钮（spec §5.1 用户取消 H-4 入口）——
+        // 仅 Chat.IsBusy 时可用（UpdateChatPanel 同步），Click → Chat.Cancel()。
+        var chatCancel = new Button { Content = "取消", Margin = new Thickness(4, 2), IsEnabled = false };
+        chatCancel.Click += OnChatCancelClick;
+        ChatCancelButton = chatCancel;
         var chatSendRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         chatSendRow.Children.Add(newChat);
         chatSendRow.Children.Add(chatSend);
+        chatSendRow.Children.Add(chatCancel);
 
         var planError = new TextBlock
         {
@@ -1786,6 +1792,9 @@ public sealed class MainWindow : Window
 
     /// <summary>发送按钮（原 GeneratePlanButton 重命名迁移；busy 期间禁用 + Chat.IsBusy 重入闸）。</summary>
     internal Button? ChatSendButton { get; }
+
+    /// <summary>取消当前轮按钮（T8 修复轮 1：spec §5.1 用户取消 H-4 入口；仅 Chat.IsBusy 时可用）。</summary>
+    internal Button? ChatCancelButton { get; }
 
     /// <summary>对话消息列表（ChatMessageRow 行：你/助手 前缀 + 文本）。</summary>
     internal ItemsControl? ChatMessagesList { get; }
@@ -3407,6 +3416,11 @@ public sealed class MainWindow : Window
         // 结构闸在 OnSendIssuesToChatClick 首段，IsEnabled 只是视觉提示）。
         if (SendToChatButton is not null) SendToChatButton.IsEnabled = !busy && !_diffBusy
             && !(PlanPreview?.IsBusy ?? false) && !(Chat?.IsBusy ?? false);
+        // T8 修复轮 1（发现 1）：对话发送按钮 busy 同步禁用（镜像 SendToChatButton 口径，
+        // 同公式含 diff/预览编排/对话轮 busy；结构闸在 OnChatSendClick 首段，IsEnabled
+        // 只是视觉提示——编辑在途不得保持可点，防 torn read）。
+        if (ChatSendButton is not null) ChatSendButton.IsEnabled = !busy && !_diffBusy
+            && !(PlanPreview?.IsBusy ?? false) && !(Chat?.IsBusy ?? false);
     }
 
     /// <summary>T5：幅面下拉选择 → 刷新画布为该幅面图元（用户交互触发，重新 Fit 到新内容）。
@@ -3616,22 +3630,35 @@ public sealed class MainWindow : Window
 
     /// <summary>chat-dialog T8：发送（async void 包装 Chat.SendAsync）。
     /// 重入闸在 Chat.SendAsync（IsBusy 一键一发）+ busy 同步禁用（UpdateChatPanel）；
-    /// 异常入错误通道（SetPlanError，镜像既有 async void 惯例），不崩进程。</summary>
+    /// 异常入错误通道（SetPlanError，镜像既有 async void 惯例），不崩进程。
+    /// T8 修复轮 1（发现 1）：_editBusy/_diffBusy/PlanPreview.IsBusy 硬闸——IsEnabled
+    /// 只是视觉提示，RaiseEvent 可绕过禁用态；Chat.SendAsync 开轮 _session.ComputeHash()
+    /// 与 chat-turn 审计的 ComputeHash 均为无会话闸读点，在途触达=torn read（I2/T10
+    /// 同类防线，镜像旧 OnGeneratePlanClick 硬闸），编辑/diff/预览编排在途一律忽略。</summary>
     private async void OnChatSendClick(object? sender, RoutedEventArgs e)
     {
+        if (_editBusy || _diffBusy || (PlanPreview?.IsBusy ?? false)) return; // 结构硬闸：在途一律忽略
         if (Chat is null || ChatInput is null) return;
         string text = ChatInput.Text ?? "";
         if (string.IsNullOrWhiteSpace(text)) return;
         ChatInput.Text = "";
-        try { await Chat.SendAsync(text); }
+        Task turn = Chat.SendAsync(text); // 同步段置 IsBusy=true 先于首个 await
+        UpdateChatPanel(); // 轮在途 UI 同步（发送禁用 / 取消按钮启用，发现 2）
+        try { await turn; }
         catch (Exception ex) { SetPlanError(ex.Message); }
         finally { UpdateChatPanel(); }
     }
 
+    /// <summary>T8 修复轮 1（发现 2）：取消当前对话轮（spec §5.1 用户取消 H-4）——
+    /// Chat.Cancel() 取消在途路由 LLM/查询/写图预览，该轮落 turn_cancelled 不进后续上下文。
+    /// 结构闸不必重复：无在途轮时 Cancel 空操作（_cts 为 null）。</summary>
+    private void OnChatCancelClick(object? sender, RoutedEventArgs e) => Chat?.Cancel();
+
     /// <summary>chat-dialog T8：对话面板刷新——消息列表 + stale 横幅 + 发送按钮 busy 态
     /// + 错误通道（计划错误优先，聊天错误兜底）。事件经 Dispatcher.Post marshal 到
     /// UI 线程后调用；发送完成也同步刷新。会话下拉随消息变化刷新（新会话文件在首轮
-    /// 落盘后出现；初始装配经构造尾 UpdateChatPanel 覆盖）。</summary>
+    /// 落盘后出现；初始装配经构造尾 UpdateChatPanel 覆盖）。
+    /// T8 修复轮 1（发现 2）：取消按钮仅 Chat.IsBusy 时可用（用户取消当前轮 H-4 入口）。</summary>
     private void UpdateChatPanel()
     {
         if (Chat is null) return;
@@ -3639,6 +3666,8 @@ public sealed class MainWindow : Window
         if (ChatStaleBanner is not null) ChatStaleBanner.IsVisible = Chat.IsStale;
         if (ChatSendButton is not null)
             ChatSendButton.IsEnabled = !(_editBusy || _diffBusy || Chat.IsBusy || (PlanPreview?.IsBusy ?? false));
+        if (ChatCancelButton is not null)
+            ChatCancelButton.IsEnabled = Chat?.IsBusy ?? false; // 仅对话轮在途可用
         SetPlanError(PlanPreview?.ErrorMessage ?? Chat.ErrorMessage);
         RefreshChatSessionList();
     }

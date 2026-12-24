@@ -1071,6 +1071,49 @@ public class MainWindowHeadlessTests
     }
 
     [AvaloniaFact]
+    public async Task ChatSend_DuringInFlightEdit_BusyGate_NoSendNoRecords()
+    {
+        // T8 修复轮 1（发现 1）：对话发送在编辑/diff 在途必须吃 busy 结构闸——
+        // Chat.SendAsync 开轮 _session.ComputeHash() 与 chat-turn 审计的 ComputeHash
+        // 均为无会话闸读点（I2/T10 torn-read 同类防线）。持闸构造法镜像
+        // FillIntent_DuringInFlightEdit_BusyGate_NoFillNoAudit：RaiseEvent 绕过
+        // IsEnabled → 硬闸必须拦截：输入哨兵不变、无对话记录、无 chat-turn 审计。
+        using var f = new IssueIntentFixture();
+        await f.RefreshIssuesAsync();
+        MainWindow window = f.Window;
+        window.ChatInput!.Text = "既有意图哨兵"; // 钉住"不发送不吞输入"（硬闸先于清空）
+        ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        ClickCanvasAtWorld(window, 20, 20); // 锚点
+        await f.Gate.WaitAsync(); // 持闸：提交后的编辑确定性停在会话闸上
+        var tcs = new TaskCompletionSource();
+        // EditCompleted 先于 RunEditAsync finally 清 busy——Background 优先级续体确保清 busy 先跑。
+        void Handler() => Dispatcher.UIThread.Post(() => tcs.TrySetResult(), DispatcherPriority.Background);
+        window.Edit!.EditCompleted += Handler;
+        try
+        {
+            ClickCanvasAtWorld(window, 80, 30); // 提交 → busy，阻塞在会话闸
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(window.EditToolbar!.IsEnabled); // busy 已确立
+            Assert.False(window.ChatSendButton!.IsEnabled); // 修复①：编辑在途发送按钮同步禁用
+            window.ChatSendButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); // 绕过禁用态 → 结构闸拦截
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("既有意图哨兵", window.ChatInput.Text); // 不吞输入（硬闸在清空前）
+            Assert.Empty(f.ChatVm.Messages); // 无对话记录（不进 SendAsync）
+            Assert.DoesNotContain(f.Audit.ReadAll(), r => r.Entry.Kind == "chat-turn"); // 无 chat-turn 审计
+            f.Gate.Release();
+            await tcs.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Dispatcher.UIThread.RunJobs();
+        }
+        finally
+        {
+            window.Edit.EditCompleted -= Handler;
+            if (f.Gate.CurrentCount == 0) f.Gate.Release();
+        }
+        Assert.True(window.ChatSendButton!.IsEnabled); // busy 清除后恢复
+    }
+
+    [AvaloniaFact]
     public async Task FillIntent_InformationalOnlyChecked_ForceTag_NoRuleAdopted()
     {
         // M2（fixwave2）：第三分支钉住——Informational-only 勾选入意图带 [Informational]
