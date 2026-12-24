@@ -46,7 +46,7 @@ DWG 原件 ──┬─► [提取层A 普通 DIMENSION] 炸开件读 DIMENSION 
 - **空间/过滤**：`active_space` 沿用上游口径传模型空间名（scene 实体按 `space` 过滤）；`norm_bbox` 来自 CLI `--bbox`（可选，归一化布局坐标；缺省 None 同上游）。
 - **容差**：全部经已移植的 `ScaleContext`（`MmOrRelDiag` 等，禁硬编码常量），与上游 `run_dim_geom_audit(..., scale_ctx)` 同参同义。`ScaleContext` 只吃 `$INSUNITS`+图幅跨度+文字高，与「图纸比例/注释比例」无关。
 - **坐标、比例与块缩放**：审计全部在 CAD 单位内做几何比较，场景与尺寸同取炸开件 WCS（炸开就地把 INSERT 缩放烘焙进模型坐标）；图纸比例/注释/显示比例不参与距离。`DIMLFAC` 按上游乘入 `measured`/`shown`。未炸开的嵌套块内 DIMENSION 不入集（只读顶层 `doc.Entities`——宁可少收不引入块内比例误差）。炸开后非均匀缩放的圆弧会成为 `ELLIPSE`，场景按 `ProjectedArc`（非正交 u/v 轴）投影照常作约束，不因缺约束误报 orphaned。
-- **session 行为**：同 `archinfo extract`/`tarch` 惯例——原件只读（SHA 记账，前后不变）、不落 sidecar、脱敏输出（无绝对路径）。需要炸开时复用 extract 的「副本入项目 → 炸开」编排（含 `--no-explode` 语义不适用：dimaudit 必须炸开件才有普通 DIMENSION 与场景；炸开不可用按 §5 降级披露）。
+- **session 行为**：同 `archinfo extract`/`tarch` 惯例——原件只读（SHA 记账，前后不变）、不落源侧 sidecar（dimaudit 的项目级 tarch 解码缓存见 §4.1）、脱敏输出（无绝对路径）。需要炸开时复用 extract 的「副本入项目 → 炸开」编排（含 `--no-explode` 语义不适用：dimaudit 必须炸开件才有普通 DIMENSION 与场景；炸开不可用按 §5 降级披露）。
 
 ## 2. 移植清单与忠实度策略（方案 B）
 
@@ -105,9 +105,9 @@ DWG 原件 ──┬─► [提取层A 普通 DIMENSION] 炸开件读 DIMENSION 
 ### 4.1 命令
 
 - `archinfo dimaudit <图纸路径> [--project <目录>] [--rules <yaml>] [--bbox x1,y1,x2,y2]`
-  - 只读：原件 SHA 记账、前后核对不变；不落 sidecar；stdout JSON（脱敏：无绝对路径）。
+  - 只读：原件 SHA 记账、前后核对不变；**源目录无副作用**（不落源侧 sidecar；项目级 tarch 解码缓存 `<project>/.cadagent/tarch-decoded.json` 与 extract 同口径——终审修订）；stdout JSON（脱敏：无绝对路径）。
   - `--rules` 可选（同 extract：默认规则 ← `<agentDir>/arch-rules.yaml` ← 显式文件），用于 ② 墙线层路由具名；缺省不阻断。
-  - 流程：副本入项目 → 炸开（复用 extract 编排）→ 炸开件几何构建 scene + ②墙线并入 → 原图 TCH 解码记录（不写侧车）→ 适配器归一去重 → `RunDimGeomAudit` → 输出。
+  - 流程：副本入项目 → 炸开（复用 extract 编排）→ 炸开件几何构建 scene + ②墙线并入 → 原图 TCH 解码记录（项目级 tarch 解码缓存，与 extract 同口径；源目录无副作用）→ 适配器归一去重 → `RunDimGeomAudit` → 输出。
   - exit：0 成功（含空结果/降级，如实以 JSON 披露）；1 缺文件/原件读失败/炸开工程失败到无法出 JSON。
 - `archinfo extract <图纸> ...`：stdout 与 `arch-info.json` 增顶层 `"dimAudit"` 段（**既有键/键序/值字节不变**，同 TArch 切片 R1 输出面口径）；dimAudit 段与 `archinfo dimaudit` 同形。
 
