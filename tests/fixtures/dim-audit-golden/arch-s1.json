@@ -1,0 +1,18 @@
+{
+  "name": "arch-s1",
+  "explode": "identity-override",
+  "dimensionCount": 12,
+  "dimensionSources": {
+    "ordinary": 12,
+    "tarchDimension2": 0,
+    "deduped": 0,
+    "skippedNonLinear": 0,
+    "skippedAnnotationText": 0
+  },
+  "anchorTotal": 0,
+  "anchorTruncated": false,
+  "chainTotal": 0,
+  "chainTruncated": false,
+  "anchorSamples": [],
+  "chainSamples": []
+}

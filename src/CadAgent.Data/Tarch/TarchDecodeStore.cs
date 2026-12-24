@@ -57,7 +57,10 @@ public static class TarchDecodeStore
             // 拒绝，绝不把坏记录递给下游（TarchJson.Project 取 r.Handle 会 NRE 杀掉 extract）。
             // 校验级联镜像 UnparsedCensusStore：逐元素校验 throw → 下面 catch → 空。
             ValidateRecords(sc.Records);
-            return sc.Records;
+            // R-5：坏 DimensionRun（null 列表或非有限数值）净化为 null；旧侧车无该字段本就为 null。
+            return sc.Records
+                .Select(r => r.DimensionRun is null ? r : r with { DimensionRun = SanitizeRun(r.DimensionRun) })
+                .ToList();
         }
         catch
         {
@@ -79,6 +82,20 @@ public static class TarchDecodeStore
                 || r.TextItems is null || r.Properties is null || r.Warnings is null)
                 throw new InvalidOperationException(
                     "Invalid tarch sidecar record: handle/dxfClass must be non-null and non-empty, textItems/properties/warnings must be non-null");
+    }
+
+    /// <summary>
+    /// DimensionRun 净化（R-5）：列表非 null 且全有限、各可空数值有限才保留；否则丢弃该字段为 null
+    /// （不拒整条记录）。
+    /// </summary>
+    private static TchDimensionRunView? SanitizeRun(TchDimensionRunView run)
+    {
+        bool ok = run.Measurements is not null && run.MeasurementLabels is not null
+            && run.Measurements.All(double.IsFinite)
+            && Fin(run.AnchorX) && Fin(run.AnchorY) && Fin(run.DirectionRad)
+            && Fin(run.DimlineOffset) && Fin(run.ObjectScale);
+        return ok ? run : null;
+        static bool Fin(double? v) => v is null || double.IsFinite(v.Value);
     }
 
     /// <summary>

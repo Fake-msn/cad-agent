@@ -44,6 +44,7 @@ public enum TarchEntityKind
 /// <param name="Generation">代际："inline"（内联单字节）| "stream"（2007+ 尾部流）| "none"（两代判别皆假）。</param>
 /// <param name="RawBytesLen">原始负载字节数。</param>
 /// <param name="Warnings">上游告警字面量（experimental_heuristic 及量测串失败原因，逐字映射）。</param>
+/// <param name="DimensionRun">TCH_DIMENSION2 量测串视图（R-5：TCH_DIMENSION2 记录恒非 null，非该族记录为 null）。</param>
 public sealed record TarchDecodedRecord(
     string Handle,
     string DxfClass,
@@ -55,7 +56,8 @@ public sealed record TarchDecodedRecord(
     IReadOnlyList<TchPointTriple> PointTriples,
     string Generation,
     int RawBytesLen,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    TchDimensionRunView? DimensionRun = null);
 
 /// <summary>
 /// fields 级解码产物（对应 Rust TarchDecodedEntity 的移植子集）：decode_binary_tarch_fields
@@ -108,6 +110,9 @@ internal sealed class TarchDecodedFields
     public string? DimlineOffsetUnavailableReason { get; set; }
 
     public string? DimensionRunUnavailableReason { get; set; }
+
+    /// <summary>TCH_DIMENSION2 量测串记录层投影（R-5；其余族为 null）。</summary>
+    public TchDimensionRunView? DimensionRun { get; set; }
 }
 
 /// <summary>天正组装层（对应 tarch.rs 分类/label/fields 解码编排）。</summary>
@@ -261,6 +266,10 @@ public static class TarchAssembler
         {
             warnings.Add(offsetReason);
         }
+        var dimensionRun = fields.DimensionRun
+            ?? (string.Equals(dxfClass, "TCH_DIMENSION2", StringComparison.OrdinalIgnoreCase)
+                ? new TchDimensionRunView(null, null, null, null, null, null, Array.Empty<double>(), Array.Empty<string>(), "not_found")
+                : null);
         return new TarchDecodedRecord(
             handle,
             dxfClass,
@@ -272,7 +281,8 @@ public static class TarchAssembler
             fields.PointTriples,
             fields.Generation,
             raw.Length,
-            warnings);
+            warnings,
+            dimensionRun);
     }
 
     // ------------------------------------------------------------------
@@ -492,6 +502,7 @@ public static class TarchAssembler
                         Properties = payload.Properties,
                         PointTriples = payload.PointTriples,
                         Generation = generation,
+                        DimensionRun = new TchDimensionRunView(run.Anchor[0], run.Anchor[1], run.Direction, run.DimlineOffset, null, null, run.Segments, Array.Empty<string>(), null),
                     };
                 }
             }
@@ -939,6 +950,7 @@ public static class TarchAssembler
             // 本切片范围外）——此处仅如实供给候选。
             fields.MeasurementLabels = payload.TextItems.Select(t => t.Trim()).ToList();
             fields.Measurements = run.Segments;
+            fields.DimensionRun = new TchDimensionRunView(run.Anchor[0], run.Anchor[1], run.Direction, fields.DimlineOffset, run.ObjectScale, run.ObjectScaleSource, run.Segments, fields.MeasurementLabels, null);
         }
         else
         {
@@ -947,6 +959,7 @@ public static class TarchAssembler
                 Dimension2StreamFailure.Ambiguous => "ambiguous",
                 _ => "not_found",
             };
+            fields.DimensionRun = new TchDimensionRunView(null, null, null, null, null, null, Array.Empty<double>(), Array.Empty<string>(), fields.DimensionRunUnavailableReason);
         }
         return fields;
     }
