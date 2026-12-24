@@ -22,14 +22,21 @@ public class SettingsViewModelTests
     }
 
     private static string? _savedEnv;
+    private static string? _savedMineruToken;
 
     private static void ClearEnv()
     {
         _savedEnv = Environment.GetEnvironmentVariable("CADAGENT_LLM_API_KEY");
         Environment.SetEnvironmentVariable("CADAGENT_LLM_API_KEY", null);
+        _savedMineruToken = Environment.GetEnvironmentVariable(MineruToken.EnvVar);
+        Environment.SetEnvironmentVariable(MineruToken.EnvVar, null);
     }
 
-    private static void RestoreEnv() => Environment.SetEnvironmentVariable("CADAGENT_LLM_API_KEY", _savedEnv);
+    private static void RestoreEnv()
+    {
+        Environment.SetEnvironmentVariable("CADAGENT_LLM_API_KEY", _savedEnv);
+        Environment.SetEnvironmentVariable(MineruToken.EnvVar, _savedMineruToken);
+    }
 
     [Fact]
     public void SaveLlmProfile_StoresProfileAndKey_KeyStatusMasksPlaintext()
@@ -141,6 +148,7 @@ public class SettingsViewModelTests
     public void SaveMineru_SavesOptionsAndToken()
     {
         string dir = TempProject();
+        ClearEnv();
         try
         {
             var vm = new SettingsViewModel(dir);
@@ -152,6 +160,20 @@ public class SettingsViewModelTests
             var protector = new DpapiKeyProtector(Path.Combine(dir, ".cadagent", "keys"));
             Assert.Equal("mineru-token-5678", protector.Retrieve("mineru"));
         }
-        finally { Directory.Delete(dir, true); }
+        finally { RestoreEnv(); Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void MineruTokenStatus_EnvToken_ReturnsEnvLabel()
+    {
+        string dir = TempProject();
+        ClearEnv();
+        Environment.SetEnvironmentVariable(MineruToken.EnvVar, "mineru-env-secret-8765");
+        try
+        {
+            var vm = new SettingsViewModel(dir);
+            Assert.Equal("已配置（环境变量）", vm.MineruTokenStatus);
+        }
+        finally { RestoreEnv(); Directory.Delete(dir, true); }
     }
 }

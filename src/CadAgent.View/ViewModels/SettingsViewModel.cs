@@ -59,6 +59,8 @@ public sealed class SettingsViewModel
     {
         get
         {
+            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(MineruToken.EnvVar)))
+                return "已配置（环境变量）";
             string? t = MineruToken.Resolve(_protector);
             return string.IsNullOrEmpty(t) ? "未配置" : $"已配置（尾 {Tail(t, 4)}）";
         }
