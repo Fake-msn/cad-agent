@@ -21,6 +21,15 @@ public class ChatRouterTests
     }
 
     [Fact]
+    public void Parse_Query_ClauseAsk_EmptyTerms_Throws()
+    {
+        // T1 台账补强（终审修复波）：clause-ask 空 terms 同样必抛——此前无此测，
+        // 删 `|| cap == ClauseAsk` 判别式全绿（判别力洞）。
+        Assert.Throws<InvalidChatRouteException>(() =>
+            ChatRouter.Parse("""{"route":"query","capability":"clause-ask","terms":[]}"""));
+    }
+
+    [Fact]
     public void Parse_Query_UnknownCapability_Throws()
     {
         Assert.Throws<InvalidChatRouteException>(() =>
@@ -73,6 +82,19 @@ public class ChatRouterTests
         var r = ChatRouter.Parse("""{"route":"admin","capability":"adjudicate","params":{"ruleId":"R-1","force":"recommended","reason":"业主确认"}}""");
         Assert.Equal(ChatRouteKind.Admin, r.Kind);
         Assert.Equal("R-1", r.Params!["ruleId"]);
+    }
+
+    [Fact]
+    public void Parse_Admin_Adjudicate_ExemptOnly_Valid()
+    {
+        // Minor8 台账补强（终审修复波）：exempt:"true" 独立分支正向测（无 force 也须通过）。
+        var r = ChatRouter.Parse("""{"route":"admin","capability":"adjudicate","params":{"ruleId":"R-2","reason":"不适用本项目","exempt":"true"}}""");
+        Assert.Equal(ChatRouteKind.Admin, r.Kind);
+        Assert.Equal("R-2", r.Params!["ruleId"]);
+        Assert.Equal("true", r.Params["exempt"]);
+        // JSON 布尔形 params（StrMap 规范化为 "true"）同分支。
+        var b = ChatRouter.Parse("""{"route":"admin","capability":"adjudicate","params":{"ruleId":"R-3","reason":"x","exempt":true}}""");
+        Assert.Equal("true", b.Params!["exempt"]);
     }
 
     [Fact]

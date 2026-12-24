@@ -3,6 +3,7 @@ using ACadSharp.Tables;
 using CadAgent.Core;
 using CadAgent.Core.Chat;
 using CadAgent.Data;
+using CadAgent.Data.Clauses;
 using CadAgent.Data.Tests;
 using CadAgent.View.Services;
 using CSMath;
@@ -90,14 +91,30 @@ public class ChatQueryServiceTests
     [Fact]
     public async Task ClauseAsk_NoLlm_ReportsNeedModel()
     {
-        // 需要条款索引存在时才会走到“需要模型”分支——无索引时返回索引错误也算诚实失败
+        // T5 改实（终审修复波）：造真条款索引夹具（临时 standards-src + ClauseIndexStore.Save）
+        // 走到「需要聊天模型」分支——此前无索引停在索引错误即返回，断言仅 Hit=false 名不副实
+        // （零判别力）。现钉住：检索命中后 llm==null 必须报模型缺失文案。
         var (projectDir, session, dxf) = Fixture();
         try
         {
+            // 条文源：standards-src/extraction-test.md（HashSources 只认 extraction-*.md / MinerU_*.json）。
+            string standards = Path.Combine(projectDir, "standards-src");
+            Directory.CreateDirectory(standards);
+            File.WriteAllText(Path.Combine(standards, "extraction-test.md"),
+                "| 编号 | 条款 | 用词 | 条文 | 解释 | 形态 |\n|---|---|---|---|---|---|\n| A1 | 3.1.1 | 应 | \"配电房应设置火灾自动报警系统。\" | 解释 | TEXT |\n");
+            string agentDir = Path.Combine(projectDir, ".cadagent");
+            var hashes = ClauseIndexBuilder.HashSources(standards, Path.Combine(agentDir, "clauses-src"));
+            ClauseRecord entry = new("GB#3.1.1", "GB", null, "pending-original", "3.1.1", "配电房",
+                "配电房应设置火灾自动报警系统。", null, null, ClauseLayer.Verified, "source-text", 7, 4,
+                "standards-src/extraction-test.md", ClauseFlags.None);
+            ClauseIndexStore.Save(ClauseIndexStore.PathFor(agentDir),
+                new ClauseIndex(new[] { entry }, hashes, Array.Empty<string>()));
+
             var svc = new ChatQueryService(session, projectDir, Array.Empty<string>(), llm: null);
             var r = await svc.ExecuteAsync(new ChatRoute(ChatRouteKind.Query, ChatCapabilities.ClauseAsk,
                 new[] { "配电房" }, null, null, null));
             Assert.False(r.Hit);
+            Assert.Contains("需要聊天模型", r.Text); // 判别式：真走了「需要模型」分支，不是索引错误
         }
         finally { Cleanup(projectDir, dxf); }
     }

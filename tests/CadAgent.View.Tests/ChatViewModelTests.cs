@@ -151,23 +151,27 @@ public class ChatViewModelTests
     {
         // H-1：第一次输出非法 JSON → 错误回给模型再试 1 次 → 成功
         using var f = new Fixture();
-        var vm = f.MakeVm(client: new SequencedLlm(new[]
+        var llm = new SequencedLlm(new[]
         {
             "不是JSON",
             """{"route":"ask","question":"哪几间房？"}""",
-        }), profile: LocalProfile);
+        });
+        var vm = f.MakeVm(client: llm, profile: LocalProfile);
         await vm.SendAsync("帮我布灯");
         Assert.Equal("哪几间房？", vm.Messages[^1].Text);
+        Assert.Equal(2, llm.Calls); // T7 补强：纠错 1 次 + 首次 = 恰好 2 次（不许多打）
     }
 
     [Fact]
     public async Task RouteInvalid_TwiceFails_FailClosed_AndRetryLogged()
     {
         using var f = new Fixture();
-        var vm = f.MakeVm(client: new SequencedLlm(new[] { "垃圾1", "垃圾2" }), profile: LocalProfile);
+        var llm = new SequencedLlm(new[] { "垃圾1", "垃圾2" });
+        var vm = f.MakeVm(client: llm, profile: LocalProfile);
         await vm.SendAsync("帮我布灯");
         Assert.Equal(ChatRouter.FailClosedText, vm.Messages[^1].Text);
         Assert.Contains("route-retry", File.ReadAllText(ChatFaultLog.PathFor(f.AgentDir)));
+        Assert.Equal(2, llm.Calls); // T7 补强：同轮最多 2 次——fail-closed 后不得再打 LLM
     }
 
     [Fact]
@@ -222,6 +226,108 @@ public class ChatViewModelTests
         await vm.SendAsync("第二句也很长很长的话");
         var (records, _) = new ChatSessionStore(f.AgentDir, vm.SessionId).Load();
         Assert.Contains(records, r => r.Kind == ChatRecordKinds.Compacted);
+        // T7 补强①：compacted 记录位于该轮 user_message 之前（顺序钉死——压缩先于本轮落盘）。
+        string req2 = records.Last(r => r.Kind == ChatRecordKinds.UserMessage).ReqId;
+        int compactedAt = records.ToList().FindIndex(r => r.Kind == ChatRecordKinds.Compacted);
+        int user2At = records.ToList().FindIndex(r => r.Kind == ChatRecordKinds.UserMessage && r.ReqId == req2);
+        Assert.True(compactedAt < user2At, $"compacted @{compactedAt} 须在该轮 user_message @{user2At} 之前");
+    }
+
+    [Fact]
+    public async Task Compaction_BelowThreshold_NoCompactedRecord()
+    {
+        // T7 补强②：阈下不压缩——CompactionThresholdTokens 调大 → 两轮后无 compacted。
+        using var f = new Fixture();
+        var vm = f.MakeVm(client: new ClassifierLlm(), profile: LocalProfile);
+        vm.CompactionThresholdTokens = 1_000_000;
+        await vm.SendAsync("第一句很长很长的话");
+        await vm.SendAsync("第二句也很长很长的话");
+        var (records, _) = new ChatSessionStore(f.AgentDir, vm.SessionId).Load();
+        Assert.DoesNotContain(records, r => r.Kind == ChatRecordKinds.Compacted);
+    }
+
+    [Fact]
+    public async Task Send_SecretText_RedactedInRowsAndHistoryMirror()
+    {
+        // I3：脱敏镜像一致——UI 行（_rows）与 LLM 历史（_records → ChatHistory.Build）
+        // 含明文而文件侧已脱敏的分叉修掉（AppendRecord 入口先 Redact）。Redact 幂等。
+        // 判别式②：第二轮路由请求（fake 捕获 request.Messages = system + Build(_records)）
+        // 亦不得含明文——内存镜像同源脱敏，而非只文件干净。
+        using var f = new Fixture();
+        var capture = new CapturingLlm();
+        var vm = f.MakeVm(client: capture, profile: LocalProfile);
+        await vm.SendAsync("帮我查 sk-secret-abcdef1234567890 的配置");
+        await vm.SendAsync("继续查");
+        Assert.Contains(vm.Messages, m => m.Role == "user");
+        foreach (var row in vm.Messages)
+            Assert.DoesNotContain("sk-secret-abcdef1234567890", row.Text);
+        Assert.Contains("sk-***", vm.Messages[0].Text); // 脱敏形态落行（非整段吞掉）
+        foreach (var msg in capture.SeenMessages)
+            Assert.DoesNotContain("sk-secret-abcdef1234567890", msg.Content);
+        var (records, _) = new ChatSessionStore(f.AgentDir, vm.SessionId).Load();
+        foreach (var m in ChatHistory.Build(records))
+            Assert.DoesNotContain("sk-secret-abcdef1234567890", m.Content);
+    }
+
+    [Fact]
+    public async Task NewSessionAndLoadSession_WhileTurnInFlight_Refused()
+    {
+        // I5：轮在途 NewSession/LoadSession 无闸 → _store 被换、记录落进别的文件。
+        // 现 NewSession/LoadSession 开头 IsBusy return（静默拒）：会话不切换、无记录错位。
+        using var f = new Fixture();
+        var blocking = new BlockingLlm();
+        var vm = f.MakeVm(client: blocking, profile: LocalProfile);
+        string original = vm.SessionId;
+        var send = vm.SendAsync("算一下");
+        await blocking.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(vm.IsBusy);
+
+        vm.NewSession();
+        Assert.Equal(original, vm.SessionId); // 会话不切换
+        Assert.NotEmpty(vm.Messages);          // 在途 user 行不被清
+
+        vm.LoadSession("20261224-100000-aaaaaa");
+        Assert.Equal(original, vm.SessionId); // 会话不切换
+
+        vm.Cancel();
+        await send;
+        // 无记录错位：本轮记录（含收尾 turn_cancelled）全部落回原会话文件，
+        // 目标会话文件不存在——无闸时 _store 被换，收尾记录会落进 aaaaaa.jsonl（判别式）。
+        var (records, _) = new ChatSessionStore(f.AgentDir, original).Load();
+        Assert.Contains(records, r => r.Kind == ChatRecordKinds.UserMessage);
+        Assert.Contains(records, r => r.Kind == ChatRecordKinds.TurnCancelled);
+        Assert.False(File.Exists(Path.Combine(f.AgentDir, "chat", "20261224-100000-aaaaaa.jsonl")));
+    }
+
+    [Fact]
+    public async Task FailClosed_Round_ReqIdConsistent_AcrossRowsFaultsAudit()
+    {
+        // I6：reqId 三处串查（spec §5.2/§6.1）——对话行 reqId == faults.jsonl reqId
+        // == chat-turn 审计 payload reqId，同 id 可串查。走 fail-closed 轮（fake LLM 返回垃圾）。
+        using var f = new Fixture();
+        var vm = f.MakeVm(client: new SequencedLlm(new[] { "垃圾1", "垃圾2" }), profile: LocalProfile);
+        await vm.SendAsync("随便说点什么");
+
+        // ① 对话行（落盘记录）
+        var (records, _) = new ChatSessionStore(f.AgentDir, vm.SessionId).Load();
+        string rowReqId = records.Single(r => r.Kind == ChatRecordKinds.UserMessage).ReqId;
+        Assert.NotEmpty(rowReqId);
+        Assert.All(records, r => Assert.Equal(rowReqId, r.ReqId));
+
+        // ② faults.jsonl
+        string faults = File.ReadAllText(ChatFaultLog.PathFor(f.AgentDir));
+        using var faultDoc = System.Text.Json.JsonDocument.Parse(
+            faults.Split('\n', StringSplitOptions.RemoveEmptyEntries).Single());
+        Assert.Equal(rowReqId, faultDoc.RootElement.GetProperty("reqId").GetString());
+
+        // ③ chat-turn 审计 payload
+        var turns = f.Audit.ReadAll().Where(r => r.Entry.Kind == "chat-turn").ToList();
+        Assert.NotEmpty(turns);
+        foreach (var t in turns)
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(t.Entry.ParamsJson);
+            Assert.Equal(rowReqId, doc.RootElement.GetProperty("reqId").GetString());
+        }
     }
 
     [Fact]
@@ -276,6 +382,8 @@ public class ChatViewModelTests
         private readonly string[] _responses;
         private int _i;
         public SequencedLlm(string[] responses) => _responses = responses;
+        /// <summary>T7 补强：调用计数（钉「同轮最多 2 次」上限）。</summary>
+        public int Calls => _i;
         public Task<ChatResponse> ChatAsync(ChatRequest request, CancellationToken ct = default)
         {
             string s = _responses[Math.Min(_i++, _responses.Length - 1)];
@@ -331,6 +439,20 @@ public class ChatViewModelTests
                 ? "SUMMARY 摘要"
                 : """{"route":"ask","question":"继续"}""";
             return Task.FromResult(new ChatResponse(body, new TokenUsage(1, 1), "fake"));
+        }
+        public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<string>>(new[] { "fake" });
+    }
+
+    /// <summary>捕获全部入站消息（I3 判别式②：LLM 历史镜像不得含明文）；路由一律回 ask。</summary>
+    private sealed class CapturingLlm : ILlmClient
+    {
+        public List<ChatMessage> SeenMessages { get; } = new();
+        public Task<ChatResponse> ChatAsync(ChatRequest request, CancellationToken ct = default)
+        {
+            SeenMessages.AddRange(request.Messages);
+            return Task.FromResult(new ChatResponse(
+                """{"route":"ask","question":"继续"}""", new TokenUsage(1, 1), "fake"));
         }
         public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<string>>(new[] { "fake" });

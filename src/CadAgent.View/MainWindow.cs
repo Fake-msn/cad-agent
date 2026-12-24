@@ -162,6 +162,13 @@ public sealed class MainWindow : Window
     /// </summary>
     private bool _editBusy;
 
+    /// <summary>
+    /// I4（终审修复波）：对话轮在途闸（反向 torn-read）——查询在途时编辑不得发起
+    /// （查询读到半编辑状态）。与 _editBusy/_diffBusy 并列进各编辑入口 busy 公式，
+    /// 口径照抄 SetEditBusy 里 ChatSendButton 公式（Chat?.IsBusy ?? false）。
+    /// </summary>
+    private bool ChatBusy => Chat?.IsBusy ?? false;
+
     /// <summary>视图闭环 T7：最近一次编辑的非空 Warning（Yellow 闸口警示 / run-regression
     /// 回归警告）——拼入状态栏尾部；新编辑/撤销/切换工具时清除，避免陈旧警示误导。</summary>
     private string _editWarning = "";
@@ -1316,39 +1323,59 @@ public sealed class MainWindow : Window
         var llmSave = new Button { Content = "保存", Margin = new Thickness(4, 2) };
         llmSave.Click += (_, _) =>
         {
-            string name = llmName.Text?.Trim() ?? "";
-            if (name.Length == 0) { llmStatus.Text = "请先填写档案名"; return; }
-            string key = llmKey.Text ?? "";
-            // vision=false、policy=CloudAllowed 为设置页保存口径（brief 改动清单 8）。
-            settings.SaveLlmProfile(name, llmEndpoint.Text ?? "", llmModel.Text ?? "",
-                visionCapable: false, DataPolicy.CloudAllowed, key.Length == 0 ? null : key);
-            RefreshSettingsLists();
+            // C1（终审修复波）：非法输入（endpoint/model）经 ProfileValidator 抛
+            // InvalidProfileException——同步 Click lambda 无 catch 即崩进程。镜像
+            // OnChatSendClick catch 口径：异常入错误通道（状态行）绝不崩进程（Imp#2 降级不变量）。
+            try
+            {
+                string name = llmName.Text?.Trim() ?? "";
+                if (name.Length == 0) { llmStatus.Text = "请先填写档案名"; return; }
+                string key = llmKey.Text ?? "";
+                // C2：vision=false、policy=CloudAllowed 仅为新建档案默认值；编辑既有档案
+                // 保留其 vision/DataPolicy（SaveLlmProfile 内部取 existing），出境策略保真。
+                settings.SaveLlmProfile(name, llmEndpoint.Text ?? "", llmModel.Text ?? "",
+                    visionCapable: false, DataPolicy.CloudAllowed, key.Length == 0 ? null : key);
+                RefreshSettingsLists();
+            }
+            catch (Exception ex) { llmStatus.Text = ex.Message; }
         };
         SettingsLlmSaveButton = llmSave;
         var llmUse = new Button { Content = "设为活动", Margin = new Thickness(4, 2) };
         llmUse.Click += (_, _) =>
         {
-            string name = llmName.Text?.Trim() ?? "";
-            if (name.Length == 0) { llmStatus.Text = "请先选择或填写档案名"; return; }
-            settings.SetActiveLlmProfile(name);
-            RefreshSettingsLists();
+            try
+            {
+                string name = llmName.Text?.Trim() ?? "";
+                if (name.Length == 0) { llmStatus.Text = "请先选择或填写档案名"; return; }
+                settings.SetActiveLlmProfile(name);
+                RefreshSettingsLists();
+            }
+            catch (Exception ex) { llmStatus.Text = ex.Message; } // C1：未存档名 SetActive 抛 → 状态行
         };
         SettingsLlmUseButton = llmUse;
         var llmDelete = new Button { Content = "删除", Margin = new Thickness(4, 2) };
         llmDelete.Click += (_, _) =>
         {
-            string name = llmName.Text?.Trim() ?? "";
-            if (name.Length == 0) { llmStatus.Text = "请先选择或填写档案名"; return; }
-            settings.RemoveLlmProfile(name);
-            RefreshSettingsLists();
+            try
+            {
+                string name = llmName.Text?.Trim() ?? "";
+                if (name.Length == 0) { llmStatus.Text = "请先选择或填写档案名"; return; }
+                settings.RemoveLlmProfile(name);
+                RefreshSettingsLists();
+            }
+            catch (Exception ex) { llmStatus.Text = ex.Message; } // C1：文件 IO 异常 → 状态行
         };
         SettingsLlmDeleteButton = llmDelete;
         var llmTest = new Button { Content = "测试", Margin = new Thickness(4, 2) };
         llmTest.Click += async (_, _) =>
         {
-            string name = llmName.Text?.Trim() ?? "";
-            if (name.Length == 0) { llmStatus.Text = "请先选择或填写档案名"; return; }
-            llmStatus.Text = await settings.TestLlmAsync(name);
+            try
+            {
+                string name = llmName.Text?.Trim() ?? "";
+                if (name.Length == 0) { llmStatus.Text = "请先选择或填写档案名"; return; }
+                llmStatus.Text = await settings.TestLlmAsync(name);
+            }
+            catch (Exception ex) { llmStatus.Text = ex.Message; } // C1：测试链异常 → 状态行（async void 同口径）
         };
         SettingsLlmTestButton = llmTest;
         var llmButtons = new WrapPanel { Margin = new Thickness(2, 0) };
@@ -1396,30 +1423,44 @@ public sealed class MainWindow : Window
         var embedSave = new Button { Content = "保存", Margin = new Thickness(4, 2) };
         embedSave.Click += (_, _) =>
         {
-            string name = embedName.Text?.Trim() ?? "";
-            if (name.Length == 0) { embedStatus.Text = "请先填写档案名"; return; }
-            string key = embedKey.Text ?? "";
-            settings.SaveEmbeddingProfile(name, embedEndpoint.Text ?? "", embedModel.Text ?? "",
-                dimension: 1024, batchSize: 20, timeoutSeconds: 60, key.Length == 0 ? null : key);
-            RefreshSettingsLists();
+            try // C1：非法输入/IO 异常 → 状态行，不崩进程（镜像 llmSave 口径）
+            {
+                string name = embedName.Text?.Trim() ?? "";
+                if (name.Length == 0) { embedStatus.Text = "请先填写档案名"; return; }
+                string key = embedKey.Text ?? "";
+                // C2：dimension/batch/timeout 仅为新建档案默认值；编辑既有档案保留既有
+                // dimension（与向量索引对齐，防 1024 重置错配），见 SaveEmbeddingProfile。
+                settings.SaveEmbeddingProfile(name, embedEndpoint.Text ?? "", embedModel.Text ?? "",
+                    dimension: 1024, batchSize: 20, timeoutSeconds: 60, key.Length == 0 ? null : key);
+                RefreshSettingsLists();
+            }
+            catch (Exception ex) { embedStatus.Text = ex.Message; }
         };
         SettingsEmbedSaveButton = embedSave;
         var embedUse = new Button { Content = "设为活动", Margin = new Thickness(4, 2) };
         embedUse.Click += (_, _) =>
         {
-            string name = embedName.Text?.Trim() ?? "";
-            if (name.Length == 0) { embedStatus.Text = "请先选择或填写档案名"; return; }
-            settings.SetActiveEmbeddingProfile(name);
-            RefreshSettingsLists();
+            try
+            {
+                string name = embedName.Text?.Trim() ?? "";
+                if (name.Length == 0) { embedStatus.Text = "请先选择或填写档案名"; return; }
+                settings.SetActiveEmbeddingProfile(name);
+                RefreshSettingsLists();
+            }
+            catch (Exception ex) { embedStatus.Text = ex.Message; } // C1：未存档名 SetActiveEmbedding 抛 → 状态行
         };
         SettingsEmbedUseButton = embedUse;
         var embedDelete = new Button { Content = "删除", Margin = new Thickness(4, 2) };
         embedDelete.Click += (_, _) =>
         {
-            string name = embedName.Text?.Trim() ?? "";
-            if (name.Length == 0) { embedStatus.Text = "请先选择或填写档案名"; return; }
-            settings.RemoveEmbeddingProfile(name);
-            RefreshSettingsLists();
+            try
+            {
+                string name = embedName.Text?.Trim() ?? "";
+                if (name.Length == 0) { embedStatus.Text = "请先选择或填写档案名"; return; }
+                settings.RemoveEmbeddingProfile(name);
+                RefreshSettingsLists();
+            }
+            catch (Exception ex) { embedStatus.Text = ex.Message; } // C1：文件 IO 异常 → 状态行
         };
         SettingsEmbedDeleteButton = embedDelete;
         var embedButtons = new WrapPanel { Margin = new Thickness(2, 0) };
@@ -1454,12 +1495,16 @@ public sealed class MainWindow : Window
         var mineruSave = new Button { Content = "保存", Margin = new Thickness(4, 2) };
         mineruSave.Click += (_, _) =>
         {
-            MineruMode mode = mineruMode.SelectedItem is string s ? Enum.Parse<MineruMode>(s) : MineruMode.Auto;
-            var options = new MineruOptions(mode, mineruLanguage.Text ?? "ch",
-                mineruFormula.IsChecked == true, mineruTable.IsChecked == true);
-            string token = mineruToken.Text ?? "";
-            settings.SaveMineru(options, token.Length == 0 ? null : token);
-            RefreshSettingsLists();
+            try // C1：Enum.Parse/文件 IO 异常 → 状态行，不崩进程（镜像 llmSave 口径）
+            {
+                MineruMode mode = mineruMode.SelectedItem is string s ? Enum.Parse<MineruMode>(s) : MineruMode.Auto;
+                var options = new MineruOptions(mode, mineruLanguage.Text ?? "ch",
+                    mineruFormula.IsChecked == true, mineruTable.IsChecked == true);
+                string token = mineruToken.Text ?? "";
+                settings.SaveMineru(options, token.Length == 0 ? null : token);
+                RefreshSettingsLists();
+            }
+            catch (Exception ex) { mineruStatus.Text = ex.Message; }
         };
         SettingsMineruSaveButton = mineruSave;
 
@@ -2879,7 +2924,7 @@ public sealed class MainWindow : Window
     /// 视图闭环 T5：_diffBusy 并列硬闸——diff 加载期间同样忽略。</summary>
     private void SetActiveTool(EditTool tool)
     {
-        if (Edit is null || Canvas is null || _editBusy || _diffBusy) return;
+        if (Edit is null || Canvas is null || _editBusy || _diffBusy || ChatBusy) return; // I4：+对话轮在途闸
         // 项2 A：布局幅面不再整体禁用（空间守卫下沉到按图元/按点的 EditRouting 判定）。
         Edit.ActiveTool = tool;
         Canvas.SetPendingPoint(null);
@@ -3050,7 +3095,7 @@ public sealed class MainWindow : Window
     {
         int? count = await ConfirmBlockEditAsync(item);
         if (count is null) return;
-        if (_editBusy || _diffBusy) return; // 确认等待期间重入（seam 路径防御）
+        if (_editBusy || _diffBusy || ChatBusy) return; // 确认等待期间重入（seam 路径防御）+ I4 对话轮在途闸
         string handle = item.SourceHandle!;
         await RunEditAsync(() => apply(handle, count.Value));
     }
@@ -3097,7 +3142,7 @@ public sealed class MainWindow : Window
     /// 项2 B：布局幅面按选中图元空间守卫（框只读/块子图元 Plan-3/纸面允许）先于确认对话框。</summary>
     private async Task OnDeleteClickAsync()
     {
-        if (Edit is null || Canvas is null || _editBusy || _diffBusy) return;
+        if (Edit is null || Canvas is null || _editBusy || _diffBusy || ChatBusy) return; // I4：+对话轮在途闸
         if (Edit.ActiveTool == EditTool.Delete && Canvas.SelectedHandle is string selected)
         {
             // R5：Locked/BlockChild 守卫先于确认（不对只读目标弹确认）；纸面目标允许。
@@ -3121,7 +3166,7 @@ public sealed class MainWindow : Window
                 : await new ConfirmDialog(msg).ShowDialog<bool>(this);
             if (!confirmed) return; // 取消：保持选中，不清状态
             // 确认等待期间编辑/diff 抢跑 → 硬闸兜底（模态阻塞 owner 时理论不可达，seam 路径防御）。
-            if (_editBusy || _diffBusy) return;
+            if (_editBusy || _diffBusy || ChatBusy) return; // + I4 对话轮在途闸（对话查询在途不得发起编辑）
             await RunEditAsync(() => paper
                 ? Edit.DeleteAsync(handle, PaperSpace, _currentLayoutName, attribute: attribute)
                 : Edit.DeleteAsync(handle, attribute: attribute));
@@ -3135,7 +3180,7 @@ public sealed class MainWindow : Window
     /// 项2 A：布局幅面允许撤销（整文档回滚，不改当前幅面渲染口径）。</summary>
     private void OnUndoClick(object? sender, RoutedEventArgs e)
     {
-        if (Edit is null || _editBusy || _diffBusy || Edit.RecentTxIds.Count == 0) return;
+        if (Edit is null || _editBusy || _diffBusy || ChatBusy || Edit.RecentTxIds.Count == 0) return; // I4：+对话轮在途闸
         string txId = Edit.RecentTxIds[^1];
         _ = RunEditAsync(() => Edit.UndoAsync(txId));
     }
@@ -3145,7 +3190,7 @@ public sealed class MainWindow : Window
     /// 项2 B：布局幅面按选中图元空间守卫（框只读/块子图元 Plan-3/纸面允许）先于执行。</summary>
     private void OnEditLayerSelected(object? sender, SelectionChangedEventArgs e)
     {
-        if (Edit is null || Canvas is null || _editBusy || _diffBusy) return;
+        if (Edit is null || Canvas is null || _editBusy || _diffBusy || ChatBusy) return; // I4：+对话轮在途闸
         if (Edit.ActiveTool == EditTool.ChangeLayer
             && Canvas.SelectedHandle is string selected
             && EditLayerSelector?.SelectedItem is string layer)
@@ -3184,7 +3229,7 @@ public sealed class MainWindow : Window
         if (Edit is null || Canvas is null) return false;
         // T10 重入闸：编辑在途时忽略画布点击（消费事件，不落预览锚点/不改选择）。
         // 视图闭环 T5：_diffBusy 并列硬闸——diff 加载期间同样消费忽略。
-        if (_editBusy || _diffBusy) return true;
+        if (_editBusy || _diffBusy || ChatBusy) return true; // + I4 对话轮在途闸（消费事件，不落预览锚点）
         switch (Edit.ActiveTool)
         {
             case EditTool.Line:
@@ -3658,7 +3703,9 @@ public sealed class MainWindow : Window
     /// + 错误通道（计划错误优先，聊天错误兜底）。事件经 Dispatcher.Post marshal 到
     /// UI 线程后调用；发送完成也同步刷新。会话下拉随消息变化刷新（新会话文件在首轮
     /// 落盘后出现；初始装配经构造尾 UpdateChatPanel 覆盖）。
-    /// T8 修复轮 1（发现 2）：取消按钮仅 Chat.IsBusy 时可用（用户取消当前轮 H-4 入口）。</summary>
+    /// T8 修复轮 1（发现 2）：取消按钮仅 Chat.IsBusy 时可用（用户取消当前轮 H-4 入口）。
+    /// I5（终审修复波）：新对话/会话下拉随轮在途同步禁用（结构闸在 NewSession/LoadSession
+    /// 开头 IsBusy return，IsEnabled 只是视觉提示）。</summary>
     private void UpdateChatPanel()
     {
         if (Chat is null) return;
@@ -3668,20 +3715,36 @@ public sealed class MainWindow : Window
             ChatSendButton.IsEnabled = !(_editBusy || _diffBusy || Chat.IsBusy || (PlanPreview?.IsBusy ?? false));
         if (ChatCancelButton is not null)
             ChatCancelButton.IsEnabled = Chat?.IsBusy ?? false; // 仅对话轮在途可用
-        SetPlanError(PlanPreview?.ErrorMessage ?? Chat.ErrorMessage);
+        if (NewChatButton is not null)
+            NewChatButton.IsEnabled = !(Chat?.IsBusy ?? false); // I5：轮在途换会话 → 记录错位，禁用
+        if (ChatSessionSelector is not null)
+            ChatSessionSelector.IsEnabled = !(Chat?.IsBusy ?? false);
+        SetPlanError(PlanPreview?.ErrorMessage ?? Chat?.ErrorMessage);
         RefreshChatSessionList();
     }
 
+    /// <summary>C1（终审修复波）：RefreshChatSessionList 文件 IO 异常 → 错误通道
+    /// （镜像 OnChatSendClick catch 口径），不崩进程。</summary>
     private void OnNewChatClick(object? sender, RoutedEventArgs e)
     {
-        Chat?.NewSession();
-        RefreshChatSessionList();
+        try
+        {
+            Chat?.NewSession();
+            RefreshChatSessionList();
+        }
+        catch (Exception ex) { SetPlanError(ex.Message); }
     }
 
+    /// <summary>C1（终审修复波）：LoadSession 文件 IO 异常 → 错误通道，不崩进程
+    /// （同步 SelectionChanged lambda 无 catch 即崩进程）。</summary>
     private void OnChatSessionSelected(object? sender, SelectionChangedEventArgs e)
     {
-        if (ChatSessionSelector?.SelectedItem is string sid && Chat is not null && sid != Chat.SessionId)
-            Chat.LoadSession(sid);
+        try
+        {
+            if (ChatSessionSelector?.SelectedItem is string sid && Chat is not null && sid != Chat.SessionId)
+                Chat.LoadSession(sid);
+        }
+        catch (Exception ex) { SetPlanError(ex.Message); }
     }
 
     private void RefreshChatSessionList()

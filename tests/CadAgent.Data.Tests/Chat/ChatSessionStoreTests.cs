@@ -1,3 +1,4 @@
+using System.Globalization;
 using CadAgent.Data.Chat;
 
 namespace CadAgent.Data.Tests.Chat;
@@ -104,5 +105,24 @@ public class ChatSessionStoreTests
             Assert.Contains("\"detail\":", line);
         }
         finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void NewSessionId_UsesInvariantTimestampFormat()
+    {
+        // T2 台账补强（终审修复波）：yyyyMMdd-HHmmss-<6hex> 前缀——非公历文化
+        // （如 th-TH 佛历）下环境文化格式化会破坏「字典序≈时间序」，须 InvariantCulture。
+        var now = new DateTimeOffset(2026, 12, 25, 1, 2, 3, TimeSpan.Zero);
+        string id = ChatSessionStore.NewSessionId(now);
+        Assert.StartsWith("20261225-010203-", id);
+        Assert.Matches(@"^\d{8}-\d{6}-[0-9a-f]{6}$", id);
+
+        string? saved = CultureInfo.CurrentCulture?.Name;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("th-TH"); // 佛历：yyyy 变 2569
+            Assert.StartsWith("20261225-010203-", ChatSessionStore.NewSessionId(now));
+        }
+        finally { CultureInfo.CurrentCulture = saved is null ? CultureInfo.InvariantCulture : CultureInfo.GetCultureInfo(saved); }
     }
 }

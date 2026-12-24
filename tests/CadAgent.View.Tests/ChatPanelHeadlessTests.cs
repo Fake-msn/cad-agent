@@ -1,11 +1,17 @@
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using CadAgent.Core;
 using CadAgent.Data.Chat;
 using CadAgent.Data.Tests;
+using CadAgent.View.Controls;
 using CadAgent.View.ViewModels;
+using Point = Avalonia.Point;
 
 namespace CadAgent.View.Tests;
 
@@ -210,6 +216,219 @@ public class ChatPanelHeadlessTests
             Assert.Contains(chatVm.Messages, m => m.Role == "system" && m.Text == "已取消该轮");
             Assert.True(blocking.Cancelled);
             Assert.False(window.ChatCancelButton.IsEnabled); // 轮结束恢复禁用
+        }
+        finally { Cleanup(window, path, projectDir); }
+    }
+
+    [AvaloniaFact]
+    public void SettingsTab_SaveInvalidEndpoint_ShowsErrorAndKeepsProfileIntact()
+    {
+        // C1（终审修复波）：非法 endpoint 点保存 → ProfileValidator 抛 InvalidProfileException——
+        // 同步 Click lambda 无 catch 即崩进程。现状态行显示 ex.Message、进程存活（测试走完）、
+        // 既有档案未被写坏（Upsert 校验先于 Save，磁盘文件不动）。
+        (MainWindow window, string path, string projectDir) = ShowWindow();
+        try
+        {
+            window.LeftTabs!.SelectedIndex = 6;
+            Dispatcher.UIThread.RunJobs();
+            // 先存一个合法档案 p0（后续断言它不被坏输入写坏）。
+            window.SettingsLlmName!.Text = "p0";
+            window.SettingsLlmEndpoint!.Text = "http://localhost:11434/v1";
+            window.SettingsLlmModel!.Text = "m0";
+            window.SettingsLlmSaveButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Single(window.Settings!.LlmProfiles);
+
+            // 非法 endpoint（同名覆盖 + 新名各一次）→ 状态行含错误文本。
+            window.SettingsLlmName.Text = "p0";
+            window.SettingsLlmEndpoint.Text = "not-a-uri";
+            window.SettingsLlmModel.Text = "m1";
+            window.SettingsLlmSaveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains("endpoint", window.SettingsLlmStatus!.Text); // 错误入状态行（不崩进程）
+            Assert.Contains("URI", window.SettingsLlmStatus.Text);       // ProfileValidator 原文案
+
+            // 档案未被写坏：p0 仍是原 endpoint/model，且无 p1 落盘。
+            var store = CadAgent.Core.LlmConfigStore.Load(
+                System.IO.Path.Combine(projectDir, ".cadagent", "llm-profiles.json"));
+            var p0 = store.Profiles.Single(p => p.Name == "p0");
+            Assert.Equal("http://localhost:11434/v1", p0.Endpoint);
+            Assert.Equal("m0", p0.Model);
+            Assert.DoesNotContain(store.Profiles, p => p.Name == "p1");
+
+            // SetActive 未存档名同口径（C1 点名 llmUse/embedUse）：状态行报错不崩。
+            window.SettingsLlmName.Text = "ghost";
+            window.SettingsLlmUseButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains("不存在", window.SettingsLlmStatus.Text);
+        }
+        finally { Cleanup(window, path, projectDir); }
+    }
+
+    [AvaloniaFact]
+    public void SettingsTab_SaveInvalidEmbedEndpoint_ShowsErrorAndKeepsProfileIntact()
+    {
+        // C1：嵌入保存同口径——非法 endpoint → embedStatus 报错不崩，既有档案完好。
+        (MainWindow window, string path, string projectDir) = ShowWindow();
+        try
+        {
+            window.LeftTabs!.SelectedIndex = 6;
+            Dispatcher.UIThread.RunJobs();
+            window.SettingsEmbedName!.Text = "e0";
+            window.SettingsEmbedEndpoint!.Text = "http://localhost:8080/embed";
+            window.SettingsEmbedModel!.Text = "em0";
+            window.SettingsEmbedSaveButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+
+            window.SettingsEmbedName.Text = "e0";
+            window.SettingsEmbedEndpoint.Text = "not-a-uri";
+            window.SettingsEmbedSaveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains("endpoint", window.SettingsEmbedStatus!.Text);
+
+            var store = CadAgent.Core.LlmConfigStore.Load(
+                System.IO.Path.Combine(projectDir, ".cadagent", "llm-profiles.json"));
+            Assert.Equal("http://localhost:8080/embed", store.EmbeddingProfiles.Single(p => p.Name == "e0").Endpoint);
+
+            window.SettingsEmbedName.Text = "ghost";
+            window.SettingsEmbedUseButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains("不存在", window.SettingsEmbedStatus.Text);
+        }
+        finally { Cleanup(window, path, projectDir); }
+    }
+
+    [AvaloniaFact]
+    public async Task EditTool_DuringInFlightChat_BusyGate_Rejected()
+    {
+        // I4（终审修复波）：对话轮在途点编辑工具/画布 → 被闸拒（反向 torn-read——查询在途时
+        // 编辑不得发起）。镜像既有 busy 测试断言法：RaiseEvent 绕过 IsEnabled → 结构闸拦截。
+        // 判别式：先激活 Line（锚点可观察）——在途画布点击若无闸会落 PendingPoint；
+        // 在途切 Move 若无闸会换工具。两处都须被 ChatBusy 拦。
+        // 画布夹具带真实图元（空图 fit 退化，屏幕坐标不可靠）。
+        string path = DxfFixture.CreateTempDxf(doc =>
+        {
+            doc.Entities.Add(new ACadSharp.Entities.Line
+            {
+                StartPoint = new CSMath.XYZ(0, 0, 0),
+                EndPoint = new CSMath.XYZ(10, 0, 0),
+            });
+            doc.Entities.Add(new ACadSharp.Entities.Line
+            {
+                StartPoint = new CSMath.XYZ(0, 20, 0),
+                EndPoint = new CSMath.XYZ(10, 20, 0),
+            });
+        });
+        string projectDir = Path.Combine(Path.GetTempPath(), "cadagent-chatui-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(projectDir);
+        var vm = new MainViewModel(path, projectDir);
+        Assert.Null(vm.ErrorMessage);
+        var blocking = new BlockingLlm();
+        var chatVm = new ChatViewModel(vm.Session, projectDir, vm.SkillDirs,
+            clientOverride: blocking, profileOverride: LocalProfile());
+        var window = new MainWindow(vm, chat: chatVm);
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+        try
+        {
+            window.LeftTabs!.SelectedIndex = 3;
+            Dispatcher.UIThread.RunJobs();
+            Button LineBtn() => window.GetVisualDescendants().OfType<Button>()
+                .First(b => b is not CheckBox && (b.Content as string) == "Line");
+            Button MoveBtn() => window.GetVisualDescendants().OfType<Button>()
+                .First(b => b is not CheckBox && (b.Content as string) == "Move");
+            DrawingCanvas canvas = window.GetVisualDescendants().OfType<DrawingCanvas>().Single();
+            void ClickCanvas()
+            {
+                (double sx, double sy) = window.Canvas!.WorldToScreen(5, 10);
+                Point p = canvas.TranslatePoint(new Point(sx, sy), window)!.Value;
+                window.MouseDown(p, MouseButton.Left);
+                window.MouseUp(p, MouseButton.Left);
+                Dispatcher.UIThread.RunJobs();
+            }
+
+            LineBtn().RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); // 基线：工具可激活
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(EditTool.Line, window.Edit!.ActiveTool);
+
+            window.ChatInput!.Text = "算一下";
+            window.ChatSendButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await blocking.Entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(chatVm.IsBusy);
+
+            // 画布点击（Line 首击本应落预览锚点）→ 结构闸消费，不落锚点。
+            ClickCanvas();
+            Assert.Null(window.Canvas!.PendingPoint);
+
+            // 工具切换（RaiseEvent 绕过 IsEnabled）→ 结构闸拦截，ActiveTool 不变。
+            MoveBtn().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(EditTool.Line, window.Edit.ActiveTool);
+
+            // 收尾：取消该轮 → busy 清除后编辑入口恢复（锚点可落、工具可切）。
+            window.ChatCancelButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 100 && chatVm.IsBusy; i++) await Task.Delay(50);
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(chatVm.IsBusy);
+            ClickCanvas();
+            Assert.NotNull(window.Canvas.PendingPoint); // 恢复后锚点可落
+            MoveBtn().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(EditTool.Move, window.Edit.ActiveTool); // 恢复后工具可切
+        }
+        finally { Cleanup(window, path, projectDir); }
+    }
+
+    [AvaloniaFact]
+    public async Task NewSessionAndSessionSwitch_DuringInFlightChat_Gated()
+    {
+        // I5（终审修复波）：轮在途点「新对话」/切会话 → 会话不切换、无记录错位。
+        // UI 同步禁用（NewChatButton/ChatSessionSelector）+ ChatViewModel.NewSession/
+        // LoadSession 开头 IsBusy return（结构闸，RaiseEvent 可绕过 IsEnabled）。
+        string path = DxfFixture.CreateTempDxf(_ => { });
+        string projectDir = Path.Combine(Path.GetTempPath(), "cadagent-chatui-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(projectDir);
+        var vm = new MainViewModel(path, projectDir);
+        Assert.Null(vm.ErrorMessage);
+        var blocking = new BlockingLlm();
+        var chatVm = new ChatViewModel(vm.Session, projectDir, vm.SkillDirs,
+            clientOverride: blocking, profileOverride: LocalProfile());
+        var window = new MainWindow(vm, chat: chatVm);
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+        try
+        {
+            window.LeftTabs!.SelectedIndex = 3;
+            Dispatcher.UIThread.RunJobs();
+            window.ChatInput!.Text = "算一下";
+            window.ChatSendButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await blocking.Entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(chatVm.IsBusy);
+            Assert.False(window.NewChatButton!.IsEnabled);        // I5：UI 同步禁用
+            Assert.False(window.ChatSessionSelector!.IsEnabled);
+
+            string original = chatVm.SessionId;
+            window.NewChatButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); // 绕过禁用态
+            Assert.Equal(original, chatVm.SessionId); // 会话不切换
+            Assert.NotEmpty(chatVm.Messages);          // 在途行不被清
+
+            // 会话下拉切换同闸（换 ItemsSource 造非当前会话选中 → SelectionChanged）。
+            window.ChatSessionSelector.ItemsSource = new[] { "20261224-100000-aaaaaa", original };
+            window.ChatSessionSelector.SelectedItem = "20261224-100000-aaaaaa";
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(original, chatVm.SessionId); // 会话不切换
+
+            window.ChatCancelButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for (int i = 0; i < 100 && chatVm.IsBusy; i++) await Task.Delay(50);
+            Dispatcher.UIThread.RunJobs();
+            // 无记录错位：本轮记录（含收尾 turn_cancelled）落回原会话文件，目标会话文件未创建。
+            var (records, _) = new ChatSessionStore(Path.Combine(projectDir, ".cadagent"), original).Load();
+            Assert.Contains(records, r => r.Kind == ChatRecordKinds.UserMessage);
+            Assert.Contains(records, r => r.Kind == ChatRecordKinds.TurnCancelled);
+            Assert.False(File.Exists(Path.Combine(projectDir, ".cadagent", "chat", "20261224-100000-aaaaaa.jsonl")));
+            Assert.True(window.NewChatButton.IsEnabled); // 轮结束恢复
         }
         finally { Cleanup(window, path, projectDir); }
     }

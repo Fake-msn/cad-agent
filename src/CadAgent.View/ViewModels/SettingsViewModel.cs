@@ -71,7 +71,12 @@ public sealed class SettingsViewModel
     {
         var store = LlmConfigStore.Load(_configPath);
         var existing = store.Profiles.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
-        store.Upsert(new ProviderProfile(name, endpoint, model, visionCapable, policy,
+        // C2（终审修复波）：编辑既有档案保留 VisionCapable/DataPolicy——UI 硬编码
+        // false/CloudAllowed 不得覆写 CLI 建的 LocalOnly/有视觉档案（出境策略保真）。
+        // 参数语义降为「新建时默认值」：仅新档案取调用方值。
+        store.Upsert(new ProviderProfile(name, endpoint, model,
+            existing?.VisionCapable ?? visionCapable,
+            existing?.DataPolicy ?? policy,
             existing?.Limits ?? new ProfileLimits()));
         if (!string.IsNullOrEmpty(key)) _protector.Store(name, key);
         store.Save();
@@ -116,7 +121,14 @@ public sealed class SettingsViewModel
         int batchSize, int timeoutSeconds, string? key)
     {
         var store = LlmConfigStore.Load(_configPath);
-        store.UpsertEmbedding(new EmbeddingProfile(name, endpoint, model, dimension, batchSize, timeoutSeconds));
+        // C2（终审修复波）：编辑既有嵌入档案保留 dimension/batch/timeout——设置页硬编码
+        // 1024/20/60 不得重置既有向量索引的维度（错配即检索失效）。参数=新建时默认值。
+        var existing = store.EmbeddingProfiles.FirstOrDefault(p =>
+            string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+        store.UpsertEmbedding(new EmbeddingProfile(name, endpoint, model,
+            existing?.Dimension ?? dimension,
+            existing?.BatchSize ?? batchSize,
+            existing?.TimeoutSeconds ?? timeoutSeconds));
         if (!string.IsNullOrEmpty(key)) _protector.Store(name, key);
         store.Save();
         Reload();

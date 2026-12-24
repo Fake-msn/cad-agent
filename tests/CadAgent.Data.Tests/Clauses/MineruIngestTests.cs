@@ -216,4 +216,46 @@ public class MineruIngestTests
             client.ExtractLayoutJsonAsync("a.pdf", new byte[] { 1 }, new CadAgent.Core.MineruOptions()));
         Assert.Contains("full_zip_url", ex.Message);
     }
+
+    [Fact]
+    public async Task Client_PollStateFailed_ReportsErrMsg()
+    {
+        // Minor8 台账补强（终审修复波）：state=="failed" → 干净报错且 err_msg 透出（排障可见）。
+        var handler = new ScriptHandler(BatchOkPoll(() =>
+            Json("""{"code":0,"data":{"extract_result":[{"data_id":"1","state":"failed","err_msg":"页数超限"}]}}""")));
+        using var client = new MineruClient("tok", handler) { PollInterval = TimeSpan.Zero };
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.ExtractLayoutJsonAsync("a.pdf", new byte[] { 1 }, new CadAgent.Core.MineruOptions()));
+        Assert.Contains("解析失败", ex.Message);
+        Assert.Contains("页数超限", ex.Message);
+    }
+
+    [Fact]
+    public async Task Client_PollWaitingThenDone_ExtractsLayoutJson()
+    {
+        // Minor8 台账补强（终审修复波）：两阶段轮询——首查 waiting（非终态）续轮，次查 done 落包。
+        int polls = 0;
+        byte[] zip = ZipWith(("out/layout.json", LayoutJson));
+        var handler = new ScriptHandler(req =>
+        {
+            string url = req.RequestUri!.ToString();
+            if (req.Method == HttpMethod.Post && url.EndsWith("/file-urls/batch"))
+                return Json("""{"code":0,"data":{"batch_id":"b1","file_urls":["https://upload/x"]}}""");
+            if (req.Method == HttpMethod.Put) return new HttpResponseMessage(System.Net.HttpStatusCode.OK);
+            if (req.Method == HttpMethod.Get && url.EndsWith("/extract-results/batch/b1"))
+            {
+                polls++;
+                return polls == 1
+                    ? Json("""{"code":0,"data":{"extract_result":[{"data_id":"1","state":"waiting"}]}}""")
+                    : Json("""{"code":0,"data":{"extract_result":[{"data_id":"1","state":"done","full_zip_url":"https://zip/x"}]}}""");
+            }
+            if (req.Method == HttpMethod.Get && url == "https://zip/x")
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(zip) };
+            return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+        });
+        using var client = new MineruClient("tok", handler) { PollInterval = TimeSpan.Zero };
+        string json = await client.ExtractLayoutJsonAsync("a.pdf", new byte[] { 1 }, new CadAgent.Core.MineruOptions());
+        Assert.Contains("pdf_info", json);
+        Assert.Equal(2, polls); // 等待中→done 两阶段：恰好轮询两次
+    }
 }

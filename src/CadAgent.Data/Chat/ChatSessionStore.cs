@@ -48,7 +48,8 @@ public sealed class ChatSessionStore
     }
 
     public static string NewSessionId(DateTimeOffset now) =>
-        now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N")[..6];
+        now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture) + "-"
+        + Guid.NewGuid().ToString("N")[..6];
 
     /// <summary>历史会话名（新→旧；排除 faults.jsonl）。</summary>
     public static IReadOnlyList<string> ListSessions(string agentDir)

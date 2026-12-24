@@ -72,6 +72,17 @@ public class ClauseIngestCliTests
             Assert.Equal(0, rc);
             Assert.Single(Directory.GetFiles(standards, "MinerU_GBXXXX__*.json"));
             Assert.Contains("\"entries\":1", sw.ToString().Replace(" ", ""));
+
+            // T4 台账补强（终审修复波）：审计断言——clause-ingested kind + 先落盘后审计。
+            // 先落盘后审计的可观测口径：审计行 Target 指向的戳记文件此刻已在磁盘上
+            // （Write 先于 audit.Append；若顺序颠倒，落盘失败时会有审计行而无产物）。
+            using var audit = new CadAgent.Core.SqliteAuditStore(Path.Combine(project, ".cadagent", "audit.db"));
+            var row = audit.ReadAll().Single(r => r.Entry.Kind == "clause-ingested");
+            Assert.Equal("clause", row.Entry.Source);
+            string stamped = Directory.GetFiles(standards, "MinerU_GBXXXX__*.json").Single();
+            Assert.Equal(stamped, row.Entry.Target);          // 审计指向已落盘产物
+            Assert.True(File.Exists(row.Entry.Target));        // 先落盘后审计：读审计时产物必在
+            Assert.Contains("entries", row.Entry.ParamsJson);
         }
         finally
         {

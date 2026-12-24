@@ -76,8 +76,11 @@ public sealed class ChatViewModel
         _planPreview?.Cancel();
     }
 
+    /// <summary>I5（终审修复波）：轮在途静默拒（return）——_store 不得在途被换，
+    /// 否则本轮记录落进别的会话文件（记录错位）。</summary>
     public void NewSession()
     {
+        if (IsBusy) return;
         _store = new ChatSessionStore(_agentDir, ChatSessionStore.NewSessionId(DateTimeOffset.Now));
         _rows.Clear();
         _records.Clear();
@@ -86,8 +89,10 @@ public sealed class ChatViewModel
         MessagesChanged?.Invoke();
     }
 
+    /// <summary>I5（终审修复波）：轮在途静默拒（return，同 NewSession 口径）。</summary>
     public void LoadSession(string sessionId)
     {
+        if (IsBusy) return;
         var store = new ChatSessionStore(_agentDir, sessionId);
         var (records, bad) = store.Load();
         var notes = new List<string>();
@@ -324,9 +329,12 @@ public sealed class ChatViewModel
     private void AppendAssistant(string text, string reqId, string hash, string? routeTag, string? txId) =>
         AppendRecord(new ChatRecord(DateTimeOffset.Now.ToString("O"), ChatRecordKinds.AssistantMessage, text, reqId, hash, routeTag, txId));
 
-    /// <summary>事件落盘（重试一次，失败标未留存）+ 同步内存镜像 _records/_rows + chat-turn 审计。</summary>
+    /// <summary>事件落盘（重试一次，失败标未留存）+ 同步内存镜像 _records/_rows + chat-turn 审计。
+    /// I3（终审修复波）：入口先脱敏——_rows（UI 行）与 _records（LLM 历史镜像）同源脱敏，
+    /// 不再只有文件侧干净（Redact 幂等，落盘再过一次无害）。</summary>
     private void AppendRecord(ChatRecord record)
     {
+        record = record with { Text = CadAgent.Data.Clauses.ClauseLog.Redact(record.Text) };
         bool persisted = false;
         for (int attempt = 0; attempt < 2 && !persisted; attempt++)
         {
