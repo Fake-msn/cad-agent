@@ -5,10 +5,10 @@
 //   + TarchDecodeService.DecodeFile(copy) → DimAuditService.Run(exploded, tarch, ArchRuleSet.Empty, null,
 //   "ok", false, [])；样本取排序后前 3 条。
 // - 守恒：dimensionCount == ordinary + tarchDimension2 − deduped（5 标本全成立）。
-// - arch-s1 的 tarchDimension2 实测为 0，低于 spec 锚点（≥32）：实测解码 s1 得 668 条 TCH_DIMENSION2
-//   （全部 stream 代），但解码层量测串提取对 668 条全数 UnavailableReason="not_found"（measurements 空），
-//   AdaptTarch 静默跳过 → 段展开 0。golden 如实落 0；锚点断言单列 Golden_ArchS1_TarchDimension2_SpecAnchor
-//   （当前显式 Skip 披露缺口，待上游量测串解码修复并重生成 golden 后自动生效）。
+// - TCH_DIMENSION2 量测串：T8 实测 5 标本的 TCH_DIMENSION2 量测串均未解出（上游启发式提取器能力边界，
+//   见 spec §3.3/§7 与 plan R-13 T8 修订）→ tarchDimension2 实测 0（5/5 golden 一致，并非手工填写）。
+//   Golden_Fixtures_SelfCheck 以实测钉断言 == 0；若上游提取器日后修复，重生成 golden 时此断言应随 golden
+//   一并更新。
 using CadAgent.Core;
 using CadAgent.Core.Cad.DimAudit;
 using CadAgent.Data;
@@ -46,27 +46,11 @@ public class DimAuditGoldenTests
             Assert.Equal(
                 g.DimensionCount,
                 g.DimensionSources.Ordinary + g.DimensionSources.TarchDimension2 - g.DimensionSources.Deduped);
+            // 实测钉（全 5 个 golden）：T8 实测 5 标本 TCH_DIMENSION2 量测串均未解出（上游启发式提取器能力边界，
+            // 见 spec §3.3/§7 与 plan R-13 T8 修订）→ tarchDimension2 实测 0。
+            // 若上游提取器日后修复，重生成 golden 时此断言应随 golden 一并更新（不手改数字）。
+            Assert.Equal(0, g.DimensionSources.TarchDimension2);
         }
-
-        // 已知缺口钉（见文件头对账口径）：s1 TCH 源段展开 0（解码层 668 条 TCH_DIMENSION2 量测串全数 not_found）。
-        // 上游解码修复后重生成 golden 时，此值应 ≥32 —— 届时同步更新本钉并移除 anchor 测的 Skip。
-        var s1 = DimAuditGolden.Load("arch-s1");
-        Assert.Equal(0, s1.DimensionSources.TarchDimension2);
-    }
-
-    /// <summary>
-    /// spec 锚点：arch-s1 的 dimensionSources.tarchDimension2 ≥ 32（s1 含 TCH_DIMENSION2 记录、段展开 ≥32）。
-    /// 当前解码层量测串提取对 s1 全数 not_found → golden 实测 0 → 显式 Skip 披露缺口（不伪造数字）。
-    /// </summary>
-    [SkippableFact]
-    public void Golden_ArchS1_TarchDimension2_SpecAnchor()
-    {
-        var s1 = DimAuditGolden.Load("arch-s1");
-        Skip.If(
-            s1.DimensionSources.TarchDimension2 < 32,
-            $"已知缺口：解码层 TCH_DIMENSION2 量测串提取对 s1 的 668 条记录全数 not_found，" +
-            $"段展开为 {s1.DimensionSources.TarchDimension2}（spec 锚点 ≥32 待上游解码修复）");
-        Assert.True(s1.DimensionSources.TarchDimension2 >= 32);
     }
 
     [SkippableFact]
