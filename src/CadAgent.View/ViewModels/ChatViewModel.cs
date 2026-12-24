@@ -287,6 +287,7 @@ public sealed class ChatViewModel
                 var client = ResolveLlm().Client;
                 var svc = new ChatQueryService(_session, _projectDir, _skillDirs, client);
                 var outcome = await svc.ExecuteAsync(route, ct);
+                ct.ThrowIfCancellationRequested();   // H-4：查询取消被 T5 吞成普通返回，此处补查落 turn_cancelled
                 return (outcome.Text, null);
             }
             case ChatRouteKind.Draw:

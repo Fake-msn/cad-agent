@@ -187,6 +187,30 @@ public class ChatViewModelTests
     }
 
     [Fact]
+    public async Task Cancel_DuringQuery_RecordsTurnCancelled_AndExcludesFromHistory()
+    {
+        // H-4（修复轮 1）：查询在途取消 → turn_cancelled（同 reqId）+ 界面「已取消该轮」+ 不进后续 LLM 上下文。
+        // 判别力：T5 ChatQueryService.ExecuteAsync 把查询中的 OCE 吞成普通返回（不改 T5），
+        // 本 fake 路由 LLM 同口径——无视 ct 返回 query:rooms 路由，故 turn_cancelled 只能靠
+        // Query 分发返回后的 ct 检查落盘；删掉该检查此测试必红（记录里只有普通轮）。
+        using var f = new Fixture();
+        var blocking = new BlockingQueryRouteLlm();
+        var vm = f.MakeVm(client: blocking, profile: LocalProfile);
+        var send = vm.SendAsync("查一下有哪些房间");
+        await blocking.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        vm.Cancel();          // 查询轮在途取消
+        blocking.Release();   // 放行路由返回（fake 无视 ct，模拟 T5 吞掉 OCE）
+        await send;
+
+        var (records, _) = new ChatSessionStore(f.AgentDir, vm.SessionId).Load();
+        string reqId = records.Single(r => r.Kind == ChatRecordKinds.UserMessage).ReqId;
+        Assert.Contains(records, r => r.Kind == ChatRecordKinds.TurnCancelled && r.ReqId == reqId);
+        Assert.DoesNotContain(records, r => r.Kind == ChatRecordKinds.AssistantMessage);
+        Assert.Contains(vm.Messages, m => m.Role == "system" && m.Text == "已取消该轮");
+        Assert.Empty(ChatHistory.Build(records));   // 该轮整轮剔除，不进后续 LLM 上下文
+    }
+
+    [Fact]
     public async Task Compaction_TriggersOverThreshold_WritesCompactedRecord()
     {
         // H-3：阈值调小 → 第二轮命中压缩，写 compacted 记录（压缩请求被 ClassifierLlm 用“压缩”识别）
@@ -271,6 +295,27 @@ public class ChatViewModelTests
             try { await Task.Delay(Timeout.Infinite, ct); }
             catch (OperationCanceledException) { Cancelled = true; throw; }
             return new ChatResponse("", new TokenUsage(0, 0), "fake");
+        }
+        public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<string>>(new[] { "fake" });
+    }
+
+    /// <summary>
+    /// 查询在途取消用：路由调用挂起到 Release()，返回 query:rooms 路由且**无视 ct**——
+    /// 模拟 T5 ChatQueryService.ExecuteAsync 把 OperationCanceledException 吞成普通返回的既有行为
+    /// （取消兑现不了，只能靠 ChatViewModel 在查询返回后的 ct 检查落 turn_cancelled）。
+    /// </summary>
+    private sealed class BlockingQueryRouteLlm : ILlmClient
+    {
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public void Release() => _release.TrySetResult();
+        public async Task<ChatResponse> ChatAsync(ChatRequest request, CancellationToken ct = default)
+        {
+            Entered.TrySetResult();
+            await _release.Task;   // 故意不接 ct：取消不在此处兑现（T5 同口径）
+            return new ChatResponse("""{"route":"query","capability":"rooms","terms":[]}""",
+                new TokenUsage(1, 1), "fake");
         }
         public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<string>>(new[] { "fake" });
