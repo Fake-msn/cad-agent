@@ -88,7 +88,7 @@ DWG 原件 ──┬─► [提取层A 普通 DIMENSION] 炸开件读 DIMENSION 
 
 ### 3.3 TCH_DIMENSION2 适配（原图解码记录 → DimGeomRecord[]）
 
-- 来源：`TarchDecodedRecord` 中 DxfClass 为 TCH_DIMENSION2 且 `DimensionRun != null` 的记录（s1 真图已实证 32 条按此路径可解）。
+- 来源：`TarchDecodedRecord` 中 DxfClass 为 TCH_DIMENSION2 且 `DimensionRun != null` 且 `Measurements` 非空的记录。**T8 实测修订**：5 个标本（s1/s2/s3/elec-01/elec-02）的 TCH_DIMENSION2 量测串全部未解出（s1 668 条 stream 全 `not_found`，s3 133 条 `decode-error`+3 条 `not_found`，elec-01 6 条失败；与上游黑盒 inspect `metadata_only` 一致）→ TCH 源端到端产出 0 条，属上游启发式提取器在标本 payload 族上的能力边界（非移植回归）；适配器路径以合成 `DimensionRun` 单测钉住（T2）。
 - 一段 = 一条 `DimGeomRecord`：`axis_u=(cos DirectionRad, sin DirectionRad)`；第 i 段 `defpoint1 = anchor + axis_u·Σ_{j<i} Measurements[j]`、`defpoint2 = defpoint1 + axis_u·Measurements[i]`；`measured_cad = Measurements[i]`；`dim_line_point = anchor + normal·DimlineOffset`（normal=axis_u 法向；偏移或方向缺失时不臆造：缺方向→丢弃该记录+warning；缺偏移→dim_line_point 取 anchor）。
 - `shown` 配对：`MeasurementLabels` 条数 == 段数且非空 → 逐段按序配对（上游文本序即标注序）；**不匹配不猜**，shown 置空串、`parsed_shown=null` + warning `dim2 标注文本与段数不匹配（{handle}）`——几何链审计仍生效，显示口径检查按上游「缺 parsed_shown 即跳过」语义自然降级。
 - 非有限值（NaN/∞）的段丢弃 + warning，不拖累整条记录。
@@ -147,7 +147,7 @@ DWG 原件 ──┬─► [提取层A 普通 DIMENSION] 炸开件读 DIMENSION 
 2. **rstar 语义等价钉**：`AabbSpatialIndex` 对拍暴力遍历（空集、单实体、同坐标平局、零长 bbox、边界包含闭区间、大集合随机）；查询集合相等 + 上游调用点依赖的 tie-break 复现。
 3. **适配器单测**：两类映射逐字段；TCH 多段切分与累积；shown 配对（匹配/不匹配/空）；去重（同 handle 冲突 TCH 优先、警告、计数）；非有限丢弃；非线性 skipped 计数；炸开件普通 DIMENSION 的 short 文本为空串路径。
 4. **记录层回归**：`TarchDecodedRecord.DimensionRun` 增字段后——`TarchJson.Project` 10 键投影字节恒等、`archinfo tarch` 输出不变、旧侧车兼容（无字段=null）、`ValidateRecords` 对坏 DimensionRun 丢弃+warning。
-5. **端到端（语料口径沿用 `CorpusTestLocator` + `SkippableFact`：语料缺失跳过、在场必绿不 vacuous）**：三真图 s1/s2/s3 + elec-tdbe-01/02 跑 `archinfo dimaudit`；s1 已实证 32 条 TCH_DIMENSION2；期望值一次性实测固化 `tests/fixtures/dim-audit-golden/`（计数/来源计数/抽样异常逐值断言，锚点含 s1 的 32 条 TCH 源计数）；`archinfo extract` 增 `dimAudit` 段且既有键字节恒等（快照对拍）。
+5. **端到端（语料口径沿用 `CorpusTestLocator` + `SkippableFact`：语料缺失跳过、在场必绿不 vacuous）**：三真图 s1/s2/s3 + elec-tdbe-01/02 跑 `archinfo dimaudit`；期望值一次性实测固化 `tests/fixtures/dim-audit-golden/`（计数/来源计数/抽样异常逐值断言；**实测锚点**（T8 修订）：s1 12 维/0 锚/0 链、s2 50/10/2、s3 0、elec-01 0、elec-02 428/16/30，5 标本 `tarchDimension2` 均 0，守恒式 `dimensionCount == ordinary + tarchDimension2 − deduped` 全成立）；`archinfo extract` 增 `dimAudit` 段且既有键字节恒等（快照对拍）。
 6. **门禁与纪律**：main 基线 4006/0/25；本切片合并前全量门禁绿（语料在场工作树口径，差异须解释）；变异自检红绿证（≥3 项：某容差改硬编码、去重失效、截断标志丢失）；合并前派 C# 测试 ISTQB 审查；ACadSharp IO 测试集合并行禁用沿用。
 
 ## 6. 批次切分（受控单任务批次，逐批门禁绿再下一批）
@@ -155,7 +155,7 @@ DWG 原件 ──┬─► [提取层A 普通 DIMENSION] 炸开件读 DIMENSION 
 | 批 | 内容 | 验收 |
 |---|---|---|
 | T1 | 模型/枚举 + 普通 DIMENSION 提取（炸开件读） | 单测：线性/对齐映射、非线性 skipped 披露 |
-| T2 | `TarchDecodedRecord.DimensionRun` + TCH_DIMENSION2 适配器 + 去重合并 | 单测 + tarch 10 键投影回归 + s1 32 条计数对拍 |
+| T2 | `TarchDecodedRecord.DimensionRun` + TCH_DIMENSION2 适配器 + 去重合并 | 单测（合成 DimensionRun）+ tarch 10 键投影回归（TCH 源在标本上实测为 0，见 §3.3/§7） |
 | T3 | 场景底座：SceneEntity 子集 + PolyCurveSeg/ProjectedArc + GeometryCore 助手闭包 + AabbSpatialIndex | 单测：距离/最近点对拍、索引对拍暴力 |
 | T4 | 场景构建器：炸开件几何 → NormalizedScene；②墙线并入；space/bbox 过滤 | 单测 + 实测样本 scene 计数 |
 | T5 | 锚点吸附审计移植 | 上游锚点测试全绿 |
@@ -166,15 +166,15 @@ DWG 原件 ──┬─► [提取层A 普通 DIMENSION] 炸开件读 DIMENSION 
 
 ## 7. 风险披露
 
-- **TCH_DIMENSION2 协议层不在本切片**：上游有 dimension_chain/标签裁决协议层；本切片取确定性配对（段数==标签数），不匹配如实披露不配对——宁可少报不造假。若真图实测配对率低，按实测如实披露（不硬调）。
-- **坐标帧**：炸开件与原件同帧（炸开就地展开）为假设，s1 的 32 条 TCH_DIMENSION2 与 s2/s3 实测守住；若发现帧偏移/比例失配（如 object scale 参与），按实测如实处理并披露。
+- **TCH_DIMENSION2 协议层不在本切片**：上游有 dimension_chain/标签裁决协议层；本切片取确定性配对（段数==标签数），不匹配如实披露不配对——宁可少报不造假。**T8 实测**：5 标本 TCH_DIMENSION2 量测串均未解出（上游 `TchDimension2` 启发式提取对标本 payload 族全数失败，见 §3.3）→ TCH 源端到端 0 条；后续若修上游提取器，重生成 golden 后该源自然生效（适配器与判据已焊好）。
+- **坐标帧**：炸开件与原件同帧（炸开就地展开）为假设；T8 的 s1/s2/s3 实测（identity-override 口径）对账；若发现帧偏移/比例失配（如 object scale 参与），按实测如实处理并披露。
 - **rstar 语义差异**：AABB 相交开闭区间与最近邻 tie-break 须对拍钉死；判据依赖的查询语义以对拍绿为准。
 - **普通 DIMENSION 的 shown 文本**：ACadSharp 对尺寸文本覆盖/格式化能力有限；取不到 shown → `parsed_shown=null` → 显示口径检查自然跳过，几何口径照常，输出计数披露。
 - **场景切片是最大成本**：闭包边界以编译+测试锁死，不搬无关能力；若 T3/T4 实测暴露额外依赖，如实扩闭包并记 ledger。
 - **上游 dim_audit.rs 1961 行（含测试）体量大**：T5/T6 拆两批控风险；逐行对照，不「简化」。
 - **上游 `audit_doc` 的示意图 regime 门不在本切片**：上游在整图尺寸标注比聚类判为示意图（schematic/diagram）时跳过几何审计；本切片不做该整图门，以适配层的标注文本过滤（标准注释/描述性文本）缓解；若真图实测出现示意图误报，如实披露、后续切片再议。
 - **块缩放与多比例详图**：图纸比例/注释比例不影响审计（全在 WCS CAD 单位）；块缩放的影响已分流——非均匀缩放的圆弧炸开后成 `ELLIPSE`（已纳入场景投影）、未炸开的块内 DIMENSION 不入集（少收不误判）、`DIMLFAC` 按活动样式同乘（DSYLE XData 覆盖不解析）。双比例详图并存时链式审计靠同轴/平行带/包含 + `chain_line_tol` 聚类隔离（上游同口径），不跨比例误配。
-- **坐标帧**：TCH 尺寸（原图解码）与炸开件几何的同帧假设由 T8 的 s1/s2/s3 实测对账（s1 有 32 条 TCH 尺寸实证）；若发现帧/比例失配，按实测如实处理并披露，不硬对。
+- **坐标帧**：TCH 尺寸（原图解码）与炸开件几何的同帧假设由 T8 的 s1/s2/s3 实测对账（T8 实测：TCH 量测串未解出，端到端 TCH 源 0 条，同帧问题待提取器修复后重验）；若发现帧/比例失配，按实测如实处理并披露，不硬对。
 
 ## 8. 许可合规
 
