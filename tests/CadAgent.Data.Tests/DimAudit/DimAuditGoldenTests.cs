@@ -5,12 +5,11 @@
 //   + TarchDecodeService.DecodeFile(copy) → DimAuditService.Run(exploded, tarch, ArchRuleSet.Empty, null,
 //   "ok", false, [])；样本取排序后前 3 条。
 // - 守恒：dimensionCount == ordinary + tarchDimension2 − deduped（5 标本全成立）。
-// - TCH_DIMENSION2 量测串：加密路解码器（TchEncDim2Decoder）已解出 AC1027 标本的 TCH_DIMENSION2
-//   量测串——arch-s1（AC1027，V8 ver18=0x11）668 条 dim2 全解（segSum=2008）→ tarchDimension2=2008；
-//   arch-s2/elec-tdbe-02 无 TCH_DIMENSION2；arch-s3（136 条）/elec-tdbe-01（6 条）为 AC1018（V5 旧格式）
-//   payload，加密路解码器未覆盖 → 仍为 0。golden 已按新实测重生成。
-//   Golden_Fixtures_SelfCheck 以实测量测钉（ExpectedTarchDimension2）；后续补 V5 路径时重生成 golden 并
-//   同步更新该表（不手改数字）。
+// - TCH_DIMENSION2 量测串：结构化解码器已覆盖两代格式——
+//   AC1027 加密路（TchEncDim2Decoder）：arch-s1（V8 ver18=0x11）668 条全解 → 2008 段；
+//   AC1018 旧格式（TchDim2V5Decoder）：arch-s3 136 条 → 1060 段、elec-tdbe-01 6 条 → 25 段；
+//   arch-s2/elec-tdbe-02 无 TCH_DIMENSION2 → 0。golden 已按新实测重生成
+//   （Golden_Fixtures_SelfCheck 以 ExpectedTarchDimension2 实测钉，不手改数字）。
 using CadAgent.Core;
 using CadAgent.Core.Cad.DimAudit;
 using CadAgent.Data;
@@ -33,16 +32,16 @@ public class DimAuditGoldenTests
 
     /// <summary>
     /// 实测钉：各标本 tarchDimension2 期望值（golden 同值）。
-    /// arch-s1（AC1027）668 条 TCH_DIMENSION2 经加密路解码逐段展开 2008 段；arch-s3/elec-tdbe-01
-    /// 是 AC1018（V5 旧格式）payload，加密路解码器未覆盖；arch-s2/elec-tdbe-02 无 TCH_DIMENSION2。
-    /// 后续补 V5 路径时，重生成 golden 并同步更新本表（不手改数字）。
+    /// arch-s1（AC1027）668 条经加密路解码逐段展开 2008 段；arch-s3（136 条）/elec-tdbe-01（6 条）
+    /// 经 V5 旧格式解码展开 1060 / 25 段；arch-s2/elec-tdbe-02 无 TCH_DIMENSION2。
+    /// 重生成 golden 时同步更新本表（不手改数字）。
     /// </summary>
     private static readonly Dictionary<string, int> ExpectedTarchDimension2 = new()
     {
         ["arch-s1"] = 2008,
         ["arch-s2"] = 0,
-        ["arch-s3"] = 0,
-        ["elec-tdbe-01"] = 0,
+        ["arch-s3"] = 1060,
+        ["elec-tdbe-01"] = 25,
         ["elec-tdbe-02"] = 0,
     };
 

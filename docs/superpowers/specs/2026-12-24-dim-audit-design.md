@@ -103,19 +103,24 @@ T8 之后天正 `TCH_DIMENSION2` 加密路已完成逆向并接入（`TchEncDim2
 
 | 标本 | TCH_DIMENSION2 条数 | 解出 | tarchDimension2（逐段展开） |
 |---|---|---|---|
-| arch-s1（AC1027） | 668 | 668/668 | **2008** |
+| arch-s1（AC1027 加密路 V8） | 668 | 668/668 | **2008** |
 | arch-s2 / elec-tdbe-02 | 0 | — | 0 |
-| arch-s3（AC1018） | 136 | 0（V5 旧格式未覆盖） | 0 |
-| elec-tdbe-01（AC1018） | 6 | 0（V5 旧格式未覆盖） | 0 |
+| arch-s3（AC1018 旧格式 V5） | 136 | 136/136 | **1060** |
+| elec-tdbe-01（AC1018 旧格式 V5） | 6 | 6/6 | **25** |
 
 - arch-s1 新实测：`dimensionCount=2020`（ordinary 12 + tarchDimension2 2008 − deduped 0）、
   `anchorTotal=835`（Truncated）、`chainTotal=926`（Truncated）、`warnings=21`
   （21 条 `dim2 标注文本与段数不匹配`：23 条带文本记录中仅 2 条标签数与段数相等）。
-- 坐标帧：主数据流 origin 三点位流内顺序为 (Y, Z, X)（实测：与 exploded DXF 坐标集对拍，
-  第 1 值 ∈ Y 值集 480/668、第 3 值 ∈ X 值集 367/668；按 `X=第3, Y=第1` 映射段端点精确命中 DXF 坐标对）。
-- 披露：arch-s1 锚点/链异常量大（835/926，均截断）主要来自 TCH 尺寸锚点落在非原生几何上
+- arch-s3 新实测：`dimensionCount=1060`、`anchorTotal=653`（Truncated）、`chainTotal=99`（未截断）、
+  `warnings=2`（原有 REGION 警告 + 659F 标注文本与段数不匹配）。
+- elec-tdbe-01 新实测：`dimensionCount=25`、`anchorTotal=4`、`chainTotal=0`、`warnings=0`。
+- 坐标帧：主数据流 origin 三点位在 AC1027 加密路流内顺序为 (Y, Z, X)（实测：与 exploded DXF 坐标集
+  对拍，第 1 值 ∈ Y 值集 480/668、第 3 值 ∈ X 值集 367/668；按 `X=第3, Y=第1` 映射段端点精确命中
+  DXF 坐标对）；AC1018 旧格式为标准 (X, Y, Z)。两路方向位均直接可作 `DirectionRad`。
+- 披露：arch-s1/arch-s3 锚点异常量大（835/653，均截断）主要来自 TCH 尺寸锚点落在非原生几何上
   （TCH 自定义实体不在 ACadSharp 场景内）——为当前切片实测真相，是否后续补 TCH 几何入场景另议。
-- 遗留：AC1018（V5 旧格式）的 s3 136 条 / elec-01 6 条尚未走加密路解码，仍为 0。
+- 捕获口径：`RawBytes` 保持 R-9 金标基准不变；`ClassBytes` 为类专有数据起点起的原始字节
+  （AC1027 加密路与 AC1018 V5 内联路均从这里解码）。
 
 ### 3.4 去重与合并
 

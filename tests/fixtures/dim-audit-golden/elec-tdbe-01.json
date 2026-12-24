@@ -1,18 +1,46 @@
 {
   "name": "elec-tdbe-01",
   "explode": "identity-override",
-  "dimensionCount": 0,
+  "dimensionCount": 25,
   "dimensionSources": {
     "ordinary": 0,
-    "tarchDimension2": 0,
+    "tarchDimension2": 25,
     "deduped": 0,
     "skippedNonLinear": 0,
     "skippedAnnotationText": 0
   },
-  "anchorTotal": 0,
+  "anchorTotal": 4,
   "anchorTruncated": false,
   "chainTotal": 0,
   "chainTruncated": false,
-  "anchorSamples": [],
+  "anchorSamples": [
+    {
+      "handle": "101BAA4",
+      "anchorWhich": "defpoint1",
+      "kind": "AnchorSnapDrift",
+      "severity": "High",
+      "shown": "",
+      "measuredCad": 999.999999999,
+      "axisDriftCad": 999.999999999
+    },
+    {
+      "handle": "101BAA6",
+      "anchorWhich": "defpoint1",
+      "kind": "AnchorSnapDrift",
+      "severity": "High",
+      "shown": "",
+      "measuredCad": 1000,
+      "axisDriftCad": 514.648010724
+    },
+    {
+      "handle": "101BA9C",
+      "anchorWhich": "defpoint2",
+      "kind": "AnchorSnapDrift",
+      "severity": "High",
+      "shown": "1000",
+      "measuredCad": 1005.8125033,
+      "axisDriftCad": -358.37436134
+    }
+  ],
   "chainSamples": []
 }
