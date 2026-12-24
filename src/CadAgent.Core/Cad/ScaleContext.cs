@@ -128,7 +128,10 @@ public sealed class ScaleContext
         if (!double.IsFinite(v) || v == 0.0) return 0.0;
         double mag = Math.Floor(Math.Log10(Math.Abs(v)));
         double scale = Math.Pow(10.0, 11.0 - mag);
-        return double.IsFinite(scale) && scale > 0 ? Math.Round(v * scale) / scale : v;
+        // 对齐上游 round_sig12 的 `.round()`（half away from zero），非 C# 默认 banker's 舍入
+        return double.IsFinite(scale) && scale > 0
+            ? Math.Round(v * scale, MidpointRounding.AwayFromZero) / scale
+            : v;
     }
 
     /// <summary>相似对齐的近恒等平移阈值（严格绑 unchanged_tol，不绑 diff 搜索半径）。</summary>

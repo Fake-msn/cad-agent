@@ -104,6 +104,16 @@ public class ScaleContextTests
     }
 
     [Fact]
+    public void RoundSig12_HalfAtMidpoint_RoundsHalfAwayLikeUpstream()
+    {
+        // 12 位有效数字恰为中点：mag=10, scale=10, v*scale=100000000002.5
+        // 上游 round_sig12 用 f64::round()（half away from zero）→ 100000000003 / 10 = 10000000000.3；
+        // banker's 舍入（Math.Round 默认）会得 10000000000.2。
+        Assert.Equal(10000000000.3, ScaleContext.RoundSig12(10000000000.25));
+        Assert.Equal(-10000000000.3, ScaleContext.RoundSig12(-10000000000.25));
+    }
+
+    [Fact]
     public void CoordEqEps_UsesCoordinateMagnitude()
     {
         double epsSmall = ScaleContext.CoordEqEps(1e-6, 2e-6);
