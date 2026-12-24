@@ -1,0 +1,64 @@
+// T8：CLI 级标本测——`archinfo dimaudit` 对 arch-s1（override 恒等炸开）与 golden 精确对拍。
+// CLI 与 golden 生成同链（TarchDecodeService.DecodeFile + DimAuditService.Run），恒等覆盖下副本即爆炸图，
+// 因此 dimensionCount/dimensionSources/anchorTotal/chainTotal 应与 arch-s1 golden 逐值一致。
+using System.Text.Json;
+using CadAgent.Adapters.Acad;
+using CadAgent.Cli;
+using CadAgent.Data.Tests.DimAudit;
+using CadAgent.Data.Tests.Tarch;
+
+namespace CadAgent.Cli.Tests;
+
+public class DimAuditSpecimenCliTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("dim-audit-specimen-cli").FullName;
+
+    public void Dispose() => Directory.Delete(_dir, recursive: true);
+
+    [SkippableFact]
+    public void Cli_DimAudit_ArchS1_MatchesGolden()
+    {
+        var s1 = TarchSpecimens.ArchS1();
+        Skip.If(s1 is null, "arch-s1 标本不在场");
+        var golden = DimAuditGolden.Load("arch-s1");
+
+        var sw = new StringWriter();
+        var ew = new StringWriter();
+        CommandRouter.TryExplodeOverrideForTests = (workCopy, explodedPath) =>
+        {
+            File.Copy(workCopy, explodedPath, overwrite: true);
+            return new ExplodeResult(true, true, Array.Empty<string>(), Array.Empty<string>(), 0.0, null);
+        };
+        try
+        {
+            var rc = CommandRouter.Run(new[] { "archinfo", "dimaudit", s1!, "--project", _dir }, sw, ew);
+            Assert.Equal(0, rc);
+
+            var json = sw.ToString();
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+
+            Assert.Equal("ok", root.GetProperty("status").GetString());
+            Assert.Equal(golden.DimensionCount, root.GetProperty("dimensionCount").GetInt32());
+            Assert.Equal(golden.AnchorTotal, root.GetProperty("anchorTotal").GetInt32());
+            Assert.Equal(golden.AnchorTruncated, root.GetProperty("anchorTruncated").GetBoolean());
+            Assert.Equal(golden.ChainTotal, root.GetProperty("chainTotal").GetInt32());
+            Assert.Equal(golden.ChainTruncated, root.GetProperty("chainTruncated").GetBoolean());
+            var sources = root.GetProperty("dimensionSources");
+            Assert.Equal(golden.DimensionSources.Ordinary, sources.GetProperty("ordinary").GetInt32());
+            // 已知缺口（见 DimAuditGoldenTests 文件头对账口径）：s1 tarchDimension2 实测 0（golden 同值），
+            // spec 锚点 ≥32 待上游 TCH_DIMENSION2 量测串解码修复后重生成 golden 再收紧。
+            Assert.Equal(golden.DimensionSources.TarchDimension2, sources.GetProperty("tarchDimension2").GetInt32());
+            Assert.Equal(golden.DimensionSources.Deduped, sources.GetProperty("deduped").GetInt32());
+            Assert.Equal(golden.DimensionSources.SkippedNonLinear, sources.GetProperty("skippedNonLinear").GetInt32());
+            Assert.Equal(golden.DimensionSources.SkippedAnnotationText, sources.GetProperty("skippedAnnotationText").GetInt32());
+
+            // 脱敏：stdout 无盘符路径
+            Assert.DoesNotMatch(@"[A-Za-z]:[\\/]", json);
+        }
+        finally
+        {
+            CommandRouter.TryExplodeOverrideForTests = null;
+        }
+    }
+}
