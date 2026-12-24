@@ -3741,6 +3741,7 @@ public sealed class MainWindow : Window
     /// （同步 SelectionChanged lambda 无 catch 即崩进程）。</summary>
     private void OnChatSessionSelected(object? sender, SelectionChangedEventArgs e)
     {
+        if (_suppressSessionSelection) return; // 程序化重绑不是用户选择（真机验收回归 2026-12-25）
         try
         {
             if (ChatSessionSelector?.SelectedItem is string sid && Chat is not null && sid != Chat.SessionId)
@@ -3749,12 +3750,22 @@ public sealed class MainWindow : Window
         catch (Exception ex) { SetPlanError(ex.Message); }
     }
 
+    // RefreshChatSessionList 重绑 ItemsSource 会触发 SelectionChanged 自动选中首项 →
+    // OnChatSessionSelected 把新对话换掉的 _store 载回旧会话（新对话被静默回滚，
+    // 真机验收 2026-12-25 实测）。程序化刷新期间抑制该事件。
+    private bool _suppressSessionSelection;
+
     private void RefreshChatSessionList()
     {
         if (ChatSessionSelector is null || Chat is null) return;
         var sessions = ChatViewModel.ListSessions(_projectDir);
-        ChatSessionSelector.ItemsSource = sessions;
-        ChatSessionSelector.SelectedItem = sessions.Contains(Chat.SessionId) ? Chat.SessionId : null;
+        _suppressSessionSelection = true;
+        try
+        {
+            ChatSessionSelector.ItemsSource = sessions;
+            ChatSessionSelector.SelectedItem = sessions.Contains(Chat.SessionId) ? Chat.SessionId : null;
+        }
+        finally { _suppressSessionSelection = false; }
     }
 
     /// <summary>

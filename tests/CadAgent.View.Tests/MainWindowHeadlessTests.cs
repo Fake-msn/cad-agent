@@ -595,6 +595,78 @@ public class MainWindowHeadlessTests
         }
     }
 
+    /// <summary>真机验收回归（2026-12-25 实测缺陷）：新对话必须真正切换会话——
+    /// 点击后 SessionId 换新、消息清空、后续发送落**新**会话文件（旧文件行数不再增长）。
+    /// 真机现象：RefreshChatSessionList 重绑 ItemsSource 触发 SelectionChanged 自动选中
+    /// 旧会话 → OnChatSessionSelected 把 _store 载回旧会话，新对话被静默回滚。</summary>
+    [AvaloniaFact]
+    public async Task NewChat_AfterConversation_StartsFreshSession_NewSendGoesToNewFile()
+    {
+        string projectDir = Path.Combine(Path.GetTempPath(), "cadagent-newchat-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(projectDir, ".cadagent"));
+        string dxfPath = DxfFixture.CreateTempDxf(doc =>
+        {
+            doc.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(100, 0, 0) });
+        });
+        string auditDbPath = Path.Combine(projectDir, ".cadagent", "audit.db");
+        using (var seed = new SqliteAuditStore(auditDbPath)) { }
+        MainWindow? window = null;
+        SqliteAuditStore? planAudit = null;
+        try
+        {
+            var vm = new MainViewModel(dxfPath, projectDir);
+            Assert.Null(vm.ErrorMessage);
+            planAudit = new SqliteAuditStore(auditDbPath);
+            var gate = new SemaphoreSlim(1, 1);
+            var identity = new FixedIdentity(new OperatorIdentity("tester", Role.Draw));
+            var planVm = new PlanPreviewViewModel(vm.Session, projectDir, planAudit, identity,
+                new RoleChecker(), gate, new FakeLlmClient("""{"steps":[]}"""), LocalProfile());
+            var chatVm = new ChatViewModel(vm.Session, projectDir, vm.SkillDirs, planAudit, identity, planVm,
+                clientOverride: new FakeDrawRouteClient(), profileOverride: LocalProfile());
+            window = new MainWindow(vm, identity, gate, planVm, chat: chatVm);
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+            window.LeftTabs!.SelectedIndex = 3;
+            Dispatcher.UIThread.RunJobs();
+
+            // 第一轮：/help 落盘到会话 A
+            window.ChatInput!.Text = "/help";
+            TaskCompletionSource sendDone = ChatTurnDone(chatVm, 2);
+            window.ChatSendButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await sendDone.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Dispatcher.UIThread.RunJobs();
+            string chatDir = Path.Combine(projectDir, ".cadagent", "chat");
+            string fileA = Assert.Single(Directory.GetFiles(chatDir, "*.jsonl"));
+            int linesA = File.ReadAllLines(fileA).Length;
+            string sessA = chatVm.SessionId;
+
+            // 新对话
+            window.NewChatButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.NotEqual(sessA, chatVm.SessionId); // 会话号必须换新
+            Assert.Empty(chatVm.Messages);            // 消息区清空
+
+            // 第二轮：/help 落盘到会话 B（新文件），旧文件行数不变
+            window.ChatInput!.Text = "/help";
+            TaskCompletionSource sendDone2 = ChatTurnDone(chatVm, 2);
+            window.ChatSendButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await sendDone2.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Dispatcher.UIThread.RunJobs();
+            var files = Directory.GetFiles(chatDir, "*.jsonl");
+            Assert.Equal(2, files.Length);
+            Assert.Equal(linesA, File.ReadAllLines(fileA).Length); // 旧文件不再增长
+            Assert.Contains(files, f => !string.Equals(f, fileA, StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            window?.Close();
+            planAudit?.Dispose();
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            File.Delete(dxfPath);
+            if (Directory.Exists(projectDir)) Directory.Delete(projectDir, true);
+        }
+    }
+
     [AvaloniaFact]
     public async Task PlanPanel_FakeClient_PreviewThenConfirm_ExecutesAndRefreshes()
     {
