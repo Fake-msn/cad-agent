@@ -1,0 +1,39 @@
+using System.Collections.Generic;
+
+namespace ACadSharp.IO;
+
+/// <summary>天正（TCH_*/TDb*）未列对象读取期原始负载（CadAgent 补丁，非上游代码）。</summary>
+/// <param name="Handle">对象句柄（十六进制原文由调用方格式化）。</param>
+/// <param name="DxfClassName">DXF 类名原文（如 TCH_DRAWINGNAME）。</param>
+/// <param name="RawBytes">对象数据区原始字节（口径由金标 rawBytesLen 校准）。</param>
+/// <param name="LayerHandle">图层句柄（图元才有；非图元为 null）。</param>
+public sealed record TchRawPayload(ulong Handle, string DxfClassName, byte[] RawBytes, ulong? LayerHandle);
+
+/// <summary>天正原始负载捕获容器（读取期收集，随 <see cref="DwgReader.TchPayloads"/> 暴露）。</summary>
+public sealed class TchRawPayloadCapture
+{
+	private readonly List<TchRawPayload> _items = new();
+
+	/// <summary>按读取顺序排列的捕获项。</summary>
+	public IReadOnlyList<TchRawPayload> Items => _items;
+
+	/// <summary>追加一条捕获项。</summary>
+	public void Add(TchRawPayload payload) => _items.Add(payload);
+
+	/// <summary>天正类名判定：TCH_*/TDB*/TARCH* 前缀或包含 TARCH/TIANZHENG（大写不敏感）。</summary>
+	public static bool IsTarchLike(string name)
+	{
+		if (string.IsNullOrEmpty(name))
+			return false;
+
+		var up = name.Trim().ToUpperInvariant();
+		return up.StartsWith("TCH_") || up.StartsWith("TDB") || up.StartsWith("TARCH")
+			|| up.Contains("TARCH") || up.Contains("TIANZHENG");
+	}
+}
+
+/// <summary>DXF 路径最小捕获：未列实体组码对（本切片不解码，只作证据）。</summary>
+public sealed record TchDxfCode(int Code, string Value);
+
+/// <summary>DXF 路径最小捕获：未列实体完整组码序列（CadAgent 补丁，非上游代码）。</summary>
+public sealed record TchDxfPayload(string DxfClassName, IReadOnlyList<TchDxfCode> Codes);

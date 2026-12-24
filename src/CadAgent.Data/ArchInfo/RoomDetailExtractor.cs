@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using ACadSharp.Entities;
 using CadAgent.Core;
+using CadAgent.Core.Cad.Tarch;
 
 namespace CadAgent.Data.ArchInfo;
 
@@ -18,7 +19,20 @@ public sealed record RoomDetailResult(
 public static class RoomDetailExtractor
 {
     public const double MaxPairDistance = 5000.0;
-    private static readonly Regex AreaRx = new(@"^(?<v>\d+(?:\.\d+)?)\s*(?:m2|㎡|m²)?$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex AreaRx = new(@"^(?<v>\d+(?:\.\d+)?)\s*(?<u>m2|㎡|m²)?$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// 终审 Fix 2（tarch 路径专用）：面积候选必须带显式单位（m2/㎡/m²）或含小数点；
+    /// 裸整数（房号嫌疑，语料 1001–1046）不算面积——防 RoomDetailFact(AreaM2=房号) 伪造精度。
+    /// </summary>
+    private static bool IsTarchArea(string t)
+    {
+        var m = AreaRx.Match(t);
+        return m.Success && (m.Groups["v"].Value.Contains('.') || m.Groups["u"].Success);
+    }
+
+    /// <summary>裸整数数值（合 AreaRx 但无单位无小数点）：房号/面积未分，不参与配对。</summary>
+    private static bool IsTarchBareNumeric(string t) => AreaRx.IsMatch(t) && !IsTarchArea(t);
 
     public static RoomDetailResult Extract(ArchInfoContext ctx)
     {
@@ -102,6 +116,41 @@ public static class RoomDetailExtractor
 
         foreach (var numeric in numericLabels)
             unassigned.Add(numeric);
+
+        // T7（R-6）：天正解码记录属性级——Kind==Space 记录内配对房名（非纯数字/非面积）与
+        // 面积（IsTarchArea）。无几何定位依据：SheetId/Centroid/Bbox 一律 null（不造精度）。
+        // 配对仅在无歧义（恰一房名候选+恰一面积候选）时成立；歧义/缺边不发明配对规则
+        // （spec §9），条目原文进 UnassignedTexts（不吞，不变量 3）。
+        // 终审 Fix 2：面积候选仅收显式单位或小数点；裸整数（房号/面积未分）不参与配对，
+        // 原文进 UnassignedTexts + 警示行——不得被当面积伪造 AreaM2（语料房号 1001–1046）。
+        foreach (var rec in ctx.TarchDecoded.Where(r => r.Kind == TarchEntityKind.Space))
+        {
+            var items = rec.TextItems.Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
+            var nameItems = items.Where(t => !AreaRx.IsMatch(t)).ToList();
+            var areaItems = items.Where(IsTarchArea).ToList();
+
+            if (nameItems.Count == 1 && areaItems.Count == 1
+                && double.TryParse(AreaRx.Match(areaItems[0]).Groups["v"].Value,
+                    NumberStyles.Float, CultureInfo.InvariantCulture, out var areaM2))
+            {
+                var (fn, electrical) = Classify(ctx.Rules, nameItems[0]);
+                rooms.Add(new RoomDetailFact(
+                    ArchFactId.For("room", null, rec.Handle, ordinal++),
+                    nameItems[0], areaM2, fn, electrical, null, rec.Handle,
+                    null, null, $"tarch 解码 {rec.DxfClass}",
+                    ArchConfidence.Rule, Provenance.NativeObject));
+            }
+            else
+            {
+                unassigned.AddRange(items.Where(t => !IsTarchBareNumeric(t)));
+            }
+
+            foreach (var item in items.Where(IsTarchBareNumeric))
+            {
+                unassigned.Add(item);
+                warnings.Add($"tarch 房间数值存疑（房号/面积未分）: '{item}'（{rec.Handle}）");
+            }
+        }
 
         return new RoomDetailResult(rooms, unassigned, warnings);
     }

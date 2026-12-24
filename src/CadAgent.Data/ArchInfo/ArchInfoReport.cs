@@ -2,6 +2,8 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CadAgent.Core;
+using CadAgent.Core.Cad.Tarch;
+using CadAgent.Data.Tarch;
 
 namespace CadAgent.Data.ArchInfo;
 
@@ -18,6 +20,20 @@ public static class ArchInfoJson
     };
 
     public static string Serialize(ArchFacts facts) => JsonSerializer.Serialize(facts, Opts);
+
+    /// <summary>
+    /// T6：可选追加顶层 "tarch" 段（{ "count": N, "records": [...] }）。
+    /// <paramref name="tarchDecoded"/> 为 null → 输出与单参重载逐字节一致（既有调用方零变化）；
+    /// 非 null → 仅在末尾追加 "tarch" 一键，既有键/键序/值字节不变（ArchInfoTarchCliTests 钉）。
+    /// </summary>
+    public static string Serialize(ArchFacts facts,
+        IReadOnlyList<TarchDecodedRecord>? tarchDecoded)
+    {
+        if (tarchDecoded is null) return Serialize(facts);
+        var node = JsonSerializer.SerializeToNode(facts, Opts)!.AsObject();
+        node["tarch"] = JsonSerializer.SerializeToNode(TarchJson.Section(tarchDecoded), Opts);
+        return node.ToJsonString(Opts);
+    }
 }
 
 /// <summary>人类可读报告（spec §3）：按楼层分账表。脱敏：只写图名，不写路径（不变量 7）。</summary>

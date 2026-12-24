@@ -1,0 +1,31 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFrameworks>net8.0</TargetFrameworks>
+		<!-- 上游经 src/Directory.Build.props 取 LangVersion=latest（未随 vendor 拷入）；
+		     本仓库 SDK 8.0.428 下 latest=C#12，不足以编译源码中的 params collections（预览特性），
+		     故此处取 preview（对应上游在新 SDK 上以 latest 编译的 C#13 特性集）。 -->
+		<LangVersion>preview</LangVersion>
+		<Authors>DomCr</Authors>
+		<PackageId>ACadSharp</PackageId>
+		<PackageTags>C# Dwg Dxf</PackageTags>
+		<RepositoryUrl>https://github.com/DomCR/ACadSharp</RepositoryUrl>
+		<PackageLicenseExpression>MIT</PackageLicenseExpression>
+		<RepositoryType>git</RepositoryType>
+		<PackageProjectUrl>https://github.com/DomCR/ACadSharp</PackageProjectUrl>
+		<Copyright>Copyright (c) 2026 Albert Domenech</Copyright>
+		<Description>C# library to read/write cad files like dxf/dwg.</Description>
+	</PropertyGroup>
+
+	<PropertyGroup>
+		<GenerateDocumentationFile>true</GenerateDocumentationFile>
+		<Version>3.8.35</Version>
+		<SignAssembly>True</SignAssembly>
+		<AssemblyOriginatorKeyFile>../ACadSharp.snk</AssemblyOriginatorKeyFile>
+	</PropertyGroup>
+
+	<Import Project="..\CSUtilities\CSMath\CSMath.projitems" Label="Shared" />
+
+	<Import Project="..\CSUtilities\CSUtilities\CSUtilities.projitems" Label="Shared" />
+
+</Project>
