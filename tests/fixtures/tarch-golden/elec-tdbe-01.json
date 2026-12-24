@@ -1,0 +1,214 @@
+{
+ "name": "elec-tdbe-01",
+ "matchedTotal": 205,
+ "truncated": false,
+ "samples": [
+  {
+   "handle": "118F1",
+   "dxfClass": "TCH_DRAWINGNAME",
+   "tarchKind": "Text",
+   "rawBytesLen": 225,
+   "label": "地下室A区防火分区一火灾报警及消防联动系统图",
+   "textItems": [
+    "地下室A区防火分区一火灾报警及消防联动系统图",
+    "1:100"
+   ]
+  },
+  {
+   "handle": "11931",
+   "dxfClass": "TCH_MULTILEADER",
+   "tarchKind": "Text",
+   "rawBytesLen": 339,
+   "label": "DC24V电源线，ZNRV-2X2.5-JDG20-WC.CC 余同\n火灾报警总线，ZNRVS-2X1.5-JDG20-WC.CC 余同\n膯1\n3E圥\n0/顉魓\n犑]",
+   "textItems": [
+    "DC24V电源线，ZNRV-2X2.5-JDG20-WC.CC 余同",
+    "火灾报警总线，ZNRVS-2X1.5-JDG20-WC.CC 余同",
+    "膯1",
+    "3E圥",
+    "0/顉魓",
+    "犑]"
+   ]
+  },
+  {
+   "handle": "11C07",
+   "dxfClass": "TCH_DRAWINGNAME",
+   "tarchKind": "Text",
+   "rawBytesLen": 225,
+   "label": "地下室B区防火分区一火灾报警及消防联动系统图",
+   "textItems": [
+    "地下室B区防火分区一火灾报警及消防联动系统图",
+    "1:100",
+    "O濮"
+   ]
+  },
+  {
+   "handle": "11C47",
+   "dxfClass": "TCH_MULTILEADER",
+   "tarchKind": "Text",
+   "rawBytesLen": 339,
+   "label": "RL掰\n)H\nDC24V电源线，ZNRV-2X2.5-JDG20-WC.CC 余同\n火灾报警总线，ZNRVS-2X1.5-JDG20-WC.CC 余同\nRM丢\n凌\n醿辙餽\n]S\n\"#p脹#\n]S",
+   "textItems": [
+    "RL掰",
+    ")H",
+    "DC24V电源线，ZNRV-2X2.5-JDG20-WC.CC 余同",
+    "火灾报警总线，ZNRVS-2X1.5-JDG20-WC.CC 余同",
+    "RM丢",
+    "凌",
+    "醿辙餽",
+    "]S",
+    "\"#p脹#",
+    "]S"
+   ]
+  },
+  {
+   "handle": "1469A",
+   "dxfClass": "TCH_DRAWINGNAME",
+   "tarchKind": "Text",
+   "rawBytesLen": 225,
+   "label": "地下室A区防火分区二火灾报警及消防联动系统图",
+   "textItems": [
+    "地下室A区防火分区二火灾报警及消防联动系统图",
+    "1:100",
+    "A诽?"
+   ]
+  },
+  {
+   "handle": "146DA",
+   "dxfClass": "TCH_MULTILEADER",
+   "tarchKind": "Text",
+   "rawBytesLen": 339,
+   "label": ")H\nDC24V电源线，ZNRV-2X2.5-JDG20-WC.CC 余同\n火灾报警总线，ZNRVS-2X1.5-JDG20-WC.CC 余同",
+   "textItems": [
+    ")H",
+    "DC24V电源线，ZNRV-2X2.5-JDG20-WC.CC 余同",
+    "火灾报警总线，ZNRVS-2X1.5-JDG20-WC.CC 余同"
+   ]
+  },
+  {
+   "handle": "14852",
+   "dxfClass": "TCH_DRAWINGNAME",
+   "tarchKind": "Text",
+   "rawBytesLen": 225,
+   "label": "地下室A区防火分区三火灾报警及消防联动系统图",
+   "textItems": [
+    "地下室A区防火分区三火灾报警及消防联动系统图",
+    "1:100"
+   ]
+  },
+  {
+   "handle": "14892",
+   "dxfClass": "TCH_MULTILEADER",
+   "tarchKind": "Text",
+   "rawBytesLen": 339,
+   "label": ")H\nDC24V电源线，ZNRV-2X2.5-JDG20-WC.CC 余同\n火灾报警总线，ZNRVS-2X1.5-JDG20-WC.CC 余同",
+   "textItems": [
+    ")H",
+    "DC24V电源线，ZNRV-2X2.5-JDG20-WC.CC 余同",
+    "火灾报警总线，ZNRVS-2X1.5-JDG20-WC.CC 余同"
+   ]
+  },
+  {
+   "handle": "14ACF",
+   "dxfClass": "TCH_DRAWINGNAME",
+   "tarchKind": "Text",
+   "rawBytesLen": 225,
+   "label": "地下室A区防火分区四火灾报警及消防联动系统图",
+   "textItems": [
+    "地下室A区防火分区四火灾报警及消防联动系统图",
+    "1:100"
+   ]
+  },
+  {
+   "handle": "14B0F",
+   "dxfClass": "TCH_MULTILEADER",
+   "tarchKind": "Text",
+   "rawBytesLen": 339,
+   "label": ")H\nDC24V电源线，ZNRV-2X2.5-JDG20-WC.CC 余同\n火灾报警总线，ZNRVS-2X1.5-JDG20-WC.CC 余同\n(?P-瞹t\n(?P-瞹t",
+   "textItems": [
+    ")H",
+    "DC24V电源线，ZNRV-2X2.5-JDG20-WC.CC 余同",
+    "火灾报警总线，ZNRVS-2X1.5-JDG20-WC.CC 余同",
+    "(?P-瞹t",
+    "(?P-瞹t"
+   ]
+  },
+  {
+   "handle": "14C9B",
+   "dxfClass": "TCH_DRAWINGNAME",
+   "tarchKind": "Text",
+   "rawBytesLen": 225,
+   "label": "地下室A区防火分区五火灾报警及消防联动系统图",
+   "textItems": [
+    "地下室A区防火分区五火灾报警及消防联动系统图",
+    "1:100"
+   ]
+  },
+  {
+   "handle": "14CDB",
+   "dxfClass": "TCH_MULTILEADER",
+   "tarchKind": "Text",
+   "rawBytesLen": 339,
+   "label": "豘\n)H\nDC24V电源线，ZNRV-2X2.5-JDG20-WC.CC 余同\n火灾报警总线，ZNRVS-2X1.5-JDG20-WC.CC 余同\n豙\n踆\n豙",
+   "textItems": [
+    "豘",
+    ")H",
+    "DC24V电源线，ZNRV-2X2.5-JDG20-WC.CC 余同",
+    "火灾报警总线，ZNRVS-2X1.5-JDG20-WC.CC 余同",
+    "豙",
+    "踆",
+    "豙"
+   ]
+  },
+  {
+   "handle": "14E5D",
+   "dxfClass": "TCH_DRAWINGNAME",
+   "tarchKind": "Text",
+   "rawBytesLen": 225,
+   "label": "地下室A区防火分区六火灾报警及消防联动系统图",
+   "textItems": [
+    "地下室A区防火分区六火灾报警及消防联动系统图",
+    "1:100",
+    "=鏃寷峥",
+    "+藝"
+   ]
+  },
+  {
+   "handle": "14E9D",
+   "dxfClass": "TCH_MULTILEADER",
+   "tarchKind": "Text",
+   "rawBytesLen": 339,
+   "label": ")H\nDC24V电源线，ZNRV-2X2.5-JDG20-WC.CC 余同\n火灾报警总线，ZNRVS-2X1.5-JDG20-WC.CC 余同",
+   "textItems": [
+    ")H",
+    "DC24V电源线，ZNRV-2X2.5-JDG20-WC.CC 余同",
+    "火灾报警总线，ZNRVS-2X1.5-JDG20-WC.CC 余同"
+   ]
+  },
+  {
+   "handle": "14F4A",
+   "dxfClass": "TCH_DRAWINGNAME",
+   "tarchKind": "Text",
+   "rawBytesLen": 225,
+   "label": "地下室A区防火分区七火灾报警及消防联动系统图",
+   "textItems": [
+    "地下室A区防火分区七火灾报警及消防联动系统图",
+    "1:100",
+    "曲",
+    "'倀2栾檃"
+   ]
+  },
+  {
+   "handle": "14F8A",
+   "dxfClass": "TCH_MULTILEADER",
+   "tarchKind": "Text",
+   "rawBytesLen": 339,
+   "label": ")H\nDC24V电源线，ZNRV-2X2.5-JDG20-WC.CC 余同\n火灾报警总线，ZNRVS-2X1.5-JDG20-WC.CC 余同\n犑]E蔃",
+   "textItems": [
+    ")H",
+    "DC24V电源线，ZNRV-2X2.5-JDG20-WC.CC 余同",
+    "火灾报警总线，ZNRVS-2X1.5-JDG20-WC.CC 余同",
+    "犑]E蔃"
+   ]
+  }
+ ]
+}

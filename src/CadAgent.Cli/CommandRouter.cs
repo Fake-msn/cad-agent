@@ -1617,7 +1617,7 @@ public static partial class CommandRouter
 
     private static int Usage(TextWriter stderr)
     {
-        stderr.WriteLine("用法: cadagent <base|intake|run|rollback|audit verify|roles show|semantic scan|semantic show|semantic map|semantic promote|check|rule adjudicate|rule list|skill list|skill validate|skill run|report export|archinfo extract|relate extract|view> [参数] [--project <dir>]");
+        stderr.WriteLine("用法: cadagent <base|intake|run|rollback|audit verify|roles show|semantic scan|semantic show|semantic map|semantic promote|check|rule adjudicate|rule list|skill list|skill validate|skill run|report export|archinfo extract|archinfo tarch|relate extract|view> [参数] [--project <dir>]");
         return 1;
     }
 

@@ -1,5 +1,6 @@
 using ACadSharp.Entities;
 using CadAgent.Core;
+using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data.Semantic;
 
 namespace CadAgent.Data.ArchInfo;
@@ -45,6 +46,33 @@ public static class EnvelopeExtractor
                 ArchFactId.For("envelope", w.SheetId, w.HandlePath, ordinal++),
                 kind, w.CanonicalLayer, w.SheetId, w.HandlePath, BboxOf(w.WorldPoints),
                 $"层名路由 '{w.CanonicalLayer}' → {kind}", ArchConfidence.Rule, Provenance.LayerInference));
+        }
+
+        // T8（R-6）：天正解码记录属性级——Kind∈{Wall,Opening,Column} 进围护；Opening 记录按
+        // DxfClass 分流（合类后 DOOR/WINDOW 之分保留在 DxfClass：含 DOOR→Door / 含 WINDOW→Window
+        // / 否则 Opening，大小写不敏感）。无几何定位依据：SheetId/Bbox 一律 null（不造精度），
+        // Layer 取 rec.Layer ?? ""。序号接续 walked 循环——置于 DetectOpenings 之前，
+        // 其 ordinalStart 取当前 ordinal 且无需回写（R-L 不变量保持），单计数器无碰撞。
+        foreach (var rec in ctx.TarchDecoded)
+        {
+            var kind = rec.Kind switch
+            {
+                TarchEntityKind.Wall => (ArchElementKind?)ArchElementKind.Wall,
+                TarchEntityKind.Column => ArchElementKind.Column,
+                TarchEntityKind.Opening => rec.DxfClass.Contains("DOOR", StringComparison.OrdinalIgnoreCase)
+                    ? ArchElementKind.Door
+                    : rec.DxfClass.Contains("WINDOW", StringComparison.OrdinalIgnoreCase)
+                        ? ArchElementKind.Window
+                        : ArchElementKind.Opening,
+                _ => null,
+            };
+            if (kind is null) continue;
+
+            items.Add(new EnvelopeFact(
+                ArchFactId.For("envelope", null, rec.Handle, ordinal++),
+                kind.Value, rec.Layer ?? "", null, rec.Handle, null,
+                $"tarch 解码 {rec.DxfClass}:{rec.Label}",
+                ArchConfidence.Rule, Provenance.NativeObject));
         }
 
         items.AddRange(DetectOpenings(ctx, ordinal));

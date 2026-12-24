@@ -1,0 +1,167 @@
+{
+ "name": "elec-tdbe-02",
+ "matchedTotal": 342,
+ "truncated": false,
+ "samples": [
+  {
+   "handle": "42950",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 280,
+   "label": null,
+   "textItems": [
+    "TWTSYS(00000386)"
+   ]
+  },
+  {
+   "handle": "42951",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 280,
+   "label": null,
+   "textItems": [
+    "TWTSYS(00000386)"
+   ]
+  },
+  {
+   "handle": "42952",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 280,
+   "label": null,
+   "textItems": [
+    "TWTSYS(00000386)"
+   ]
+  },
+  {
+   "handle": "42953",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 288,
+   "label": null,
+   "textItems": [
+    "TWTSYS(00000386)"
+   ]
+  },
+  {
+   "handle": "42954",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 288,
+   "label": null,
+   "textItems": [
+    "TWTSYS(00000386)"
+   ]
+  },
+  {
+   "handle": "42955",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 288,
+   "label": null,
+   "textItems": [
+    "TWTSYS(00000386)"
+   ]
+  },
+  {
+   "handle": "42956",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 288,
+   "label": null,
+   "textItems": [
+    "TWTSYS(00000386)"
+   ]
+  },
+  {
+   "handle": "42957",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 288,
+   "label": null,
+   "textItems": [
+    "TWTSYS(00000386)"
+   ]
+  },
+  {
+   "handle": "42958",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 280,
+   "label": null,
+   "textItems": [
+    "TWTSYS(00000386)"
+   ]
+  },
+  {
+   "handle": "42959",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 288,
+   "label": null,
+   "textItems": [
+    "TWTSYS(00000386)"
+   ]
+  },
+  {
+   "handle": "4295A",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 288,
+   "label": null,
+   "textItems": [
+    "TWTSYS(00000386)"
+   ]
+  },
+  {
+   "handle": "4295B",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 288,
+   "label": null,
+   "textItems": [
+    "TWTSYS(00000386)"
+   ]
+  },
+  {
+   "handle": "4295C",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 288,
+   "label": null,
+   "textItems": [
+    "TWTSYS(00000386)"
+   ]
+  },
+  {
+   "handle": "4295D",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 288,
+   "label": null,
+   "textItems": [
+    "TWTSYS(00000386)"
+   ]
+  },
+  {
+   "handle": "4295E",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 280,
+   "label": null,
+   "textItems": [
+    "TWTSYS(00000386)"
+   ]
+  },
+  {
+   "handle": "4295F",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 288,
+   "label": null,
+   "textItems": [
+    "TWTSYS(00000386)"
+   ]
+  }
+ ]
+}

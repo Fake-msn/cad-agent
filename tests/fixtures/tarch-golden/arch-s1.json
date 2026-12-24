@@ -1,0 +1,155 @@
+{
+ "name": "arch-s1",
+ "matchedTotal": 2000,
+ "truncated": true,
+ "samples": [
+  {
+   "handle": "12",
+   "dxfClass": "TCH_DIMENSION2",
+   "tarchKind": "Dimension",
+   "rawBytesLen": 1224,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "1C",
+   "dxfClass": "TCH_DIMENSION2",
+   "tarchKind": "Dimension",
+   "rawBytesLen": 781,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "1D",
+   "dxfClass": "TCH_DIMENSION2",
+   "tarchKind": "Dimension",
+   "rawBytesLen": 1049,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "1E",
+   "dxfClass": "TCH_DIMENSION2",
+   "tarchKind": "Dimension",
+   "rawBytesLen": 777,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "1F",
+   "dxfClass": "TCH_DIMENSION2",
+   "tarchKind": "Dimension",
+   "rawBytesLen": 1045,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "20",
+   "dxfClass": "TCH_DIMENSION2",
+   "tarchKind": "Dimension",
+   "rawBytesLen": 1822,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "2C",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 1153,
+   "label": null,
+   "textItems": [
+    "TwtSys(00000079)"
+   ]
+  },
+  {
+   "handle": "40",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 1153,
+   "label": null,
+   "textItems": [
+    "TwtSys(00000079)"
+   ]
+  },
+  {
+   "handle": "41",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 1153,
+   "label": null,
+   "textItems": [
+    "TwtSys(00000079)"
+   ]
+  },
+  {
+   "handle": "42",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 1153,
+   "label": null,
+   "textItems": [
+    "TwtSys(00000079)"
+   ]
+  },
+  {
+   "handle": "43",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 1169,
+   "label": null,
+   "textItems": [
+    "TwtSys(00000079)"
+   ]
+  },
+  {
+   "handle": "44",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 1153,
+   "label": null,
+   "textItems": [
+    "TwtSys(00000079)"
+   ]
+  },
+  {
+   "handle": "45",
+   "dxfClass": "TCH_EQUIPMENT",
+   "tarchKind": "Equipment",
+   "rawBytesLen": 1153,
+   "label": null,
+   "textItems": [
+    "TwtSys(00000079)"
+   ]
+  },
+  {
+   "handle": "97",
+   "dxfClass": null,
+   "tarchKind": null,
+   "rawBytesLen": 1128,
+   "label": null,
+   "textItems": []
+  },
+  {
+   "handle": "A8",
+   "dxfClass": "TCH_MULTILEADER",
+   "tarchKind": "Text",
+   "rawBytesLen": 1199,
+   "label": "屋面溢水口150宽*100高\n洞底标高H+150（H为建筑完成面标高）",
+   "textItems": [
+    "屋面溢水口150宽*100高",
+    "洞底标高H+150（H为建筑完成面标高）"
+   ]
+  },
+  {
+   "handle": "B7",
+   "dxfClass": "TCH_MULTILEADER",
+   "tarchKind": "Text",
+   "rawBytesLen": 1199,
+   "label": "屋面溢水口150宽*100高\n洞底标高H+150（H为建筑完成面标高）",
+   "textItems": [
+    "屋面溢水口150宽*100高",
+    "洞底标高H+150（H为建筑完成面标高）"
+   ]
+  }
+ ]
+}
