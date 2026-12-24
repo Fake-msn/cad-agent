@@ -81,7 +81,8 @@ DWG 原件 ──┬─► [提取层A 普通 DIMENSION] 炸开件读 DIMENSION 
 ### 3.2 普通 DIMENSION 适配（炸开件）
 
 - 来源：炸开件中的线性/对齐 `Dimension` 实体（ACadSharp 读取，按 `space`/`layer` 取）。
-- 映射 `DimGeomRecord`：`handle`、`layer`、`text_xy`（标注文本中点）、`defpoint1`、`defpoint2`、`dim_line_point`、`axis_u`（aligned=unit(defpoint2−defpoint1)；linear=按 rotation/oblique 方向）、`shown`（实体覆盖文本；无覆盖文本为样式格式化值，取不到则空串）、`measured_cad`（实体测量值）、`parsed_shown`（§3.3 解析口径）。
+- 映射 `DimGeomRecord`：`handle`、`layer`、`text_xy`（标注文本中点）、`defpoint1`、`defpoint2`、`dim_line_point`、`axis_u`（aligned=unit(defpoint2−defpoint1)；linear=按 rotation/oblique 方向）、`shown`（实体覆盖文本；无覆盖文本为样式格式化值，取不到则空串）、`measured_cad`（实体测量值）、`parsed_shown`（上游同源解析：`parse_dim_physical_value` 回退 `parse_first_number`，解析失败 null）。
+- **入集过滤沿用上游口径**：动态约束层（`*LayerNameForDynamicConstraint`）、标准注释文本（`is_standard_dim_annotation`：EQ/TYP/REF/均分 等）、描述性/范围文本（`is_descriptive_or_range_dim`）不入审计集，计数披露（`skippedAnnotationText` + warning）。
 - **非 linear/aligned 类型**（angular/radial/diameter/ordinate）不计入审计集，**计数披露**（`skippedNonLinear: n` + warning），不静默丢。
 
 ### 3.3 TCH_DIMENSION2 适配（原图解码记录 → DimGeomRecord[]）
@@ -102,8 +103,9 @@ DWG 原件 ──┬─► [提取层A 普通 DIMENSION] 炸开件读 DIMENSION 
 
 ### 4.1 命令
 
-- `archinfo dimaudit <图纸路径> [--project <目录>] [--bbox x1,y1,x2,y2]`
+- `archinfo dimaudit <图纸路径> [--project <目录>] [--rules <yaml>] [--bbox x1,y1,x2,y2]`
   - 只读：原件 SHA 记账、前后核对不变；不落 sidecar；stdout JSON（脱敏：无绝对路径）。
+  - `--rules` 可选（同 extract：默认规则 ← `<agentDir>/arch-rules.yaml` ← 显式文件），用于 ② 墙线层路由具名；缺省不阻断。
   - 流程：副本入项目 → 炸开（复用 extract 编排）→ 炸开件几何构建 scene + ②墙线并入 → 原图 TCH 解码记录（不写侧车）→ 适配器归一去重 → `RunDimGeomAudit` → 输出。
   - exit：0 成功（含空结果/降级，如实以 JSON 披露）；1 缺文件/原件读失败/炸开工程失败到无法出 JSON。
 - `archinfo extract <图纸> ...`：stdout 与 `arch-info.json` 增顶层 `"dimAudit"` 段（**既有键/键序/值字节不变**，同 TArch 切片 R1 输出面口径）；dimAudit 段与 `archinfo dimaudit` 同形。
@@ -114,7 +116,7 @@ DWG 原件 ──┬─► [提取层A 普通 DIMENSION] 炸开件读 DIMENSION 
 {
   "status": "ok" | "degraded",
   "dimensionCount": N,
-  "dimensionSources": { "ordinary": n1, "tarchDimension2": n2, "deduped": n3, "skippedNonLinear": n4 },
+  "dimensionSources": { "ordinary": n1, "tarchDimension2": n2, "deduped": n3, "skippedNonLinear": n4, "skippedAnnotationText": n5 },
   "anchorTotal": n, "anchorTruncated": false, "anchorAnomalies": [ ... ],
   "chainTotal": n,  "chainTruncated": false,  "chainAnomalies": [ ... ],
   "warnings": [ ... ],
@@ -169,6 +171,7 @@ DWG 原件 ──┬─► [提取层A 普通 DIMENSION] 炸开件读 DIMENSION 
 - **普通 DIMENSION 的 shown 文本**：ACadSharp 对尺寸文本覆盖/格式化能力有限；取不到 shown → `parsed_shown=null` → 显示口径检查自然跳过，几何口径照常，输出计数披露。
 - **场景切片是最大成本**：闭包边界以编译+测试锁死，不搬无关能力；若 T3/T4 实测暴露额外依赖，如实扩闭包并记 ledger。
 - **上游 dim_audit.rs 1961 行（含测试）体量大**：T5/T6 拆两批控风险；逐行对照，不「简化」。
+- **上游 `audit_doc` 的示意图 regime 门不在本切片**：上游在整图尺寸标注比聚类判为示意图（schematic/diagram）时跳过几何审计；本切片不做该整图门，以适配层的标注文本过滤（标准注释/描述性文本）缓解；若真图实测出现示意图误报，如实披露、后续切片再议。
 
 ## 8. 许可合规
 
