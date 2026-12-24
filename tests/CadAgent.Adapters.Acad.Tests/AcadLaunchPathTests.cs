@@ -120,6 +120,50 @@ public class AcadLaunchPathTests : IDisposable
     }
 
     [Fact]
+    public void MergeProfileHostRows_ProfileAndLocationSplitAcrossHives_MergeToOneHost()
+    {
+        // 真机注册表形状（2026-12-25 实证）：AcadLocation 在 HKLM 产品键、Profiles 在 HKCU 同名
+        // 产品键——同名产品键跨根分居，须按产品名合并后再判定宿主。
+        var rows = new[]
+        {
+            (Product: "ACAD-D001:804", HasProfile: false, AcadLocation: (string?)@"C:\Program Files\Autodesk\AutoCAD 2014"),
+            (Product: "ACAD-D001:804", HasProfile: true, AcadLocation: (string?)null),
+        };
+        var merged = AcadRuntime.MergeProfileHostRows(rows);
+        Assert.Equal(new[] { (true, (string?)@"C:\Program Files\Autodesk\AutoCAD 2014") }, merged);
+    }
+
+    [Fact]
+    public void MergeProfileHostRows_DistinctProductsKeepFirstSeenOrder()
+    {
+        var rows = new[]
+        {
+            (Product: "ACAD-A:804", HasProfile: false, AcadLocation: (string?)@"C:\a"),
+            (Product: "ACAD-B:804", HasProfile: true, AcadLocation: (string?)null),
+            (Product: "ACAD-A:804", HasProfile: true, AcadLocation: (string?)@"C:\a2"),
+        };
+        var merged = AcadRuntime.MergeProfileHostRows(rows);
+        Assert.Equal(new[]
+        {
+            (true, (string?)@"C:\a"),   // A：跨行合并——loc 取首个非空（HKLM 在前），profile 任一行即宿主
+            (true, (string?)null),      // B：保序在后；loc 空交由 Select 丢弃
+        }, merged);
+    }
+
+    [Fact]
+    public void MergeProfileHostRows_ProfileInEarlierRow_SurvivesLaterNonProfileRow()
+    {
+        // 宿主=任一行有 profile（OR 语义，防"后行覆盖"）：档案行在前、无档案行在后仍是宿主。
+        var rows = new[]
+        {
+            (Product: "ACAD-P:804", HasProfile: true, AcadLocation: (string?)null),
+            (Product: "ACAD-P:804", HasProfile: false, AcadLocation: (string?)@"C:\p"),
+        };
+        var merged = AcadRuntime.MergeProfileHostRows(rows);
+        Assert.Equal(new[] { (true, (string?)@"C:\p") }, merged);
+    }
+
+    [Fact]
     public void BuildStartInfo_PinnedFileNameArgumentsAndShellExecute()
     {
         var psi = AcadRuntime.BuildStartInfo("TElec20V5", @"C:\Program Files\Autodesk\AutoCAD 2014\acad.exe");
