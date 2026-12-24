@@ -44,7 +44,8 @@ DWG 原件 ──┬─► [提取层A 普通 DIMENSION] 炸开件读 DIMENSION 
   - ②墙线：archinfo 规则路由命中的墙层折线（`ArchInfoContext.Walked` 世界坐标折线）作为具名基准并入 scene（使 `nearestLayer` 带业务层名）。② 不可用（无 rules）时不阻断：仅用炸开件几何。
 - **尺寸** = 原图 TCH 测量段 + 炸开件普通 DIMENSION，**按 handle 去重**（§3.4）。
 - **空间/过滤**：`active_space` 沿用上游口径传模型空间名（scene 实体按 `space` 过滤）；`norm_bbox` 来自 CLI `--bbox`（可选，归一化布局坐标；缺省 None 同上游）。
-- **容差**：全部经已移植的 `ScaleContext`（`MmOrRelDiag` 等，禁硬编码常量），与上游 `run_dim_geom_audit(..., scale_ctx)` 同参同义。
+- **容差**：全部经已移植的 `ScaleContext`（`MmOrRelDiag` 等，禁硬编码常量），与上游 `run_dim_geom_audit(..., scale_ctx)` 同参同义。`ScaleContext` 只吃 `$INSUNITS`+图幅跨度+文字高，与「图纸比例/注释比例」无关。
+- **坐标、比例与块缩放**：审计全部在 CAD 单位内做几何比较，场景与尺寸同取炸开件 WCS（炸开就地把 INSERT 缩放烘焙进模型坐标）；图纸比例/注释/显示比例不参与距离。`DIMLFAC` 按上游乘入 `measured`/`shown`。未炸开的嵌套块内 DIMENSION 不入集（只读顶层 `doc.Entities`——宁可少收不引入块内比例误差）。炸开后非均匀缩放的圆弧会成为 `ELLIPSE`，场景按 `ProjectedArc`（非正交 u/v 轴）投影照常作约束，不因缺约束误报 orphaned。
 - **session 行为**：同 `archinfo extract`/`tarch` 惯例——原件只读（SHA 记账，前后不变）、不落 sidecar、脱敏输出（无绝对路径）。需要炸开时复用 extract 的「副本入项目 → 炸开」编排（含 `--no-explode` 语义不适用：dimaudit 必须炸开件才有普通 DIMENSION 与场景；炸开不可用按 §5 降级披露）。
 
 ## 2. 移植清单与忠实度策略（方案 B）
@@ -137,7 +138,7 @@ DWG 原件 ──┬─► [提取层A 普通 DIMENSION] 炸开件读 DIMENSION 
 - **截断**：上限 200/100 随处携带 `anchorTotal/anchorTruncated/chainTotal/chainTruncated`；截断时逐字披露总数与已列数，不静默。
 - **单对象异常**：单条 DIMENSION / TCH 记录适配或审计抛错、非有限值 → 跳过该对象 + warning，不杀整批（计数与 warning 可对账）。
 - **TCH 解码不可用**（非 DWG / 读失败）：TCH 源计数 0 + `"tarchDecode": "unavailable"` + warning；普通 DIMENSION 路径照常。
-- **炸开不可用**（Acad 弹框/超时/不可用）：`status="degraded"` + warning 给原因（弹框文本上浮，同 extract 的 R-O 通道）；scene 退回原件可读几何（若有），无基准时锚点审计按上游「无约束命中」语义输出或空，不造假。
+- **炸开不可用**（Acad 弹框/超时/不可用）：`status="degraded"` + warning 给原因（弹框文本上浮，同 extract 的 R-O 通道）；scene 退回原件可读几何（若有），**锚点审计跳过**（场景不完整，避免把缺失约束误报成 `AnchorOrphaned`）→ `anchorTotal=0`、`anchorAnomalies=[]` + warning `炸开不可用，场景几何不完整，锚点审计已跳过（链式闭合仍有效）`；链式闭合审计只依赖尺寸集，照常执行。
 - **数值安全**：坐标/量测/偏移入审计前有限性检查；NaN 排序/比较按上游语义（单测钉）。
 
 ### 5.2 测试
@@ -172,6 +173,8 @@ DWG 原件 ──┬─► [提取层A 普通 DIMENSION] 炸开件读 DIMENSION 
 - **场景切片是最大成本**：闭包边界以编译+测试锁死，不搬无关能力；若 T3/T4 实测暴露额外依赖，如实扩闭包并记 ledger。
 - **上游 dim_audit.rs 1961 行（含测试）体量大**：T5/T6 拆两批控风险；逐行对照，不「简化」。
 - **上游 `audit_doc` 的示意图 regime 门不在本切片**：上游在整图尺寸标注比聚类判为示意图（schematic/diagram）时跳过几何审计；本切片不做该整图门，以适配层的标注文本过滤（标准注释/描述性文本）缓解；若真图实测出现示意图误报，如实披露、后续切片再议。
+- **块缩放与多比例详图**：图纸比例/注释比例不影响审计（全在 WCS CAD 单位）；块缩放的影响已分流——非均匀缩放的圆弧炸开后成 `ELLIPSE`（已纳入场景投影）、未炸开的块内 DIMENSION 不入集（少收不误判）、`DIMLFAC` 按活动样式同乘（DSYLE XData 覆盖不解析）。双比例详图并存时链式审计靠同轴/平行带/包含 + `chain_line_tol` 聚类隔离（上游同口径），不跨比例误配。
+- **坐标帧**：TCH 尺寸（原图解码）与炸开件几何的同帧假设由 T8 的 s1/s2/s3 实测对账（s1 有 32 条 TCH 尺寸实证）；若发现帧/比例失配，按实测如实处理并披露，不硬对。
 
 ## 8. 许可合规
 
