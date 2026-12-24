@@ -499,14 +499,54 @@ public class MainWindowHeadlessTests
     }
 
     // ---- 视图闭环 T10：④纠偏计划预览面板（fake client 注入，不触网） ----
+    // chat-dialog T8：意图入口迁到对话链路（ChatInput + 发送按钮 → ChatViewModel 路由
+    // → PlanPreview 编排原样）；路由 fake 把 user 消息回显为 draw.intent。
+
+    /// <summary>本地 profile（DataPolicy.LocalOnly + localhost → 出境闸 Allowed；
+    /// 镜像 PlanPreviewViewModelTests.LocalProfile）。</summary>
+    private static ProviderProfile LocalProfile() => new(
+        "local", "http://localhost:11434/v1", "fake-model",
+        VisionCapable: false, DataPolicy.LocalOnly, new ProfileLimits());
+
+    /// <summary>
+    /// 路由 fake 客户端：把最近一条 user 消息回显为 draw 路由的 intent
+    /// （route.intent 回显口径——断言 PlanVm.Intent == 发送文本）；不触网。
+    /// </summary>
+    private sealed class FakeDrawRouteClient : ILlmClient
+    {
+        public Task<ChatResponse> ChatAsync(ChatRequest request, CancellationToken ct = default)
+        {
+            string text = request.Messages.LastOrDefault(m => m.Role == "user")?.Content ?? "";
+            string json = $"{{\"route\":\"draw\",\"intent\":{JsonSerializer.Serialize(text)}}}";
+            return Task.FromResult(new ChatResponse(json, new TokenUsage(1, 1), "fake"));
+        }
+
+        public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<string>>(new[] { "fake" });
+    }
+
+    /// <summary>订阅 Chat.MessagesChanged，直至消息数达标（发送轮完整收尾含落盘/审计）。</summary>
+    private static TaskCompletionSource ChatTurnDone(ChatViewModel chat, int minCount)
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Handler()
+        {
+            if (chat.Messages.Count >= minCount) tcs.TrySetResult();
+        }
+        chat.MessagesChanged += Handler;
+        _ = tcs.Task.ContinueWith(_ => chat.MessagesChanged -= Handler,
+            TaskContinuationOptions.ExecuteSynchronously);
+        return tcs;
+    }
 
     [AvaloniaFact]
     public async Task PlanPanel_FakeClient_PreviewThenConfirm_ExecutesAndRefreshes()
     {
         // 夹具：临时项目 + 预建 audit.db（窗口走 SqliteAuditStore 分支）+ 单线图纸。
-        // 注入 PlanPreviewViewModel（fake client 返回 add-line 计划 + 本地端点 profile）；
-        // 注入 VM 与窗口各持同一 audit.db 的 SqliteAuditStore 实例——Append 在
-        // Serializable 事务内读链头（跨实例安全），Rebuild 经窗口实例读已提交数据。
+        // 注入 PlanPreviewViewModel（fake client 返回 add-line 计划 + 本地端点 profile）+
+        // ChatViewModel（路由 fake 回显 intent）；注入 VM 与窗口各持同一 audit.db 的
+        // SqliteAuditStore 实例——Append 在 Serializable 事务内读链头（跨实例安全），
+        // Rebuild 经窗口实例读已提交数据。
         string projectDir = Path.Combine(Path.GetTempPath(), "cadagent-t10-ui-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(projectDir, ".cadagent"));
         string dxfPath = DxfFixture.CreateTempDxf(doc =>
@@ -527,18 +567,20 @@ public class MainWindowHeadlessTests
             var planVm = new PlanPreviewViewModel(vm.Session, projectDir, planAudit, identity,
                 new RoleChecker(), gate,
                 new FakeLlmClient("""{"steps":[{"kind":"add-line","params":{"x1":0,"y1":5,"x2":10,"y2":5}}]}"""),
-                new ProviderProfile("local", "http://localhost:11434/v1", "fake-model",
-                    VisionCapable: false, DataPolicy.LocalOnly, new ProfileLimits()));
-            window = new MainWindow(vm, identity, gate, planVm);
+                LocalProfile());
+            var chatVm = new ChatViewModel(vm.Session, projectDir, vm.SkillDirs, planAudit, identity, planVm,
+                clientOverride: new FakeDrawRouteClient(), profileOverride: LocalProfile());
+            window = new MainWindow(vm, identity, gate, planVm, chat: chatVm);
             window.Show();
             Dispatcher.UIThread.RunJobs();
             Assert.Same(planVm, window.PlanPreview);
+            Assert.Same(chatVm, window.Chat);
             int before = window.Canvas!.Items.Count;
 
-            // 切到"计划"tab（第四 tab）——面板进入视觉树。
+            // 切到"对话"tab（第四 tab）——面板进入视觉树。
             window.LeftTabs!.SelectedIndex = 3;
             Dispatcher.UIThread.RunJobs();
-            window.PlanIntentInput!.Text = "在 y=5 加一条线";
+            window.ChatInput!.Text = "在 y=5 加一条线";
 
             var readyTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var doneTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -549,12 +591,15 @@ public class MainWindowHeadlessTests
             planVm.PreviewReady += OnReady;
             planVm.RunCompleted += OnDone;
             window.Issues!.IssuesChanged += OnIssues;
+            TaskCompletionSource sendDone = ChatTurnDone(chatVm, 2);
             try
             {
-                window.GeneratePlanButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                window.ChatSendButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 await readyTcs.Task.WaitAsync(TimeSpan.FromSeconds(15));
                 Dispatcher.UIThread.RunJobs();
 
+                // 路由回显：draw.intent == 发送文本（原 PlanIntentInput 文本口径）。
+                Assert.Equal("在 y=5 加一条线", planVm.Intent);
                 // 预览面板可见步骤文本（kind + params JSON），尚未执行。
                 Assert.True(planVm.IsPreviewVisible);
                 Assert.True(window.PlanPreviewSection!.IsVisible);
@@ -573,6 +618,9 @@ public class MainWindowHeadlessTests
                 // PlanExecuted 联动的问题清单重评完成（check-run 审计落盘后再清理夹具）。
                 await issuesTcs.Task.WaitAsync(TimeSpan.FromSeconds(15));
                 Dispatcher.UIThread.RunJobs();
+                // 发送轮收尾（助手回执 + chat-turn 审计）先于链校验断言，防跨线程 Append 竞态。
+                await sendDone.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                Dispatcher.UIThread.RunJobs();
             }
             finally
             {
@@ -587,6 +635,7 @@ public class MainWindowHeadlessTests
             Assert.Equal(before + 1, window.Canvas.Items.Count);
             Assert.Contains(window.Audit!.Transactions, g => g.TxId == planVm.LastTxId);
             Assert.False(window.PlanPreviewSection!.IsVisible); // 编排结束预览收起
+            Assert.Contains("已执行计划", chatVm.Messages[^1].Text); // 对话回执
             Assert.True(planAudit.VerifyChain(out string error), error);
         }
         finally
@@ -602,9 +651,10 @@ public class MainWindowHeadlessTests
 
     // ---- §4.1④ 勾选→意图（checked 优先 + force 标签 + 零勾选兜底 + rule-adopted 采纳审计） ----
 
-    /// <summary>勾选→意图夹具（镜像 PlanPanel 测试装配）：2-issue 图纸（字高 4.2 +
+    /// <summary>勾选→发到对话夹具（镜像 PlanPanel 测试装配）：2-issue 图纸（字高 4.2 +
     /// W-墙体 混排层名）+ 裁定升级 R-50001-5.0.2 → Mandatory（mandatory+recommended
-    /// 混合）+ 预建 audit.db + fake client PlanPreviewViewModel（不触网）。
+    /// 混合）+ 预建 audit.db + fake client PlanPreviewViewModel + 路由 fake ChatViewModel
+    /// （不触网；发到对话→ChatInput→对话链路全链可走）。
     /// elevationCollision=true（I1 碰撞夹具）：字高违规文本换成标高 "+3.50"（Height=3
     /// 合规避免字高 issue）+ mode 省略 elevation skill 规则 + overlay Annotation →
     /// 同 RuleId 同 Targets 异 Message 两条 issue（小数位 vs 符号）。</summary>
@@ -616,6 +666,7 @@ public class MainWindowHeadlessTests
         public MainViewModel Vm { get; }
         public MainWindow Window { get; }
         public PlanPreviewViewModel PlanVm { get; }
+        public ChatViewModel ChatVm { get; }
 
         /// <summary>注入窗口的共享会话闸（I2 busy 测试持闸制造确定性在途编辑）。</summary>
         public SemaphoreSlim Gate { get; }
@@ -661,9 +712,10 @@ public class MainWindowHeadlessTests
             PlanVm = new PlanPreviewViewModel(Vm.Session, ProjectDir, Audit, identity,
                 new RoleChecker(), Gate,
                 new FakeLlmClient("""{"steps":[{"kind":"add-line","params":{"x1":0,"y1":5,"x2":10,"y2":5}}]}"""),
-                new ProviderProfile("local", "http://localhost:11434/v1", "fake-model",
-                    VisionCapable: false, DataPolicy.LocalOnly, new ProfileLimits()));
-            Window = new MainWindow(Vm, identity, Gate, PlanVm);
+                LocalProfile());
+            ChatVm = new ChatViewModel(Vm.Session, ProjectDir, Vm.SkillDirs, Audit, identity, PlanVm,
+                clientOverride: new FakeDrawRouteClient(), profileOverride: LocalProfile());
+            Window = new MainWindow(Vm, identity, Gate, PlanVm, chat: ChatVm);
             Window.Show();
             Dispatcher.UIThread.RunJobs();
         }
@@ -717,7 +769,8 @@ public class MainWindowHeadlessTests
 
     private static void ClickFillIntent(MainWindow window)
     {
-        window.FillIntentButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        // chat-dialog T8：原「从问题填充」迁到问题清单「发到对话」（写入 ChatInput）。
+        window.SendToChatButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
     }
 
@@ -744,10 +797,10 @@ public class MainWindowHeadlessTests
         string expected = string.Join("\n", window.Issues.Issues
             .Where(i => i.IsChecked)
             .Select(i => $"{i.RuleId} [{i.Force}]: {i.Suggestion}"));
-        Assert.Equal(expected, window.PlanIntentInput!.Text);
-        Assert.Contains($"R-50001-5.0.2 [Mandatory]: {mandatory.Suggestion}", window.PlanIntentInput.Text);
-        Assert.Contains($"R-50001-13.0.1 [Recommended]: {recommended.Suggestion}", window.PlanIntentInput.Text);
-        Assert.Equal(2, window.PlanIntentInput!.Text!.Split('\n').Length);
+        Assert.Equal(expected, window.ChatInput!.Text);
+        Assert.Contains($"R-50001-5.0.2 [Mandatory]: {mandatory.Suggestion}", window.ChatInput.Text);
+        Assert.Contains($"R-50001-13.0.1 [Recommended]: {recommended.Suggestion}", window.ChatInput.Text);
+        Assert.Equal(2, window.ChatInput!.Text!.Split('\n').Length);
     }
 
     [AvaloniaFact]
@@ -806,7 +859,7 @@ public class MainWindowHeadlessTests
         IssueEntry mandatory = window.Issues!.Issues.Single(i => i.Force == RuleForce.Mandatory);
         ClickFillIntent(window);
         // 旧格式逐字保持（既有行为）：仅 mandatory、无 force 标签。
-        Assert.Equal($"{mandatory.RuleId}: {mandatory.Suggestion}", window.PlanIntentInput!.Text);
+        Assert.Equal($"{mandatory.RuleId}: {mandatory.Suggestion}", window.ChatInput!.Text);
         Assert.Contains("未勾选问题，已按 mandatory 自动填充", window.Status!.Text);
         // 零勾选兜底不留采纳审计（义务非采纳）。
         Assert.DoesNotContain(f.Audit.ReadAll(), r => r.Entry.Kind == "rule-adopted");
@@ -855,7 +908,7 @@ public class MainWindowHeadlessTests
         mandatory.IsChecked = true;
         ClickFillIntent(window);
         // Mandatory 勾选走 force 标签格式，但义务非采纳——无 rule-adopted。
-        Assert.Equal($"{mandatory.RuleId} [Mandatory]: {mandatory.Suggestion}", window.PlanIntentInput!.Text);
+        Assert.Equal($"{mandatory.RuleId} [Mandatory]: {mandatory.Suggestion}", window.ChatInput!.Text);
         Assert.DoesNotContain(f.Audit.ReadAll(), r => r.Entry.Kind == "rule-adopted");
     }
 
@@ -880,7 +933,7 @@ public class MainWindowHeadlessTests
         using var f = new IssueIntentFixture();
         await f.RefreshIssuesAsync();
         MainWindow window = f.Window;
-        window.PlanIntentInput!.Text = "既有意图哨兵"; // 钉住"不填充"：失败后哨兵须逐字保留
+        window.ChatInput!.Text = "既有意图哨兵"; // 钉住"不填充"：失败后哨兵须逐字保留
         string auditDbPath = Path.Combine(f.ProjectDir, ".cadagent", "audit.db");
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); // 连接池持文件句柄，Windows 下删库前须清池
         File.Delete(auditDbPath);
@@ -889,20 +942,22 @@ public class MainWindowHeadlessTests
         ClickFillIntent(window); // 异常吞入行内通道，不崩 UI
         Assert.True(window.PlanError!.IsVisible);
         Assert.Contains("采纳审计写入失败", window.PlanError.Text);
-        Assert.Equal("既有意图哨兵", window.PlanIntentInput.Text); // 严格中止：审计先行无旁路
+        Assert.Equal("既有意图哨兵", window.ChatInput.Text); // 严格中止：审计先行无旁路
     }
 
     [AvaloniaFact]
     public async Task FillIntent_Checked_GeneratePlan_PreviewReadyWithCheckedIntent()
     {
-        // 勾选→填充→生成预览全链（FakeLlmClient 注入，不触网）：Intent 含勾选项 force 标签。
+        // 勾选→发到对话→对话链路生成预览全链（路由 fake 回显 intent，不触网）：
+        // PlanVm.Intent 含勾选项 force 标签且等于发送文本（ChatInput 清空前快照）。
         using var f = new IssueIntentFixture();
         await f.RefreshIssuesAsync();
         MainWindow window = f.Window;
         foreach (IssueEntry i in window.Issues!.Issues) i.IsChecked = true;
         ClickFillIntent(window);
-        window.LeftTabs!.SelectedIndex = 3; // 切到"计划"tab，面板进入视觉树
+        window.LeftTabs!.SelectedIndex = 3; // 切到"对话"tab，面板进入视觉树
         Dispatcher.UIThread.RunJobs();
+        string sent = window.ChatInput!.Text!; // 发送会清空输入框——先快照再点发送
 
         var readyTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var doneTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -910,19 +965,23 @@ public class MainWindowHeadlessTests
         void OnDone() => doneTcs.TrySetResult();
         f.PlanVm.PreviewReady += OnReady;
         f.PlanVm.RunCompleted += OnDone;
+        TaskCompletionSource sendDone = ChatTurnDone(f.ChatVm, 2);
         try
         {
-            window.GeneratePlanButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            window.ChatSendButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await readyTcs.Task.WaitAsync(TimeSpan.FromSeconds(15));
             Dispatcher.UIThread.RunJobs();
             Assert.True(f.PlanVm.IsPreviewVisible);
             Assert.True(window.PlanPreviewSection!.IsVisible);
-            Assert.Equal(window.PlanIntentInput!.Text, f.PlanVm.Intent);
+            // 路由回显：draw.intent == 发送文本（= 原 ChatInput 填充内容）。
+            Assert.Equal(sent, f.PlanVm.Intent);
             Assert.Contains("R-50001-5.0.2 [Mandatory]", f.PlanVm.Intent);
             Assert.Contains("R-50001-13.0.1 [Recommended]", f.PlanVm.Intent);
             // 拒绝收尾（不执行）：编排正常结束，无 tx 落图。
             window.RejectPlanButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await doneTcs.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Dispatcher.UIThread.RunJobs();
+            await sendDone.Task.WaitAsync(TimeSpan.FromSeconds(15)); // 发送轮收尾先于链校验
             Dispatcher.UIThread.RunJobs();
             Assert.Equal("RejectedByHuman", f.PlanVm.Status);
         }
@@ -966,7 +1025,7 @@ public class MainWindowHeadlessTests
             Assert.Equal("R-TEST-ELEV", p.GetProperty("adopted")[0].GetProperty("ruleId").GetString());
         }
         // 意图仅勾选项一行（未勾选的小数位条不混入）。
-        Assert.Equal($"R-TEST-ELEV [Recommended]: {sign.Suggestion}", window.PlanIntentInput!.Text);
+        Assert.Equal($"R-TEST-ELEV [Recommended]: {sign.Suggestion}", window.ChatInput!.Text);
         Assert.True(f.Audit.VerifyChain(out string error), error);
     }
 
@@ -981,7 +1040,7 @@ public class MainWindowHeadlessTests
         await f.RefreshIssuesAsync();
         MainWindow window = f.Window;
         window.Issues!.Issues.Single(i => i.RuleId == "R-50001-13.0.1").IsChecked = true;
-        window.PlanIntentInput!.Text = "既有意图哨兵"; // 钉住"不填充"
+        window.ChatInput!.Text = "既有意图哨兵"; // 钉住"不填充"
         ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
         ClickCanvasAtWorld(window, 20, 20); // 锚点
@@ -995,9 +1054,9 @@ public class MainWindowHeadlessTests
             ClickCanvasAtWorld(window, 80, 30); // 提交 → busy，阻塞在会话闸
             Dispatcher.UIThread.RunJobs();
             Assert.False(window.EditToolbar!.IsEnabled); // busy 已确立
-            Assert.False(window.FillIntentButton!.IsEnabled); // ② busy 时按钮同步禁用
+            Assert.False(window.SendToChatButton!.IsEnabled); // ② busy 时按钮同步禁用
             ClickFillIntent(window); // RaiseEvent 绕过禁用态 → 结构闸拦截
-            Assert.Equal("既有意图哨兵", window.PlanIntentInput.Text); // 不填充
+            Assert.Equal("既有意图哨兵", window.ChatInput.Text); // 不填充
             Assert.DoesNotContain(f.Audit.ReadAll(), r => r.Entry.Kind == "rule-adopted"); // 不审计
             f.Gate.Release();
             await tcs.Task.WaitAsync(TimeSpan.FromSeconds(15));
@@ -1008,7 +1067,7 @@ public class MainWindowHeadlessTests
             window.Edit.EditCompleted -= Handler;
             if (f.Gate.CurrentCount == 0) f.Gate.Release();
         }
-        Assert.True(window.FillIntentButton!.IsEnabled); // busy 清除后恢复
+        Assert.True(window.SendToChatButton!.IsEnabled); // busy 清除后恢复
     }
 
     [AvaloniaFact]
@@ -1028,7 +1087,7 @@ public class MainWindowHeadlessTests
         Assert.Equal(RuleForce.Informational, info.Force);
         info.IsChecked = true;
         ClickFillIntent(f.Window);
-        Assert.Equal($"{info.RuleId} [Informational]: {info.Suggestion}", f.Window.PlanIntentInput!.Text);
+        Assert.Equal($"{info.RuleId} [Informational]: {info.Suggestion}", f.Window.ChatInput!.Text);
         Assert.DoesNotContain(f.Audit.ReadAll(), r => r.Entry.Kind == "rule-adopted");
     }
 
