@@ -35,7 +35,7 @@ public class AcadLaunchPathTests : IDisposable
         string registry = MakeInstallDir("reg", withExe: true);
         string scan = MakeInstallDir("scan", withExe: true);
         Assert.Equal(Path.Combine(registry, "acad.exe"),
-            AcadRuntime.ResolveAcadExecutable(new[] { registry }, new[] { scan }));
+            AcadRuntime.ResolveAcadExecutable(Array.Empty<string>(), new[] { registry }, new[] { scan }));
     }
 
     [Fact]
@@ -44,20 +44,79 @@ public class AcadLaunchPathTests : IDisposable
         string registry = MakeInstallDir("reg-missing", withExe: false);
         string scan = MakeInstallDir("scan-hit", withExe: true);
         Assert.Equal(Path.Combine(scan, "acad.exe"),
-            AcadRuntime.ResolveAcadExecutable(new[] { registry }, new[] { scan }));
+            AcadRuntime.ResolveAcadExecutable(Array.Empty<string>(), new[] { registry }, new[] { scan }));
     }
 
     [Fact]
     public void Resolve_NothingFound_ReturnsNull_LauncherFallsBackToBareName()
     {
-        Assert.Null(AcadRuntime.ResolveAcadExecutable(
+        Assert.Null(AcadRuntime.ResolveAcadExecutable(Array.Empty<string>(),
             new[] { MakeInstallDir("n1", withExe: false) }, new[] { MakeInstallDir("n2", withExe: false) }));
     }
 
     [Fact]
     public void Resolve_BlankCandidates_SkippedWithoutThrow()
     {
-        Assert.Null(AcadRuntime.ResolveAcadExecutable(new[] { "", "   " }, new[] { "" }));
+        Assert.Null(AcadRuntime.ResolveAcadExecutable(
+            new[] { "  " }, new[] { "", "   " }, new[] { "" }));
+    }
+
+    // ---- 天正档案宿主钉版（多版本机：2026-12-25 真机实证，装 AutoCAD 2017 后
+    // 版本降序解析选中 2017、无天正组件——profile 宿主=AutoCAD 2014 必须优先）----
+
+    [Fact]
+    public void Resolve_ProfileHostWinsOverVersionDescRegistry()
+    {
+        // 形状=真机：preferred=2014（档案宿主），registry 头名=2017（版本降序）。
+        string host2014 = MakeInstallDir("host-2014", withExe: true);
+        string newer2017 = MakeInstallDir("newer-2017", withExe: true);
+        Assert.Equal(Path.Combine(host2014, "acad.exe"),
+            AcadRuntime.ResolveAcadExecutable(
+                new[] { host2014 }, new[] { newer2017 }, Array.Empty<string>()));
+    }
+
+    [Fact]
+    public void Resolve_ProfileHostMissingExe_FallsThroughToRegistryThenDirs()
+    {
+        string host = MakeInstallDir("host-noexe", withExe: false);
+        string registry = MakeInstallDir("reg-noexe", withExe: false);
+        string scan = MakeInstallDir("scan-hit2", withExe: true);
+        Assert.Equal(Path.Combine(scan, "acad.exe"),
+            AcadRuntime.ResolveAcadExecutable(new[] { host }, new[] { registry }, new[] { scan }));
+    }
+
+    [Fact]
+    public void Resolve_EmptyProfileHosts_KeepsExistingResolution()
+    {
+        // 无档案宿主（天正未装/未注册）→ 旧行为兜底：注册表版本降序原样。
+        string registry = MakeInstallDir("reg-only", withExe: true);
+        Assert.Equal(Path.Combine(registry, "acad.exe"),
+            AcadRuntime.ResolveAcadExecutable(
+                Array.Empty<string>(), new[] { registry }, Array.Empty<string>()));
+    }
+
+    [Fact]
+    public void SelectProfileHostLocations_OnlyHostsKeepNonBlankLocations_InOrder()
+    {
+        var rows = new[]
+        {
+            (HasProfile: false, AcadLocation: @"C:\newer\AutoCAD 2017"),
+            (HasProfile: true, AcadLocation: @"C:\older\AutoCAD 2014"),
+            (HasProfile: true, AcadLocation: "   "),
+            (HasProfile: true, AcadLocation: (string?)null),
+            (HasProfile: true, AcadLocation: @"C:\second\host"),
+        };
+        Assert.Equal(new[] { @"C:\older\AutoCAD 2014", @"C:\second\host" },
+            AcadRuntime.SelectProfileHostLocations(rows));
+    }
+
+    [Fact]
+    public void SelectProfileHostLocations_NoHosts_ReturnsEmpty()
+    {
+        Assert.Empty(AcadRuntime.SelectProfileHostLocations(new[]
+        {
+            (HasProfile: false, AcadLocation: (string?)@"C:\x"),
+        }));
     }
 
     [Fact]
