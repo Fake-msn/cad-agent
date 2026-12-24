@@ -1,14 +1,16 @@
 // 移植自 maiyulao-cad v11.7.0（MIT）rust/cadpeek_rs/src/dim_audit.rs @ e0c34b0
 //   （DirectHit/ExtHit/DirectQuery/ExtQuery 116-158；r2/round_coord 160-168；实体类型判定 170-230；
 //    arc 助手 232-342；datum/ext 遍历与 min_dist_to_entity 344-488；direct 判据 490-644；
-//    ext 判据 646-817；severity_rank 819-826；audit_dim_anchors 853-1124）
+//    ext 判据 646-817；severity_rank 819-826；run_dim_geom_audit 829-851；audit_dim_anchors 853-1124；
+//    ChainDim/infer_displayed_rounding_step 1126-1155；audit_dim_chains 1157-1456）
 namespace CadAgent.Core.Cad.DimAudit;
 
 using CadAgent.Core.Cad.Scene;
 
 /// <summary>
-/// 假尺寸审计引擎（零 I/O、零 ACadSharp、确定性）。T5 落地锚点吸附审计
-/// （上游 <c>audit_dim_anchors</c>），链式闭合与总入口由 Task 6 追加。
+/// 假尺寸审计引擎（零 I/O、零 ACadSharp、确定性）：锚点吸附审计
+/// （上游 <c>audit_dim_anchors</c>）、链式闭合审计（上游 <c>audit_dim_chains</c>）与总入口
+/// （上游 <c>run_dim_geom_audit</c>）。
 /// </summary>
 public static class DimAuditEngine
 {
@@ -772,6 +774,38 @@ public static class DimAuditEngine
     };
 
     // ---------------------------------------------------------------------
+    // dim_audit.rs:829-851 — run_dim_geom_audit
+    // ---------------------------------------------------------------------
+
+    /// <summary>
+    /// 尺度自适应假尺寸审计总入口：空尺寸集直接返回空结果，否则合并锚点吸附审计
+    /// 与链式闭合审计。
+    /// </summary>
+    public static DimGeomAuditResult RunDimGeomAudit(
+        IReadOnlyList<DimGeomRecord> dims,
+        NormalizedScene scene,
+        string activeSpace,
+        Aabb? normBbox,
+        ScaleContext scaleCtx)
+    {
+        if (dims.Count == 0)
+        {
+            return DimGeomAuditResult.Empty;
+        }
+
+        var anchorOut = AuditDimAnchors(dims, scene, activeSpace, normBbox, scaleCtx);
+        var chainOut = AuditDimChains(dims, scaleCtx);
+
+        return new DimGeomAuditResult(
+            anchorOut.Anomalies,
+            anchorOut.Total,
+            anchorOut.Truncated,
+            chainOut.Anomalies,
+            chainOut.Total,
+            chainOut.Truncated);
+    }
+
+    // ---------------------------------------------------------------------
     // dim_audit.rs:853-1124 — audit_dim_anchors
     // ---------------------------------------------------------------------
 
@@ -1081,6 +1115,391 @@ public static class DimAuditEngine
             ordered.RemoveRange(
                 DimAuditLimits.MaxDimAnchorAnomalies,
                 ordered.Count - DimAuditLimits.MaxDimAnchorAnomalies);
+        }
+        return (ordered, total, truncated);
+    }
+
+    // ---------------------------------------------------------------------
+    // dim_audit.rs:1126-1136 — ChainDim
+    // ---------------------------------------------------------------------
+
+    private sealed class ChainDim
+    {
+        public required DimGeomRecord Rec;
+        public required Vec2 U;
+        public required Vec2 N;
+        public required double S0;
+        public required double S1;
+        public required double Span;
+        public required double NLine;
+        public required double AxisDeg;
+    }
+
+    // ---------------------------------------------------------------------
+    // dim_audit.rs:1138-1155 — infer_displayed_rounding_step
+    // ---------------------------------------------------------------------
+
+    private static double InferDisplayedRoundingStep(IReadOnlyList<double> vals)
+    {
+        if (vals.Count == 0)
+        {
+            return 0.5;
+        }
+        if (vals.All(v => Math.Abs(v / 10.0 - GeometryCore.RoundHalfAway(v / 10.0)) < 1e-6))
+        {
+            return 5.0;
+        }
+        if (vals.All(v => Math.Abs(v / 5.0 - GeometryCore.RoundHalfAway(v / 5.0)) < 1e-6))
+        {
+            return 2.5;
+        }
+        if (vals.All(v => Math.Abs(v - GeometryCore.RoundHalfAway(v)) < 1e-6))
+        {
+            return 0.5;
+        }
+        return 0.05;
+    }
+
+    // ---------------------------------------------------------------------
+    // dim_audit.rs:1157-1456 — audit_dim_chains
+    // ---------------------------------------------------------------------
+
+    /// <summary>
+    /// 链式闭合审计：在所有与总尺寸同向、近似共线且被总尺寸包含的子尺寸中，按尺寸线
+    /// 法向坐标聚类成链，检测链内缺口/重叠（几何）与显示值之和失配（文本），并按
+    /// 严重度输出异常。
+    /// </summary>
+    public static (IReadOnlyList<DimChainAnomaly> Anomalies, int Total, bool Truncated) AuditDimChains(
+        IReadOnlyList<DimGeomRecord> dims,
+        ScaleContext scaleCtx)
+    {
+        double geomEps = Math.Max(scaleCtx.GeomEps(), 1e-9);
+        double collinearTol = Math.Max(scaleCtx.CollinearTol(), geomEps * 10.0);
+        double baseGapTol = Math.Max(
+            scaleCtx.MmOrRelDiag(new PhysicalMm(5.0), 5e-4).Value,
+            collinearTol * 2.0);
+        double chainLineTol = Math.Max(
+            Math.Max(
+                scaleCtx.MmOrRelDiag(new PhysicalMm(50.0), 3e-3).Value,
+                scaleCtx.MedianTextH * 0.5),
+            baseGapTol * 2.0);
+        double baseParallelBand = Math.Max(
+            scaleCtx.MmOrRelDiag(new PhysicalMm(1500.0), 0.12).Value,
+            chainLineTol * 4.0);
+        double baseContainTol = Math.Max(
+            scaleCtx.MmOrRelDiag(new PhysicalMm(15.0), 1e-3).Value,
+            baseGapTol * 2.0);
+
+        var cdims = new List<ChainDim>(dims.Count);
+        foreach (DimGeomRecord rec in dims)
+        {
+            double len = GeometryCore.Hyp(rec.AxisU.X, rec.AxisU.Y);
+            if (!double.IsFinite(len) || len <= 1e-9 || !double.IsFinite(rec.MeasuredCad))
+            {
+                continue;
+            }
+            double ux = rec.AxisU.X / len;
+            double uy = rec.AxisU.Y / len;
+            if (ux < -1e-6 || (Math.Abs(ux) <= 1e-6 && uy < 0.0))
+            {
+                ux = -ux;
+                uy = -uy;
+            }
+            var u = new Vec2(ux, uy);
+            var n = new Vec2(-uy, ux);
+            double u1 = rec.DefPoint1.X * ux + rec.DefPoint1.Y * uy;
+            double u2 = rec.DefPoint2.X * ux + rec.DefPoint2.Y * uy;
+            double s0 = Math.Min(u1, u2);
+            double s1 = Math.Max(u1, u2);
+            double span = s1 - s0;
+            if (!double.IsFinite(span) || span <= baseGapTol)
+            {
+                continue;
+            }
+            double nLine = rec.DimLinePoint.X * n.X + rec.DimLinePoint.Y * n.Y;
+            if (!double.IsFinite(nLine))
+            {
+                continue;
+            }
+            double axisDeg = GeometryCore.RoundHalfAway(
+                GeometryCore.RemEuclid(Math.Atan2(uy, ux) * (180.0 / Pi), 180.0) * 100.0) / 100.0;
+            cdims.Add(new ChainDim
+            {
+                Rec = rec,
+                U = u,
+                N = n,
+                S0 = s0,
+                S1 = s1,
+                Span = span,
+                NLine = nLine,
+                AxisDeg = axisDeg,
+            });
+        }
+
+        if (cdims.Count < 3)
+        {
+            return (Array.Empty<DimChainAnomaly>(), 0, false);
+        }
+
+        // Sort longest first so overall dimensions are evaluated deterministically.
+        var sorted = cdims
+            .OrderByDescending(c => c.Span, TotalOrd.Instance)
+            .ThenBy(c => c.Rec.Handle, StringComparer.Ordinal)
+            .ToList();
+
+        var anomalies = new List<DimChainAnomaly>();
+        var seenChainKeys = new HashSet<(string, string)>();
+
+        for (int ti = 0; ti < sorted.Count; ti++)
+        {
+            ChainDim tot = sorted[ti];
+            double gapTol = Math.Max(baseGapTol, tot.Span * 0.001);
+            double containTol = Math.Max(baseContainTol, Math.Min(tot.Span * 0.005, baseContainTol * 4.0));
+            double parallelBand = Math.Max(baseParallelBand, tot.Span * 0.25);
+
+            var cands = new List<ChainDim>();
+            for (int si = 0; si < sorted.Count; si++)
+            {
+                if (si == ti)
+                {
+                    continue;
+                }
+                ChainDim sub = sorted[si];
+                double dot = Math.Abs(sub.U.X * tot.U.X + sub.U.Y * tot.U.Y);
+                if (dot < 0.9998)
+                {
+                    continue;
+                }
+                if (sub.Span >= tot.Span - 2.0 * gapTol)
+                {
+                    continue;
+                }
+                if (sub.S0 < tot.S0 - containTol || sub.S1 > tot.S1 + containTol)
+                {
+                    continue;
+                }
+                if (Math.Abs(sub.NLine - tot.NLine) > parallelBand)
+                {
+                    continue;
+                }
+                cands.Add(sub);
+            }
+
+            if (cands.Count < 2)
+            {
+                continue;
+            }
+
+            // Cluster candidate sub-dimensions by their dimension-line normal coordinate `n_line`.
+            var candsSorted = cands.OrderBy(c => c.NLine, TotalOrd.Instance).ToList();
+            var clusters = new List<List<ChainDim>>();
+            foreach (ChainDim sub in candsSorted)
+            {
+                List<ChainDim>? matched = null;
+                foreach (List<ChainDim> cl in clusters)
+                {
+                    if (Math.Abs(sub.NLine - cl[0].NLine) <= chainLineTol)
+                    {
+                        matched = cl;
+                        break;
+                    }
+                }
+                if (matched is not null)
+                {
+                    matched.Add(sub);
+                }
+                else
+                {
+                    clusters.Add(new List<ChainDim> { sub });
+                }
+            }
+
+            foreach (List<ChainDim> cl in clusters)
+            {
+                if (cl.Count < 2)
+                {
+                    continue;
+                }
+                var clSorted = cl
+                    .OrderBy(c => c.S0, TotalOrd.Instance)
+                    .ThenBy(c => c.S1, TotalOrd.Instance)
+                    .ThenBy(c => c.Rec.Handle, StringComparer.Ordinal)
+                    .ToList();
+
+                // Deduplicate identical superimposed sub-dimensions.
+                var dedup = new List<ChainDim>(clSorted.Count);
+                foreach (ChainDim sub in clSorted)
+                {
+                    bool dup = dedup.Count > 0
+                        && Math.Abs(sub.S0 - dedup[^1].S0) <= collinearTol
+                        && Math.Abs(sub.S1 - dedup[^1].S1) <= collinearTol;
+                    if (!dup)
+                    {
+                        dedup.Add(sub);
+                    }
+                }
+                if (dedup.Count < 2)
+                {
+                    continue;
+                }
+
+                double sumSpan = dedup.Sum(s => s.Span);
+                if (sumSpan < tot.Span * 0.50)
+                {
+                    continue;
+                }
+
+                double chainN = dedup.Sum(s => s.NLine) / dedup.Count;
+                Vec2 UToXy(double uVal) => new(
+                    RoundCoord(uVal * tot.U.X + chainN * tot.N.X),
+                    RoundCoord(uVal * tot.U.Y + chainN * tot.N.Y));
+
+                var intervals = new List<DimChainInterval>();
+                bool hasGap = false;
+                bool hasOverlap = false;
+                double maxIntervalSpan = 0.0;
+
+                if (dedup[0].S0 - tot.S0 > gapTol)
+                {
+                    double g = dedup[0].S0 - tot.S0;
+                    hasGap = true;
+                    maxIntervalSpan = Math.Max(maxIntervalSpan, g);
+                    intervals.Add(new DimChainInterval(
+                        DimChainIntervalKind.StartGap,
+                        UToXy(tot.S0),
+                        UToXy(dedup[0].S0),
+                        RoundCoord(g)));
+                }
+                for (int i = 0; i < dedup.Count - 1; i++)
+                {
+                    double diff = dedup[i + 1].S0 - dedup[i].S1;
+                    if (diff > gapTol)
+                    {
+                        hasGap = true;
+                        maxIntervalSpan = Math.Max(maxIntervalSpan, diff);
+                        intervals.Add(new DimChainInterval(
+                            DimChainIntervalKind.InternalGap,
+                            UToXy(dedup[i].S1),
+                            UToXy(dedup[i + 1].S0),
+                            RoundCoord(diff)));
+                    }
+                    else if (diff < -gapTol)
+                    {
+                        double ov = -diff;
+                        hasOverlap = true;
+                        maxIntervalSpan = Math.Max(maxIntervalSpan, ov);
+                        intervals.Add(new DimChainInterval(
+                            DimChainIntervalKind.Overlap,
+                            UToXy(dedup[i + 1].S0),
+                            UToXy(dedup[i].S1),
+                            RoundCoord(ov)));
+                    }
+                }
+                if (tot.S1 - dedup[^1].S1 > gapTol)
+                {
+                    double g = tot.S1 - dedup[^1].S1;
+                    hasGap = true;
+                    maxIntervalSpan = Math.Max(maxIntervalSpan, g);
+                    intervals.Add(new DimChainInterval(
+                        DimChainIntervalKind.EndGap,
+                        UToXy(dedup[^1].S1),
+                        UToXy(tot.S1),
+                        RoundCoord(g)));
+                }
+
+                double sumMeas = dedup.Sum(s => s.Rec.MeasuredCad);
+                double geomDiff = tot.Rec.MeasuredCad - sumMeas;
+
+                double? subSumParsed = null;
+                double? displayedDiff = null;
+                bool sumMismatch = false;
+                if (tot.Rec.ParsedShown is double tp && dedup.All(s => s.Rec.ParsedShown is not null))
+                {
+                    var subs = dedup.Select(s => s.Rec.ParsedShown!.Value).ToList();
+                    double sp = subs.Sum();
+                    double d = tp - sp;
+                    var allVals = new List<double>(subs) { tp };
+                    double step = InferDisplayedRoundingStep(allVals);
+                    double slack = Math.Max(subs.Count * step, gapTol);
+                    subSumParsed = RoundCoord(sp);
+                    displayedDiff = RoundCoord(d);
+                    sumMismatch = Math.Abs(d) > slack;
+                }
+
+                if (!hasGap && !hasOverlap && !sumMismatch)
+                {
+                    continue;
+                }
+
+                var subHandles = dedup.Select(s => s.Rec.Handle).ToList();
+                var key = (tot.Rec.Handle, string.Join("\u0001", subHandles));
+                if (!seenChainKeys.Add(key))
+                {
+                    continue;
+                }
+
+                DimChainKind kind = hasGap
+                    ? DimChainKind.ChainGap
+                    : hasOverlap
+                        ? DimChainKind.ChainOverlap
+                        : DimChainKind.ChainSumMismatch;
+                double dominantErr = Math.Max(
+                    Math.Max(maxIntervalSpan, Math.Abs(geomDiff)),
+                    displayedDiff is double dd ? Math.Abs(dd) : 0.0);
+                double relErr = dominantErr / Math.Max(tot.Rec.MeasuredCad, geomEps);
+                DimSeverity severity = dominantErr >= gapTol * 3.0 || relErr >= 0.01
+                    ? DimSeverity.High
+                    : DimSeverity.Medium;
+
+                // Report coordinates at the primary gap/overlap midpoint when present, else total dim text.
+                double reportX;
+                double reportY;
+                if (intervals.Count > 0)
+                {
+                    DimChainInterval iv = intervals[0];
+                    reportX = RoundCoord(0.5 * (iv.StartXy.X + iv.EndXy.X));
+                    reportY = RoundCoord(0.5 * (iv.StartXy.Y + iv.EndXy.Y));
+                }
+                else
+                {
+                    reportX = RoundCoord(tot.Rec.TextXy.X);
+                    reportY = RoundCoord(tot.Rec.TextXy.Y);
+                }
+
+                anomalies.Add(new DimChainAnomaly(
+                    tot.Rec.Handle,
+                    tot.Rec.Layer,
+                    reportX,
+                    reportY,
+                    tot.Rec.Shown,
+                    RoundCoord(tot.Rec.MeasuredCad),
+                    tot.Rec.ParsedShown is double tpv ? RoundCoord(tpv) : null,
+                    subHandles,
+                    dedup.Select(s => s.Rec.Shown).ToList(),
+                    RoundCoord(sumMeas),
+                    subSumParsed,
+                    RoundCoord(geomDiff),
+                    displayedDiff,
+                    tot.AxisDeg,
+                    intervals,
+                    kind,
+                    severity));
+            }
+        }
+
+        var ordered = anomalies
+            .OrderBy(a => SeverityRank(a.Severity))
+            .ThenByDescending(a => Math.Abs(a.GeometricDiffCad), TotalOrd.Instance)
+            .ThenBy(a => a.TotalHandle, StringComparer.Ordinal)
+            .ToList();
+
+        int total = ordered.Count;
+        bool truncated = total > DimAuditLimits.MaxDimChainAnomalies;
+        if (ordered.Count > DimAuditLimits.MaxDimChainAnomalies)
+        {
+            ordered.RemoveRange(
+                DimAuditLimits.MaxDimChainAnomalies,
+                ordered.Count - DimAuditLimits.MaxDimChainAnomalies);
         }
         return (ordered, total, truncated);
     }
