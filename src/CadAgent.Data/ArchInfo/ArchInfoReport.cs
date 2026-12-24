@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using CadAgent.Core;
 using CadAgent.Core.Cad.Tarch;
+using CadAgent.Data.DimAudit;
 using CadAgent.Data.Tarch;
 
 namespace CadAgent.Data.ArchInfo;
@@ -32,6 +33,23 @@ public static class ArchInfoJson
         if (tarchDecoded is null) return Serialize(facts);
         var node = JsonSerializer.SerializeToNode(facts, Opts)!.AsObject();
         node["tarch"] = JsonSerializer.SerializeToNode(TarchJson.Section(tarchDecoded), Opts);
+        return node.ToJsonString(Opts);
+    }
+
+    /// <summary>
+    /// T7：可选追加顶层 "dimAudit" 段（在 "tarch" 之后）。两个可选项皆 null → 等同单参重载；
+    /// 非 null 段仅在末尾按键追加，既有键/键序/值字节不变。
+    /// </summary>
+    public static string Serialize(ArchFacts facts,
+        IReadOnlyList<TarchDecodedRecord>? tarchDecoded,
+        DimAuditView? dimAudit)
+    {
+        if (tarchDecoded is null && dimAudit is null) return Serialize(facts);
+        var node = JsonSerializer.SerializeToNode(facts, Opts)!.AsObject();
+        if (tarchDecoded is not null)
+            node["tarch"] = JsonSerializer.SerializeToNode(TarchJson.Section(tarchDecoded), Opts);
+        if (dimAudit is not null)
+            node["dimAudit"] = JsonSerializer.SerializeToNode(dimAudit, DimAuditJson.Opts);
         return node.ToJsonString(Opts);
     }
 }
