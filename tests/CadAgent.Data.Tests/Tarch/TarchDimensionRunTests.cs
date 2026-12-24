@@ -127,15 +127,23 @@ public class TarchDimensionRunTests
 
     // ---------- brief 测试钉 ----------
 
+    // 精确字段值对拍（ISTQB 加固 I5）：期望值取自 Core.Tests/Tarch/TarchAssemblerTests.cs:445-541
+    // 同负载同源断言（字段互换/漏投影不可见的问题由逐字段精确断言钉死）。
+
     [Fact]
     public void Decode_StreamDimension2_ExposesDimensionRun()
     {
         var rec = TarchAssembler.Decode("AA01", "TCH_DIMENSION2", "DIM", StreamPayloadWithScale())!;
         var run = Assert.IsType<TchDimensionRunView>(rec.DimensionRun);
-        Assert.NotNull(run.AnchorX); Assert.NotNull(run.AnchorY);
-        Assert.NotNull(run.DirectionRad);
-        Assert.NotEmpty(run.Measurements);
-        Assert.NotNull(run.ObjectScale);
+        Assert.Equal(41250.5, run.AnchorX);
+        Assert.Equal(18730.25, run.AnchorY);
+        Assert.Equal(Math.PI / 6, run.DirectionRad!.Value, 9);
+        // 偏移 = 纸面 6.0 × 对象自身比例 50.0 = 300（不乘宿主 DIMSCALE；Decode 宿主尺度 1.0）
+        Assert.Equal(300.0, run.DimlineOffset);
+        Assert.Equal(50.0, run.ObjectScale);
+        Assert.Equal(Dimension2ScaleSource.Raw, run.ObjectScaleSource);
+        Assert.Equal(new[] { 1200.0, 2400.0 }, run.Measurements);
+        Assert.Empty(run.MeasurementLabels); // 流仅含 TDBXDATAMAP 标记 → 无正文条目
         Assert.Null(run.UnavailableReason);
     }
 
@@ -144,10 +152,14 @@ public class TarchDimensionRunTests
     {
         var rec = TarchAssembler.Decode("AA02", "TCH_DIMENSION2", "DIM", InlinePayload())!;
         var run = rec.DimensionRun!;
-        Assert.NotNull(run.DirectionRad);
-        Assert.NotEmpty(run.Measurements);
-        Assert.Empty(run.MeasurementLabels);
+        Assert.Equal(3429112.10, run.AnchorX);
+        Assert.Equal(175455.24, run.AnchorY);
+        Assert.Equal(Math.PI / 2, run.DirectionRad!.Value, 9);
+        Assert.Equal(-2081.5, run.DimlineOffset);
         Assert.Null(run.ObjectScale);
+        Assert.Null(run.ObjectScaleSource);
+        Assert.Equal(new[] { 1350.0, 2900.0, 1189.74 }, run.Measurements);
+        Assert.Empty(run.MeasurementLabels);
         Assert.Null(run.UnavailableReason);
     }
 
@@ -156,8 +168,15 @@ public class TarchDimensionRunTests
     {
         var rec = TarchAssembler.Decode("AA03", "TCH_DIMENSION2", "DIM", StreamPayloadNoRun())!;
         var run = rec.DimensionRun!;
+        Assert.Null(run.AnchorX);
+        Assert.Null(run.AnchorY);
+        Assert.Null(run.DirectionRad);
+        Assert.Null(run.DimlineOffset);
+        Assert.Null(run.ObjectScale);
+        Assert.Null(run.ObjectScaleSource);
         Assert.Empty(run.Measurements);
-        Assert.NotNull(run.UnavailableReason);
+        Assert.Empty(run.MeasurementLabels);
+        Assert.Equal("not_found", run.UnavailableReason);
     }
 
     [Fact]

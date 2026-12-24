@@ -6,6 +6,7 @@ using CadAgent.Adapters.Acad;
 using CadAgent.Cli;
 using CadAgent.Core;
 using CadAgent.Core.Cad.DimAudit;
+using CadAgent.Core.Cad.Scene;
 using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data.ArchInfo;
 using CadAgent.Data.DimAudit;
@@ -69,6 +70,31 @@ public class ArchInfoDimAuditCliTests : IDisposable
         var tmp = DxfFixture.CreateTempDwg(PopulateContract);
         File.Move(tmp, path, overwrite: true);
         return path;
+    }
+
+    /// <summary>竖向线性尺寸（Rotation=π/2，定义点 (dimLineX, y1)，文本中点取尺寸线中点）。</summary>
+    private static DimensionLinear VLinear(Layer layer, double y0, double y1, double dimLineX) => new()
+    {
+        Layer = layer,
+        FirstPoint = new XYZ(0, y0, 0),
+        SecondPoint = new XYZ(0, y1, 0),
+        DefinitionPoint = new XYZ(dimLineX, y1, 0),
+        Rotation = Math.PI / 2,
+        TextMiddlePoint = new XYZ(dimLineX, 0.5 * (y0 + y1), 0),
+        Text = "",
+    };
+
+    /// <summary>
+    /// 缺口链夹具（对齐上游 test 5 子图 1 的竖向尺寸）：总尺寸 0..10000 + 子链 0..4000 / 4000..9000
+    /// → 端缺口 1000（ChainGap/High，EndGap spanCad=1000）。
+    /// </summary>
+    private static void PopulateGapChain(CadDocument doc)
+    {
+        var layer = new Layer("DIM");
+        doc.Layers.Add(layer);
+        doc.Entities.Add(VLinear(layer, 0, 10000, -800));
+        doc.Entities.Add(VLinear(layer, 0, 4000, -400));
+        doc.Entities.Add(VLinear(layer, 4000, 9000, -400));
     }
 
     private static string MakeDxf()
@@ -249,6 +275,40 @@ public class ArchInfoDimAuditCliTests : IDisposable
         }
     }
 
+    // ISTQB 加固 I2：PF-2 尺寸几何 bbox 过滤判别测——bbox 内含墙面几何（has_any_geom 仍真：大墙
+    // 矩形与 (75,1155)-(500,1230) 均在 expandedBbox 内）但完全不含尺寸几何包围盒
+    // (-500..75, 0..1207.5)（x 75 < 100）→ 该尺寸被剔出审计集。若无过滤，defpoint2 (75,1207.5)
+    // 距 y=1230 墙面 22.5 漂移会产 AnchorSnapDrift（anchorTotal≥1）→ 本测可判别删过滤的变异。
+    [Fact]
+    public void Cli_DimAudit_BboxExcludingDim_FilteredOutOfAudit()
+    {
+        var srcDir = Directory.CreateTempSubdirectory("dim-audit-src").FullName;
+        CommandRouter.TryExplodeOverrideForTests = IdentityCopyExplode;
+        try
+        {
+            var dwg = WriteContractDwg(Path.Combine(srcDir, "dim.dwg"));
+            var sw = new StringWriter(); var ew = new StringWriter();
+            var rc = CommandRouter.Run(
+                new[] { "archinfo", "dimaudit", dwg, "--project", _dir, "--bbox", "100,1155,500,1230" }, sw, ew);
+            Assert.Equal(0, rc);
+
+            using var doc = JsonDocument.Parse(sw.ToString());
+            var root = doc.RootElement;
+            Assert.Equal("ok", root.GetProperty("status").GetString());
+            // PF-2：dimensionCount 为 bbox 前（去重后）计数
+            Assert.Equal(1, root.GetProperty("dimensionCount").GetInt32());
+            Assert.Equal(0, root.GetProperty("anchorTotal").GetInt32());
+            Assert.Equal(0, root.GetProperty("chainTotal").GetInt32());
+            Assert.Empty(root.GetProperty("anchorAnomalies").EnumerateArray());
+            Assert.Empty(root.GetProperty("chainAnomalies").EnumerateArray());
+        }
+        finally
+        {
+            CommandRouter.TryExplodeOverrideForTests = null;
+            Directory.Delete(srcDir, recursive: true);
+        }
+    }
+
     [Fact]
     public void Cli_DimAudit_DxfSource_TarchDecodeUnavailable()
     {
@@ -310,6 +370,194 @@ public class ArchInfoDimAuditCliTests : IDisposable
             CommandRouter.TryExplodeOverrideForTests = null;
             Directory.Delete(srcDir, recursive: true);
         }
+    }
+
+    // ISTQB 加固 I3：degraded 分支链式闭合审计仍执行且出值（此前仅类型断言）——炸开失败 →
+    // 锚点审计跳过（anchorTotal=0），但缺口链仍产 ChainGap/High + EndGap 区间（spanCad=1000）；
+    // 同时覆盖 chainAnomalies/intervals 的 JSON 运行时形态。
+    [Fact]
+    public void Cli_DimAudit_Degraded_ChainAuditStillRuns()
+    {
+        var dwg = DxfFixture.CreateTempDwg(PopulateGapChain);
+        CommandRouter.TryExplodeOverrideForTests = (_, _) => new ExplodeResult(
+            false, false, Array.Empty<string>(), Array.Empty<string>(), 0.0, "unavailable");
+        try
+        {
+            var sw = new StringWriter(); var ew = new StringWriter();
+            var rc = CommandRouter.Run(new[] { "archinfo", "dimaudit", dwg, "--project", _dir }, sw, ew);
+            Assert.Equal(0, rc);
+
+            using var doc = JsonDocument.Parse(sw.ToString());
+            var root = doc.RootElement;
+            Assert.Equal("degraded", root.GetProperty("status").GetString());
+            Assert.Equal(0, root.GetProperty("anchorTotal").GetInt32());
+            Assert.False(root.GetProperty("anchorTruncated").GetBoolean());
+            Assert.Empty(root.GetProperty("anchorAnomalies").EnumerateArray());
+
+            Assert.Equal(1, root.GetProperty("chainTotal").GetInt32());
+            Assert.False(root.GetProperty("chainTruncated").GetBoolean());
+            var ca = Assert.Single(root.GetProperty("chainAnomalies").EnumerateArray().ToList());
+            Assert.Equal("ChainGap", ca.GetProperty("kind").GetString());
+            Assert.Equal("High", ca.GetProperty("severity").GetString());
+            Assert.Equal(JsonValueKind.Array, ca.GetProperty("intervals").ValueKind);
+            var iv = Assert.Single(ca.GetProperty("intervals").EnumerateArray().ToList());
+            Assert.Equal("EndGap", iv.GetProperty("kind").GetString());
+            Assert.Equal(1000.0, iv.GetProperty("spanCad").GetDouble());
+
+            var warnings = root.GetProperty("warnings").EnumerateArray().Select(e => e.GetString()).ToList();
+            Assert.Contains(warnings, w => w!.Contains("锚点审计已跳过"));
+        }
+        finally
+        {
+            CommandRouter.TryExplodeOverrideForTests = null;
+            File.Delete(dwg);
+        }
+    }
+
+    // ---------- ISTQB 加固 I4：DimAuditJson 契约（键序 / 枚举字符串 / WhenWritingNull） ----------
+
+    private static string[] KeyNames(JsonElement obj) => obj.EnumerateObject().Select(p => p.Name).ToArray();
+
+    [Fact]
+    public void DimAuditJson_Contract_ChainAndAnchorKeyOrder_EnumStrings_NullOmission()
+    {
+        var chainFull = new DimChainAnomaly(
+            TotalHandle: "T1", TotalLayer: "DIM", X: 100.5, Y: 200.25, TotalShown: "10000",
+            TotalMeasuredCad: 10000.0, TotalParsed: 5000.0, SubHandles: new[] { "S1", "S2" },
+            SubShown: new[] { "4000", "5000" }, SubSumMeasuredCad: 9000.0, SubSumParsed: 5000.0,
+            GeometricDiffCad: 1000.0, DisplayedDiff: 1.5, AxisDeg: 90.0,
+            Intervals: new[]
+            {
+                new DimChainInterval(DimChainIntervalKind.InternalGap, new Vec2(1.25, -3.5), new Vec2(7.5, 9.0), 500.0),
+            },
+            Kind: DimChainKind.ChainGap, Severity: DimSeverity.High);
+        var chainSparse = new DimChainAnomaly(
+            TotalHandle: "T2", TotalLayer: "DIM", X: 0.0, Y: 0.0, TotalShown: "10000",
+            TotalMeasuredCad: 10000.0, TotalParsed: null, SubHandles: new[] { "S3", "S4" },
+            SubShown: new[] { "5000", "5000" }, SubSumMeasuredCad: 10000.0, SubSumParsed: null,
+            GeometricDiffCad: 0.0, DisplayedDiff: null, AxisDeg: 0.0,
+            Intervals: Array.Empty<DimChainInterval>(), Kind: DimChainKind.ChainSumMismatch, Severity: DimSeverity.Medium);
+        var anchorFull = new DimAnchorAnomaly(
+            Handle: "A1", Layer: "DIM", X: 10.5, Y: 20.25, Shown: "1207.5", MeasuredCad: 1207.5,
+            AnchorWhich: "defpoint2", AnchorPoint: new Vec2(75.0, 1207.5), AxisDriftCad: 22.5, AxisDriftMm: 22.5,
+            NearestHandle: "E1", NearestLayer: "WALL", Kind: DimAnchorKind.AnchorSnapDrift, Severity: DimSeverity.High);
+        var anchorSparse = new DimAnchorAnomaly(
+            Handle: "A2", Layer: "DIM", X: 0.0, Y: 0.0, Shown: "5000", MeasuredCad: 5000.0,
+            AnchorWhich: "defpoint2", AnchorPoint: new Vec2(0.0, 5000.0), AxisDriftCad: null, AxisDriftMm: null,
+            NearestHandle: null, NearestLayer: null, Kind: DimAnchorKind.AnchorOrphaned, Severity: DimSeverity.Medium);
+        var view = new DimAuditView(
+            Status: "ok",
+            DimensionCount: 2,
+            DimensionSources: new DimSourceCounters(2, 0, 0, 0, 0),
+            AnchorTotal: 2,
+            AnchorTruncated: false,
+            AnchorAnomalies: new[] { anchorFull, anchorSparse },
+            ChainTotal: 2,
+            ChainTruncated: false,
+            ChainAnomalies: new[] { chainFull, chainSparse },
+            Warnings: new[] { "w1" },
+            TarchDecode: null);
+
+        using var doc = JsonDocument.Parse(DimAuditJson.Serialize(view));
+        var root = doc.RootElement;
+
+        // 顶层键序（tarchDecode=null 被 WhenWritingNull 省略）
+        Assert.Equal(
+            new[]
+            {
+                "status", "dimensionCount", "dimensionSources", "anchorTotal", "anchorTruncated",
+                "anchorAnomalies", "chainTotal", "chainTruncated", "chainAnomalies", "warnings",
+            },
+            KeyNames(root));
+        Assert.False(root.TryGetProperty("tarchDecode", out _));
+        Assert.Equal("ok", root.GetProperty("status").GetString());
+
+        // 链式异常 #1：全可选字段在场 → 声明序即键序
+        var c0 = root.GetProperty("chainAnomalies")[0];
+        Assert.Equal(
+            new[]
+            {
+                "totalHandle", "totalLayer", "x", "y", "totalShown", "totalMeasuredCad", "totalParsed",
+                "subHandles", "subShown", "subSumMeasuredCad", "subSumParsed", "geometricDiffCad",
+                "displayedDiff", "axisDeg", "intervals", "kind", "severity",
+            },
+            KeyNames(c0));
+        Assert.Equal("T1", c0.GetProperty("totalHandle").GetString());
+        Assert.Equal("DIM", c0.GetProperty("totalLayer").GetString());
+        Assert.Equal(100.5, c0.GetProperty("x").GetDouble());
+        Assert.Equal(200.25, c0.GetProperty("y").GetDouble());
+        Assert.Equal("10000", c0.GetProperty("totalShown").GetString());
+        Assert.Equal(10000.0, c0.GetProperty("totalMeasuredCad").GetDouble());
+        Assert.Equal(5000.0, c0.GetProperty("totalParsed").GetDouble());
+        Assert.Equal(
+            new[] { "S1", "S2" },
+            c0.GetProperty("subHandles").EnumerateArray().Select(e => e.GetString()!).ToArray());
+        Assert.Equal(
+            new[] { "4000", "5000" },
+            c0.GetProperty("subShown").EnumerateArray().Select(e => e.GetString()!).ToArray());
+        Assert.Equal(9000.0, c0.GetProperty("subSumMeasuredCad").GetDouble());
+        Assert.Equal(5000.0, c0.GetProperty("subSumParsed").GetDouble());
+        Assert.Equal(1000.0, c0.GetProperty("geometricDiffCad").GetDouble());
+        Assert.Equal(1.5, c0.GetProperty("displayedDiff").GetDouble());
+        Assert.Equal(90.0, c0.GetProperty("axisDeg").GetDouble());
+        Assert.Equal("ChainGap", c0.GetProperty("kind").GetString());
+        Assert.Equal("High", c0.GetProperty("severity").GetString());
+        var iv0 = Assert.Single(c0.GetProperty("intervals").EnumerateArray().ToList());
+        Assert.Equal(new[] { "kind", "startXy", "endXy", "spanCad" }, KeyNames(iv0));
+        Assert.Equal("InternalGap", iv0.GetProperty("kind").GetString());
+        Assert.Equal(new[] { "x", "y" }, KeyNames(iv0.GetProperty("startXy")));
+        Assert.Equal(new[] { "x", "y" }, KeyNames(iv0.GetProperty("endXy")));
+        Assert.Equal(1.25, iv0.GetProperty("startXy").GetProperty("x").GetDouble());
+        Assert.Equal(-3.5, iv0.GetProperty("startXy").GetProperty("y").GetDouble());
+        Assert.Equal(7.5, iv0.GetProperty("endXy").GetProperty("x").GetDouble());
+        Assert.Equal(9.0, iv0.GetProperty("endXy").GetProperty("y").GetDouble());
+        Assert.Equal(500.0, iv0.GetProperty("spanCad").GetDouble());
+
+        // 链式异常 #2：可空字段为 null → 键省略；intervals 空数组仍写出 []；枚举仍为字符串
+        var c1 = root.GetProperty("chainAnomalies")[1];
+        Assert.False(c1.TryGetProperty("totalParsed", out _));
+        Assert.False(c1.TryGetProperty("subSumParsed", out _));
+        Assert.False(c1.TryGetProperty("displayedDiff", out _));
+        Assert.Equal(JsonValueKind.Array, c1.GetProperty("intervals").ValueKind);
+        Assert.Empty(c1.GetProperty("intervals").EnumerateArray());
+        Assert.Equal("ChainSumMismatch", c1.GetProperty("kind").GetString());
+        Assert.Equal("Medium", c1.GetProperty("severity").GetString());
+
+        // 锚点异常 #1：全可选字段在场 → 声明序即键序
+        var a0 = root.GetProperty("anchorAnomalies")[0];
+        Assert.Equal(
+            new[]
+            {
+                "handle", "layer", "x", "y", "shown", "measuredCad", "anchorWhich", "anchorPoint",
+                "axisDriftCad", "axisDriftMm", "nearestHandle", "nearestLayer", "kind", "severity",
+            },
+            KeyNames(a0));
+        Assert.Equal("A1", a0.GetProperty("handle").GetString());
+        Assert.Equal("DIM", a0.GetProperty("layer").GetString());
+        Assert.Equal(10.5, a0.GetProperty("x").GetDouble());
+        Assert.Equal(20.25, a0.GetProperty("y").GetDouble());
+        Assert.Equal("1207.5", a0.GetProperty("shown").GetString());
+        Assert.Equal(1207.5, a0.GetProperty("measuredCad").GetDouble());
+        Assert.Equal("defpoint2", a0.GetProperty("anchorWhich").GetString());
+        Assert.Equal(new[] { "x", "y" }, KeyNames(a0.GetProperty("anchorPoint")));
+        Assert.Equal(75.0, a0.GetProperty("anchorPoint").GetProperty("x").GetDouble());
+        Assert.Equal(1207.5, a0.GetProperty("anchorPoint").GetProperty("y").GetDouble());
+        Assert.Equal(22.5, a0.GetProperty("axisDriftCad").GetDouble());
+        Assert.Equal(22.5, a0.GetProperty("axisDriftMm").GetDouble());
+        Assert.Equal("E1", a0.GetProperty("nearestHandle").GetString());
+        Assert.Equal("WALL", a0.GetProperty("nearestLayer").GetString());
+        Assert.Equal("AnchorSnapDrift", a0.GetProperty("kind").GetString());
+        Assert.Equal("High", a0.GetProperty("severity").GetString());
+
+        // 锚点异常 #2：可空字段为 null → 键省略；anchorWhich 原样字符串
+        var a1 = root.GetProperty("anchorAnomalies")[1];
+        Assert.False(a1.TryGetProperty("axisDriftCad", out _));
+        Assert.False(a1.TryGetProperty("axisDriftMm", out _));
+        Assert.False(a1.TryGetProperty("nearestHandle", out _));
+        Assert.False(a1.TryGetProperty("nearestLayer", out _));
+        Assert.Equal("defpoint2", a1.GetProperty("anchorWhich").GetString());
+        Assert.Equal("AnchorOrphaned", a1.GetProperty("kind").GetString());
+        Assert.Equal("Medium", a1.GetProperty("severity").GetString());
     }
 
     [Fact]

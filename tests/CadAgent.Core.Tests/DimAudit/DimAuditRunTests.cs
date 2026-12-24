@@ -309,4 +309,95 @@ public class DimAuditRunTests
                 $"unitless k={k} expected drift {22.5 * k}, got {anom.AxisDriftCad}");
         }
     }
+
+    /// <summary>
+    /// ISTQB 加固 I1 夹具：N 个互不干扰的缺口簇（每簇恰产 1 条 ChainGap）。
+    /// 簇 i 位于 x = i*100000：总尺寸 0..10000 + 子链 0..4000 / 4000..9000（端缺口 1000）；
+    /// 簇间尺寸线法向坐标 n_line 相差 ~100000 > parallelBand 2500 → 不互为候选。
+    /// </summary>
+    private static DimGeomRecord[] GapClusters(int count)
+    {
+        var dims = new List<DimGeomRecord>(count * 3);
+        for (int i = 0; i < count; i++)
+        {
+            double x = i * 100000.0;
+            dims.Add(DimAuditTestKit.VDim(x, 0, 10000, x - 800));
+            dims.Add(DimAuditTestKit.VDim(x, 0, 4000, x - 400));
+            dims.Add(DimAuditTestKit.VDim(x, 4000, 9000, x - 400));
+        }
+        return dims.ToArray();
+    }
+
+    // ISTQB 加固 I1：链式异常上限 100 / chainTruncated / chainTotal（上游 1490-1504 截断路径）。
+    [Fact]
+    public void ChainTruncation_101Clusters_CapsAt100_Total101_Truncated()
+    {
+        var dims = GapClusters(101);
+        var ctx = DimAuditTestKit.Ctx(1000, 10000);
+
+        var (anomalies, total, truncated) = DimAuditEngine.AuditDimChains(dims, ctx);
+        Assert.Equal(100, anomalies.Count);
+        Assert.Equal(101, total);
+        Assert.True(truncated);
+
+        // 传播：RunDimGeomAudit 总入口原样透传截断后列表/截断前总数/截断旗。
+        var res = Run(dims, DimAuditTestKit.Scene(), ctx);
+        Assert.Equal(100, res.ChainAnomalies.Count);
+        Assert.Equal(101, res.ChainTotal);
+        Assert.True(res.ChainTruncated);
+        Assert.All(res.ChainAnomalies, a => Assert.Equal(DimChainKind.ChainGap, a.Kind));
+    }
+
+    // ISTQB 加固 I1：严格 `>` 边界——恰好 100 簇不置截断旗。
+    [Fact]
+    public void ChainTruncation_Exactly100Clusters_NotTruncated()
+    {
+        var (anomalies, total, truncated) = DimAuditEngine.AuditDimChains(
+            GapClusters(100), DimAuditTestKit.Ctx(1000, 10000));
+        Assert.Equal(100, anomalies.Count);
+        Assert.Equal(100, total);
+        Assert.False(truncated);
+    }
+
+    // ISTQB 加固 I6：链式容差（baseGapTol/chainLineTol/baseContainTol 均取自 ScaleContext）
+    // 随尺度线性同变——非 mm 无单位图（k=1e-4 / 100）与 mm 图（k=1）同构行为，防硬编码绝对容差。
+    [Fact]
+    public void ChainTolerances_ScaleAdaptive_Unitless()
+    {
+        foreach (double k in new[] { 1e-4, 100.0 })
+        {
+            var ctx = DimAuditTestKit.Ctx(1000 * k, 10000 * k, 0, null);
+
+            // 正例：端缺口 1000*k（> gapTol=10*k）→ ChainGap/High，几何差与区间长随 k 同比缩放。
+            var gapDims = new[]
+            {
+                DimAuditTestKit.VDim(0, 0, 10000 * k, -800 * k),
+                DimAuditTestKit.VDim(0, 0, 4000 * k, -400 * k),
+                DimAuditTestKit.VDim(0, 4000 * k, 9000 * k, -400 * k),
+            };
+            var gap = DimAuditEngine.AuditDimChains(gapDims, ctx);
+            Assert.Single(gap.Anomalies);
+            var ga = gap.Anomalies[0];
+            Assert.Equal(DimChainKind.ChainGap, ga.Kind);
+            Assert.Equal(DimSeverity.High, ga.Severity);
+            Assert.Equal(1000 * k, ga.GeometricDiffCad);
+            var iv = Assert.Single(ga.Intervals);
+            Assert.Equal(DimChainIntervalKind.EndGap, iv.Kind);
+            Assert.Equal(1000 * k, iv.SpanCad);
+
+            // 负例：内部缺口 0.5*k（< gapTol=10*k）且子链量测和 == 总长（子 4000k + 6000k = 总 10000k，
+            // 总端 10000k 容差内包含子端 10000.5k）→ 无缺口/重叠/显示和失配 → 零异常。
+            var cleanDims = new[]
+            {
+                DimAuditTestKit.VDim(0, 0, 10000 * k, -800 * k),
+                DimAuditTestKit.VDim(0, 0, 4000 * k, -400 * k),
+                DimAuditTestKit.VDim(0, 4000 * k + 0.5 * k, 10000.5 * k, -400 * k),
+            };
+            var (cleanAnomalies, cleanTotal, cleanTruncated) =
+                DimAuditEngine.AuditDimChains(cleanDims, ctx);
+            Assert.Empty(cleanAnomalies);
+            Assert.Equal(0, cleanTotal);
+            Assert.False(cleanTruncated);
+        }
+    }
 }

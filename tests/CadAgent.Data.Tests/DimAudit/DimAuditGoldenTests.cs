@@ -42,6 +42,9 @@ public class DimAuditGoldenTests
             Assert.NotNull(g.ChainSamples);
             Assert.InRange(g.AnchorSamples.Count, 0, 3);
             Assert.InRange(g.ChainSamples.Count, 0, 3);
+            // 样本数不变式：golden 样本是排序后前 min(总数, 3) 条（ISTQB 加固 I-minor1）。
+            Assert.Equal(Math.Min(g.AnchorTotal, 3), g.AnchorSamples.Count);
+            Assert.Equal(Math.Min(g.ChainTotal, 3), g.ChainSamples.Count);
             // 守恒：两源去重后计数 == ordinary + tarchDimension2 − deduped
             Assert.Equal(
                 g.DimensionCount,
