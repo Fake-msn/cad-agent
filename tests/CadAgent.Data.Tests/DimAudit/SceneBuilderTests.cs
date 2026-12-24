@@ -1,0 +1,302 @@
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.Tables;
+using CadAgent.Core;
+using CadAgent.Core.Cad.Scene;
+using CadAgent.Data.DimAudit;
+using CSMath;
+
+namespace CadAgent.Data.Tests.DimAudit;
+
+public class SceneBuilderTests
+{
+    private const double Tol = 1e-9;
+
+    private static (NormalizedScene Scene, IReadOnlyList<string> Warnings) Build(
+        Action<CadDocument> populate, ArchRuleSet? rules = null)
+    {
+        string path = DxfFixture.CreateTempDxf(populate);
+        try
+        {
+            var session = DrawingSession.Load(path);
+            return SceneBuilder.Build(session, rules ?? ArchRuleSet.Empty);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    private static void AssertAabbNear(Aabb expected, Aabb actual)
+    {
+        Assert.Equal(expected.MinX, actual.MinX, 9);
+        Assert.Equal(expected.MinY, actual.MinY, 9);
+        Assert.Equal(expected.MaxX, actual.MaxX, 9);
+        Assert.Equal(expected.MaxY, actual.MaxY, 9);
+    }
+
+    [Fact]
+    public void Build_LineRectCircleArc_MapsTypesAndBbox()
+    {
+        var (scene, warnings) = Build(doc =>
+        {
+            doc.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(100, 50, 0) });
+            var rect = new LwPolyline { IsClosed = true };
+            rect.Vertices.Add(new LwPolyline.Vertex { Location = new XY(200, 0) });
+            rect.Vertices.Add(new LwPolyline.Vertex { Location = new XY(300, 0) });
+            rect.Vertices.Add(new LwPolyline.Vertex { Location = new XY(300, 80) });
+            rect.Vertices.Add(new LwPolyline.Vertex { Location = new XY(200, 80) });
+            doc.Entities.Add(rect);
+            doc.Entities.Add(new Circle { Center = new XYZ(500, 400, 0), Radius = 50 });
+            doc.Entities.Add(new Arc { Center = new XYZ(700, 400, 0), Radius = 100, StartAngle = 0, EndAngle = Math.PI / 2 });
+        });
+
+        Assert.Empty(warnings);
+        Assert.Equal(4, scene.Entities.Count);
+        Assert.All(scene.Entities, e =>
+        {
+            Assert.Equal(SceneBuilder.ModelSpace, e.Space);
+            Assert.Equal("0", e.Layer);
+            Assert.False(string.IsNullOrEmpty(e.HandleHex));
+            Assert.False(e.NonplotInSource);
+            Assert.False(e.OccludedByWipeout);
+        });
+        Assert.Equal(4, scene.Entities.Select(e => e.HandleHex).Distinct().Count());
+
+        var line = Assert.Single(scene.Entities, e => e.EType == "LINE");
+        Assert.False(line.Closed);
+        Assert.Equal(2, line.Points.Count);
+        Assert.Equal(new Vec2(0, 0), line.Points[0]);
+        Assert.Equal(new Vec2(100, 50), line.Points[1]);
+        Assert.Null(line.ProjectedArc);
+        AssertAabbNear(new Aabb(0, 0, 100, 50), line.Bbox);
+
+        var poly = Assert.Single(scene.Entities, e => e.EType == "LWPOLYLINE");
+        Assert.True(poly.Closed);
+        Assert.Equal(4, poly.Points.Count);
+        Assert.Null(poly.CurveSegments);
+        AssertAabbNear(new Aabb(200, 0, 300, 80), poly.Bbox);
+
+        var circle = Assert.Single(scene.Entities, e => e.EType == "CIRCLE");
+        Assert.NotNull(circle.ProjectedArc);
+        var ca = circle.ProjectedArc!.Value;
+        Assert.Equal(500, ca.Center.X, 9);
+        Assert.Equal(400, ca.Center.Y, 9);
+        Assert.Equal(50, ca.U.X, 9);
+        Assert.Equal(50, ca.V.Y, 9);
+        Assert.Equal(0, ca.Start, 9);
+        Assert.True(ca.Full);
+        Assert.Equal(2 * Math.PI, ca.Sweep, 9);
+        AssertAabbNear(new Aabb(450, 350, 550, 450), circle.Bbox);
+
+        var arc = Assert.Single(scene.Entities, e => e.EType == "ARC");
+        Assert.NotNull(arc.ProjectedArc);
+        var aa = arc.ProjectedArc!.Value;
+        Assert.Equal(700, aa.Center.X, 9);
+        Assert.Equal(100, aa.U.X, 9);
+        Assert.Equal(100, aa.V.Y, 9);
+        Assert.Equal(0, aa.Start, 9);
+        Assert.Equal(Math.PI / 2, aa.Sweep, 9);
+        Assert.False(aa.Full);
+        // 保守超集：弧取整圆外接框
+        AssertAabbNear(new Aabb(600, 300, 800, 500), arc.Bbox);
+    }
+
+    [Fact]
+    public void Build_BulgedPolyline_ProducesTwoHalfArcSegments()
+    {
+        var (scene, warnings) = Build(doc =>
+        {
+            var poly = new LwPolyline { IsClosed = true };
+            poly.Vertices.Add(new LwPolyline.Vertex { Location = new XY(3500, 500), Bulge = 1.0 });
+            poly.Vertices.Add(new LwPolyline.Vertex { Location = new XY(3900, 500), Bulge = 1.0 });
+            doc.Entities.Add(poly);
+        });
+
+        Assert.Empty(warnings);
+        var ent = Assert.Single(scene.Entities);
+        Assert.Equal("LWPOLYLINE", ent.EType);
+        Assert.True(ent.Closed);
+        Assert.Equal(2, ent.Points.Count);
+        Assert.NotNull(ent.CurveSegments);
+        Assert.Equal(2, ent.CurveSegments!.Count);
+
+        var arcs = ent.CurveSegments.Select(s => Assert.IsType<PolyCurveSeg.Arc>(s).ProjectedArc).ToList();
+        Assert.All(arcs, a =>
+        {
+            Assert.Equal(3700, a.Center.X, 9);
+            Assert.Equal(500, a.Center.Y, 9);
+            Assert.Equal(200, GeometryCore.Hyp(a.U.X, a.U.Y), 9);
+            Assert.Equal(200, GeometryCore.Hyp(a.V.X, a.V.Y), 9);
+            Assert.Equal(Math.PI, a.Sweep, 9);
+        });
+        // 第一段 start：atan2(-0.0, -200) = -π（IEEE 与上游 Rust 同值；角等价于 π，故断言 |start|≈π）
+        Assert.Equal(Math.PI, Math.Abs(arcs[0].Start), 9);
+        Assert.Equal(0.0, arcs[1].Start, 9);
+        // 弧参数化端点守恒：Point(start)≈p0、Point(start+sweep)≈p1
+        var p0 = new Vec2(3500, 500);
+        var p1 = new Vec2(3900, 500);
+        Assert.Equal(p0.X, arcs[0].Point(arcs[0].Start).X, 6);
+        Assert.Equal(p0.Y, arcs[0].Point(arcs[0].Start).Y, 6);
+        Assert.Equal(p1.X, arcs[0].Point(arcs[0].Start + arcs[0].Sweep).X, 6);
+        Assert.Equal(p1.Y, arcs[0].Point(arcs[0].Start + arcs[0].Sweep).Y, 6);
+        Assert.Equal(p1.X, arcs[1].Point(arcs[1].Start).X, 6);
+        Assert.Equal(p1.Y, arcs[1].Point(arcs[1].Start).Y, 6);
+        Assert.Equal(p0.X, arcs[1].Point(arcs[1].Start + arcs[1].Sweep).X, 6);
+        Assert.Equal(p0.Y, arcs[1].Point(arcs[1].Start + arcs[1].Sweep).Y, 6);
+        // 顶点 bbox ∪ 弧整圆外接框
+        AssertAabbNear(new Aabb(3500, 300, 3900, 700), ent.Bbox);
+    }
+
+    [Fact]
+    public void Build_WallLayerRoute_NamedByCanonicalLayer()
+    {
+        ArchRuleSet rules = ArchRuleLoader.LoadYaml("""
+routes:
+  - { pattern: "WALL", target: Wall }
+  - { pattern: "DOOR", target: Door }
+""");
+        string path = DxfFixture.CreateTempDxf(doc =>
+        {
+            doc.Layers.Add(new Layer("$0$WALL"));
+            doc.Layers.Add(new Layer("$0$DOOR"));
+            doc.Layers.Add(new Layer("PLAIN"));
+            var wall = doc.Layers.First(l => l.Name == "$0$WALL");
+            var door = doc.Layers.First(l => l.Name == "$0$DOOR");
+            var plain = doc.Layers.First(l => l.Name == "PLAIN");
+            doc.Entities.Add(new Line { Layer = wall, StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) });
+            doc.Entities.Add(new Line { Layer = door, StartPoint = new XYZ(0, 10, 0), EndPoint = new XYZ(1, 10, 0) });
+            doc.Entities.Add(new Line { Layer = plain, StartPoint = new XYZ(0, 20, 0), EndPoint = new XYZ(1, 20, 0) });
+        });
+        try
+        {
+            var session = DrawingSession.Load(path);
+            var (scene, warnings) = SceneBuilder.Build(session, rules);
+            Assert.Empty(warnings);
+            Assert.Equal(3, scene.Entities.Count);
+            string LayerAtY(double y) => scene.Entities.Single(e => Math.Abs(e.Points[0].Y - y) < Tol).Layer;
+            Assert.Equal("WALL", LayerAtY(0));          // 规范化名命中 Wall 路由 → 用规范化层名
+            Assert.Equal("$0$DOOR", LayerAtY(10));      // Door 非墙线路由 → 保留原始层名
+            Assert.Equal("PLAIN", LayerAtY(20));        // 无路由 → 原始层名
+
+            // 空规则集（ArchRuleSet.Empty）→ 全部保留原始层名
+            var (sceneEmpty, _) = SceneBuilder.Build(session, ArchRuleSet.Empty);
+            string RawLayerAtY(double y) => sceneEmpty.Entities.Single(e => Math.Abs(e.Points[0].Y - y) < Tol).Layer;
+            Assert.Equal("$0$WALL", RawLayerAtY(0));
+            Assert.Equal("$0$DOOR", RawLayerAtY(10));
+            Assert.Equal("PLAIN", RawLayerAtY(20));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Build_UnsupportedGeometryType_SkippedAndWarned()
+    {
+        var (scene, warnings) = Build(doc =>
+        {
+            doc.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) });
+            doc.Entities.Add(new XLine { FirstPoint = new XYZ(0, 0, 0), Direction = new XYZ(1, 1, 0) });
+            doc.Entities.Add(new XLine { FirstPoint = new XYZ(0, 5, 0), Direction = new XYZ(1, 0, 0) });
+            var spline = new Spline { Degree = 3 };
+            spline.ControlPoints.Add(new XYZ(0, 0, 0));
+            spline.ControlPoints.Add(new XYZ(1, 1, 0));
+            spline.ControlPoints.Add(new XYZ(2, 0, 0));
+            spline.ControlPoints.Add(new XYZ(3, 1, 0));
+            spline.Knots.AddRange(new[] { 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0 });
+            doc.Entities.Add(spline);
+        });
+
+        var ent = Assert.Single(scene.Entities);
+        Assert.Equal("LINE", ent.EType);
+        var w = Assert.Single(warnings);
+        Assert.Equal("场景构建跳过不支持的实体类型: SPLINE×1, XLINE×2", w);
+    }
+
+    [Fact]
+    public void Build_Ellipse_MapsToProjectedArcNonOrthogonalAxes()
+    {
+        var (scene, warnings) = Build(doc =>
+        {
+            doc.Entities.Add(new Ellipse
+            {
+                Center = new XYZ(0, 0, 0),
+                MajorAxisEndPoint = new XYZ(10, 0, 0),
+                RadiusRatio = 0.5,
+                StartParameter = 0,
+                EndParameter = 2 * Math.PI,
+            });
+        });
+
+        Assert.Empty(warnings);
+        var ent = Assert.Single(scene.Entities);
+        Assert.Equal("ELLIPSE", ent.EType);
+        Assert.NotNull(ent.ProjectedArc);
+        var pa = ent.ProjectedArc!.Value;
+        Assert.Equal(0, pa.Center.X, 9);
+        Assert.Equal(0, pa.Center.Y, 9);
+        Assert.Equal(10, pa.U.X, 9);
+        Assert.Equal(0, pa.U.Y, 9);
+        Assert.Equal(0, pa.V.X, 9);
+        Assert.Equal(5, pa.V.Y, 9);
+        Assert.Equal(0, pa.Start, 9);
+        Assert.Equal(2 * Math.PI, pa.Sweep, 9);
+        Assert.True(pa.Full);
+        // 保守超集：覆盖 ±(10, 5)
+        Assert.True(ent.Bbox.MinX <= -10 + Tol);
+        Assert.True(ent.Bbox.MaxX >= 10 - Tol);
+        Assert.True(ent.Bbox.MinY <= -5 + Tol);
+        Assert.True(ent.Bbox.MaxY >= 5 - Tol);
+        AssertAabbNear(new Aabb(-10, -5, 10, 5), ent.Bbox);
+    }
+
+    [Fact]
+    public void Build_NonplotLayer_SetsNonplotInSource()
+    {
+        var (scene, warnings) = Build(doc =>
+        {
+            doc.Layers.Add(new Layer("NPLOT") { PlotFlag = false });
+            var nplot = doc.Layers.First(l => l.Name == "NPLOT");
+            doc.Entities.Add(new Line { Layer = nplot, StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) });
+            doc.Entities.Add(new Line { StartPoint = new XYZ(0, 10, 0), EndPoint = new XYZ(1, 10, 0) });
+        });
+
+        Assert.Empty(warnings);
+        Assert.Equal(2, scene.Entities.Count);
+        Assert.True(scene.Entities.Single(e => Math.Abs(e.Bbox.MinY) < Tol).NonplotInSource);
+        Assert.False(scene.Entities.Single(e => Math.Abs(e.Bbox.MinY - 10) < Tol).NonplotInSource);
+    }
+
+    [Fact]
+    public void Build_NonFiniteCoordinate_SkippedAndWarned()
+    {
+        var (scene, warnings) = Build(doc =>
+        {
+            doc.Entities.Add(new Line { StartPoint = new XYZ(double.NaN, 0, 0), EndPoint = new XYZ(1, 1, 0) });
+            doc.Entities.Add(new Circle { Center = new XYZ(0, 0, 0), Radius = double.PositiveInfinity });
+            doc.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 10, 0) });
+        });
+
+        var ent = Assert.Single(scene.Entities);
+        Assert.Equal("LINE", ent.EType);
+        AssertAabbNear(new Aabb(0, 0, 10, 10), ent.Bbox);
+        var w = Assert.Single(warnings);
+        Assert.Equal("场景构建跳过非有限坐标实体: 2 个", w);
+    }
+
+    [Fact]
+    public void Build_AnnotationEntities_SilentlySkipped()
+    {
+        var (scene, warnings) = Build(doc =>
+        {
+            doc.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) });
+            doc.Entities.Add(new TextEntity { InsertPoint = new XYZ(0, 5, 0), Value = "A", Height = 250 });
+            doc.Entities.Add(new MText { InsertPoint = new XYZ(0, 10, 0), Value = "B", Height = 250 });
+        });
+
+        Assert.Empty(warnings);
+        Assert.Equal("LINE", Assert.Single(scene.Entities).EType);
+    }
+}
