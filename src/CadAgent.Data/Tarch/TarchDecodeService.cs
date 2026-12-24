@@ -54,12 +54,25 @@ public static class TarchDecodeService
         try
         {
             var record = TarchAssembler.Decode(handle, payload.DxfClassName, layer, payload.RawBytes);
-            return record ?? Fallback(payload, handle, layer, "decode-error: NotDecodable");
+            return record ?? FallbackWithDimensionRun(payload, handle, layer, "decode-error: NotDecodable");
         }
         catch (Exception ex)
         {
-            return Fallback(payload, handle, layer, "decode-error: " + ex.GetType().Name);
+            return FallbackWithDimensionRun(payload, handle, layer, "decode-error: " + ex.GetType().Name);
         }
+    }
+
+    /// <summary>
+    /// 兜底 + R-5 记录层补全：TCH_DIMENSION2 记录恒非 null DimensionRun（未解出时原因 "decode-error"）；
+    /// 其余类保持 <see cref="Fallback"/> 原样。
+    /// </summary>
+    private static TarchDecodedRecord FallbackWithDimensionRun(
+        TchRawPayload payload, string handle, string? layer, string warning)
+    {
+        TarchDecodedRecord record = Fallback(payload, handle, layer, warning);
+        return string.Equals(payload.DxfClassName, "TCH_DIMENSION2", StringComparison.OrdinalIgnoreCase)
+            ? record with { DimensionRun = new TchDimensionRunView(null, null, null, null, null, null, Array.Empty<double>(), Array.Empty<string>(), "decode-error") }
+            : record;
     }
 
     /// <summary>兜底记录（R5 字面形态）：Other/空正文/空属性/"none" 代际 + decode-error 告警。</summary>
