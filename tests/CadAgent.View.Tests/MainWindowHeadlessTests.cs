@@ -539,6 +539,62 @@ public class MainWindowHeadlessTests
         return tcs;
     }
 
+    /// <summary>真机验收回归（2026-12-25 实测缺陷）：发送后 ChatMessagesList 渲染行数必须
+    /// 随 Chat.Messages 可见——此前 UpdateChatPanel 把 ItemsSource 重绑到同一 List 引用
+    /// （无 INotifyCollectionChanged），Avalonia 不刷新，消息面板恒 0 行（JSONL 落盘正常）。</summary>
+    [AvaloniaFact]
+    public async Task ChatPanel_MessagesRendered_AfterSend()
+    {
+        string projectDir = Path.Combine(Path.GetTempPath(), "cadagent-chatrender-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(projectDir, ".cadagent"));
+        string dxfPath = DxfFixture.CreateTempDxf(doc =>
+        {
+            doc.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(100, 0, 0) });
+        });
+        string auditDbPath = Path.Combine(projectDir, ".cadagent", "audit.db");
+        using (var seed = new SqliteAuditStore(auditDbPath)) { }
+        MainWindow? window = null;
+        SqliteAuditStore? planAudit = null;
+        try
+        {
+            var vm = new MainViewModel(dxfPath, projectDir);
+            Assert.Null(vm.ErrorMessage);
+            planAudit = new SqliteAuditStore(auditDbPath);
+            var gate = new SemaphoreSlim(1, 1);
+            var identity = new FixedIdentity(new OperatorIdentity("tester", Role.Draw));
+            var planVm = new PlanPreviewViewModel(vm.Session, projectDir, planAudit, identity,
+                new RoleChecker(), gate, new FakeLlmClient("""{"steps":[]}"""), LocalProfile());
+            var chatVm = new ChatViewModel(vm.Session, projectDir, vm.SkillDirs, planAudit, identity, planVm,
+                clientOverride: new FakeDrawRouteClient(), profileOverride: LocalProfile());
+            window = new MainWindow(vm, identity, gate, planVm, chat: chatVm);
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+            window.LeftTabs!.SelectedIndex = 3; // 对话 Tab 进视觉树
+            Dispatcher.UIThread.RunJobs();
+
+            window.ChatInput!.Text = "/help"; // 斜杠确定性路径，不经 LLM
+            TaskCompletionSource sendDone = ChatTurnDone(chatVm, 2);
+            window.ChatSendButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await sendDone.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(2, chatVm.Messages.Count); // user + 助手回执（内存镜像）
+            // 渲染行必须可见（ItemTemplate "你：/助手：" 文本进视觉树）——只查 Items.Count
+            // 会读穿源表、判别不了"绑定不刷新"缺陷，必须断言视觉树实际渲染的行。
+            var rendered = window.GetVisualDescendants().OfType<TextBlock>()
+                .Count(t => t.Text is not null && (t.Text.StartsWith("你：") || t.Text.StartsWith("助手：")));
+            Assert.Equal(2, rendered);
+        }
+        finally
+        {
+            window?.Close();
+            planAudit?.Dispose();
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            File.Delete(dxfPath);
+            if (Directory.Exists(projectDir)) Directory.Delete(projectDir, true);
+        }
+    }
+
     [AvaloniaFact]
     public async Task PlanPanel_FakeClient_PreviewThenConfirm_ExecutesAndRefreshes()
     {

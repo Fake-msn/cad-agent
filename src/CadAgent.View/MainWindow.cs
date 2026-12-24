@@ -3709,7 +3709,9 @@ public sealed class MainWindow : Window
     private void UpdateChatPanel()
     {
         if (Chat is null) return;
-        if (ChatMessagesList is not null) ChatMessagesList.ItemsSource = Chat.Messages;
+        // 真机验收回归（2026-12-25）：Messages 是普通 List（无 INotifyCollectionChanged），
+        // 重绑同一引用 Avalonia 不重建容器 → 消息面板恒空。绑新快照强制刷新。
+        if (ChatMessagesList is not null) ChatMessagesList.ItemsSource = Chat.Messages.ToList();
         if (ChatStaleBanner is not null) ChatStaleBanner.IsVisible = Chat.IsStale;
         if (ChatSendButton is not null)
             ChatSendButton.IsEnabled = !(_editBusy || _diffBusy || Chat.IsBusy || (PlanPreview?.IsBusy ?? false));

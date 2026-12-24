@@ -121,9 +121,12 @@ public class ChatPanelHeadlessTests
             Assert.Equal("assistant", window.Chat.Messages[1].Role);
             Assert.False(string.IsNullOrWhiteSpace(window.Chat.Messages[1].Text));
             Assert.Contains("query:rooms", window.Chat.Messages[1].Route ?? "");
-            // 面板同步：ItemsSource 即消息镜像（UpdateChatPanel）。
+            // 面板同步：ItemsSource 为消息镜像快照（UpdateChatPanel 绑新快照强制刷新——
+            // 同引用重绑且无 INotifyCollectionChanged 时 Avalonia 不重建容器，消息面板恒空；
+            // 真机验收 2026-12-25 回归，行为口径=内容可见而非引用同一）。
             Assert.NotNull(window.ChatMessagesList!.ItemsSource);
-            Assert.Same(window.Chat.Messages, window.ChatMessagesList.ItemsSource);
+            Assert.Equal(window.Chat.Messages,
+                window.ChatMessagesList.ItemsSource!.Cast<ChatMessageRow>());
         }
         finally { Cleanup(window, path, projectDir); }
     }
