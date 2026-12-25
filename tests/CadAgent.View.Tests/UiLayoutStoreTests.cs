@@ -46,4 +46,18 @@ public class UiLayoutStoreTests : IDisposable
         Assert.Equal(UiLayout.Floating, r.Layout);
         Assert.True(r.Corrupt);
     }
+
+    [Fact]
+    public void Load_ValidJsonButNonObjectRoot_DefaultsToFloating_AndFlagsCorrupt()
+    {
+        Directory.CreateDirectory(Path.Combine(_dir, ".cadagent"));
+        string path = Path.Combine(_dir, ".cadagent", "ui-layout.json");
+        foreach (string content in new[] { "[]", "123" })
+        {
+            File.WriteAllText(path, content);
+            var r = UiLayoutStore.Load(_dir);
+            Assert.Equal(UiLayout.Floating, r.Layout);
+            Assert.True(r.Corrupt);
+        }
+    }
 }

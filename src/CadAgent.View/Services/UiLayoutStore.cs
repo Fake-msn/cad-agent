@@ -20,6 +20,8 @@ public static class UiLayoutStore
         try
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(p));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return new UiLayoutLoadResult(UiLayout.Floating, true);
             string? v = doc.RootElement.TryGetProperty("layout", out var el) && el.ValueKind == JsonValueKind.String
                 ? el.GetString() : null;
             return v?.Trim().ToLowerInvariant() switch
