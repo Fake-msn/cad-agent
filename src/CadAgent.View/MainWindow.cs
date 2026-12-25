@@ -314,8 +314,51 @@ public sealed class MainWindow : Window
     /// <summary>标题栏关闭钮（Close）。</summary>
     public Button? WindowCloseButton { get; private set; }
 
-    /// <summary>Row1 布局宿主（ContentControl）：本任务暂装既有 dock，Task 4 起装双布局。</summary>
+    /// <summary>Row1 布局宿主（ContentControl）：由 ApplyLayout 装双布局（经典/悬浮）。</summary>
     private ContentControl? _layoutHost;
+
+    // ---- Task 4：双布局构建器——面板/工具栏/状态栏提升为字段 ----
+    // 经典（DockPanel）与悬浮（overlay Grid）共用同一批控件实例：ApplyLayout 摘旧挂新，
+    // 画布/面板实例不重建。面板尺寸不再硬编码在控件上，由布局构建器设置
+    // （经典 220/320/160/96；悬浮卡内重置为 NaN 由卡片宽度自适应）。
+    private DockPanel? _layersPanel;
+    private DockPanel? _semanticPanel;
+    private DockPanel? _adjudicationPanel;
+    private DockPanel? _chatPanel;
+    private DockPanel? _deepReadPanel;
+    private DockPanel? _roomCandidatePanel;
+    private DockPanel? _settingsPanel;
+    private DockPanel? _issuesPanel;
+    private DockPanel? _auditPanel;
+    private DockPanel? _signoffPanel;
+    private StackPanel? _toolbar;
+    private TextBlock? _statusText;
+
+    /// <summary>悬浮左轨（52px，T4 最小按钮版；T5 完整交互）。</summary>
+    public Border? RailHost { get; private set; }
+
+    /// <summary>悬浮浮卡（标题 + 面板内容宿主；T5 扩展开合/钉住）。</summary>
+    public Border? FloatingCard { get; private set; }
+
+    /// <summary>悬浮工具岛（包 _toolbar 的 Border；T6 完整形态）。</summary>
+    public Border? ToolbarIsland { get; private set; }
+
+    /// <summary>悬浮状态浮签（包 _statusText 的 Border）。</summary>
+    public Border? StatusPill { get; private set; }
+
+    private Control? _floatCardContentHost;
+    private TextBlock? _floatCardTitle;
+    private int _openPage = 0; // 悬浮默认打开第 0 页（图层），与经典默认选中第 0 Tab 对齐
+
+    /// <summary>当前布局（构造器读 UiLayoutStore.Load 决定；ApplyLayout 更新）。</summary>
+    public UiLayout CurrentLayout { get; private set; }
+
+    /// <summary>七类面板标题（顺序与经典 LeftTabs / 悬浮 rail 0..6 一致）。</summary>
+    public IReadOnlyList<string> PanelTitles { get; } =
+        new[] { "图层", "纠偏", "裁定", "对话", "天读证据", "房间候选", "设置" };
+
+    /// <summary>悬浮未钉浮卡当前页或 null（T5 完整交互；T4 最小口径）。</summary>
+    public int? OpenCardPage { get; private set; }
 
     // Task 3：renderOptions 显式注入（headless 测试用）优先；null → vm.RenderOptions
     // （env CADAGENT_RENDER_CONFIG 载入结果）。类型全限定——本文件同时 using
@@ -327,6 +370,8 @@ public sealed class MainWindow : Window
         DataContext = vm;
         _skillDirs = vm.SkillDirs;
         _projectDir = vm.ProjectDir;
+        // Task 4：界面布局偏好（坏 JSON 回退悬浮 + 披露，不崩窗口）。
+        var initialLayout = UiLayoutStore.Load(_projectDir);
         Title = $"CadAgent — {vm.Title}"; // T10：窗口标题含应用名 + 图纸名
         Width = 1200;
         Height = 800;
@@ -381,8 +426,8 @@ public sealed class MainWindow : Window
         _sessionGate = sessionGate;
 
         _baseStatus = $"{vm.Title} — {items.Count} render items" + _renderConfigNote + DanglingNote;
-        var status = new TextBlock { Margin = new Thickness(8, 4), Text = $"{_baseStatus} | Zoom {Canvas.Zoom:0.##}x | 幅面 {_currentSheetName}" };
-        Status = status;
+        _statusText = new TextBlock { Margin = new Thickness(8, 4), Text = $"{_baseStatus} | Zoom {Canvas.Zoom:0.##}x | 幅面 {_currentSheetName}" };
+        Status = _statusText;
 
         var showAll = new Button { Content = "Show all", Margin = new Thickness(4, 2) };
         showAll.Click += (_, _) => layers.ShowAll();
@@ -402,12 +447,12 @@ public sealed class MainWindow : Window
             FontWeight = FontWeight.Bold,
             Margin = new Thickness(6, 4)
         };
-        var panel = new DockPanel { Width = 220 };
+        _layersPanel = new DockPanel();
         DockPanel.SetDock(header, Dock.Top);
-        panel.Children.Add(header);
+        _layersPanel.Children.Add(header);
         DockPanel.SetDock(showAll, Dock.Top);
-        panel.Children.Add(showAll);
-        panel.Children.Add(layerList); // LastChildFill：列表占满面板其余区域
+        _layersPanel.Children.Add(showAll);
+        _layersPanel.Children.Add(layerList); // LastChildFill：列表占满面板其余区域
 
         // T5：右栏问题清单 UI（VM 构造移至 writeAudit/signoffIdentity 声明之后——
         // 视图闭环 T6：Issues 刷新留 check-run 审计需要两者）。
@@ -455,31 +500,33 @@ public sealed class MainWindow : Window
         };
         ReportStatus = reportStatus;
 
-        var issuesPanel = new DockPanel { Width = 320 };
+        _issuesPanel = new DockPanel();
         DockPanel.SetDock(issuesHeader, Dock.Top);
-        issuesPanel.Children.Add(issuesHeader);
+        _issuesPanel.Children.Add(issuesHeader);
         DockPanel.SetDock(refresh, Dock.Top);
-        issuesPanel.Children.Add(refresh);
+        _issuesPanel.Children.Add(refresh);
         // chat-dialog T8：问题清单「发到对话」——原「从问题填充」入口迁移到对话输入
         // （勾选优先 + rule-adopted 审计照旧，写入 ChatInput）。
         var sendToChat = new Button { Content = "发到对话", Margin = new Thickness(4, 2) };
         sendToChat.Click += OnSendIssuesToChatClick;
         SendToChatButton = sendToChat;
         DockPanel.SetDock(sendToChat, Dock.Top);
-        issuesPanel.Children.Add(sendToChat);
+        _issuesPanel.Children.Add(sendToChat);
         DockPanel.SetDock(exportReport, Dock.Top);
-        issuesPanel.Children.Add(exportReport);
+        _issuesPanel.Children.Add(exportReport);
         DockPanel.SetDock(reportStatus, Dock.Top);
-        issuesPanel.Children.Add(reportStatus);
+        _issuesPanel.Children.Add(reportStatus);
         DockPanel.SetDock(issuesError, Dock.Top);
-        issuesPanel.Children.Add(issuesError);
-        issuesPanel.Children.Add(issueList); // LastChildFill
+        _issuesPanel.Children.Add(issuesError);
+        _issuesPanel.Children.Add(issueList); // LastChildFill
 
         // T6：底部审计时间线（只读回放）。audit.db 不存在 → 空存储占位，不创建库文件。
         // 最终审查修复③：损坏 audit.db → 降级空时间线 + 提示（窗口仍打开，图纸仍渲染）。
         string agentDir = Path.Combine(vm.ProjectDir, ".cadagent");
         string auditDbPath = Path.Combine(agentDir, "audit.db");
         var stateNotes = new List<string>();
+        // Task 4：界面布局偏好损坏 → 已回退悬浮（构造器尾部 ApplyLayout 走 UiLayoutStore 结果）。
+        if (initialLayout.Corrupt) stateNotes.Add("界面布局配置文件损坏，已回退为悬浮布局（ui-layout.json）");
         // 防假 Green 切片 T3 + 支持矩阵点亮：census 警示按**会话级有效矩阵**拆分——未点亮类/
         // 本会话未解出几何的类计入「未解析」，仅本次会话实际解出几何的已点亮类显示「已解析显示」
         // （文案单点来源 SupportMatrixNotes）。
@@ -553,12 +600,12 @@ public sealed class MainWindow : Window
             auditError.IsVisible = true;
         }
 
-        var auditPanel = new DockPanel { Height = 160 };
+        _auditPanel = new DockPanel();
         DockPanel.SetDock(auditTopRow, Dock.Top);
-        auditPanel.Children.Add(auditTopRow);
+        _auditPanel.Children.Add(auditTopRow);
         DockPanel.SetDock(auditError, Dock.Top);
-        auditPanel.Children.Add(auditError);
-        auditPanel.Children.Add(auditList); // LastChildFill
+        _auditPanel.Children.Add(auditError);
+        _auditPanel.Children.Add(auditList); // LastChildFill
 
         // T7：审查签认面板（审计面板上方）。身份默认 Windows 账号 + roles.yaml；
         // 测试可注入 FixedIdentity。Draw 角色 → 按钮禁用；自审 → 行内拒绝信息。
@@ -649,12 +696,12 @@ public sealed class MainWindow : Window
         signoffTopRow.Children.Add(approve);
         signoffTopRow.Children.Add(reject);
 
-        var signoffPanel = new DockPanel { Height = 96 };
+        _signoffPanel = new DockPanel();
         DockPanel.SetDock(signoffTopRow, Dock.Top);
-        signoffPanel.Children.Add(signoffTopRow);
+        _signoffPanel.Children.Add(signoffTopRow);
         DockPanel.SetDock(signoffError, Dock.Top);
-        signoffPanel.Children.Add(signoffError);
-        signoffPanel.Children.Add(signoffStatus); // LastChildFill
+        _signoffPanel.Children.Add(signoffError);
+        _signoffPanel.Children.Add(signoffStatus); // LastChildFill
 
         // T8：写审计存储——audit.db 存在 → 复用 T6 存储；缺失 → 惰性建库占位
         // （首次 Append 才创建 .cadagent/audit.db；打开窗口不建库，沿用 T6 约定）。
@@ -694,8 +741,8 @@ public sealed class MainWindow : Window
                 throw new InvalidOperationException(edit.ErrorMessage);
         };
 
-        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(4, 2) };
-        EditToolbar = toolbar;
+        _toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(4, 2) };
+        EditToolbar = _toolbar;
         // T5：幅面选择下拉（入工具栏顶栏，不动主 DockPanel 子序——LastChildFill 教训）。
         // items=幅面名+SheetId；默认首幅面（初始 items 已按首幅面构建，SelectedIndex 先于事件接线）。
         var sheetSelector = new ComboBox
@@ -712,12 +759,12 @@ public sealed class MainWindow : Window
         sheetSelector.SelectedIndex = 0;
         sheetSelector.SelectionChanged += OnSheetSelected;
         SheetSelector = sheetSelector;
-        toolbar.Children.Add(sheetSelector);
+        _toolbar.Children.Add(sheetSelector);
         Button Tool(string label, EditTool tool, string tip)
         {
             var b = new Button { Content = label, Margin = new Thickness(2, 0), [ToolTip.TipProperty] = tip };
             b.Click += (_, _) => SetActiveTool(tool);
-            toolbar.Children.Add(b);
+            _toolbar.Children.Add(b);
             return b;
         }
         Tool("Select", EditTool.Select, "选择：点击选中实体（默认工具）");
@@ -732,7 +779,7 @@ public sealed class MainWindow : Window
             [ToolTip.TipProperty] = "选中实体后再次点击确认删除"
         };
         delete.Click += (_, _) => _ = OnDeleteClickAsync();
-        toolbar.Children.Add(delete);
+        _toolbar.Children.Add(delete);
         Tool("ChangeLayer", EditTool.ChangeLayer, "改层：点击实体选中，再从层下拉选择目标层");
         Tool("InsertBlock", EditTool.InsertBlock, "插块：先在工具栏输入块名，再点击放置");
         // 项2 Plan-2 T5：改文字——点击文字/属性图元（或先用其他工具选中），按 Text content 框内容改写
@@ -750,7 +797,7 @@ public sealed class MainWindow : Window
             [ToolTip.TipProperty] = "撤销最近一次编辑事务（StepEngine.Rollback，审计留痕）"
         };
         undo.Click += OnUndoClick;
-        toolbar.Children.Add(undo);
+        _toolbar.Children.Add(undo);
         UndoButton = undo;
 
         // 项2 Plan-3 T6：子图元模式 Toggle（默认关）。开=块子图元按块定义编辑（全实例生效，
@@ -764,24 +811,24 @@ public sealed class MainWindow : Window
         };
         subEntityToggle.IsCheckedChanged += (_, _) => Canvas?.Invalidate(); // 状态栏提示同步
         SubEntityToggle = subEntityToggle;
-        toolbar.Children.Add(subEntityToggle);
+        _toolbar.Children.Add(subEntityToggle);
 
         var textInput = new TextBox { Watermark = "Text content", Width = 140, Margin = new Thickness(2, 0) };
         EditTextInput = textInput;
-        toolbar.Children.Add(textInput);
+        _toolbar.Children.Add(textInput);
         var blockInput = new TextBox { Watermark = "Block name", Width = 120, Margin = new Thickness(2, 0) };
         EditBlockInput = blockInput;
-        toolbar.Children.Add(blockInput);
+        _toolbar.Children.Add(blockInput);
         // 视图闭环 T9：字高/缩放/旋转°输入（镜像 textInput/blockInput 装配模式）。
         var heightInput = new TextBox { Watermark = "字高", Width = 60, Margin = new Thickness(2, 0), Text = "3.5" };
         TextHeightInput = heightInput;
-        toolbar.Children.Add(heightInput);
+        _toolbar.Children.Add(heightInput);
         var scaleInput = new TextBox { Watermark = "缩放", Width = 60, Margin = new Thickness(2, 0), Text = "1" };
         BlockScaleInput = scaleInput;
-        toolbar.Children.Add(scaleInput);
+        _toolbar.Children.Add(scaleInput);
         var rotationInput = new TextBox { Watermark = "旋转°", Width = 60, Margin = new Thickness(2, 0), Text = "0" };
         BlockRotationInput = rotationInput;
-        toolbar.Children.Add(rotationInput);
+        _toolbar.Children.Add(rotationInput);
         var layerSelector = new ComboBox
         {
             ItemsSource = layers.Layers.Select(l => l.Name).ToList(),
@@ -791,7 +838,7 @@ public sealed class MainWindow : Window
         };
         layerSelector.SelectionChanged += OnEditLayerSelected;
         EditLayerSelector = layerSelector;
-        toolbar.Children.Add(layerSelector);
+        _toolbar.Children.Add(layerSelector);
         var editError = new TextBlock
         {
             Margin = new Thickness(6, 2),
@@ -800,7 +847,7 @@ public sealed class MainWindow : Window
             VerticalAlignment = VerticalAlignment.Center
         };
         EditError = editError;
-        toolbar.Children.Add(editError);
+        _toolbar.Children.Add(editError);
 
         Canvas.ToolClickHandler = OnCanvasToolClick;
 
@@ -841,14 +888,14 @@ public sealed class MainWindow : Window
         };
         AmbiguousList = ambiguousList;
 
-        var semanticPanel = new DockPanel();
+        _semanticPanel = new DockPanel();
         DockPanel.SetDock(semanticHeader, Dock.Top);
-        semanticPanel.Children.Add(semanticHeader);
+        _semanticPanel.Children.Add(semanticHeader);
         DockPanel.SetDock(scan, Dock.Top);
-        semanticPanel.Children.Add(scan);
+        _semanticPanel.Children.Add(scan);
         DockPanel.SetDock(semanticError, Dock.Top);
-        semanticPanel.Children.Add(semanticError);
-        semanticPanel.Children.Add(ambiguousList); // LastChildFill
+        _semanticPanel.Children.Add(semanticError);
+        _semanticPanel.Children.Add(ambiguousList); // LastChildFill
 
         // T8 裁定 tab：规则列表 + 强制力覆盖/豁免 + 理由/解读 + Apply；
         // 裁定成功 → 问题清单自动刷新（事件联动，无需手动 Refresh）。
@@ -930,16 +977,16 @@ public sealed class MainWindow : Window
         adjudicationControls.Children.Add(interpretation);
         adjudicationControls.Children.Add(apply);
 
-        var adjudicationPanel = new DockPanel();
+        _adjudicationPanel = new DockPanel();
         DockPanel.SetDock(adjudicationHeader, Dock.Top);
-        adjudicationPanel.Children.Add(adjudicationHeader);
+        _adjudicationPanel.Children.Add(adjudicationHeader);
         DockPanel.SetDock(ruleList, Dock.Top);
-        adjudicationPanel.Children.Add(ruleList);
+        _adjudicationPanel.Children.Add(ruleList);
         DockPanel.SetDock(adjudicationControls, Dock.Top);
-        adjudicationPanel.Children.Add(adjudicationControls);
+        _adjudicationPanel.Children.Add(adjudicationControls);
         DockPanel.SetDock(adjudicationError, Dock.Top);
-        adjudicationPanel.Children.Add(adjudicationError);
-        adjudicationPanel.Children.Add(adjudicationList); // LastChildFill：当前裁定列表
+        _adjudicationPanel.Children.Add(adjudicationError);
+        _adjudicationPanel.Children.Add(adjudicationList); // LastChildFill：当前裁定列表
 
         // 视图闭环 T10：④纠偏计划预览面板（spec §4.1④）。生产装配复用
         // writeAudit/signoffIdentity/sessionGate（与编辑/签认同源，无审计旁路）；
@@ -1055,18 +1102,18 @@ public sealed class MainWindow : Window
 
         // 对话面板（chat-dialog T8）：吸收原计划页——预览/出境/状态/错误控件原样搬入，
         // 输入与发送=对话链路（Draw 路由复用 PlanPreview 编排，无审计旁路）。
-        var chatPanel = new DockPanel();
-        DockPanel.SetDock(chatHeader, Dock.Top); chatPanel.Children.Add(chatHeader);
-        DockPanel.SetDock(chatSession, Dock.Top); chatPanel.Children.Add(chatSession);
-        DockPanel.SetDock(chatStale, Dock.Top); chatPanel.Children.Add(chatStale);
-        DockPanel.SetDock(chatSendRow, Dock.Top); chatPanel.Children.Add(chatSendRow);
+        _chatPanel = new DockPanel();
+        DockPanel.SetDock(chatHeader, Dock.Top); _chatPanel.Children.Add(chatHeader);
+        DockPanel.SetDock(chatSession, Dock.Top); _chatPanel.Children.Add(chatSession);
+        DockPanel.SetDock(chatStale, Dock.Top); _chatPanel.Children.Add(chatStale);
+        DockPanel.SetDock(chatSendRow, Dock.Top); _chatPanel.Children.Add(chatSendRow);
         var chatScroll = new ScrollViewer { Content = chatMessages, MinHeight = 120 };
-        DockPanel.SetDock(chatScroll, Dock.Top); chatPanel.Children.Add(chatScroll);
-        DockPanel.SetDock(planError, Dock.Top); chatPanel.Children.Add(planError);
-        DockPanel.SetDock(egressSection, Dock.Top); chatPanel.Children.Add(egressSection);
-        DockPanel.SetDock(planStatus, Dock.Top); chatPanel.Children.Add(planStatus);
-        DockPanel.SetDock(previewSection, Dock.Top); chatPanel.Children.Add(previewSection);
-        DockPanel.SetDock(chatInput, Dock.Bottom); chatPanel.Children.Add(chatInput);
+        DockPanel.SetDock(chatScroll, Dock.Top); _chatPanel.Children.Add(chatScroll);
+        DockPanel.SetDock(planError, Dock.Top); _chatPanel.Children.Add(planError);
+        DockPanel.SetDock(egressSection, Dock.Top); _chatPanel.Children.Add(egressSection);
+        DockPanel.SetDock(planStatus, Dock.Top); _chatPanel.Children.Add(planStatus);
+        DockPanel.SetDock(previewSection, Dock.Top); _chatPanel.Children.Add(previewSection);
+        DockPanel.SetDock(chatInput, Dock.Bottom); _chatPanel.Children.Add(chatInput);
 
         // 事件 marshal：VM 事件在编排线程触发（Task.Run）→ Dispatcher.Post 回 UI 线程。
         // PreviewReady 处理时置位轮次闸（启用确认/拒绝按钮）——新一轮计划已显示方可应答。
@@ -1168,14 +1215,14 @@ public sealed class MainWindow : Window
             deepReadSections.Children.Add(deepReadLists[i]);
         }
 
-        var deepReadPanel = new DockPanel();
+        _deepReadPanel = new DockPanel();
         DockPanel.SetDock(deepReadHeader, Dock.Top);
-        deepReadPanel.Children.Add(deepReadHeader);
+        _deepReadPanel.Children.Add(deepReadHeader);
         DockPanel.SetDock(showCenterlines, Dock.Top);
-        deepReadPanel.Children.Add(showCenterlines);
+        _deepReadPanel.Children.Add(showCenterlines);
         DockPanel.SetDock(deepReadError, Dock.Top);
-        deepReadPanel.Children.Add(deepReadError);
-        deepReadPanel.Children.Add(new ScrollViewer { Content = deepReadSections }); // LastChildFill
+        _deepReadPanel.Children.Add(deepReadError);
+        _deepReadPanel.Children.Add(new ScrollViewer { Content = deepReadSections }); // LastChildFill
 
         // 切片#2 T9：房间候选确认 tab（列表 + 确认/驳回 + 房间/障碍只读叠加开关）。
         // 确认/驳回一律走 RoomConfirmationService（与 CLI 同一入口，不变量 10）；View 不触发 COM
@@ -1288,20 +1335,20 @@ public sealed class MainWindow : Window
         var roomStatus = new TextBlock { Margin = new Thickness(6, 2), TextWrapping = TextWrapping.Wrap };
         RoomCandidateStatus = roomStatus;
 
-        var roomCandidatePanel = new DockPanel();
+        _roomCandidatePanel = new DockPanel();
         DockPanel.SetDock(roomHeader, Dock.Top);
-        roomCandidatePanel.Children.Add(roomHeader);
+        _roomCandidatePanel.Children.Add(roomHeader);
         DockPanel.SetDock(roomError, Dock.Top);
-        roomCandidatePanel.Children.Add(roomError);
+        _roomCandidatePanel.Children.Add(roomError);
         DockPanel.SetDock(roomOverlayToggles, Dock.Top);
-        roomCandidatePanel.Children.Add(roomOverlayToggles);
+        _roomCandidatePanel.Children.Add(roomOverlayToggles);
         DockPanel.SetDock(makeRoomRow, Dock.Top);
-        roomCandidatePanel.Children.Add(makeRoomRow);
+        _roomCandidatePanel.Children.Add(makeRoomRow);
         DockPanel.SetDock(roomButtons, Dock.Top);
-        roomCandidatePanel.Children.Add(roomButtons);
+        _roomCandidatePanel.Children.Add(roomButtons);
         DockPanel.SetDock(roomStatus, Dock.Top);
-        roomCandidatePanel.Children.Add(roomStatus);
-        roomCandidatePanel.Children.Add(roomList); // LastChildFill：列表占满其余区域
+        _roomCandidatePanel.Children.Add(roomStatus);
+        _roomCandidatePanel.Children.Add(roomList); // LastChildFill：列表占满其余区域
 
         // 刷新时机：初始加载（构造内已 Refresh）/ 语义扫描·映射完成（SemanticChanged）/ 画布下拉“刷新”。
         semantic.SemanticChanged += ReloadRoomCandidates;
@@ -1588,44 +1635,15 @@ public sealed class MainWindow : Window
         settingsSections.Children.Add(mineruSave);
         settingsSections.Children.Add(mineruStatus);
 
-        var settingsPanel = new DockPanel();
+        _settingsPanel = new DockPanel();
         DockPanel.SetDock(settingsHeader, Dock.Top);
-        settingsPanel.Children.Add(settingsHeader);
-        settingsPanel.Children.Add(new ScrollViewer { Content = settingsSections }); // LastChildFill
+        _settingsPanel.Children.Add(settingsHeader);
+        _settingsPanel.Children.Add(new ScrollViewer { Content = settingsSections }); // LastChildFill
         RefreshSettingsLists(); // 初始装配：列表/状态行就位
 
-        // T8：左栏三 tab（图层默认选中，T4 行为不变；未选中 tab 内容不进入视觉树）。
-        // 视图闭环 T10：计划面板加入既有 TabControl（第四 tab）——不动主 DockPanel
-        // 子序（LastChildFill 教训：画布必须保持最后一个子控件）。
-        // 天读证据：只读 overlay 深读面板追加为第五 tab；切片#2 T9 房间候选=第六 tab。
-        // chat-dialog T8：第四 tab 重构为「对话」（吸收计划页），第七 tab=「设置」。
-        var tabs = new TabControl { Width = 220 };
-        tabs.Items.Add(new TabItem { Header = "图层", Content = panel });
-        tabs.Items.Add(new TabItem { Header = "纠偏", Content = semanticPanel });
-        tabs.Items.Add(new TabItem { Header = "裁定", Content = adjudicationPanel });
-        tabs.Items.Add(new TabItem { Header = "对话", Content = chatPanel });
-        tabs.Items.Add(new TabItem { Header = "天读证据", Content = deepReadPanel });
-        tabs.Items.Add(new TabItem { Header = "房间候选", Content = roomCandidatePanel });
-        tabs.Items.Add(new TabItem { Header = "设置", Content = settingsPanel });
-        LeftTabs = tabs;
-
-        var dock = new DockPanel();
-        DockPanel.SetDock(status, Dock.Bottom);
-        dock.Children.Add(status);
-        DockPanel.SetDock(auditPanel, Dock.Bottom);
-        dock.Children.Add(auditPanel);
-        DockPanel.SetDock(signoffPanel, Dock.Bottom);
-        dock.Children.Add(signoffPanel);
-        DockPanel.SetDock(toolbar, Dock.Top);
-        dock.Children.Add(toolbar);
-        DockPanel.SetDock(tabs, Dock.Left);
-        dock.Children.Add(tabs);
-        DockPanel.SetDock(issuesPanel, Dock.Right);
-        dock.Children.Add(issuesPanel);
-
+        // Task 4：面板装配移至 BuildClassicLayout / BuildFloatingLayout（双布局共用同一批控件实例）。
         // 最终审查修复③：状态文件损坏降级提示汇总（窗口照常构造、图纸照常渲染）。
-        // 必须先于 DrawingCanvas 加入：DockPanel LastChildFill 只填充最后一个子控件，
-        // 若注记后加会抢走填充位，画布（无 MeasureOverride，期望 0×0）被排成 0 宽。
+        // 必须先于 DrawingCanvas 加入经典 dock：DockPanel LastChildFill 只填充最后一个子控件。
         if (stateNotes.Count > 0)
         {
             ErrorMessage = string.Join("；", stateNotes);
@@ -1637,11 +1655,8 @@ public sealed class MainWindow : Window
                 Text = ErrorMessage
             };
             StateNote = note;
-            DockPanel.SetDock(note, Dock.Bottom);
-            dock.Children.Add(note);
         }
         _canvasControl = new DrawingCanvas(Canvas, canvasOptions);
-        dock.Children.Add(_canvasControl); // LastChildFill：画布必须是最后一个子控件，占满其余区域
 
         // ---- 无边框壳：Row0 自绘标题栏(36) + Row1 布局宿主（Task 4 起由 ApplyLayout 装双布局）----
         var titleText = new TextBlock
@@ -1709,7 +1724,8 @@ public sealed class MainWindow : Window
         titleBar.DoubleTapped += (_, _) => WindowState =
             WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
 
-        var layoutHost = new ContentControl { Content = dock };
+        _layoutHost = new ContentControl();
+        var layoutHost = _layoutHost;
         _layoutHost = layoutHost;
         var shell = new Grid();
         shell.RowDefinitions.Add(new RowDefinition(new GridLength(36)));
@@ -1719,6 +1735,9 @@ public sealed class MainWindow : Window
         Grid.SetRow(layoutHost, 1);
         shell.Children.Add(layoutHost);
         Content = shell;
+
+        // Task 4：按界面布局偏好装配双布局之一（缺省悬浮；坏 JSON → 已回退悬浮并披露）。
+        ApplyLayout(initialLayout.Layout);
 
         Canvas.RenderInvalidated += OnCanvasInvalidated;
         // 项3 T5：画布注记在 Render 末尾才产出（RenderInvalidated 早于渲染）——改由注记事件驱动
@@ -1732,6 +1751,302 @@ public sealed class MainWindow : Window
         UpdateChatPanel(); // 对话面板初始装配（消息列表/发送按钮态/会话下拉）
         UpdateDeepReadPanel(); // 天读证据：初始加载已在 VM 构造完成，此处发布行/计数/开关态
         if (adjudication.ErrorMessage is not null) SetAdjudicationError(adjudication.ErrorMessage);
+        // 坏 ui-layout.json → 回退悬浮 + 走既有错误披露通道（置于 UpdatePlanPanel 之后，防被清空）。
+        if (initialLayout.Corrupt)
+            SetPlanError("界面布局配置文件损坏，已回退为悬浮布局（ui-layout.json）");
+    }
+
+    // ===== Task 4：双布局构建器 + ApplyLayout + ActivatePanel =====
+
+    /// <summary>
+    /// 经典布局（原 dock 装配原样）：左 TabControl(220) + 顶工具栏 + 右问题清单(320)
+    /// + 底审计(160)/签核(96)/状态栏 + 画布填充（LastChildFill 必须在最后）。
+    /// </summary>
+    private DockPanel BuildClassicLayout()
+    {
+        // 面板尺寸由布局构建器设置（控件本身不再硬编码；悬浮卡内重置为 NaN 自适应）。
+        _layersPanel!.Width = 220;
+        _issuesPanel!.Width = 320;
+        _auditPanel!.Height = 160;
+        _signoffPanel!.Height = 96;
+        _canvasControl!.Margin = new Thickness(0);
+
+        var tabs = new TabControl { Width = 220 };
+        tabs.Items.Add(new TabItem { Header = "图层", Content = _layersPanel });
+        tabs.Items.Add(new TabItem { Header = "纠偏", Content = _semanticPanel });
+        tabs.Items.Add(new TabItem { Header = "裁定", Content = _adjudicationPanel });
+        tabs.Items.Add(new TabItem { Header = "对话", Content = _chatPanel });
+        tabs.Items.Add(new TabItem { Header = "天读证据", Content = _deepReadPanel });
+        tabs.Items.Add(new TabItem { Header = "房间候选", Content = _roomCandidatePanel });
+        tabs.Items.Add(new TabItem { Header = "设置", Content = _settingsPanel });
+        LeftTabs = tabs;
+
+        var dock = new DockPanel();
+        DockPanel.SetDock(_statusText!, Dock.Bottom); dock.Children.Add(_statusText);
+        DockPanel.SetDock(_auditPanel, Dock.Bottom); dock.Children.Add(_auditPanel);
+        DockPanel.SetDock(_signoffPanel, Dock.Bottom); dock.Children.Add(_signoffPanel);
+        DockPanel.SetDock(_toolbar!, Dock.Top); dock.Children.Add(_toolbar);
+        DockPanel.SetDock(tabs, Dock.Left); dock.Children.Add(tabs);
+        DockPanel.SetDock(_issuesPanel, Dock.Right); dock.Children.Add(_issuesPanel);
+        if (StateNote is not null)
+        {
+            StateNote.HorizontalAlignment = HorizontalAlignment.Stretch;
+            StateNote.VerticalAlignment = VerticalAlignment.Stretch;
+            StateNote.Margin = new Thickness(8, 2);
+            DockPanel.SetDock(StateNote, Dock.Bottom); dock.Children.Add(StateNote);
+        }
+        dock.Children.Add(_canvasControl); // LastChildFill
+        return dock;
+    }
+
+    /// <summary>
+    /// 悬浮布局（T4 最小骨架，交互 T5/T6 完善）：画布铺满 + 52px 左轨 + 浮卡 + 工具岛 + 状态浮签。
+    /// 所有 overlay 叠在画布之上（Grid 子序：画布最底）。
+    /// </summary>
+    private Grid BuildFloatingLayout()
+    {
+        var root = new Grid(); // 画布铺满，overlay 全部叠在其上
+        _canvasControl!.Margin = new Thickness(0);
+        root.Children.Add(_canvasControl);
+
+        // 悬浮卡内面板不继承经典固定尺寸（由卡片宽度自适应）。
+        _layersPanel!.Width = double.NaN;
+        _issuesPanel!.Width = double.NaN;
+        _auditPanel!.Height = double.NaN;
+        _signoffPanel!.Height = double.NaN;
+
+        RailHost = BuildRail();
+        root.Children.Add(RailHost);
+
+        FloatingCard = BuildFloatCard(out _floatCardTitle, out _floatCardContentHost);
+        root.Children.Add(FloatingCard);
+
+        ToolbarIsland = BuildIsland();
+        root.Children.Add(ToolbarIsland);
+        StatusPill = BuildStatusPill();
+        root.Children.Add(StatusPill);
+
+        if (StateNote is not null)
+        {
+            // 悬浮下状态注记仍可见（底左，避开状态浮签）。
+            StateNote.HorizontalAlignment = HorizontalAlignment.Left;
+            StateNote.VerticalAlignment = VerticalAlignment.Bottom;
+            StateNote.Margin = new Thickness(60, 0, 12, 48);
+            root.Children.Add(StateNote);
+        }
+
+        ShowCard(_openPage);
+        return root;
+    }
+
+    /// <summary>T4 最小 rail：52px 左轨，上 7 面板 + 下 3（问题/签核/审计）；样式/互斥 T5 完善。</summary>
+    private Border BuildRail()
+    {
+        var railTitles = new List<string>(PanelTitles) { "问题", "签核", "审计" };
+        var stack = new StackPanel { Orientation = Orientation.Vertical, Spacing = 4, Margin = new Thickness(4) };
+        for (int i = 0; i < railTitles.Count; i++)
+        {
+            int page = i;
+            var b = new Button
+            {
+                Content = railTitles[i],
+                Tag = page,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                Padding = new Thickness(0, 6),
+                [ToolTip.TipProperty] = railTitles[i],
+            };
+            if (page < PanelTitles.Count)
+                b.Click += (_, _) => OpenFromRail(page);
+            stack.Children.Add(b);
+        }
+        return new Border
+        {
+            Width = 52,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            Background = (IBrush?)this.FindResource("SurfaceBrush") ?? Brushes.Black,
+            BorderBrush = (IBrush?)this.FindResource("StrokeBrush") ?? Brushes.DimGray,
+            BorderThickness = new Thickness(0, 0, 1, 0),
+            Child = new ScrollViewer { Content = stack },
+        };
+    }
+
+    /// <summary>T4 最小浮卡：标题行（含关闭）+ 面板内容宿主；T5 扩展开合/钉住/动画。</summary>
+    private Border BuildFloatCard(out TextBlock title, out Control contentHost)
+    {
+        title = new TextBlock
+        {
+            FontWeight = FontWeight.Bold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 6),
+            Text = PanelTitles[_openPage],
+        };
+        var close = new Button
+        {
+            Content = "✕",
+            Margin = new Thickness(4),
+            Padding = new Thickness(6, 0),
+            MinHeight = 0,
+            [ToolTip.TipProperty] = "关闭",
+        };
+        close.Click += (_, _) => CloseCard();
+        var header = new Grid();
+        header.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
+        header.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+        header.Children.Add(title);
+        Grid.SetColumn(close, 1);
+        header.Children.Add(close);
+
+        var host = new ContentControl();
+        contentHost = host;
+        var body = new Grid();
+        body.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+        body.RowDefinitions.Add(new RowDefinition(new GridLength(1, GridUnitType.Star)));
+        Grid.SetRow(header, 0);
+        body.Children.Add(header);
+        Grid.SetRow(host, 1);
+        body.Children.Add(host);
+
+        return new Border
+        {
+            Width = 340,
+            MaxHeight = 560,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(60, 12, 0, 0),
+            Background = (IBrush?)this.FindResource("SurfaceBrush") ?? Brushes.Black,
+            BorderBrush = (IBrush?)this.FindResource("StrokeBrush") ?? Brushes.DimGray,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Child = body,
+        };
+    }
+
+    /// <summary>T4 最小工具岛：包 _toolbar 的 Border（T6 重做两行/抽屉/折叠）。</summary>
+    private Border BuildIsland()
+    {
+        return new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 8, 0, 0),
+            Padding = new Thickness(4, 2),
+            Background = (IBrush?)this.FindResource("SurfaceBrush") ?? Brushes.Black,
+            BorderBrush = (IBrush?)this.FindResource("StrokeBrush") ?? Brushes.DimGray,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Child = _toolbar,
+        };
+    }
+
+    /// <summary>T4 最小状态浮签：包 _statusText 的 Border。</summary>
+    private Border BuildStatusPill()
+    {
+        return new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(60, 0, 0, 8),
+            Padding = new Thickness(4, 0),
+            Background = (IBrush?)this.FindResource("SurfaceBrush") ?? Brushes.Black,
+            BorderBrush = (IBrush?)this.FindResource("StrokeBrush") ?? Brushes.DimGray,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Child = _statusText,
+        };
+    }
+
+    /// <summary>页号 → 面板控件（0..6；T5 扩展 7..9 问题/审计/签核）。</summary>
+    private Control? PanelContent(int page) => page switch
+    {
+        0 => _layersPanel,
+        1 => _semanticPanel,
+        2 => _adjudicationPanel,
+        3 => _chatPanel,
+        4 => _deepReadPanel,
+        5 => _roomCandidatePanel,
+        6 => _settingsPanel,
+        _ => null,
+    };
+
+    /// <summary>T4 最小浮卡展示（T5 补开合/互斥/钉住/动画/OpenCardPage 语义）。</summary>
+    private void ShowCard(int page)
+    {
+        Control? content = PanelContent(page);
+        if (content is null || FloatingCard is null) return;
+        if (_floatCardTitle is not null) _floatCardTitle.Text = PanelTitles[page];
+        if (_floatCardContentHost is ContentControl cc)
+        {
+            cc.Content = null; // 先摘旧页，保证同一时刻仅一页在浮卡内
+            cc.Content = content;
+        }
+        OpenCardPage = page;
+        FloatingCard.IsVisible = true;
+        FloatingCard.Opacity = 1;
+    }
+
+    /// <summary>摘旧布局：清旧容器子级与 TabItem.Content，释放共享控件的父级（画布/面板实例保留）。</summary>
+    private void DetachLayout()
+    {
+        if (_layoutHost?.Content is DockPanel old)
+        {
+            // 经典：先摘 TabItem.Content（否则面板仍挂在旧 TabItem 上），再清 dock 子级。
+            if (LeftTabs is not null)
+            {
+                foreach (var ti in LeftTabs.Items.OfType<TabItem>()) ti.Content = null;
+                LeftTabs.Items.Clear();
+            }
+            old.Children.Clear();
+            LeftTabs = null;
+        }
+        else if (_layoutHost?.Content is Panel oldPanel)
+        {
+            // 悬浮：清 root Grid 子级（画布/rail/浮卡/工具岛/状态浮签/注记一并摘除）。
+            oldPanel.Children.Clear();
+        }
+        // 浮卡内容宿主/工具岛/状态浮签仍持有面板/工具栏/状态文本的父级——必须先摘除，
+        // 否则换布局重新挂入同一实例会因“已有父级”失败。
+        if (_floatCardContentHost is ContentControl cc) cc.Content = null;
+        _floatCardContentHost = null;
+        if (FloatingCard is not null) { FloatingCard.Child = null; FloatingCard.IsVisible = false; }
+        if (ToolbarIsland is not null) ToolbarIsland.Child = null;
+        if (StatusPill is not null) StatusPill.Child = null;
+        if (RailHost is not null) RailHost.Child = null;
+        RailHost = null; FloatingCard = null; ToolbarIsland = null; StatusPill = null;
+        OpenCardPage = null;
+        if (_layoutHost is not null) _layoutHost.Content = null;
+    }
+
+    /// <summary>切换布局：摘旧 → 重建 → 挂 _layoutHost.Content；CurrentLayout 更新，LeftTabs 仅经典非 null。</summary>
+    public void ApplyLayout(UiLayout layout)
+    {
+        DetachLayout();
+        CurrentLayout = layout;
+        _layoutHost!.Content = layout == UiLayout.Classic ? BuildClassicLayout() : BuildFloatingLayout();
+    }
+
+    /// <summary>经典=切 LeftTabs 第 index 项；悬浮=打开第 index 张浮卡（0..6；T5 扩展 7..9）。</summary>
+    public void ActivatePanel(int index)
+    {
+        if (CurrentLayout == UiLayout.Classic)
+        {
+            if (LeftTabs is not null && index >= 0 && index < LeftTabs.ItemCount) LeftTabs.SelectedIndex = index;
+            return;
+        }
+        ShowCard(index);
+    }
+
+    // T4 最小可编译版（T5 完整实现交互/钉住/关闭）：
+    /// <summary>rail 点击入口（T5 补开合/互斥/钉住）。</summary>
+    public void OpenFromRail(int page) => ShowCard(page);
+
+    /// <summary>关闭浮卡（T5 完整实现；T4 最小清内容 + 隐藏）。</summary>
+    public void CloseCard()
+    {
+        OpenCardPage = null;
+        if (FloatingCard is not null) FloatingCard.IsVisible = false;
+        if (_floatCardContentHost is ContentControl cc) cc.Content = null;
     }
 
     /// <summary>
@@ -1814,8 +2129,8 @@ public sealed class MainWindow : Window
     /// <summary>签认错误文本（角色拒绝/自审拒绝/未选事务等，可见时非空）。</summary>
     public TextBlock? SignoffError { get; }
 
-    /// <summary>左栏 tab 容器（T8：图层/纠偏/裁定；T10 计划；天读证据=第五 tab；加载成功时非 null）。</summary>
-    public TabControl? LeftTabs { get; }
+    /// <summary>左栏 tab 容器（仅经典布局非 null；悬浮布局为 null——面板改由浮卡承载）。</summary>
+    public TabControl? LeftTabs { get; private set; }
 
     /// <summary>语义纠偏视图模型（T8，加载成功时非 null）。</summary>
     public SemanticViewModel? Semantic { get; }

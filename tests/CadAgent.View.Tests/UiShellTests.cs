@@ -2,6 +2,8 @@ using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
+using CadAgent.View.Services;
 using CadAgent.View.ViewModels;
 using Xunit;
 
@@ -83,5 +85,67 @@ public class UiShellTests
         Assert.Contains("danger", close.Classes);
         var brush = Assert.IsAssignableFrom<ISolidColorBrush>(close.Background);
         Assert.Equal(Color.Parse("#EF4444"), brush.Color);
+    }
+
+    /// <summary>T4：缺省悬浮布局——无左栏 Tab，rail/浮卡/工具岛/状态浮签齐备。</summary>
+    [AvaloniaFact]
+    public void FloatingLayout_IsDefault_HasRailCanvasIsland_NoLeftTabs()
+    {
+        using var f = new UiFixture();
+        var w = f.Window;
+        Assert.Equal(UiLayout.Floating, w.CurrentLayout);
+        Assert.Null(w.LeftTabs);
+        Assert.Equal(new[] { "图层", "纠偏", "裁定", "对话", "天读证据", "房间候选", "设置" }, w.PanelTitles);
+        Assert.NotNull(w.RailHost);
+        Assert.NotNull(w.FloatingCard);
+        Assert.NotNull(w.ToolbarIsland);
+        Assert.NotNull(w.StatusPill);
+    }
+
+    /// <summary>T4：悬浮下 ActivatePanel(3) 打开浮卡并挂入对话面板内容（ChatInput 进视觉树）。</summary>
+    [AvaloniaFact]
+    public void ActivatePanel_Floating_OpensCard_WithThatPanelContent()
+    {
+        using var f = new UiFixture();
+        var w = f.Window;
+        w.ActivatePanel(3); // 对话
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(w.FloatingCard!.IsVisible);
+        Assert.Contains(w.GetVisualDescendants().OfType<TextBox>(), t => ReferenceEquals(t, w.ChatInput));
+        Assert.Contains(w.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "对话");
+    }
+
+    /// <summary>T4：经典布局下 ActivatePanel 切 LeftTabs 选中项。</summary>
+    [AvaloniaFact]
+    public void ActivatePanel_Classic_SwitchesTab()
+    {
+        using var f = new UiFixture(UiLayout.Classic);
+        var w = f.Window;
+        Assert.Equal(UiLayout.Classic, w.CurrentLayout);
+        Assert.NotNull(w.LeftTabs);
+        Assert.Equal(7, w.LeftTabs!.ItemCount);
+        Assert.Equal(0, w.LeftTabs.SelectedIndex);
+        w.ActivatePanel(3);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(3, w.LeftTabs.SelectedIndex);
+    }
+
+    /// <summary>T4：ApplyLayout 经典↔悬浮往返，且画布控件实例复用（不重建）。</summary>
+    [AvaloniaFact]
+    public void ApplyLayout_Toggles_AndKeepsCanvasInstance()
+    {
+        using var f = new UiFixture();
+        var w = f.Window;
+        var canvasBefore = w.GetVisualDescendants().OfType<CadAgent.View.Controls.DrawingCanvas>().Single();
+        w.ApplyLayout(UiLayout.Classic);
+        Dispatcher.UIThread.RunJobs();
+        Assert.NotNull(w.LeftTabs);
+        Assert.Null(w.RailHost);
+        w.ApplyLayout(UiLayout.Floating);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Null(w.LeftTabs);
+        Assert.NotNull(w.RailHost);
+        var canvasAfter = w.GetVisualDescendants().OfType<CadAgent.View.Controls.DrawingCanvas>().Single();
+        Assert.Same(canvasBefore, canvasAfter); // 画布控件实例复用（不重建）
     }
 }
