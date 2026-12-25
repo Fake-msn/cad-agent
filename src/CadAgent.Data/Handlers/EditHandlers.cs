@@ -227,6 +227,7 @@ public static class HandlerRegistry
         new DeleteEntityHandler(), new MoveEntityHandler(), new ChangeLayerHandler(),
         new SetTextHandler(), new SetAttributeHandler(),
         new InsertBlockHandler(), new LayoutLightingHandler(), new LabelLuminairesHandler(),
-        new AddCircleHandler()
+        new AddCircleHandler(),
+        new AddPolylineHandler()
     };
 }

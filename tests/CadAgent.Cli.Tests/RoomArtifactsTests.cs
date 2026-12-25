@@ -122,6 +122,70 @@ public class RoomArtifactsTests
         Assert.Equal("变配电站", Assert.Single(o.RoomCandidates).Name);
     }
 
+    // spec §6 重扫继承（人工候选保活）：既有人工候选（Provenance=HumanConfirmed）的
+    // PolygonHash 不在本轮扫描清单里 → 原行不抹除。
+    [Fact]
+    public void ApplyRoomArtifacts_KeepsManualCandidate_WhenNotInScan()
+    {
+        var o = new SemanticOverlay();
+        var manual = new RoomCandidate(
+            Id: "room-manual-a1b2c3d4",
+            Name: "人工房",
+            SheetId: null,
+            Polygon: new[] { 0d, 0, 1000, 0, 1000, 1000, 0, 1000 },
+            InscribeRect: null,
+            AreaM2: 1.0,
+            Confidence: 1.0,
+            Provenance: Provenance.HumanConfirmed,
+            EvidenceHandles: new[] { "H1" },
+            Flags: RoomCandidateFlags.Rotated,
+            PolygonHash: new string('a', 64),
+            Confirmed: true,
+            ConfirmedBy: "Fake-msn",
+            ConfirmedTs: DateTimeOffset.UnixEpoch,
+            Rejected: false);
+        o.UpsertRoomCandidate(manual);
+
+        CommandRouter.ApplyRoomArtifacts(o, Rect(), new[] { Shop() }, new[] { ShopPkg() }, "h1");
+
+        var after = Assert.Single(o.RoomCandidates, c => c.Id == "room-manual-a1b2c3d4");
+        Assert.Equal(manual, after);   // 原行全字段存活（Id/Name/确认态/人工来源）
+        Assert.True(after.Confirmed);
+        Assert.Equal("Fake-msn", after.ConfirmedBy);
+        Assert.Equal(Provenance.HumanConfirmed, after.Provenance);
+        Assert.Equal("h1", o.RoomSourceHash);
+    }
+
+    // spec §4/§6：新扫描候选与既有**人工**候选同 PolygonHash → 收敛为一条，保留人工原行
+    // （人工资格/Id/Name/确认态不动，不得被扫描行覆盖 Provenance 回 NativeParameter）。
+    [Fact]
+    public void ApplyRoomArtifacts_SameGeometryManualScan_KeepsManualAuthoritative()
+    {
+        var o = new SemanticOverlay();
+        CommandRouter.ApplyRoomArtifacts(o, Rect(), new[] { Shop() }, new[] { ShopPkg() }, "h1");
+        var scanned = Assert.Single(o.RoomCandidates);
+        var manual = scanned with
+        {
+            Id = "room-manual-" + scanned.PolygonHash[..8],
+            Name = "人工房",
+            Provenance = Provenance.HumanConfirmed,
+            Confirmed = true,
+            ConfirmedBy = "Fake-msn",
+            ConfirmedTs = DateTimeOffset.UnixEpoch,
+        };
+        o.RoomCandidates.Clear();
+        o.UpsertRoomCandidate(manual);
+
+        CommandRouter.ApplyRoomArtifacts(o, Rect(), new[] { Shop() }, new[] { ShopPkg() }, "h1");
+
+        var after = Assert.Single(o.RoomCandidates);   // 同几何只一条
+        Assert.Equal(manual.Id, after.Id);
+        Assert.StartsWith("room-manual-", after.Id);
+        Assert.Equal(Provenance.HumanConfirmed, after.Provenance);
+        Assert.Equal("人工房", after.Name);
+        Assert.True(after.Confirmed);
+    }
+
     // R27（PR#44 合并前修复波）：孤儿 MarkStaleRooms 及其两测试已删除——图纸哈希失效的
     // 唯一机制是 RoomConfirmationService.IsStale（确认闸①/列表徽标），重扫保留在
     // ApplyRoomArtifacts（Id+PolygonHash）；删除前两条用例（MarkStale_HashChange/SameHash）

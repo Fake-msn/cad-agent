@@ -149,8 +149,9 @@ public class DeepReadPanelHeadlessTests
         MainWindow window = Show(f);
         try
         {
-            // 切片#2 T9：房间候选追加为第六 tab（本用例只关心天读证据仍是第五 tab）。
-            Assert.Equal(6, window.LeftTabs!.ItemCount);
+            // 切片#2 T9：房间候选追加为第六 tab；chat-dialog T8："设置"追加为第七 tab
+            // （本用例只关心天读证据仍是 index 4——对话在 index 3，其后不变）。
+            Assert.Equal(7, window.LeftTabs!.ItemCount);
             Assert.Equal("天读证据", ((TabItem)window.LeftTabs.Items[4]!).Header);
             window.LeftTabs.SelectedIndex = 4;
             Dispatcher.UIThread.RunJobs();

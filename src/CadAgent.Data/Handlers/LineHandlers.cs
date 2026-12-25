@@ -235,3 +235,39 @@ public sealed class AddCircleHandler : IStepHandler
         return new StepResult(true, "", circle.Handle.ToString());
     }
 }
+
+/// <summary>add-polyline（manual-room 切片）：params {points:[x1,y1,…] 偶数个, closed?, layer?, space?, layout?}。</summary>
+public sealed class AddPolylineHandler : IStepHandler
+{
+    public string Kind => "add-polyline";
+    public StepResult Apply(IDrawingSession session, JsonElement p)
+    {
+        var s = HandlerHelpers.AsDrawing(session);
+        if (HandlerHelpers.RejectBlockParam(p) is { } blockRejected) return blockRejected;
+        if (HandlerHelpers.RejectUnsupportedSpace(p) is { } spaceRejected) return spaceRejected;
+        if (!HandlerHelpers.TryResolveAddCollection(s, p, out var target, out string spaceError))
+            return new StepResult(false, spaceError, "");
+        if (!p.TryGetProperty("points", out var ptsEl) || ptsEl.ValueKind != JsonValueKind.Array)
+            return new StepResult(false, "add-polyline 缺少 points 数组", "");
+        var coords = new List<double>();
+        foreach (var v in ptsEl.EnumerateArray())
+        {
+            if (v.ValueKind != JsonValueKind.Number || !v.TryGetDouble(out double d) || !double.IsFinite(d))
+                return new StepResult(false, "add-polyline points 含非数值", "");
+            coords.Add(d);
+        }
+        if (coords.Count < 6 || coords.Count % 2 != 0)
+            return new StepResult(false, "多段线至少 3 个点且坐标为偶数个", "");
+        bool closed = p.TryGetProperty("closed", out var cEl) && cEl.ValueKind == JsonValueKind.True;
+        var vertices = new List<LwPolyline.Vertex>();
+        for (int i = 0; i < coords.Count; i += 2)
+            vertices.Add(new LwPolyline.Vertex { Location = new XY(coords[i], coords[i + 1]) });
+        var pl = new LwPolyline(vertices)
+        {
+            IsClosed = closed,
+            Layer = HandlerHelpers.ResolveLayer(s, HandlerHelpers.OptString(p, "layer"))
+        };
+        target!.Add(pl);
+        return new StepResult(true, "", pl.Handle.ToString());
+    }
+}

@@ -13,6 +13,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CadAgent.Core;
+using CadAgent.Core.Chat;
 using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data.Blocks;
 using CadAgent.Data.Handlers;
@@ -98,6 +99,13 @@ namespace CadAgent.View;
 /// 已编辑或来自他图"（tooltip 同口径），哈希缺失 → "—"（不猜）。
 /// 刷新=初始 / 语义扫描·映射完成（SemanticChanged）/ 编辑后 RefreshAfterEdit；
 /// 面板只读（不写审计、不落盘），overlay 损坏 → 行内错误 + 五区清空。
+/// 对话/设置 Tab（chat-dialog T8）：原「计划」tab 重构为「对话」tab（index 3）——
+/// 计划页输入/生成按钮退役，意图入口=对话输入（斜杠或 LLM 路由 → Query/Draw/Admin/
+/// Ask/Help 分发）；预览/出境/确认拒绝控件原样保留在对话面板（PlanPreview 装配不变）；
+/// 问题清单「发到对话」=原勾选→意图填充（rule-adopted 审计照旧，写入 ChatInput）；
+/// Admin 路由经 ExecuteChatAdminAsync 接既有 Adjudication/Signoff/Export（R-9）。
+/// 末尾新增「设置」tab（SettingsViewModel：LLM/嵌入档案 CRUD + MinerU 选项，
+/// key 输入框掩码，状态行只显三态不回显明文）。
 /// </summary>
 public sealed class MainWindow : Window
 {
@@ -155,6 +163,13 @@ public sealed class MainWindow : Window
     /// </summary>
     private bool _editBusy;
 
+    /// <summary>
+    /// I4（终审修复波）：对话轮在途闸（反向 torn-read）——查询在途时编辑不得发起
+    /// （查询读到半编辑状态）。与 _editBusy/_diffBusy 并列进各编辑入口 busy 公式，
+    /// 口径照抄 SetEditBusy 里 ChatSendButton 公式（Chat?.IsBusy ?? false）。
+    /// </summary>
+    private bool ChatBusy => Chat?.IsBusy ?? false;
+
     /// <summary>视图闭环 T7：最近一次编辑的非空 Warning（Yellow 闸口警示 / run-regression
     /// 回归警告）——拼入状态栏尾部；新编辑/撤销/切换工具时清除，避免陈旧警示误导。</summary>
     private string _editWarning = "";
@@ -168,6 +183,12 @@ public sealed class MainWindow : Window
 
     /// <summary>T9 Move 工具：选中图元的首点（dx/dy 基准）；目标点击后清除。</summary>
     private (double X, double Y)? _moveBase;
+
+    /// <summary>manual-room T5 多段线工具：已点顶点的模型坐标缓冲（点回首点闭环收尾；
+    /// 切换工具/切换幅面清空，防跨工具/跨幅面坐标混用；<see cref="_polyFirstClick"/> 为
+    /// 首击原始画布坐标，闭合容差判定用）。</summary>
+    private readonly List<(double X, double Y)> _polyPoints = new();
+    private (double X, double Y)? _polyFirstClick;
 
     /// <summary>最终审查顺手修（T10 deferred）：预览确认/拒绝按钮的轮次闸。
     /// PreviewReady 处理时置位（启用按钮）；确认/拒绝点击后立即复位（禁用）——
@@ -281,7 +302,8 @@ public sealed class MainWindow : Window
     // （env CADAGENT_RENDER_CONFIG 载入结果）。类型全限定——本文件同时 using
     // Avalonia.Media（同名 RenderOptions）与 CadAgent.View.Rendering。
     public MainWindow(MainViewModel vm, IIdentityProvider? identity = null, SemaphoreSlim? sessionGate = null,
-        PlanPreviewViewModel? planPreview = null, CadAgent.View.Rendering.RenderOptions? renderOptions = null)
+        PlanPreviewViewModel? planPreview = null, CadAgent.View.Rendering.RenderOptions? renderOptions = null,
+        ChatViewModel? chat = null)
     {
         DataContext = vm;
         _skillDirs = vm.SkillDirs;
@@ -413,6 +435,13 @@ public sealed class MainWindow : Window
         issuesPanel.Children.Add(issuesHeader);
         DockPanel.SetDock(refresh, Dock.Top);
         issuesPanel.Children.Add(refresh);
+        // chat-dialog T8：问题清单「发到对话」——原「从问题填充」入口迁移到对话输入
+        // （勾选优先 + rule-adopted 审计照旧，写入 ChatInput）。
+        var sendToChat = new Button { Content = "发到对话", Margin = new Thickness(4, 2) };
+        sendToChat.Click += OnSendIssuesToChatClick;
+        SendToChatButton = sendToChat;
+        DockPanel.SetDock(sendToChat, Dock.Top);
+        issuesPanel.Children.Add(sendToChat);
         DockPanel.SetDock(exportReport, Dock.Top);
         issuesPanel.Children.Add(exportReport);
         DockPanel.SetDock(reportStatus, Dock.Top);
@@ -684,6 +713,10 @@ public sealed class MainWindow : Window
         // 项2 Plan-2 T5：改文字——点击文字/属性图元（或先用其他工具选中），按 Text content 框内容改写
         // （空=清空；实例级，无块定义确认）。目标须文字类实体或 Insert 属性（AttributeTag）。
         Tool("改文字", EditTool.SetText, "改文字：点击文字/属性图元，用 Text content 框内容改写（空=清空）");
+        // manual-room T5：矩形（两击对角点 → 闭合多段线）/ 多段线（逐点点击，点回首点成环收尾）。
+        // 两者 kind 均为 add-polyline，经既有编辑管道（view-edit 审计 + 准入闸，Yellow 拦）。
+        Tool("矩形", EditTool.Rect, "画矩形：两击对角点 → 闭合多段线（经审计管线，Yellow 图拦）");
+        Tool("多段线", EditTool.Polyline, "画闭合多段线：逐点点击，点回首点成环收尾（模型空间）");
         var undo = new Button
         {
             Content = "Undo",
@@ -889,30 +922,54 @@ public sealed class MainWindow : Window
         PlanPreview = planPreview ?? new PlanPreviewViewModel(vm.Session, vm.ProjectDir,
             writeAudit, signoffIdentity, new RoleChecker(), sessionGate);
 
-        var planHeader = new TextBlock
+        // chat-dialog T8：多轮对话 VM（吸收计划页输入/生成入口）。生产装配与计划预览
+        // 同源（writeAudit/signoffIdentity/PlanPreview）；headless 测试经 chat 可选参注入
+        // fake route 客户端 VM。MessagesChanged 经 Dispatcher.Post 回 UI 线程刷新面板。
+        Chat = chat ?? new ChatViewModel(vm.Session, vm.ProjectDir, vm.SkillDirs, writeAudit, signoffIdentity, PlanPreview);
+        Chat.MessagesChanged += () => Dispatcher.UIThread.Post(UpdateChatPanel);
+        if (Chat.AdminExecutor is null) Chat.AdminExecutor = ExecuteChatAdminAsync;
+
+        var chatHeader = new TextBlock { Text = "对话", FontWeight = FontWeight.Bold, Margin = new Thickness(6, 4) };
+        var chatSession = new ComboBox { Margin = new Thickness(4, 2), HorizontalAlignment = HorizontalAlignment.Stretch };
+        ChatSessionSelector = chatSession;
+        chatSession.SelectionChanged += OnChatSessionSelected;
+        var newChat = new Button { Content = "新对话", Margin = new Thickness(4, 2) };
+        newChat.Click += OnNewChatClick;
+        NewChatButton = newChat;
+        var chatStale = new TextBlock
         {
-            Text = "纠偏计划",
-            FontWeight = FontWeight.Bold,
-            Margin = new Thickness(6, 4)
+            Text = "图纸已变化，旧对话仅作参考", Margin = new Thickness(6, 2),
+            TextWrapping = TextWrapping.Wrap, Foreground = Brushes.DarkOrange, IsVisible = false
         };
-        var intentInput = new TextBox
+        ChatStaleBanner = chatStale;
+        var chatMessages = new ItemsControl
         {
-            Watermark = "纠偏意图（可先从问题清单填充）",
-            AcceptsReturn = true,
-            TextWrapping = TextWrapping.Wrap,
-            Height = 64,
-            Margin = new Thickness(4, 2)
+            ItemTemplate = new FuncDataTemplate<ChatMessageRow>((row, _) =>
+                row is null ? new Control() : new TextBlock
+                {
+                    Text = (row.Role == "user" ? "你：" : "助手：") + row.Text,
+                    TextWrapping = TextWrapping.Wrap, FontSize = 11, Margin = new Thickness(4, 2)
+                })
         };
-        PlanIntentInput = intentInput;
-        var fillIntent = new Button { Content = "从问题填充", Margin = new Thickness(4, 2) };
-        fillIntent.Click += OnFillIntentFromIssues;
-        FillIntentButton = fillIntent;
-        var generate = new Button { Content = "生成计划", Margin = new Thickness(4, 2) };
-        generate.Click += OnGeneratePlanClick;
-        GeneratePlanButton = generate;
-        var planButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-        planButtons.Children.Add(fillIntent);
-        planButtons.Children.Add(generate);
+        ChatMessagesList = chatMessages;
+        var chatInput = new TextBox
+        {
+            Watermark = "输入需求，或 /rooms /storeys /building /clause <词> /check /help",
+            AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 56, Margin = new Thickness(4, 2)
+        };
+        ChatInput = chatInput;
+        var chatSend = new Button { Content = "发送", Margin = new Thickness(4, 2) };
+        chatSend.Click += OnChatSendClick;
+        ChatSendButton = chatSend;
+        // T8 修复轮 1（发现 2）：取消当前轮按钮（spec §5.1 用户取消 H-4 入口）——
+        // 仅 Chat.IsBusy 时可用（UpdateChatPanel 同步），Click → Chat.Cancel()。
+        var chatCancel = new Button { Content = "取消", Margin = new Thickness(4, 2), IsEnabled = false };
+        chatCancel.Click += OnChatCancelClick;
+        ChatCancelButton = chatCancel;
+        var chatSendRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        chatSendRow.Children.Add(newChat);
+        chatSendRow.Children.Add(chatSend);
+        chatSendRow.Children.Add(chatCancel);
 
         var planError = new TextBlock
         {
@@ -971,20 +1028,20 @@ public sealed class MainWindow : Window
         var planStatus = new TextBlock { Margin = new Thickness(6, 2), TextWrapping = TextWrapping.Wrap };
         PlanStatusText = planStatus;
 
-        var planPanel = new DockPanel();
-        DockPanel.SetDock(planHeader, Dock.Top);
-        planPanel.Children.Add(planHeader);
-        DockPanel.SetDock(intentInput, Dock.Top);
-        planPanel.Children.Add(intentInput);
-        DockPanel.SetDock(planButtons, Dock.Top);
-        planPanel.Children.Add(planButtons);
-        DockPanel.SetDock(planError, Dock.Top);
-        planPanel.Children.Add(planError);
-        DockPanel.SetDock(egressSection, Dock.Top);
-        planPanel.Children.Add(egressSection);
-        DockPanel.SetDock(planStatus, Dock.Top);
-        planPanel.Children.Add(planStatus);
-        planPanel.Children.Add(previewSection); // LastChildFill：预览步骤占满其余区域
+        // 对话面板（chat-dialog T8）：吸收原计划页——预览/出境/状态/错误控件原样搬入，
+        // 输入与发送=对话链路（Draw 路由复用 PlanPreview 编排，无审计旁路）。
+        var chatPanel = new DockPanel();
+        DockPanel.SetDock(chatHeader, Dock.Top); chatPanel.Children.Add(chatHeader);
+        DockPanel.SetDock(chatSession, Dock.Top); chatPanel.Children.Add(chatSession);
+        DockPanel.SetDock(chatStale, Dock.Top); chatPanel.Children.Add(chatStale);
+        DockPanel.SetDock(chatSendRow, Dock.Top); chatPanel.Children.Add(chatSendRow);
+        var chatScroll = new ScrollViewer { Content = chatMessages, MinHeight = 120 };
+        DockPanel.SetDock(chatScroll, Dock.Top); chatPanel.Children.Add(chatScroll);
+        DockPanel.SetDock(planError, Dock.Top); chatPanel.Children.Add(planError);
+        DockPanel.SetDock(egressSection, Dock.Top); chatPanel.Children.Add(egressSection);
+        DockPanel.SetDock(planStatus, Dock.Top); chatPanel.Children.Add(planStatus);
+        DockPanel.SetDock(previewSection, Dock.Top); chatPanel.Children.Add(previewSection);
+        DockPanel.SetDock(chatInput, Dock.Bottom); chatPanel.Children.Add(chatInput);
 
         // 事件 marshal：VM 事件在编排线程触发（Task.Run）→ Dispatcher.Post 回 UI 线程。
         // PreviewReady 处理时置位轮次闸（启用确认/拒绝按钮）——新一轮计划已显示方可应答。
@@ -1163,6 +1220,22 @@ public sealed class MainWindow : Window
         roomOverlayToggles.Children.Add(showRooms);
         roomOverlayToggles.Children.Add(showObstacles);
 
+        // manual-room T6：「从选中图形设为房间」+ 房间名输入框（可留空）——Click 走
+        // TryMakeRoomFromSelection（与 CLI semantic make-room 同一服务 ManualRoomService，
+        // 无第二套几何/去重逻辑；只改 overlay 不动图纸）。
+        var roomNameInput = new TextBox
+        {
+            Watermark = "房间名（可留空）",
+            Margin = new Thickness(4, 2)
+        };
+        RoomNameInput = roomNameInput;
+        var makeRoom = new Button { Content = "从选中图形设为房间", Margin = new Thickness(4, 2) };
+        makeRoom.Click += (_, _) => TryMakeRoomFromSelection();
+        MakeRoomButton = makeRoom;
+        var makeRoomRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        makeRoomRow.Children.Add(makeRoom);
+        makeRoomRow.Children.Add(roomNameInput);
+
         ListBox roomList = DeepReadSection<RoomCandidateRow>(roomCandidates.Rows, r =>
             $"{r.Id} · {r.Name ?? "—"} · {r.SheetId ?? "—"} · {r.AreaText} · {r.ConfidenceText}"
             + $"{Environment.NewLine}{r.StateText}");
@@ -1197,6 +1270,8 @@ public sealed class MainWindow : Window
         roomCandidatePanel.Children.Add(roomError);
         DockPanel.SetDock(roomOverlayToggles, Dock.Top);
         roomCandidatePanel.Children.Add(roomOverlayToggles);
+        DockPanel.SetDock(makeRoomRow, Dock.Top);
+        roomCandidatePanel.Children.Add(makeRoomRow);
         DockPanel.SetDock(roomButtons, Dock.Top);
         roomCandidatePanel.Children.Add(roomButtons);
         DockPanel.SetDock(roomStatus, Dock.Top);
@@ -1207,17 +1282,306 @@ public sealed class MainWindow : Window
         semantic.SemanticChanged += ReloadRoomCandidates;
         UpdateRoomPanel();
 
+        // chat-dialog T8：设置 tab（SettingsViewModel 直接读写 .cadagent 侧车配置，
+        // 与 CLI 互通；key 输入框 PasswordChar 掩码、状态行只显三态不回显明文）。
+        var settings = new SettingsViewModel(vm.ProjectDir);
+        Settings = settings;
+
+        var settingsHeader = new TextBlock
+        {
+            Text = "设置",
+            FontWeight = FontWeight.Bold,
+            Margin = new Thickness(6, 4)
+        };
+
+        // ---- LLM 档案区块：列表 + 四框 + 保存/设为活动/删除/测试 ----
+        var llmHeader = new TextBlock
+        {
+            Text = "LLM 档案",
+            FontWeight = FontWeight.Bold,
+            Margin = new Thickness(6, 2)
+        };
+        var llmList = new ListBox
+        {
+            ItemTemplate = new FuncDataTemplate<ProviderProfile>((p, _) =>
+                p is null ? new Control() : new TextBlock
+                {
+                    Text = $"{p.Name} · {p.Model} · {(string.Equals(p.Name, settings.ActiveLlmProfile, StringComparison.OrdinalIgnoreCase) ? "★" : "")}",
+                    Margin = new Thickness(2, 1)
+                })
+        };
+        SettingsLlmList = llmList;
+        var llmName = new TextBox { Watermark = "名称", Margin = new Thickness(4, 2) };
+        SettingsLlmName = llmName;
+        var llmEndpoint = new TextBox { Watermark = "Endpoint", Margin = new Thickness(4, 2) };
+        SettingsLlmEndpoint = llmEndpoint;
+        var llmModel = new TextBox { Watermark = "模型", Margin = new Thickness(4, 2) };
+        SettingsLlmModel = llmModel;
+        // 密钥掩码：PasswordChar 遮蔽输入；空=保持既有 key 不覆盖（SaveLlmProfile 口径）。
+        var llmKey = new TextBox { Watermark = "API Key（空=保持不变）", PasswordChar = '•', Margin = new Thickness(4, 2) };
+        SettingsLlmKey = llmKey;
+        var llmStatus = new TextBlock { Margin = new Thickness(6, 2), TextWrapping = TextWrapping.Wrap };
+        SettingsLlmStatus = llmStatus;
+        void RefreshSettingsStatus()
+        {
+            string name = llmName.Text?.Trim() ?? "";
+            llmStatus.Text = name.Length == 0 ? "" : $"key: {settings.KeyStatus(name)}";
+            string ename = SettingsEmbedName?.Text?.Trim() ?? "";
+            if (SettingsEmbedStatus is not null)
+                SettingsEmbedStatus.Text = ename.Length == 0 ? "" : $"key: {settings.KeyStatus(ename)}";
+            if (SettingsMineruStatus is not null)
+                SettingsMineruStatus.Text = $"token: {settings.MineruTokenStatus}";
+        }
+        // 保存/删除/切活动后刷新列表文字（条目含活动星标）。
+        void RefreshSettingsLists()
+        {
+            settings.Reload();
+            llmList.ItemsSource = settings.LlmProfiles;
+            if (SettingsEmbedList is not null) SettingsEmbedList.ItemsSource = settings.EmbeddingProfiles;
+            RefreshSettingsStatus();
+        }
+        llmList.SelectionChanged += (_, _) =>
+        {
+            if (llmList.SelectedItem is not ProviderProfile p) return;
+            llmName.Text = p.Name;
+            llmEndpoint.Text = p.Endpoint;
+            llmModel.Text = p.Model;
+            llmKey.Text = ""; // 密钥永不回显
+            RefreshSettingsStatus();
+        };
+        var llmSave = new Button { Content = "保存", Margin = new Thickness(4, 2) };
+        llmSave.Click += (_, _) =>
+        {
+            // C1（终审修复波）：非法输入（endpoint/model）经 ProfileValidator 抛
+            // InvalidProfileException——同步 Click lambda 无 catch 即崩进程。镜像
+            // OnChatSendClick catch 口径：异常入错误通道（状态行）绝不崩进程（Imp#2 降级不变量）。
+            try
+            {
+                string name = llmName.Text?.Trim() ?? "";
+                if (name.Length == 0) { llmStatus.Text = "请先填写档案名"; return; }
+                string key = llmKey.Text ?? "";
+                // C2：vision=false、policy=CloudAllowed 仅为新建档案默认值；编辑既有档案
+                // 保留其 vision/DataPolicy（SaveLlmProfile 内部取 existing），出境策略保真。
+                settings.SaveLlmProfile(name, llmEndpoint.Text ?? "", llmModel.Text ?? "",
+                    visionCapable: false, DataPolicy.CloudAllowed, key.Length == 0 ? null : key);
+                RefreshSettingsLists();
+            }
+            catch (Exception ex) { llmStatus.Text = ex.Message; }
+        };
+        SettingsLlmSaveButton = llmSave;
+        var llmUse = new Button { Content = "设为活动", Margin = new Thickness(4, 2) };
+        llmUse.Click += (_, _) =>
+        {
+            try
+            {
+                string name = llmName.Text?.Trim() ?? "";
+                if (name.Length == 0) { llmStatus.Text = "请先选择或填写档案名"; return; }
+                settings.SetActiveLlmProfile(name);
+                RefreshSettingsLists();
+            }
+            catch (Exception ex) { llmStatus.Text = ex.Message; } // C1：未存档名 SetActive 抛 → 状态行
+        };
+        SettingsLlmUseButton = llmUse;
+        var llmDelete = new Button { Content = "删除", Margin = new Thickness(4, 2) };
+        llmDelete.Click += (_, _) =>
+        {
+            try
+            {
+                string name = llmName.Text?.Trim() ?? "";
+                if (name.Length == 0) { llmStatus.Text = "请先选择或填写档案名"; return; }
+                settings.RemoveLlmProfile(name);
+                RefreshSettingsLists();
+            }
+            catch (Exception ex) { llmStatus.Text = ex.Message; } // C1：文件 IO 异常 → 状态行
+        };
+        SettingsLlmDeleteButton = llmDelete;
+        var llmTest = new Button { Content = "测试", Margin = new Thickness(4, 2) };
+        llmTest.Click += async (_, _) =>
+        {
+            try
+            {
+                string name = llmName.Text?.Trim() ?? "";
+                if (name.Length == 0) { llmStatus.Text = "请先选择或填写档案名"; return; }
+                llmStatus.Text = await settings.TestLlmAsync(name);
+            }
+            catch (Exception ex) { llmStatus.Text = ex.Message; } // C1：测试链异常 → 状态行（async void 同口径）
+        };
+        SettingsLlmTestButton = llmTest;
+        var llmButtons = new WrapPanel { Margin = new Thickness(2, 0) };
+        llmButtons.Children.Add(llmSave);
+        llmButtons.Children.Add(llmUse);
+        llmButtons.Children.Add(llmDelete);
+        llmButtons.Children.Add(llmTest);
+
+        // ---- 嵌入档案区块：列表 + 四框 + 保存/设为活动/删除（dimension/batch/timeout 用默认值）----
+        var embedHeader = new TextBlock
+        {
+            Text = "嵌入档案",
+            FontWeight = FontWeight.Bold,
+            Margin = new Thickness(6, 2)
+        };
+        var embedList = new ListBox
+        {
+            ItemTemplate = new FuncDataTemplate<EmbeddingProfile>((p, _) =>
+                p is null ? new Control() : new TextBlock
+                {
+                    Text = $"{p.Name} · {p.Model} · {(string.Equals(p.Name, settings.ActiveEmbeddingProfile, StringComparison.OrdinalIgnoreCase) ? "★" : "")}",
+                    Margin = new Thickness(2, 1)
+                })
+        };
+        SettingsEmbedList = embedList;
+        var embedName = new TextBox { Watermark = "名称", Margin = new Thickness(4, 2) };
+        SettingsEmbedName = embedName;
+        var embedEndpoint = new TextBox { Watermark = "Endpoint", Margin = new Thickness(4, 2) };
+        SettingsEmbedEndpoint = embedEndpoint;
+        var embedModel = new TextBox { Watermark = "模型", Margin = new Thickness(4, 2) };
+        SettingsEmbedModel = embedModel;
+        var embedKey = new TextBox { Watermark = "API Key（空=保持不变）", PasswordChar = '•', Margin = new Thickness(4, 2) };
+        SettingsEmbedKey = embedKey;
+        var embedStatus = new TextBlock { Margin = new Thickness(6, 2), TextWrapping = TextWrapping.Wrap };
+        SettingsEmbedStatus = embedStatus;
+        embedList.SelectionChanged += (_, _) =>
+        {
+            if (embedList.SelectedItem is not EmbeddingProfile p) return;
+            embedName.Text = p.Name;
+            embedEndpoint.Text = p.Endpoint;
+            embedModel.Text = p.Model;
+            embedKey.Text = ""; // 密钥永不回显
+            RefreshSettingsStatus();
+        };
+        var embedSave = new Button { Content = "保存", Margin = new Thickness(4, 2) };
+        embedSave.Click += (_, _) =>
+        {
+            try // C1：非法输入/IO 异常 → 状态行，不崩进程（镜像 llmSave 口径）
+            {
+                string name = embedName.Text?.Trim() ?? "";
+                if (name.Length == 0) { embedStatus.Text = "请先填写档案名"; return; }
+                string key = embedKey.Text ?? "";
+                // C2：dimension/batch/timeout 仅为新建档案默认值；编辑既有档案保留既有
+                // dimension（与向量索引对齐，防 1024 重置错配），见 SaveEmbeddingProfile。
+                settings.SaveEmbeddingProfile(name, embedEndpoint.Text ?? "", embedModel.Text ?? "",
+                    dimension: 1024, batchSize: 20, timeoutSeconds: 60, key.Length == 0 ? null : key);
+                RefreshSettingsLists();
+            }
+            catch (Exception ex) { embedStatus.Text = ex.Message; }
+        };
+        SettingsEmbedSaveButton = embedSave;
+        var embedUse = new Button { Content = "设为活动", Margin = new Thickness(4, 2) };
+        embedUse.Click += (_, _) =>
+        {
+            try
+            {
+                string name = embedName.Text?.Trim() ?? "";
+                if (name.Length == 0) { embedStatus.Text = "请先选择或填写档案名"; return; }
+                settings.SetActiveEmbeddingProfile(name);
+                RefreshSettingsLists();
+            }
+            catch (Exception ex) { embedStatus.Text = ex.Message; } // C1：未存档名 SetActiveEmbedding 抛 → 状态行
+        };
+        SettingsEmbedUseButton = embedUse;
+        var embedDelete = new Button { Content = "删除", Margin = new Thickness(4, 2) };
+        embedDelete.Click += (_, _) =>
+        {
+            try
+            {
+                string name = embedName.Text?.Trim() ?? "";
+                if (name.Length == 0) { embedStatus.Text = "请先选择或填写档案名"; return; }
+                settings.RemoveEmbeddingProfile(name);
+                RefreshSettingsLists();
+            }
+            catch (Exception ex) { embedStatus.Text = ex.Message; } // C1：文件 IO 异常 → 状态行
+        };
+        SettingsEmbedDeleteButton = embedDelete;
+        var embedButtons = new WrapPanel { Margin = new Thickness(2, 0) };
+        embedButtons.Children.Add(embedSave);
+        embedButtons.Children.Add(embedUse);
+        embedButtons.Children.Add(embedDelete);
+
+        // ---- MinerU 区块：模式/语言/公式/表格/Token + 保存 ----
+        var mineruHeader = new TextBlock
+        {
+            Text = "MinerU",
+            FontWeight = FontWeight.Bold,
+            Margin = new Thickness(6, 2)
+        };
+        var mineruMode = new ComboBox
+        {
+            ItemsSource = Enum.GetNames<MineruMode>(),
+            Margin = new Thickness(4, 2),
+            SelectedIndex = (int)settings.Mineru.Mode
+        };
+        SettingsMineruMode = mineruMode;
+        var mineruLanguage = new TextBox { Watermark = "语言（默认 ch）", Text = settings.Mineru.Language, Margin = new Thickness(4, 2) };
+        SettingsMineruLanguage = mineruLanguage;
+        var mineruFormula = new CheckBox { Content = "公式", IsChecked = settings.Mineru.EnableFormula, Margin = new Thickness(4, 2) };
+        SettingsMineruFormula = mineruFormula;
+        var mineruTable = new CheckBox { Content = "表格", IsChecked = settings.Mineru.EnableTable, Margin = new Thickness(4, 2) };
+        SettingsMineruTable = mineruTable;
+        var mineruToken = new TextBox { Watermark = "Token（空=保持不变）", PasswordChar = '•', Margin = new Thickness(4, 2) };
+        SettingsMineruToken = mineruToken;
+        var mineruStatus = new TextBlock { Margin = new Thickness(6, 2), TextWrapping = TextWrapping.Wrap };
+        SettingsMineruStatus = mineruStatus;
+        var mineruSave = new Button { Content = "保存", Margin = new Thickness(4, 2) };
+        mineruSave.Click += (_, _) =>
+        {
+            try // C1：Enum.Parse/文件 IO 异常 → 状态行，不崩进程（镜像 llmSave 口径）
+            {
+                MineruMode mode = mineruMode.SelectedItem is string s ? Enum.Parse<MineruMode>(s) : MineruMode.Auto;
+                var options = new MineruOptions(mode, mineruLanguage.Text ?? "ch",
+                    mineruFormula.IsChecked == true, mineruTable.IsChecked == true);
+                string token = mineruToken.Text ?? "";
+                settings.SaveMineru(options, token.Length == 0 ? null : token);
+                RefreshSettingsLists();
+            }
+            catch (Exception ex) { mineruStatus.Text = ex.Message; }
+        };
+        SettingsMineruSaveButton = mineruSave;
+
+        var settingsSections = new StackPanel { Spacing = 2 };
+        settingsSections.Children.Add(llmHeader);
+        settingsSections.Children.Add(llmList);
+        settingsSections.Children.Add(llmName);
+        settingsSections.Children.Add(llmEndpoint);
+        settingsSections.Children.Add(llmModel);
+        settingsSections.Children.Add(llmKey);
+        settingsSections.Children.Add(llmButtons);
+        settingsSections.Children.Add(llmStatus);
+        settingsSections.Children.Add(embedHeader);
+        settingsSections.Children.Add(embedList);
+        settingsSections.Children.Add(embedName);
+        settingsSections.Children.Add(embedEndpoint);
+        settingsSections.Children.Add(embedModel);
+        settingsSections.Children.Add(embedKey);
+        settingsSections.Children.Add(embedButtons);
+        settingsSections.Children.Add(embedStatus);
+        settingsSections.Children.Add(mineruHeader);
+        settingsSections.Children.Add(mineruMode);
+        settingsSections.Children.Add(mineruLanguage);
+        settingsSections.Children.Add(mineruFormula);
+        settingsSections.Children.Add(mineruTable);
+        settingsSections.Children.Add(mineruToken);
+        settingsSections.Children.Add(mineruSave);
+        settingsSections.Children.Add(mineruStatus);
+
+        var settingsPanel = new DockPanel();
+        DockPanel.SetDock(settingsHeader, Dock.Top);
+        settingsPanel.Children.Add(settingsHeader);
+        settingsPanel.Children.Add(new ScrollViewer { Content = settingsSections }); // LastChildFill
+        RefreshSettingsLists(); // 初始装配：列表/状态行就位
+
         // T8：左栏三 tab（图层默认选中，T4 行为不变；未选中 tab 内容不进入视觉树）。
         // 视图闭环 T10：计划面板加入既有 TabControl（第四 tab）——不动主 DockPanel
         // 子序（LastChildFill 教训：画布必须保持最后一个子控件）。
         // 天读证据：只读 overlay 深读面板追加为第五 tab；切片#2 T9 房间候选=第六 tab。
+        // chat-dialog T8：第四 tab 重构为「对话」（吸收计划页），第七 tab=「设置」。
         var tabs = new TabControl { Width = 220 };
         tabs.Items.Add(new TabItem { Header = "图层", Content = panel });
         tabs.Items.Add(new TabItem { Header = "纠偏", Content = semanticPanel });
         tabs.Items.Add(new TabItem { Header = "裁定", Content = adjudicationPanel });
-        tabs.Items.Add(new TabItem { Header = "计划", Content = planPanel });
+        tabs.Items.Add(new TabItem { Header = "对话", Content = chatPanel });
         tabs.Items.Add(new TabItem { Header = "天读证据", Content = deepReadPanel });
         tabs.Items.Add(new TabItem { Header = "房间候选", Content = roomCandidatePanel });
+        tabs.Items.Add(new TabItem { Header = "设置", Content = settingsPanel });
         LeftTabs = tabs;
 
         var dock = new DockPanel();
@@ -1264,6 +1628,7 @@ public sealed class MainWindow : Window
         UpdateSemanticPanel();
         UpdateAdjudicationPanel();
         UpdatePlanPanel();
+        UpdateChatPanel(); // 对话面板初始装配（消息列表/发送按钮态/会话下拉）
         UpdateDeepReadPanel(); // 天读证据：初始加载已在 VM 构造完成，此处发布行/计数/开关态
         if (adjudication.ErrorMessage is not null) SetAdjudicationError(adjudication.ErrorMessage);
     }
@@ -1438,6 +1803,12 @@ public sealed class MainWindow : Window
     /// <summary>房间候选 overlay 错误文本（semantic.json 损坏/IO 失败时可见）。</summary>
     public TextBlock? RoomCandidateError { get; }
 
+    /// <summary>手动设房间：房间名输入框（manual-room T6；可留空 → 候选名 null）。</summary>
+    public TextBox? RoomNameInput { get; }
+
+    /// <summary>手动设房间按钮「从选中图形设为房间」（manual-room T6；Click → TryMakeRoomFromSelection）。</summary>
+    public Button? MakeRoomButton { get; }
+
     /// <summary>房间叠加开关（有房间才可勾选；默认关）。</summary>
     public CheckBox? ShowRoomsCheck { get; }
 
@@ -1494,15 +1865,35 @@ public sealed class MainWindow : Window
     /// <summary>纠偏计划预览视图模型（视图闭环 T10，加载成功时非 null；headless 测试可达）。</summary>
     internal PlanPreviewViewModel? PlanPreview { get; }
 
-    /// <summary>纠偏意图输入框（视图闭环 T10；headless 测试可达）。</summary>
-    internal TextBox? PlanIntentInput { get; }
+    /// <summary>对话视图模型（chat-dialog T8，加载成功时非 null；headless 测试可达）。</summary>
+    internal ChatViewModel? Chat { get; }
 
-    /// <summary>从问题填充按钮（视图闭环 T10；§4.1④：勾选项优先（force 标签）+
-    /// 零勾选 mandatory 兜底 + recommended 采纳审计）。</summary>
-    internal Button? FillIntentButton { get; }
+    /// <summary>对话输入框（多行，斜杠命令提示；原 PlanIntentInput 重命名迁移）。</summary>
+    internal TextBox? ChatInput { get; }
 
-    /// <summary>生成计划按钮（视图闭环 T10；IsBusy 期间禁用 + 硬闸守卫）。</summary>
-    internal Button? GeneratePlanButton { get; }
+    /// <summary>发送按钮（原 GeneratePlanButton 重命名迁移；busy 期间禁用 + Chat.IsBusy 重入闸）。</summary>
+    internal Button? ChatSendButton { get; }
+
+    /// <summary>取消当前轮按钮（T8 修复轮 1：spec §5.1 用户取消 H-4 入口；仅 Chat.IsBusy 时可用）。</summary>
+    internal Button? ChatCancelButton { get; }
+
+    /// <summary>对话消息列表（ChatMessageRow 行：你/助手 前缀 + 文本）。</summary>
+    internal ItemsControl? ChatMessagesList { get; }
+
+    /// <summary>历史会话选择器（.cadagent/chat/*.jsonl 倒序；选中即 LoadSession）。</summary>
+    internal ComboBox? ChatSessionSelector { get; }
+
+    /// <summary>新对话按钮（NewSession + 会话下拉刷新）。</summary>
+    internal Button? NewChatButton { get; }
+
+    /// <summary>图纸变化 stale 横幅（LoadSession 后 IsStale 时可见）。</summary>
+    internal TextBlock? ChatStaleBanner { get; }
+
+    /// <summary>
+    /// 问题清单「发到对话」按钮（原 FillIntentButton 迁移；§4.1④：勾选项优先（force 标签）+
+    /// 零勾选 mandatory 兜底 + recommended 采纳审计，写入 ChatInput）。
+    /// </summary>
+    internal Button? SendToChatButton { get; }
 
     /// <summary>预览步骤列表（视图闭环 T10：kind + params JSON 文本）。</summary>
     internal ItemsControl? PlanPreviewList { get; }
@@ -1533,6 +1924,89 @@ public sealed class MainWindow : Window
 
     /// <summary>计划错误/引导文本（视图闭环 T10：ErrorMessage/填充引导，可见时非空）。</summary>
     internal TextBlock? PlanError { get; }
+
+    // ===== chat-dialog T8：设置 tab（SettingsViewModel + 区块控件，headless 测试入口） =====
+
+    /// <summary>设置视图模型（LLM/嵌入/MinerU 配置 CRUD；加载成功时非 null）。</summary>
+    internal SettingsViewModel? Settings { get; }
+
+    /// <summary>LLM 档案列表（条目 "{Name} · {Model} · 活动星标"；选中回填四框）。</summary>
+    internal ListBox? SettingsLlmList { get; }
+
+    /// <summary>LLM 档案名输入框。</summary>
+    internal TextBox? SettingsLlmName { get; }
+
+    /// <summary>LLM endpoint 输入框。</summary>
+    internal TextBox? SettingsLlmEndpoint { get; }
+
+    /// <summary>LLM 模型名输入框。</summary>
+    internal TextBox? SettingsLlmModel { get; }
+
+    /// <summary>LLM API key 输入框（PasswordChar 掩码；空=保存时保持既有 key）。</summary>
+    internal TextBox? SettingsLlmKey { get; }
+
+    /// <summary>LLM 保存按钮（SaveLlmProfile：vision=false、policy=CloudAllowed）。</summary>
+    internal Button? SettingsLlmSaveButton { get; }
+
+    /// <summary>LLM 设为活动按钮（SetActiveLlmProfile）。</summary>
+    internal Button? SettingsLlmUseButton { get; }
+
+    /// <summary>LLM 删除按钮（RemoveLlmProfile）。</summary>
+    internal Button? SettingsLlmDeleteButton { get; }
+
+    /// <summary>LLM 连通测试按钮（TestLlmAsync → 状态行）。</summary>
+    internal Button? SettingsLlmTestButton { get; }
+
+    /// <summary>LLM 状态行（key 三态 / 测试结果；不回显明文）。</summary>
+    internal TextBlock? SettingsLlmStatus { get; }
+
+    /// <summary>嵌入档案列表（条目同 LLM 口径）。</summary>
+    internal ListBox? SettingsEmbedList { get; }
+
+    /// <summary>嵌入档案名输入框。</summary>
+    internal TextBox? SettingsEmbedName { get; }
+
+    /// <summary>嵌入 endpoint 输入框。</summary>
+    internal TextBox? SettingsEmbedEndpoint { get; }
+
+    /// <summary>嵌入模型名输入框。</summary>
+    internal TextBox? SettingsEmbedModel { get; }
+
+    /// <summary>嵌入 API key 输入框（PasswordChar 掩码；空=保持既有 key）。</summary>
+    internal TextBox? SettingsEmbedKey { get; }
+
+    /// <summary>嵌入保存按钮（SaveEmbeddingProfile：dimension=1024/batch=20/timeout=60 默认值）。</summary>
+    internal Button? SettingsEmbedSaveButton { get; }
+
+    /// <summary>嵌入设为活动按钮（SetActiveEmbeddingProfile）。</summary>
+    internal Button? SettingsEmbedUseButton { get; }
+
+    /// <summary>嵌入删除按钮（RemoveEmbeddingProfile）。</summary>
+    internal Button? SettingsEmbedDeleteButton { get; }
+
+    /// <summary>嵌入状态行（key 三态；镜像 LLM 状态行口径，不回显明文）。</summary>
+    internal TextBlock? SettingsEmbedStatus { get; }
+
+    /// <summary>MinerU 模式下拉（Auto/Ocr/Text 枚举名）。</summary>
+    internal ComboBox? SettingsMineruMode { get; }
+
+    /// <summary>MinerU 语言输入框（默认 ch）。</summary>
+    internal TextBox? SettingsMineruLanguage { get; }
+
+    /// <summary>MinerU 公式开关。</summary>
+    internal CheckBox? SettingsMineruFormula { get; }
+
+    /// <summary>MinerU 表格开关。</summary>
+    internal CheckBox? SettingsMineruTable { get; }
+
+    /// <summary>MinerU token 输入框（PasswordChar 掩码；空=保持既有 token）。</summary>
+    internal TextBox? SettingsMineruToken { get; }
+
+    /// <summary>MinerU 保存按钮（SaveMineru）。</summary>
+    internal Button? SettingsMineruSaveButton { get; }
+
+    /// <summary>MinerU 状态行（token 三态；不回显明文）。</summary>
+    internal TextBlock? SettingsMineruStatus { get; }
 
     /// <summary>全模型渲染图元（终审 seam：应即 <see cref="MainViewModel.Items"/> 同一实例——
     /// 证明 MainWindow 不再于 UI 线程调用 RenderModelBuilder.Build）。</summary>
@@ -2217,6 +2691,64 @@ public sealed class MainWindow : Window
     }
 
     /// <summary>
+    /// manual-room T6：从画布选中图形设为房间候选——与 CLI <c>semantic make-room</c> 同一服务入口
+    /// （<see cref="CadAgent.Data.Semantic.ManualRoomService.Create"/>），View 不另写几何/去重逻辑。
+    /// 选中句柄取 <see cref="CanvasViewModel.SelectedHandle"/>：未选中 → 错误行明文 + false（不审计、
+    /// 不落盘）；几何拒收 → manual-room-rejected 审计 + 错误行 + false（overlay 零变更）；
+    /// 成功 → <b>overlay.Save 落盘先于 manual-room-created 审计</b> → Refresh 候选面（待确认行）+
+    /// 重推面板/画布叠加。落盘失败（Save 抛异常）→ 不留声称成功的审计行，错误行走错误行通道。
+    /// 所有异常 catch → SetRoomOverlayError（不崩 UI，崩溃防护 C1）。
+    /// SheetId 取当前幅面（spec §4：无则 null）；审计 Session="view"、Source="view-room"
+    /// （与面板 room-confirmed 同源口径），前后哈希一致（不写图纸）。
+    /// </summary>
+    internal bool TryMakeRoomFromSelection()
+    {
+        if (Canvas?.SelectedHandle is not string handle)
+        {
+            SetRoomOverlayError("请先在画布选中图形（闭合多段线 / 圆 / 矩形的一条边）");
+            return false;
+        }
+        // 编辑/对比/对话在途闸（镜像 OnDeleteClickAsync 首行结构闸）：本入口读 _session.Doc
+        // 与 ComputeHash（ApplyAsync 在 Task.Run 上并发写 Doc），在途期间拒绝而非并发读。
+        if (_roomOverlay is null || _editBusy || _diffBusy || ChatBusy)
+        {
+            SetRoomOverlayError(_roomOverlay is null
+                ? "房间叠加层未加载，无法设为房间"
+                : "编辑/对比/对话操作在途，请等待完成后再设为房间");
+            return false;
+        }
+        try
+        {
+            var op = _auditIdentity?.Current ?? new OperatorIdentity("unknown", Role.Draw);
+            string hash = "";
+            try { hash = _session.ComputeHash(); }
+            catch (Exception) { /* 哈希不可得不阻断人工设房间：审计前后哈希留空串 */ }
+            var r = CadAgent.Data.Semantic.ManualRoomService.Create(
+                _roomOverlay, _session, new[] { handle }, RoomNameInput?.Text, 10, _currentSheetId);
+            void Audit(string kind, object payload) => _writeAudit?.Append(new AuditEntry(
+                DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), "view", "view-room",
+                kind, handle, JsonSerializer.Serialize(payload), hash, hash, "", ""));
+            if (!r.Ok)
+            {
+                Audit("manual-room-rejected", new { handle, reason = r.Error });
+                SetRoomOverlayError(r.Error);
+                return false;
+            }
+            _roomOverlay.Save(_roomOverlayPath); // 落盘先于审计
+            Audit("manual-room-created", new
+            {
+                id = r.Candidate!.Id, name = r.Candidate.Name, polygonHash = r.Candidate.PolygonHash,
+                areaM2 = r.Candidate.AreaM2, handle,
+            });
+            RoomCandidates?.Refresh();
+            UpdateRoomPanel(); // Refresh 只在 StatusMessage/IsStale 变化时经 PropertyChanged 间接触发；显式重推
+            SetRoomOverlayError(null);
+            return true;
+        }
+        catch (Exception ex) { SetRoomOverlayError(ex.Message); return false; }
+    }
+
+    /// <summary>
     /// 修复轮 I1/I3：房间候选 VM 属性联动。
     /// ① <see cref="RoomCandidateViewModel.StatusMessage"/> / <see cref="RoomCandidateViewModel.IsStale"/>
     /// 变化（含全部拒绝路径的理由文案）→ 刷新面板（状态文本/头部计数/画布叠加），拒绝不再静默；
@@ -2489,10 +3021,12 @@ public sealed class MainWindow : Window
     /// 视图闭环 T5：_diffBusy 并列硬闸——diff 加载期间同样忽略。</summary>
     private void SetActiveTool(EditTool tool)
     {
-        if (Edit is null || Canvas is null || _editBusy || _diffBusy) return;
+        if (Edit is null || Canvas is null || _editBusy || _diffBusy || ChatBusy) return; // I4：+对话轮在途闸
         // 项2 A：布局幅面不再整体禁用（空间守卫下沉到按图元/按点的 EditRouting 判定）。
         Edit.ActiveTool = tool;
         Canvas.SetPendingPoint(null);
+        _polyPoints.Clear(); // manual-room T5：切工具清多段线缓冲（防旧顶点混入新图形）
+        _polyFirstClick = null;
         _moveBase = null;
         SetEditError(null);
         SetEditWarning(""); // T7：切换工具清掉上一次编辑的警示（与错误通道同口径）
@@ -2662,7 +3196,7 @@ public sealed class MainWindow : Window
     {
         int? count = await ConfirmBlockEditAsync(item);
         if (count is null) return;
-        if (_editBusy || _diffBusy) return; // 确认等待期间重入（seam 路径防御）
+        if (_editBusy || _diffBusy || ChatBusy) return; // 确认等待期间重入（seam 路径防御）+ I4 对话轮在途闸
         string handle = item.SourceHandle!;
         await RunEditAsync(() => apply(handle, count.Value));
     }
@@ -2709,7 +3243,7 @@ public sealed class MainWindow : Window
     /// 项2 B：布局幅面按选中图元空间守卫（框只读/块子图元 Plan-3/纸面允许）先于确认对话框。</summary>
     private async Task OnDeleteClickAsync()
     {
-        if (Edit is null || Canvas is null || _editBusy || _diffBusy) return;
+        if (Edit is null || Canvas is null || _editBusy || _diffBusy || ChatBusy) return; // I4：+对话轮在途闸
         if (Edit.ActiveTool == EditTool.Delete && Canvas.SelectedHandle is string selected)
         {
             // R5：Locked/BlockChild 守卫先于确认（不对只读目标弹确认）；纸面目标允许。
@@ -2733,7 +3267,7 @@ public sealed class MainWindow : Window
                 : await new ConfirmDialog(msg).ShowDialog<bool>(this);
             if (!confirmed) return; // 取消：保持选中，不清状态
             // 确认等待期间编辑/diff 抢跑 → 硬闸兜底（模态阻塞 owner 时理论不可达，seam 路径防御）。
-            if (_editBusy || _diffBusy) return;
+            if (_editBusy || _diffBusy || ChatBusy) return; // + I4 对话轮在途闸（对话查询在途不得发起编辑）
             await RunEditAsync(() => paper
                 ? Edit.DeleteAsync(handle, PaperSpace, _currentLayoutName, attribute: attribute)
                 : Edit.DeleteAsync(handle, attribute: attribute));
@@ -2747,7 +3281,7 @@ public sealed class MainWindow : Window
     /// 项2 A：布局幅面允许撤销（整文档回滚，不改当前幅面渲染口径）。</summary>
     private void OnUndoClick(object? sender, RoutedEventArgs e)
     {
-        if (Edit is null || _editBusy || _diffBusy || Edit.RecentTxIds.Count == 0) return;
+        if (Edit is null || _editBusy || _diffBusy || ChatBusy || Edit.RecentTxIds.Count == 0) return; // I4：+对话轮在途闸
         string txId = Edit.RecentTxIds[^1];
         _ = RunEditAsync(() => Edit.UndoAsync(txId));
     }
@@ -2757,7 +3291,7 @@ public sealed class MainWindow : Window
     /// 项2 B：布局幅面按选中图元空间守卫（框只读/块子图元 Plan-3/纸面允许）先于执行。</summary>
     private void OnEditLayerSelected(object? sender, SelectionChangedEventArgs e)
     {
-        if (Edit is null || Canvas is null || _editBusy || _diffBusy) return;
+        if (Edit is null || Canvas is null || _editBusy || _diffBusy || ChatBusy) return; // I4：+对话轮在途闸
         if (Edit.ActiveTool == EditTool.ChangeLayer
             && Canvas.SelectedHandle is string selected
             && EditLayerSelector?.SelectedItem is string layer)
@@ -2796,7 +3330,7 @@ public sealed class MainWindow : Window
         if (Edit is null || Canvas is null) return false;
         // T10 重入闸：编辑在途时忽略画布点击（消费事件，不落预览锚点/不改选择）。
         // 视图闭环 T5：_diffBusy 并列硬闸——diff 加载期间同样消费忽略。
-        if (_editBusy || _diffBusy) return true;
+        if (_editBusy || _diffBusy || ChatBusy) return true; // + I4 对话轮在途闸（消费事件，不落预览锚点）
         switch (Edit.ActiveTool)
         {
             case EditTool.Line:
@@ -2822,6 +3356,56 @@ public sealed class MainWindow : Window
                 {
                     Canvas.SetPendingPoint((wx, wy)); // 预览锚点存纸坐标（模型幅面=模型坐标）
                 }
+                return true;
+
+            case EditTool.Rect:
+                // manual-room T5：与 Line 同形两击（对角点），两端须同空间；产闭合 4 顶点多段线。
+                if (Canvas.PendingPoint is (double rx1, double ry1))
+                {
+                    if (!TryPointTarget(rx1, ry1, out PointTarget rt1) || !TryPointTarget(wx, wy, out PointTarget rt2))
+                    {
+                        Canvas.SetPendingPoint(null);
+                        return true;
+                    }
+                    Canvas.SetPendingPoint(null);
+                    if (rt1.Intent != rt2.Intent)
+                    {
+                        SetEditError(CrossSpaceMessage); // 跨空间不得混成矩形
+                        return true;
+                    }
+                    _ = RunEditAsync(() => rt1.Intent == EditSpaceIntent.Paper
+                        ? Edit.DrawRectAsync(rt1.X, rt1.Y, rt2.X, rt2.Y, space: PaperSpace, layout: _currentLayoutName)
+                        : Edit.DrawRectAsync(rt1.X, rt1.Y, rt2.X, rt2.Y));
+                }
+                else if (TryPointTarget(wx, wy, out _))
+                {
+                    Canvas.SetPendingPoint((wx, wy)); // 预览锚点存纸坐标（模型幅面=模型坐标）
+                }
+                return true;
+
+            case EditTool.Polyline:
+                // manual-room T5：v1 仅模型空间（纸面点击明文拒绝）；逐点点击，点回首点（容差内）闭环收尾。
+                if (!TryPointTarget(wx, wy, out PointTarget ptp)) return true;
+                if (ptp.Intent != EditSpaceIntent.Model)
+                {
+                    SetEditError("多段线工具仅支持模型空间");
+                    return true;
+                }
+                double closeTol = Canvas.Options.Interaction.PickTolerancePx / Math.Max(Canvas.Scale, 1e-9);
+                if (_polyPoints.Count >= 3 && _polyFirstClick is (double fx, double fy)
+                    && Math.Sqrt((wx - fx) * (wx - fx) + (wy - fy) * (wy - fy)) <= closeTol)
+                {
+                    var flat = new List<double>(_polyPoints.Count * 2);
+                    foreach (var (px, py) in _polyPoints) { flat.Add(px); flat.Add(py); }
+                    _polyPoints.Clear();
+                    _polyFirstClick = null;
+                    Canvas.SetPendingPoint(null);
+                    _ = RunEditAsync(() => Edit.DrawPolylineAsync(flat));
+                    return true;
+                }
+                if (_polyPoints.Count == 0) _polyFirstClick = (wx, wy);
+                _polyPoints.Add((ptp.X, ptp.Y)); // 目标坐标（布局视口内=逆映射模型坐标；模型幅面=原值）
+                Canvas.SetPendingPoint((wx, wy)); // 预览锚点贴画布当前幅面坐标
                 return true;
 
             case EditTool.Text:
@@ -3006,6 +3590,10 @@ public sealed class MainWindow : Window
             SetEditWarning("");
             EditResult result = await apply();
             SetEditWarning(result.Warning);
+            // 执行前拒绝（矩形零宽高/多段线点数不足等 VM 前置校验）不经 ApplyAsync，
+            // 无 EditCompleted→RefreshAfterEdit 通道；在此把失败原因落到错误行（成功清错仍走
+            // EditCompleted 的 SetEditError(Edit.ErrorMessage)，此处不重复成功路径）。
+            if (!result.Ok && result.Error.Length > 0) SetEditError(result.Error);
         }
         finally { SetEditBusy(false); }
     }
@@ -3024,7 +3612,15 @@ public sealed class MainWindow : Window
         if (DiffToggle is not null) DiffToggle.IsEnabled = !busy;
         // I2（fixwave2）：编辑在途时填充按钮同步禁用（镜像 EditToolbar/DiffToggle；
         // 恢复时仍须让位于 diff 在途/计划编排 busy——与 UpdatePlanPanel 口径一致）。
-        if (FillIntentButton is not null) FillIntentButton.IsEnabled = !busy && !_diffBusy && !(PlanPreview?.IsBusy ?? false);
+        // chat-dialog T8：发到对话按钮 busy 同步禁用（镜像 ChatSendButton 口径；
+        // 结构闸在 OnSendIssuesToChatClick 首段，IsEnabled 只是视觉提示）。
+        if (SendToChatButton is not null) SendToChatButton.IsEnabled = !busy && !_diffBusy
+            && !(PlanPreview?.IsBusy ?? false) && !(Chat?.IsBusy ?? false);
+        // T8 修复轮 1（发现 1）：对话发送按钮 busy 同步禁用（镜像 SendToChatButton 口径，
+        // 同公式含 diff/预览编排/对话轮 busy；结构闸在 OnChatSendClick 首段，IsEnabled
+        // 只是视觉提示——编辑在途不得保持可点，防 torn read）。
+        if (ChatSendButton is not null) ChatSendButton.IsEnabled = !busy && !_diffBusy
+            && !(PlanPreview?.IsBusy ?? false) && !(Chat?.IsBusy ?? false);
     }
 
     /// <summary>T5：幅面下拉选择 → 刷新画布为该幅面图元（用户交互触发，重新 Fit 到新内容）。
@@ -3074,7 +3670,10 @@ public sealed class MainWindow : Window
         _currentSheetId = sheet.SheetId;
         _currentSheetName = sheet.Name;
         // 切换幅面清除跨空间残留预览锚点/Move 基准（纸面/模型坐标不得混用）。
+        // manual-room T5：多段线未收尾缓冲同步清空（幅面坐标系不同，不得续接）。
         Canvas.SetPendingPoint(null);
+        _polyPoints.Clear();
+        _polyFirstClick = null;
         _moveBase = null;
         _baseStatus = $"{_title} — {items.Count} render items" + _renderConfigNote + DanglingNote;
         if (refit && _canvasControl is { Bounds.Width: > 0, Bounds.Height: > 0 })
@@ -3144,7 +3743,8 @@ public sealed class MainWindow : Window
         EditError.IsVisible = message is not null;
     }
 
-    /// <summary>§4.1④ 从问题填充意图（勾选优先）：
+    /// <summary>§4.1④ 从问题发到对话（勾选优先，原 OnFillIntentFromIssues 逐字迁移，
+    /// 目标改为 ChatInput）：
     /// 有勾选 → intent=勾选项（mandatory+recommended 混合），行格式
     /// "{RuleId} [{Force}]: {Suggestion}"（Force 枚举名原文）；勾选项含 Recommended
     /// → 追加 rule-adopted 采纳审计（Source="rule"，镜像 rule-adjudicated 先例；
@@ -3152,14 +3752,14 @@ public sealed class MainWindow : Window
     /// 零勾选 → 保持既有 mandatory 自动填充兜底（旧格式 "{RuleId}: {Suggestion}"
     /// 逐字不变）+ 状态栏提示；无 mandatory 项 → 行内引导（先 Refresh 或手动输入）。
     /// 忽略=未勾选正常决策（spec §6.2），不留痕。
-    /// I2（合并前 ISTQB fixwave2）：_editBusy/_diffBusy/IsBusy 结构闸（镜像
-    /// OnGeneratePlanClick）——执行在途时 RaiseEvent 可绕过按钮禁用态，而
-    /// TryAppendRuleAdoptedAudit 的 ComputeHash 是无会话闸读点，busy 一律拒绝
-    /// （不填充不审计），防 torn read。</summary>
-    private void OnFillIntentFromIssues(object? sender, RoutedEventArgs e)
+    /// I2（合并前 ISTQB fixwave2）：_editBusy/_diffBusy/IsBusy 结构闸——执行在途时
+    /// RaiseEvent 可绕过按钮禁用态，而 TryAppendRuleAdoptedAudit 的 ComputeHash 是
+    /// 无会话闸读点，busy 一律拒绝（不填充不审计），防 torn read。
+    /// chat-dialog T8：闸口径补 Chat.IsBusy（对话轮在途时同样拒绝）。</summary>
+    private void OnSendIssuesToChatClick(object? sender, RoutedEventArgs e)
     {
-        if (PlanPreview is null || PlanIntentInput is null) return;
-        if (_editBusy || _diffBusy || PlanPreview.IsBusy) return; // 结构硬闸：在途一律忽略
+        if (PlanPreview is null || ChatInput is null || Chat is null) return;
+        if (_editBusy || _diffBusy || PlanPreview.IsBusy || Chat.IsBusy) return; // 结构硬闸：在途一律忽略
         SetFillIntentNote(""); // 新填充动作先清旧兜底提示（镜像 SetEditWarning 口径）
         List<IssueEntry> all = Issues?.Issues.ToList() ?? new List<IssueEntry>();
         List<IssueEntry> checkedIssues = all.Where(i => i.IsChecked).ToList();
@@ -3170,7 +3770,7 @@ public sealed class MainWindow : Window
             List<IssueEntry> adopted = checkedIssues.Where(i => i.Force == RuleForce.Recommended).ToList();
             if (adopted.Count > 0 && !TryAppendRuleAdoptedAudit(adopted)) return;
             SetPlanError(null);
-            PlanIntentInput.Text = string.Join("\n",
+            ChatInput.Text = string.Join("\n",
                 checkedIssues.Select(i => $"{i.RuleId} [{i.Force}]: {i.Suggestion}"));
             return;
         }
@@ -3182,7 +3782,7 @@ public sealed class MainWindow : Window
             return;
         }
         SetPlanError(null);
-        PlanIntentInput.Text = string.Join("\n", mandatory.Select(i => $"{i.RuleId}: {i.Suggestion}"));
+        ChatInput.Text = string.Join("\n", mandatory.Select(i => $"{i.RuleId}: {i.Suggestion}"));
         SetFillIntentNote("未勾选问题，已按 mandatory 自动填充");
     }
 
@@ -3190,8 +3790,8 @@ public sealed class MainWindow : Window
     /// （镜像 rule-adjudicated 先例）、Target=图纸路径、Session="view" 常量口径
     /// （镜像 IssuesVM check-run）；params={adopted:[{ruleId,clause,standard}],count}；
     /// 填充不改图纸 → BeforeHash==AfterHash==drawing.ComputeHash()。
-    /// I2（fixwave2）：ComputeHash 为无会话闸读点，由 OnFillIntentFromIssues 首行
-    /// busy 结构闸（_editBusy/_diffBusy/IsBusy）保护——在途编辑/编排期间不可达。
+    /// I2（fixwave2）：ComputeHash 为无会话闸读点，由 OnSendIssuesToChatClick 首行
+    /// busy 结构闸（_editBusy/_diffBusy/PlanPreview.IsBusy/Chat.IsBusy）保护——在途编辑/编排期间不可达。
     /// 返回 false=写入失败（错误已入行内通道，调用方中止填充——不崩 UI）。</summary>
     private bool TryAppendRuleAdoptedAudit(List<IssueEntry> adopted)
     {
@@ -3231,32 +3831,141 @@ public sealed class MainWindow : Window
         Canvas?.Invalidate(); // 状态栏重建（镜像 SetEditWarning）
     }
 
-    /// <summary>视图闭环 T10：生成计划（async void 包装 GenerateAsync）。
-    /// _editBusy/_diffBusy 并列硬闸 + IsBusy 重入闸（IsEnabled 只是视觉提示，
-    /// RaiseEvent 可绕过禁用态，标志位才是结构性保证——镜像 T10 编辑重入闸）。
-    /// 编排经 VM 内 Task.Run 下线程池，confirmPlan 阻塞回调不占 UI 线程。</summary>
-    private async void OnGeneratePlanClick(object? sender, RoutedEventArgs e)
+    /// <summary>chat-dialog T8：发送（async void 包装 Chat.SendAsync）。
+    /// 重入闸在 Chat.SendAsync（IsBusy 一键一发）+ busy 同步禁用（UpdateChatPanel）；
+    /// 异常入错误通道（SetPlanError，镜像既有 async void 惯例），不崩进程。
+    /// T8 修复轮 1（发现 1）：_editBusy/_diffBusy/PlanPreview.IsBusy 硬闸——IsEnabled
+    /// 只是视觉提示，RaiseEvent 可绕过禁用态；Chat.SendAsync 开轮 _session.ComputeHash()
+    /// 与 chat-turn 审计的 ComputeHash 均为无会话闸读点，在途触达=torn read（I2/T10
+    /// 同类防线，镜像旧 OnGeneratePlanClick 硬闸），编辑/diff/预览编排在途一律忽略。</summary>
+    private async void OnChatSendClick(object? sender, RoutedEventArgs e)
     {
-        if (PlanPreview is null || _editBusy || _diffBusy || PlanPreview.IsBusy) return;
-        PlanPreview.Intent = PlanIntentInput?.Text ?? "";
-        if (GeneratePlanButton is not null) GeneratePlanButton.IsEnabled = false;
+        if (_editBusy || _diffBusy || (PlanPreview?.IsBusy ?? false)) return; // 结构硬闸：在途一律忽略
+        if (Chat is null || ChatInput is null) return;
+        string text = ChatInput.Text ?? "";
+        if (string.IsNullOrWhiteSpace(text)) return;
+        ChatInput.Text = "";
+        Task turn = Chat.SendAsync(text); // 同步段置 IsBusy=true 先于首个 await
+        UpdateChatPanel(); // 轮在途 UI 同步（发送禁用 / 取消按钮启用，发现 2）
+        try { await turn; }
+        catch (Exception ex) { SetPlanError(ex.Message); }
+        finally { UpdateChatPanel(); }
+    }
+
+    /// <summary>T8 修复轮 1（发现 2）：取消当前对话轮（spec §5.1 用户取消 H-4）——
+    /// Chat.Cancel() 取消在途路由 LLM/查询/写图预览，该轮落 turn_cancelled 不进后续上下文。
+    /// 结构闸不必重复：无在途轮时 Cancel 空操作（_cts 为 null）。</summary>
+    private void OnChatCancelClick(object? sender, RoutedEventArgs e) => Chat?.Cancel();
+
+    /// <summary>chat-dialog T8：对话面板刷新——消息列表 + stale 横幅 + 发送按钮 busy 态
+    /// + 错误通道（计划错误优先，聊天错误兜底）。事件经 Dispatcher.Post marshal 到
+    /// UI 线程后调用；发送完成也同步刷新。会话下拉随消息变化刷新（新会话文件在首轮
+    /// 落盘后出现；初始装配经构造尾 UpdateChatPanel 覆盖）。
+    /// T8 修复轮 1（发现 2）：取消按钮仅 Chat.IsBusy 时可用（用户取消当前轮 H-4 入口）。
+    /// I5（终审修复波）：新对话/会话下拉随轮在途同步禁用（结构闸在 NewSession/LoadSession
+    /// 开头 IsBusy return，IsEnabled 只是视觉提示）。</summary>
+    private void UpdateChatPanel()
+    {
+        if (Chat is null) return;
+        // 真机验收回归（2026-12-25）：Messages 是普通 List（无 INotifyCollectionChanged），
+        // 重绑同一引用 Avalonia 不重建容器 → 消息面板恒空。绑新快照强制刷新。
+        if (ChatMessagesList is not null) ChatMessagesList.ItemsSource = Chat.Messages.ToList();
+        if (ChatStaleBanner is not null) ChatStaleBanner.IsVisible = Chat.IsStale;
+        if (ChatSendButton is not null)
+            ChatSendButton.IsEnabled = !(_editBusy || _diffBusy || Chat.IsBusy || (PlanPreview?.IsBusy ?? false));
+        if (ChatCancelButton is not null)
+            ChatCancelButton.IsEnabled = Chat?.IsBusy ?? false; // 仅对话轮在途可用
+        if (NewChatButton is not null)
+            NewChatButton.IsEnabled = !(Chat?.IsBusy ?? false); // I5：轮在途换会话 → 记录错位，禁用
+        if (ChatSessionSelector is not null)
+            ChatSessionSelector.IsEnabled = !(Chat?.IsBusy ?? false);
+        SetPlanError(PlanPreview?.ErrorMessage ?? Chat?.ErrorMessage);
+        RefreshChatSessionList();
+    }
+
+    /// <summary>C1（终审修复波）：RefreshChatSessionList 文件 IO 异常 → 错误通道
+    /// （镜像 OnChatSendClick catch 口径），不崩进程。</summary>
+    private void OnNewChatClick(object? sender, RoutedEventArgs e)
+    {
         try
         {
-            await PlanPreview.GenerateAsync();
-            UpdatePlanPanel();
+            Chat?.NewSession();
+            RefreshChatSessionList();
         }
-        catch (Exception ex)
+        catch (Exception ex) { SetPlanError(ex.Message); }
+    }
+
+    /// <summary>C1（终审修复波）：LoadSession 文件 IO 异常 → 错误通道，不崩进程
+    /// （同步 SelectionChanged lambda 无 catch 即崩进程）。</summary>
+    private void OnChatSessionSelected(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressSessionSelection) return; // 程序化重绑不是用户选择（真机验收回归 2026-12-25）
+        try
         {
-            // Imp#2 防御兜底（镜像既有 async void 惯例 OnAdjudicateClick）：GenerateAsync
-            // 已内部全捕获前奏/编排异常，此处兜底装配/刷新意外——异常入错误通道，绝不崩进程。
-            SetPlanError(ex.Message);
+            if (ChatSessionSelector?.SelectedItem is string sid && Chat is not null && sid != Chat.SessionId)
+                Chat.LoadSession(sid);
         }
-        finally { if (GeneratePlanButton is not null) GeneratePlanButton.IsEnabled = true; }
+        catch (Exception ex) { SetPlanError(ex.Message); }
+    }
+
+    // RefreshChatSessionList 重绑 ItemsSource 会触发 SelectionChanged 自动选中首项 →
+    // OnChatSessionSelected 把新对话换掉的 _store 载回旧会话（新对话被静默回滚，
+    // 真机验收 2026-12-25 实测）。程序化刷新期间抑制该事件。
+    private bool _suppressSessionSelection;
+
+    private void RefreshChatSessionList()
+    {
+        if (ChatSessionSelector is null || Chat is null) return;
+        var sessions = ChatViewModel.ListSessions(_projectDir);
+        _suppressSessionSelection = true;
+        try
+        {
+            ChatSessionSelector.ItemsSource = sessions;
+            ChatSessionSelector.SelectedItem = sessions.Contains(Chat.SessionId) ? Chat.SessionId : null;
+        }
+        finally { _suppressSessionSelection = false; }
+    }
+
+    /// <summary>
+    /// chat-dialog T8（R-9）：Admin 路由权限动作执行器——接既有 VM（无旁路）：
+    /// adjudicate→AdjudicationViewModel.AdjudicateAsync、signoff→SignoffViewModel.SignAsync、
+    /// export→ExportReportAsync（报告导出重入闸复用 _reportBusy）。
+    /// </summary>
+    private async Task<string> ExecuteChatAdminAsync(ChatRoute route)
+    {
+        var p = route.Params ?? new Dictionary<string, string>();
+        switch (route.Capability)
+        {
+            case ChatCapabilities.Adjudicate:
+            {
+                if (Adjudication is null) return "裁定面板不可用";
+                RuleForce? force = p.TryGetValue("force", out var fv) ? Enum.Parse<RuleForce>(fv, true) : null;
+                bool exempt = p.TryGetValue("exempt", out var ex) && ex == "true";
+                await Adjudication.AdjudicateAsync(p["ruleId"], force, exempt, p["reason"],
+                    p.GetValueOrDefault("interpretation") ?? "");
+                return $"已裁定规则 {p["ruleId"]}：{(exempt ? "豁免" : "强制力 " + p.GetValueOrDefault("force"))}";
+            }
+            case ChatCapabilities.Signoff:
+            {
+                if (Signoff is null) return "签认面板不可用";
+                bool approved = p.TryGetValue("approved", out var ap) && ap == "true";
+                await Signoff.SignAsync(p["txId"], approved, p.GetValueOrDefault("comment") ?? "");
+                return $"已签认事务 {p["txId"]}：{(approved ? "通过" : "驳回")}";
+            }
+            case ChatCapabilities.Export:
+            {
+                if (_reportBusy) return "报告导出正在执行，请稍候";
+                await ExportReportAsync();
+                return ReportStatus?.Text ?? "导出完成";
+            }
+            default: return $"未知权限动作: {route.Capability}";
+        }
     }
 
     /// <summary>视图闭环 T10：计划面板刷新——预览/出境同意可见性 + 步骤列表 +
     /// 状态文本（Status/LastTxId）+ 错误通道（ErrorMessage）。事件经 Dispatcher.Post
-    /// marshal 到 UI 线程后调用；按钮 Click 应答后也同步刷新。</summary>
+    /// marshal 到 UI 线程后调用；按钮 Click 应答后也同步刷新。
+    /// chat-dialog T8：生成/填充按钮退役（发送 busy 态归 UpdateChatPanel）。</summary>
     private void UpdatePlanPanel()
     {
         if (PlanPreview is null) return;
@@ -3264,10 +3973,6 @@ public sealed class MainWindow : Window
         if (PlanPreviewSection is not null) PlanPreviewSection.IsVisible = PlanPreview.IsPreviewVisible;
         if (EgressConsentSection is not null) EgressConsentSection.IsVisible = PlanPreview.IsEgressConsentVisible;
         if (EgressPromptText is not null) EgressPromptText.Text = PlanPreview.EgressPrompt;
-        if (GeneratePlanButton is not null) GeneratePlanButton.IsEnabled = !PlanPreview.IsBusy;
-        // I2（fixwave2）：填充按钮 busy 同步禁用（镜像 GeneratePlanButton；结构闸在
-        // OnFillIntentFromIssues 首行，IsEnabled 只是视觉提示）。
-        if (FillIntentButton is not null) FillIntentButton.IsEnabled = !(_editBusy || _diffBusy || PlanPreview.IsBusy);
         // 最终审查顺手修（T10）：确认/拒绝按钮仅在 PreviewReady 处理后启用（_planConfirmPending），
         // 点击应答后立即禁用至下一轮 PreviewReady——防纠正循环确认到尚未显示的计划。
         if (ConfirmPlanButton is not null) ConfirmPlanButton.IsEnabled = _planConfirmPending;
