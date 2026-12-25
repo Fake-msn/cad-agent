@@ -143,7 +143,7 @@ internal static class VisionScanMode
         // 3. 准入闸：视觉扫描只读不改图——仅 Red 拒绝（零原生实体，读图无意义）；
         // Yellow 继续（只读审查）。注意与 Cli GateRefusesRun（Level!=Green，修改闸）口径不同：
         // 此处等价判定=Level==Red，Yellow 视觉读图属只读审查放行（绑定约束：Red 拒，Yellow/Green 继续）。
-        var gate = GateDetector.Inspect(doc.Summarize(), TchSupportMatrix.Instance);
+        var gate = GateDetector.Inspect(doc.Summarize(), doc.TchSupport);
         if (gate.Level == GateLevel.Red)
         {
             string gateHash = doc.ComputeHash();
@@ -279,9 +279,11 @@ internal static class VisionScanMode
         // tile-coverage T2：两 stdout shape 均加性披露 coverage/regionW/heightBasis（审计口径不变）。
         string hash = doc.ComputeHash();
         var usage = new { promptTokens = read.PromptTokens, completionTokens = read.CompletionTokens };
+        // 审计成功 payload 携带闸口 level（加性字段）：Yellow 只读审查与 Green 在审计面可区分
+        // （与 stdout level 同口径；防假 Green 判别用例钉住）。
         object scanPayload = maxTiles is null
-            ? new { tiles = rendered.Count, claims = claimCount, seeded = seededCount, ambiguousCount = distinctAmbiguous.Count, usage }
-            : new { tiles = rendered.Count, tilesTotal = totalTiles, maxTiles = maxTiles.Value, claims = claimCount, seeded = seededCount, ambiguousCount = distinctAmbiguous.Count, usage };
+            ? new { level = gate.Level.ToString(), tiles = rendered.Count, claims = claimCount, seeded = seededCount, ambiguousCount = distinctAmbiguous.Count, usage }
+            : new { level = gate.Level.ToString(), tiles = rendered.Count, tilesTotal = totalTiles, maxTiles = maxTiles.Value, claims = claimCount, seeded = seededCount, ambiguousCount = distinctAmbiguous.Count, usage };
         Append(audit, op, session, "vision-scan", drawing, scanPayload, hash, hash);
         object stdoutPayload = maxTiles is null
             ? new { ok = true, level = gate.Level.ToString(), tiles = rendered.Count, claims = claimCount, seeded = seededCount, ambiguous = distinctAmbiguous, usage, parseErrors = read.ParseErrors, coverage, regionW, heightBasis }

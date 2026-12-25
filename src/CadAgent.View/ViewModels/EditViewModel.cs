@@ -25,7 +25,8 @@ public sealed record EditResult(bool Ok, string TxId, string Error, string Warni
 /// 契约；项2 T4 追加 set-text/set-attribute 入口与 space/layout/attribute 限定）→ 先审计 view-edit 请求（Source="view"，Kind="view-edit"，
 /// params{tool,args,planId}，Target=图纸路径，前后哈希一致——请求本身不改图，
 /// PlanRef=planId 供审计员关联后续 tx）→ 准入闸口（镜像 CLI RunPlan：
-/// GateDetector.Inspect + TchSupportMatrix（点亮口径），Red/Yellow→run-rejected 留痕拒绝执行——
+/// GateDetector.Inspect + 会话级有效矩阵（_session.TchSupport：已点亮类须本次会话实际
+/// 解出几何才支持），Red/Yellow→run-rejected 留痕拒绝执行——
 /// T3 只读审查，Yellow 不再放行）→ StepEngine.Run（语义闸口接线逐字镜像
 /// CLI RunPlan：.cadagent/semantic.json 存在→加载注入，损坏→intake-rejected
 /// 留痕后拒绝执行，绝不静默降级）。成功：StepEngine 已 SaveWorking，session.Doc
@@ -290,7 +291,7 @@ public sealed class EditViewModel
         // 未解析对象无句柄/几何，禁触区无法定位，全图级拦截（Yellow=只读审查）。
         // run-rejected 留痕（Source="view"，params{level,unsupportedCount,unparsedCount,guidance}
         // 镜像 CLI 字段，前后哈希一致——拒绝本身不改图）后拒绝执行，绝不开始 tx。
-        GateReport gate = GateDetector.Inspect(_session.Summarize(), TchSupportMatrix.Instance);
+        GateReport gate = GateDetector.Inspect(_session.Summarize(), _session.TchSupport);
         if (gate.Level != GateLevel.Green)
         {
             _audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(),

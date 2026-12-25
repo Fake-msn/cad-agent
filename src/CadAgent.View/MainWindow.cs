@@ -426,9 +426,10 @@ public sealed class MainWindow : Window
         string agentDir = Path.Combine(vm.ProjectDir, ".cadagent");
         string auditDbPath = Path.Combine(agentDir, "audit.db");
         var stateNotes = new List<string>();
-        // 防假 Green 切片 T3 + 支持矩阵点亮：census 警示按矩阵拆分——未点亮类计入「未解析」，
-        // 已点亮类（TCH_WALL/TCH_DIMENSION2）已解析显示（文案单点来源 SupportMatrixNotes）。
-        stateNotes.AddRange(SupportMatrixNotes.Build(vm.Session.Unparsed, TchSupportMatrix.Instance));
+        // 防假 Green 切片 T3 + 支持矩阵点亮：census 警示按**会话级有效矩阵**拆分——未点亮类/
+        // 本会话未解出几何的类计入「未解析」，仅本次会话实际解出几何的已点亮类显示「已解析显示」
+        // （文案单点来源 SupportMatrixNotes）。
+        stateNotes.AddRange(SupportMatrixNotes.Build(vm.Session.Unparsed, vm.Session.TchSupport));
         IAuditStore auditStore;
         if (!File.Exists(auditDbPath))
         {
@@ -1269,8 +1270,9 @@ public sealed class MainWindow : Window
 
     /// <summary>
     /// 状态文件损坏降级提示（最终审查修复③；audit.db/roles.yaml/signoffs.json）
-    /// + census 显示不完整警示（T3：含 N 个未解析天正对象，只读审查）。
-    /// null=全部状态健康且无未解析对象。图纸加载失败走 MainViewModel.ErrorMessage（先行短路）。
+    /// + census 警示（支持矩阵拆分口径：未点亮类/本会话未解出几何的类 → 「含 N 个未解析天正对象，
+    /// 显示不完整（只读审查）」；本会话实际解出几何的已点亮类 → 「另 M 个已支持天正对象已解析显示」）。
+    /// null=全部状态健康且无 census 警示。图纸加载失败走 MainViewModel.ErrorMessage（先行短路）。
     /// </summary>
     public string? ErrorMessage { get; private set; }
 
@@ -1915,7 +1917,10 @@ public sealed class MainWindow : Window
                 status += $" | Selected {selected.Handle} ({selected.Kind}, layer {selected.Layer})";
                 // 项2 Plan-3 T6/R6：目标空间——锁定框（只读）> 块子图元（模式关提示）> 纸面/模型。
                 bool subEntityMode = SubEntityToggle?.IsChecked == true;
-                status += selected.Locked ? " | 目标 视口框（只读）"
+                status += selected.Locked
+                    ? selected.Handle.StartsWith(TchRenderItems.HandlePrefix, StringComparison.Ordinal)
+                        ? " | 目标 天正对象（只读）"
+                        : " | 目标 视口框（只读）"
                     : selected.BlockName is not null
                         ? $" | 目标 块定义 {selected.BlockName}" + (subEntityMode ? "" : "（需子图元模式）")
                         : selected.Space == RenderSpace.PaperSpace ? " | 目标 纸面" : " | 目标 模型";
@@ -2554,9 +2559,11 @@ public sealed class MainWindow : Window
     private bool TryGuardSelection(RenderItem item, out EditSpaceIntent intent)
     {
         intent = EditSpaceIntent.Model;
-        EditRoute route = _layoutSheetActive
-            ? EditRouting.Route(_layoutViewport, item, (0, 0))
-            : new EditRoute(EditSpaceIntent.Model, true, null);
+        // Locked 判定不得按幅面绕过（终审 Important #2）：模型幅面同样经 EditRouting，
+        // 使 tch: 只读图元（模型空间）得到「天正对象只读」文案，而非误入编辑路径报「非法句柄」
+        // 或冒充「视口框（只读）」。模型幅面无视口上下文（vp=null）不影响 Locked 分支，
+        // 其 Model 意图的 CanMapModel=false 亦由下方 `!_layoutSheetActive` 直通保持既有语义。
+        EditRoute route = EditRouting.Route(_layoutSheetActive ? _layoutViewport : null, item, (0, 0));
         if (route.Intent == EditSpaceIntent.Locked)
         {
             // 文案单一来源 EditRouting（"视口边框只读"）；契约违约兜底不得复用其他文案。

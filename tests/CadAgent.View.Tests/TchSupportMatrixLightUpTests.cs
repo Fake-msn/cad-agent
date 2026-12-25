@@ -24,13 +24,14 @@ public class TchSupportMatrixLightUpTests
             Assert.Null(vm.ErrorMessage);
 
             // census 拆分：205 = 46 已支持（TCH_WALL 40 + TCH_DIMENSION2 6）+ 159 未解析
+            // 会话级有效矩阵：真实 DWG overlay 解出产物 → 已点亮类生效（静态矩阵不单独作为证据）。
             UnparsedCensus census = vm.Session.Unparsed;
             Assert.Equal(205, census.TotalCount);
-            UnparsedSplit split = census.SplitBy(TchSupportMatrix.Instance);
+            UnparsedSplit split = census.SplitBy(vm.Session.TchSupport);
             Assert.Equal(46, split.SupportedCount);
             Assert.Equal(159, split.UnsupportedCount);
 
-            IReadOnlyList<string> notes = SupportMatrixNotes.Build(census, TchSupportMatrix.Instance);
+            IReadOnlyList<string> notes = SupportMatrixNotes.Build(census, vm.Session.TchSupport);
             Assert.Contains(notes, n => n == "含 159 个未解析天正对象，显示不完整（只读审查）");
             Assert.Contains(notes, n => n == "另 46 个已支持天正对象已解析显示（TCH_WALL 40、TCH_DIMENSION2 6）");
 

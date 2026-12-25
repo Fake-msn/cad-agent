@@ -82,6 +82,63 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_WallMultiplePolylines_HandleIndexPerPolyline_ClosedPropagates()
+    {
+        var overlay = new TchOverlay(
+            new[]
+            {
+                new TchGeomRecord("29E", "TCH_WALL", "WALL", null, new[]
+                {
+                    new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0), (10.0, 5.0) }, true),
+                    new TchGeomPolyline(new[] { (10.0, 5.0), (20.0, 5.0) }, false),
+                }),
+            },
+            Array.Empty<TarchDecodedRecord>());
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(2, items.Count);
+        Assert.Equal("tch:29E:0", items[0].Handle);
+        Assert.True(items[0].Closed);
+        Assert.Equal("tch:29E:1", items[1].Handle);
+        Assert.False(items[1].Closed);
+        Assert.All(items, i => Assert.True(i.Locked));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0.0)]
+    [InlineData(-1.0)]
+    [InlineData(double.NaN)]
+    public void Build_DimMissingOrInvalidObjectScale_NoText_OnlyLines(double? objectScale)
+    {
+        var run = new TchDimensionRunView(0, 0, 0, 0, objectScale, null,
+            new[] { 100.0, 200.0 }, new[] { "100", "200" }, null);
+        var rec = new TarchDecodedRecord("318D", "TCH_DIMENSION2", TarchEntityKind.Dimension, "PUB_DIM", null,
+            Array.Empty<string>(), new Dictionary<string, string?>(), Array.Empty<TchPointTriple>(),
+            "none", 10, Array.Empty<string>(), run);
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), new[] { rec });
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(2, items.Count(i => i.Kind == RenderKind.Line));
+        Assert.Empty(items.Where(i => i.Kind == RenderKind.Text));
+    }
+
+    [Fact]
+    public void EditRouting_LockedNonTchHandle_ReasonIsViewportReadOnly()
+    {
+        var vp = new LayoutViewportContext("Q1", (0, 0), 100, 100, 100, (0, 0), 0);
+        var item = new RenderItem(RenderKind.Polyline, new[] { (0.0, 0.0), (1.0, 0.0) }, "0", 0xFFFFFF,
+            null, 0, 0, "Q1", Locked: true);
+
+        EditRoute route = EditRouting.Route(vp, item, (0, 0));
+
+        Assert.Equal(EditSpaceIntent.Locked, route.Intent);
+        Assert.Equal("视口边框只读", route.Reason);
+    }
+
+    [Fact]
     public void EditRouting_LockedTchHandle_ReasonIsTchReadOnly()
     {
         var vp = new LayoutViewportContext("Q1", (0, 0), 100, 100, 100, (0, 0), 0);

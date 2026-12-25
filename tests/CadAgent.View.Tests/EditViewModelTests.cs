@@ -5,7 +5,9 @@ using ACadSharp.Entities;
 using ACadSharp.Objects;
 using ACadSharp.Tables;
 using CadAgent.Core;
+using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data;
+using CadAgent.Data.Tarch;
 using CadAgent.Data.Tests;
 using CadAgent.View.ViewModels;
 using CSMath;
@@ -658,12 +660,13 @@ public class EditViewModelTests
     /// Red fixture: a proxy-only drawing with NO native entities (R6). ACadSharp 3.8.35
     /// ProxyEntity has a public ctor + settable DxfClass; the DxfWriter/DxfReader roundtrip
     /// preserves it as a ProxyEntity (verified). Summarize() puts the proxy only into
-    /// Unknowns (Entities stays empty), so GateDetector.Inspect with EmptySupportMatrix
-    /// yields Red (all unknowns unsupported AND nativeCount==Entities.Count==0).
+    /// Unknowns (Entities stays empty), so GateDetector.Inspect with the session matrix
+    /// (an unlit proxy is never supported) yields Red
+    /// (all unknowns unsupported AND nativeCount==Entities.Count==0).
     /// A native Line was removed in the R6 fix round: with a Line present the drawing is
     /// mixed (nativeCount>0) and correctly classifies Yellow, not Red.
-    /// 支持矩阵点亮后 EditViewModel 闸口接 TchSupportMatrix（TCH_WALL lit→Green），
-    /// Red 夹具改用未点亮类 TCH_OPENING。
+    /// 支持矩阵点亮后 EditViewModel 闸口接会话级有效矩阵（_session.TchSupport：已点亮类
+    /// 须本次会话实际解出几何才支持），Red 夹具改用未点亮类 TCH_OPENING。
     /// </summary>
     private static string RedDxf() => DxfFixture.CreateTempDxf(doc =>
     {
@@ -691,7 +694,7 @@ public class EditViewModelTests
         {
             DrawingSession session = DrawingSession.Load(dxf);
             // Fixture sanity: the proxy survives the roundtrip and the gate decision is Red.
-            GateReport report = GateDetector.Inspect(session.Summarize(), new EmptySupportMatrix());
+            GateReport report = GateDetector.Inspect(session.Summarize(), session.TchSupport);
             Assert.Equal(GateLevel.Red, report.Level);
             using var audit = new SqliteAuditStore(Path.Combine(projectDir, ".cadagent", "audit.db"));
             var snapshots = new SnapshotStore(Path.Combine(projectDir, ".cadagent", "snapshots"));
@@ -821,7 +824,7 @@ public class EditViewModelTests
         EditResult r = await vm.DrawLineAsync(0, 0, 50, 50);
 
         Assert.True(r.Ok, r.Error);
-        Assert.Equal("", r.Warning); // Yellow 在 EmptySupportMatrix 下不可达 → Warning 空
+        Assert.Equal("", r.Warning); // 无 census → 会话有效矩阵 Gate Green → Warning 空
         AuditRecord reg = Assert.Single(f.Audit.ReadAll(),
             x => x.Entry.Source == "view-regression" && x.Entry.Kind == "check-run");
         JsonElement p = Params(reg);
@@ -863,7 +866,7 @@ public class EditViewModelTests
     /// Yellow fixture：原生 Line（nativeCount&gt;0）+ census TCH_OPENING×2（Load persisted 参注入，
     /// 等价 sidecar 恢复路径）→ GateDetector 三分判 Yellow。T3 前 Yellow 放行+警示；
     /// T3 起与 Red 同样拒绝：run-rejected 留痕（params 含 level/unparsedCount/guidance）、无 tx。
-    /// 支持矩阵点亮后 TCH_WALL 已支持（lit），故用未点亮类 TCH_OPENING。
+    /// 支持矩阵点亮后 TCH_WALL 属于已点亮类，Yellow 夹具用未点亮类 TCH_OPENING。
     /// </summary>
     [Fact]
     public async Task Edit_YellowUnparsed_RefusedNoTx_RunRejectedAudit()
@@ -876,7 +879,7 @@ public class EditViewModelTests
         {
             DrawingSession session = DrawingSession.Load(dxf, census);
             // Fixture sanity：有原生实体 + 未解析 census → Yellow（T2 三分），guidance 含只读审查。
-            GateReport report = GateDetector.Inspect(session.Summarize(), new EmptySupportMatrix());
+            GateReport report = GateDetector.Inspect(session.Summarize(), session.TchSupport);
             Assert.Equal(GateLevel.Yellow, report.Level);
             Assert.Contains("只读审查", report.Guidance);
             using var audit = new SqliteAuditStore(Path.Combine(projectDir, ".cadagent", "audit.db"));
@@ -920,6 +923,55 @@ public class EditViewModelTests
         }
     }
 
+    /// <summary>
+    /// 终审 Critical #1：DXF 源 + sidecar census TCH_WALL×2（无 overlay，真实几何 0 图元）——
+    /// 会话有效矩阵未点亮 TCH_WALL（静态矩阵不构成支持证据）→ Gate Yellow 只读审查拒绝，
+    /// 绝不 Green 放行编辑（DXF 的 WorkingPathFor 即源文件，放行会写回丢 TCH 对象）。
+    /// </summary>
+    [Fact]
+    public async Task Edit_DxfSourceTchCensus_NoOverlay_YellowRefusedNoTx()
+    {
+        string dxf = DxfFixture.CreateTempDxf(DxfFixture.AddSampleLine);
+        string projectDir = Path.Combine(Path.GetTempPath(), "cadagent-edit-dxf-tch-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(projectDir, ".cadagent"));
+        var census = new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_WALL", 2) });
+        try
+        {
+            DrawingSession session = DrawingSession.Load(dxf, census);
+            Assert.False(session.TchSupport.IsSupported("TCH_WALL"));
+            GateReport report = GateDetector.Inspect(session.Summarize(), session.TchSupport);
+            Assert.Equal(GateLevel.Yellow, report.Level);
+            Assert.Contains("只读审查", report.Guidance);
+
+            using var audit = new SqliteAuditStore(Path.Combine(projectDir, ".cadagent", "audit.db"));
+            var vm = new EditViewModel(session, audit, new SnapshotStore(Path.Combine(projectDir, ".cadagent", "snapshots")),
+                new FixedIdentity(new OperatorIdentity("tester", Role.Draw)),
+                new RoleChecker(), projectDir);
+            byte[] fileBefore = await File.ReadAllBytesAsync(dxf);
+
+            EditResult r = await vm.DrawLineAsync(0, 0, 50, 50);
+
+            Assert.False(r.Ok);
+            Assert.Equal("", r.TxId);
+            Assert.Contains("只读审查", r.Error);
+            Assert.Equal(r.Error, vm.ErrorMessage);
+            Assert.Empty(vm.RecentTxIds);
+            Assert.Equal(fileBefore, await File.ReadAllBytesAsync(dxf));
+            List<AuditRecord> records = audit.ReadAll().ToList();
+            AuditRecord rejected = Assert.Single(records, x => x.Entry.Kind == "run-rejected");
+            Assert.Equal("Yellow", Params(rejected).GetProperty("level").GetString());
+            Assert.DoesNotContain(records, x => x.Entry.Kind == "tx-start");
+            Assert.DoesNotContain(records, x => x.Entry.Kind == "tx-commit");
+            Assert.True(audit.VerifyChain(out string error), error);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            File.Delete(dxf);
+            if (Directory.Exists(projectDir)) Directory.Delete(projectDir, true);
+        }
+    }
+
     [Fact]
     public async Task Edit_LitOnlyCensus_GateGreen_EditAllowed()
     {
@@ -927,9 +979,18 @@ public class EditViewModelTests
         string projectDir = Path.Combine(Path.GetTempPath(), "cadagent-edit-lit-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(projectDir, ".cadagent"));
         var census = new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_WALL", 2) });
+        // 会话级有效矩阵：census TCH_WALL + 本次会话真实解出 TCH_WALL 几何（overlay 墙）才点亮。
+        var overlay = new TchOverlay(
+            new[]
+            {
+                new TchGeomRecord("A1", "TCH_WALL", "WALL", null,
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false) }),
+            },
+            Array.Empty<TarchDecodedRecord>());
         try
         {
-            DrawingSession session = DrawingSession.Load(dxf, census);
+            DrawingSession session = DrawingSession.Load(dxf, census, false, overlay);
+            Assert.True(session.TchSupport.IsSupported("TCH_WALL"));
             using var audit = new SqliteAuditStore(Path.Combine(projectDir, ".cadagent", "audit.db"));
             var vm = new EditViewModel(session, audit, new SnapshotStore(Path.Combine(projectDir, ".cadagent", "snapshots")),
                 new FixedIdentity(new OperatorIdentity("tester", Role.Draw)),
@@ -937,7 +998,7 @@ public class EditViewModelTests
 
             EditResult r = await vm.DrawLineAsync(0, 0, 50, 50);
 
-            Assert.True(r.Ok, r.Error); // 点亮类不再触发只读拦截
+            Assert.True(r.Ok, r.Error); // 本会话实际解出 TCH_WALL 几何 → 点亮放行
             Assert.NotEqual("", r.TxId);
         }
         finally

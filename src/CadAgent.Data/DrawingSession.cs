@@ -118,6 +118,14 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
     /// </summary>
     public TchOverlay TchOverlay { get; }
 
+    /// <summary>
+    /// 会话级有效支持矩阵（R-2 不变量 (c)）：静态 TchSupportMatrix 只判「解码器已点亮」，
+    /// 本矩阵进一步要求本次会话 <see cref="TchOverlay"/> 中该类确有解码产物。
+    /// overlay 空（DXF 源/侧车缺失）→ 全 false：已点亮类仍按未解析处理（Yellow 只读），
+    /// 防假 Green 与写回源/工作副本丢 TCH 对象。由 ctor 经 <see cref="TchSessionSupportMatrix.For"/> 计算。
+    /// </summary>
+    public ISupportMatrix TchSupport { get; }
+
     // R1：internal（原 private）+ 第三可选参——经 InternalsVisibleTo 供 Data.Tests 合成 session；public 面不变。
     internal DrawingSession(string path, CadDocument doc, UnparsedCensus? unparsed = null,
         TchOverlay? tchOverlay = null)
@@ -126,6 +134,7 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
         Doc = doc;
         Unparsed = unparsed ?? UnparsedCensus.Empty;
         TchOverlay = tchOverlay ?? TchOverlay.Empty;
+        TchSupport = TchSessionSupportMatrix.For(TchOverlay);
     }
 
     /// <summary>
@@ -159,6 +168,10 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
     /// 项3 §5.1（R9 语义扩展）：<paramref name="trustEmptySource"/>=true 表示调用方已用 sidecar v2
     /// 验证过「源指纹未变且 census 为空」（UnparsedCensusStore.LoadTrusted）——working 分支直接信任
     /// Empty、不重读源 DWG（源缺失亦放行）；false/缺省 → 既有 R9 fail-closed 重读源。
+    /// <paramref name="persistedTch"/>：TCH overlay 侧车（<see cref="TchOverlayStore.Load"/> 结果；
+    /// null → Empty）。working 分支 persisted census 非空但 persistedTch 缺失/空（升级或侧车损坏）
+    /// 且源存在时，从源 DWG 重建 overlay（Important #3：不持久假称「已解析显示」）；源缺失/不可读
+    /// 维持 persistedTch ?? Empty（有效矩阵全 false → 已点亮类按未解析只读处理）。
     /// </summary>
     public static DrawingSession Load(string path, UnparsedCensus? persisted = null,
         bool trustEmptySource = false, TchOverlay? persistedTch = null)
@@ -175,8 +188,25 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
                 // （LoadDxf 通知 census 此处丢弃：working 无 TCH 通知，证据走 persisted/R9 重建。）
                 var (workingDoc, _) = LoadDxf(workingPath);
                 if (persisted is { TotalCount: > 0 })
-                    return Scanned(new DrawingSession(workingPath, workingDoc, persisted,
-                        persistedTch ?? TchOverlay.Empty));
+                {
+                    TchOverlay overlay = persistedTch ?? TchOverlay.Empty;
+                    // 终审 Important #3：census 称有 TCH 对象但 overlay 侧车缺失/损坏（或旧版无侧车）→
+                    // 源存在时从源 DWG 重建 overlay（与 R9 同口径），杜绝「0 图元却持久宣称已解析显示」。
+                    if (overlay.IsEmpty && File.Exists(path))
+                    {
+                        try
+                        {
+                            var (_, _, sourceOverlay) = LoadDwg(path);
+                            overlay = sourceOverlay.IsEmpty ? (persistedTch ?? TchOverlay.Empty) : sourceOverlay;
+                        }
+                        catch (Exception)
+                        {
+                            // 源不可读（损坏/截断）→ 维持 persistedTch ?? Empty（不点亮、不中断 working 载入）。
+                            overlay = persistedTch ?? TchOverlay.Empty;
+                        }
+                    }
+                    return Scanned(new DrawingSession(workingPath, workingDoc, persisted, overlay));
+                }
                 // 项3 §5.1：sidecar v2 已验证空 census（源哈希/size/mtime 全匹配）→ 信任 Empty，
                 // 不重读源 DWG（二次打开 Green 图免 6–12s 源解析；源缺失也合法——指纹已核验过）。
                 if (trustEmptySource)

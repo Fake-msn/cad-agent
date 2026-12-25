@@ -4,7 +4,9 @@ using Avalonia.Headless.XUnit;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CadAgent.Core;
+using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data;
+using CadAgent.Data.Tarch;
 using CadAgent.Data.Tests;
 using CadAgent.View.Controls;
 using CadAgent.View.ViewModels;
@@ -101,6 +103,14 @@ public class UnparsedStateNoteHeadlessTests
             new UnparsedClassBrief("TCH_WALL", 2),
             new UnparsedClassBrief("TCH_OPENING", 1),
         }));
+        // 会话级有效矩阵：必须本次会话真实解出 TCH_WALL 几何（overlay 侧车注入）才点亮。
+        Assert.True(TchOverlayStore.Save(f.ProjectDir, f.DxfPath, new TchOverlay(
+            new[]
+            {
+                new TchGeomRecord("A1", "TCH_WALL", "WALL", null,
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false) }),
+            },
+            Array.Empty<TarchDecodedRecord>())));
         var vm = new MainViewModel(f.DxfPath, f.ProjectDir);
         var window = new MainWindow(vm, new FixedIdentity(new OperatorIdentity("tester", Role.Draw)));
         window.Show();
@@ -110,6 +120,42 @@ public class UnparsedStateNoteHeadlessTests
             Assert.NotNull(window.StateNote);
             Assert.Contains("含 1 个未解析天正对象，显示不完整（只读审查）", window.StateNote!.Text);
             Assert.Contains("另 2 个已支持天正对象已解析显示（TCH_WALL 2）", window.StateNote.Text);
+        }
+        finally { window.Close(); }
+    }
+
+    /// <summary>
+    /// 终审 Critical #1：DXF 源 + sidecar census TCH_WALL×2（无 overlay 产物）→ 有效矩阵不点亮，
+    /// 文案保持旧形「含 2 个未解析天正对象，显示不完整（只读审查）」且无「已支持」行；
+    /// 不得假称「已解析显示」。
+    /// </summary>
+    [AvaloniaFact]
+    public void DxfTchCensus_NoOverlay_StateNoteStaysUnparsed_NoSupportedLine()
+    {
+        using var f = new Fixture();
+        UnparsedCensusStore.Save(f.ProjectDir, f.DxfPath, new UnparsedCensus(new[]
+        {
+            new UnparsedClassBrief("TCH_WALL", 2),
+        }));
+        var vm = new MainViewModel(f.DxfPath, f.ProjectDir);
+        Assert.Null(vm.ErrorMessage);
+        Assert.False(vm.Session.TchSupport.IsSupported("TCH_WALL"));
+        Assert.Equal(GateLevel.Yellow,
+            GateDetector.Inspect(vm.Session.Summarize(), vm.Session.TchSupport).Level);
+        IReadOnlyList<string> notes = SupportMatrixNotes.Build(vm.Session.Unparsed, vm.Session.TchSupport);
+        Assert.Equal(new[] { "含 2 个未解析天正对象，显示不完整（只读审查）" }, notes);
+        Assert.DoesNotContain(notes, n => n.Contains("已支持"));
+        var window = new MainWindow(vm, new FixedIdentity(new OperatorIdentity("tester", Role.Draw)));
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+        try
+        {
+            Assert.NotNull(window.StateNote);
+            Assert.Contains("含 2 个未解析天正对象，显示不完整（只读审查）", window.StateNote!.Text);
+            Assert.DoesNotContain("已支持", window.StateNote.Text);
+            Assert.NotNull(window.ErrorMessage);
+            Assert.Contains("含 2 个未解析天正对象，显示不完整（只读审查）", window.ErrorMessage);
+            Assert.DoesNotContain("已支持", window.ErrorMessage);
         }
         finally { window.Close(); }
     }
