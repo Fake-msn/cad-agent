@@ -184,6 +184,36 @@ public class SemanticMakeRoomTests : IDisposable
         }
     }
 
+    // R11 句柄双探（spec §8）：同一实体分别以 "0x"+Hex 与十进制句柄传 --handles，
+    // 两次都 exit 0 / 产出候选；第二次幂等去重同 Id。
+    [Fact]
+    public void MakeRoom_HandleForms_0xAndDecimal_Ok()
+    {
+        string handle = ClosedPolylineHandle();
+        ulong dec = Convert.ToUInt64(handle, 16);
+
+        var hexRun = Run("semantic", "make-room", "--drawing", _drawing,
+            "--handles", "0x" + handle, "--name", "商铺");
+        Assert.Equal(0, hexRun.Code);
+        Assert.Equal("", hexRun.Err.Trim());
+        string hexId;
+        using (var doc = JsonDocument.Parse(hexRun.Out))
+            hexId = doc.RootElement.GetProperty("id").GetString()!;
+        Assert.StartsWith("room-manual-", hexId);
+
+        var decRun = Run("semantic", "make-room", "--drawing", _drawing,
+            "--handles", dec.ToString(), "--name", "商铺");
+        Assert.Equal(0, decRun.Code);
+        Assert.Equal("", decRun.Err.Trim());
+        using (var doc = JsonDocument.Parse(decRun.Out))
+            Assert.Equal(hexId, doc.RootElement.GetProperty("id").GetString());
+
+        // 幂等去重：overlay 里同几何只留一条。
+        var overlay = SemanticOverlay.Load(_overlayPath);
+        var cand = Assert.Single(overlay.RoomCandidates);
+        Assert.Equal(hexId, cand.Id);
+    }
+
     [Fact]
     public void MakeRoom_UnknownSubcommand_AvailableListIncludesMakeRoom()
     {
