@@ -101,7 +101,9 @@ public class DimAuditGoldenTests
         File.Copy(specimen!, copy);
         var exploded = DrawingSession.Load(copy);
         var tarch = TarchDecodeService.DecodeFile(copy);
-        var view = DimAuditService.Run(exploded, tarch, ArchRuleSet.Empty, null, "ok", false, Array.Empty<string>());
+        var tchGeom = TchGeomService.DecodeFile(copy);
+        var view = DimAuditService.Run(exploded, tarch, ArchRuleSet.Empty, null, "ok", false, Array.Empty<string>(),
+            tchGeom);
 
         Assert.Equal("ok", view.Status);
         Assert.Null(view.TarchDecode);

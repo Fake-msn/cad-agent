@@ -9,20 +9,10 @@
     "skippedNonLinear": 0,
     "skippedAnnotationText": 0
   },
-  "anchorTotal": 1,
+  "anchorTotal": 0,
   "anchorTruncated": false,
   "chainTotal": 0,
   "chainTruncated": false,
-  "anchorSamples": [
-    {
-      "handle": "101BAA4",
-      "anchorWhich": "defpoint1",
-      "kind": "AnchorSnapDrift",
-      "severity": "High",
-      "shown": "",
-      "measuredCad": 999.999999999,
-      "axisDriftCad": 999.999999999
-    }
-  ],
+  "anchorSamples": [],
   "chainSamples": []
 }

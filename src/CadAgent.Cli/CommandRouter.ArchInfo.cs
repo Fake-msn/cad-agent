@@ -191,8 +191,13 @@ public static partial class CommandRouter
         bool isDwg = string.Equals(Path.GetExtension(source), ".dwg", StringComparison.OrdinalIgnoreCase);
         tarchDecodeUnavailable |= !isDwg;
 
+        // TCH 原生几何入场景（T4：TCH_WALL 等；非 dwg / 无载荷 → 空列表）
+        IReadOnlyList<TchGeomRecord> tchGeometry;
+        try { tchGeometry = TchGeomService.DecodeFile(workCopy); }
+        catch (Exception ex) { tchGeometry = Array.Empty<TchGeomRecord>(); warnings.Add($"TCH 几何解码不可用: {ex.GetType().Name}"); }
+
         var view = DimAuditService.Run(exploded, tarchRecords, rules, bbox,
-            explodedOk ? "ok" : "degraded", tarchDecodeUnavailable, warnings);
+            explodedOk ? "ok" : "degraded", tarchDecodeUnavailable, warnings, tchGeometry);
 
         if (Sha256(source) != shaBefore) { stderr.WriteLine("原件 SHA 变化——中止（违反不变量 1）"); return 1; }
 
