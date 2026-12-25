@@ -85,6 +85,30 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_TextInvalidValuesSkipped_NullLayerFallsBackToZero()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("N1", "TCH_TEXT", "L", null, "NaN-x", double.NaN, 0.0, 175.0, 0.0),
+                new TchTextRecord("N2", "TCH_TEXT", "L", null, "zero-h", 1.0, 2.0, 0.0, 0.0),
+                new TchTextRecord("N3", "TCH_TEXT", "L", null, "NaN-rot", 1.0, 2.0, 175.0, double.NaN),
+                new TchTextRecord("P1", "TCH_TEXT", "L", "paper:P1", "paper", 1.0, 2.0, 175.0, 0.0),
+                new TchTextRecord("OK", "TCH_TEXT", null, null, "有效", 10.0, 20.0, 175.0, 0.0),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        RenderItem item = Assert.Single(items);
+        Assert.Equal("tch:OK:t", item.Handle);
+        Assert.Equal("有效", item.Text);
+        Assert.Equal("0", item.Layer); // null 层回落 "0"
+        Assert.True(item.Locked);
+    }
+
+    [Fact]
     public void EditRouting_LockedTchTextHandle_ReasonIsTchReadOnly()
     {
         var vp = new LayoutViewportContext("Q1", (0, 0), 100, 100, 100, (0, 0), 0);

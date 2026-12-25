@@ -153,13 +153,13 @@ public class TchTextDecoderTests
     private static (byte[] main, byte[] text) BuildStreamGeneration(
         int ver, int ver18, string encGuid1, Func<string, string> enc,
         Func<double, double, double, (double x, double y, double z)> point,
-        string textValue, double height, double rot)
+        string textValue, double height, double rot, int ver2 = 4)
     {
         var main = new TchTestBitWriter();
         main.Bits((ulong)ver, 8);
         main.Bits((ulong)ver18, 8);
         main.BitLongZero(); // fieldCnt
-        main.Bits(4, 8);    // ver2 >= 3 新路
+        main.Bits((ulong)ver2, 8); // ver2 >= 3 新路
         main.Bits((ulong)ver18, 8); // own18
         var (px, py, pz) = point(1, 2, 3);
         main.BitDouble(py);
@@ -310,5 +310,213 @@ public class TchTextDecoderTests
 
         Assert.NotNull(g);
         Assert.Equal(4.0, g!.Height, 3);
+    }
+
+    private static byte[] BuildLegacy(
+        int ver = 5, int ver2 = 2, double scale = 100.0, string text = "T",
+        double x = 1.0, double y = 2.0, double height = 3.5, double rot = 0.0,
+        int fieldCount = 0, bool includeB2 = true)
+    {
+        var w = new TchTestBitWriter();
+        w.Bits((ulong)ver, 8);
+        w.BitDouble(scale);
+        w.BitDouble(0.0);
+        w.Bits(0, 8);
+        if (fieldCount == 0) w.BitLongZero(); else w.BitLong8((byte)fieldCount);
+        if (ver == 6)
+        {
+            w.InlineStr(Encoding.ASCII.GetBytes("TDBXDATAMAP_BLOCK_BEGIN_"));
+            w.InlineStr(Encoding.ASCII.GetBytes("TDBXDATAMAP_BLOCK_END_"));
+        }
+        w.Bits((ulong)ver2, 8);
+        w.InlineStr(Encoding.ASCII.GetBytes(text));
+        w.BitDouble(x);
+        w.BitDouble(y);
+        w.BitDouble(0.0);
+        w.BitDouble(height);
+        w.BitDouble(rot);
+        w.Bits(7, 8);
+        if (includeB2 && ver2 > 1) w.Bits(0, 8);
+        return w.ToArray();
+    }
+
+    [Fact]
+    public void Decode_LegacyFieldCountNonZero_ReturnsNull()
+    {
+        Assert.Null(TchTextDecoder.Decode(BuildLegacy(fieldCount: 1), null));
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
+    [InlineData(3, false)]
+    public void Decode_LegacyVer2Boundaries(int ver2, bool ok)
+    {
+        TchTextGeom? g = TchTextDecoder.Decode(BuildLegacy(ver2: ver2, includeB2: ver2 > 1), null);
+        Assert.Equal(ok, g is not null);
+    }
+
+    [Theory]
+    [InlineData(double.NaN, 1.0, 3.5, 0.0)]
+    [InlineData(1.0, double.PositiveInfinity, 3.5, 0.0)]
+    [InlineData(1.0, 2.0, double.PositiveInfinity, 0.0)]
+    [InlineData(1.0, 2.0, double.NaN, 0.0)]
+    [InlineData(1.0, 2.0, 3.5, double.NaN)]
+    public void Decode_NonFiniteValues_ReturnsNull(double x, double y, double height, double rot)
+    {
+        Assert.Null(TchTextDecoder.Decode(BuildLegacy(x: x, y: y, height: height, rot: rot), null));
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(-10.0)]
+    [InlineData(1.0e7)]
+    public void Decode_LegacyInvalidScale_FallsBackToPaperHeight(double scale)
+    {
+        TchTextGeom? g = TchTextDecoder.Decode(BuildLegacy(scale: scale, height: 4.0), null);
+        Assert.NotNull(g);
+        Assert.Equal(4.0, g!.Height, 3);
+    }
+
+    [Fact]
+    public void Decode_SelectorThreeInFirstCoordinate_ReturnsNull()
+    {
+        var w = new TchTestBitWriter();
+        WriteLegacyHeader(w, 5, 100.0, withXData: false);
+        w.Bits(2, 8);
+        w.InlineStr(Encoding.ASCII.GetBytes("T"));
+        w.Bits(0b11, 2); // 非法 BitDouble 选择子
+
+        Assert.Null(TchTextDecoder.Decode(w.ToArray(), null));
+    }
+
+    [Fact]
+    public void Decode_LegacyPayloadTruncatedAtAnyPrefix_ReturnsNull()
+    {
+        byte[] full = BuildLegacy(ver: 6);
+        for (int len = 0; len < full.Length; len++)
+        {
+            Assert.Null(TchTextDecoder.Decode(full[..len], null));
+        }
+    }
+
+    [Fact]
+    public void Decode_V8TruncatedMainOrText_ReturnsNull()
+    {
+        var (main, text) = BuildStreamGeneration(
+            10, 0x11, Guid1, s => EncV8(s),
+            (x, y, z) => (10.0, 20.0, 0.0), "text", 3.5, 0.0);
+        for (int len = 0; len < main.Length; len++)
+        {
+            Assert.Null(TchTextDecoder.Decode(main[..len], text));
+        }
+        for (int len = 1; len < text.Length; len++)
+        {
+            Assert.Null(TchTextDecoder.Decode(main, text[..len]));
+        }
+    }
+
+    [Theory]
+    [InlineData(0x10)]
+    [InlineData(0x00)]
+    public void Decode_V8InvalidVer18_ReturnsNull(int ver18)
+    {
+        var (main, text) = BuildStreamGeneration(
+            10, ver18, Guid1, s => EncV8(s),
+            (x, y, z) => (10.0, 20.0, 0.0), "text", 3.5, 0.0);
+        Assert.Null(TchTextDecoder.Decode(main, text));
+    }
+
+    [Fact]
+    public void Decode_V8InvalidGuidOrLayout_ReturnsNull()
+    {
+        var (mainBadGuid, textBadGuid) = BuildStreamGeneration(
+            10, 0x11, "not-a-guid", s => EncV8(s),
+            (x, y, z) => (10.0, 20.0, 0.0), "text", 3.5, 0.0);
+        Assert.Null(TchTextDecoder.Decode(mainBadGuid, textBadGuid));
+
+        const string BadLayoutGuid = "{B57x91A6-F071-40A1-90B5-CF05B09C431A}";
+        var (mainBadLayout, textBadLayout) = BuildStreamGeneration(
+            10, 0x11, BadLayoutGuid, s => EncV8(s),
+            (x, y, z) => (10.0, 20.0, 0.0), "text", 3.5, 0.0);
+        Assert.Null(TchTextDecoder.Decode(mainBadLayout, textBadLayout));
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(5)]
+    public void Decode_V8Ver2OutOfRange_ReturnsNull(int ver2)
+    {
+        var (main, text) = BuildStreamGeneration(
+            10, 0x11, Guid1, s => EncV8(s),
+            (x, y, z) => (10.0, 20.0, 0.0), "text", 3.5, 0.0, ver2: ver2);
+        Assert.Null(TchTextDecoder.Decode(main, text));
+    }
+
+    [Fact]
+    public void Decode_V6Inline_NonEmptyXDataMapSupportedTypes_StillDecodes()
+    {
+        var w = new TchTestBitWriter();
+        w.Bits(6, 8);
+        w.BitDouble(100.0);
+        w.BitDouble(0.0);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.InlineStr(Encoding.ASCII.GetBytes("TDBXDATAMAP_BLOCK_BEGIN_"));
+        w.InlineStr(Encoding.ASCII.GetBytes("k5"));
+        w.BitLong8(5);
+        w.BitDouble(1.5);
+        w.InlineStr(Encoding.ASCII.GetBytes("k3"));
+        w.BitLong8(3);
+        w.BitLong8(7);
+        w.InlineStr(Encoding.ASCII.GetBytes("TDBXDATAMAP_BLOCK_END_"));
+        w.Bits(2, 8);
+        w.InlineStr(Encoding.ASCII.GetBytes("X"));
+        w.BitDouble(5.0);
+        w.BitDouble(6.0);
+        w.BitDouble(0.0);
+        w.BitDouble(3.5);
+        w.BitDouble(0.0);
+        w.Bits(7, 8);
+        w.Bits(0, 8);
+
+        TchTextGeom? g = TchTextDecoder.Decode(w.ToArray(), null);
+
+        Assert.NotNull(g);
+        Assert.Equal("X", g!.Text);
+        Assert.Equal(5.0, g.X, 3);
+        Assert.Equal(6.0, g.Y, 3);
+        Assert.Equal(350.0, g.Height, 3);
+    }
+
+    [Fact]
+    public void Decode_V6StreamContainerEmptyText_ReturnsEmptyTextRecord()
+    {
+        var main = new TchTestBitWriter();
+        main.Bits(6, 8);
+        main.BitDouble(100.0);
+        main.BitDouble(0.0);
+        main.Bits(0, 8);
+        main.BitLongZero();
+        main.Bits(2, 8);
+        main.BitDouble(1.0);
+        main.BitDouble(2.0);
+        main.BitDouble(0.0);
+        main.BitDouble(2.0);
+        main.BitDouble(0.0);
+        main.Bits(5, 8);
+        main.Bits(0, 8);
+        var text = new TchTestBitWriter();
+        text.Utf16Str("TDBXDATAMAP_BLOCK_BEGIN_");
+        text.Utf16Str("TDBXDATAMAP_BLOCK_END_");
+        text.Utf16Str("");
+
+        TchTextGeom? g = TchTextDecoder.Decode(main.ToArray(), text.ToArray());
+
+        Assert.NotNull(g);
+        Assert.Equal("", g!.Text);
+        Assert.Equal(200.0, g.Height, 3);
     }
 }

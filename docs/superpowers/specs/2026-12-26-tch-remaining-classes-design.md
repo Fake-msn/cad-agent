@@ -89,7 +89,7 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
 **实测关键事实**：
 - 插入点坐标序：**V5/V6 容器为标准 `(X, Y, Z)`**；**V8/V10 加密路为 `(Y, Z, X)`**（与 TCH_DIMENSION2 PR #65 同源顺序）。证据：arch-s1 `handle=17B` 直读 `[-131569.99, 0, 12802.52]`，按 (Y,Z,X) 得 X=12802.52、Y=-131569.99 落在原生 bbox X[-70314.9,455135.4] Y[-188416.8,304339.4]；若按 (X,Y,Z) 则 X=-131569.99 越界。elec-01 `handle=10197A8` 直读 `(-273215.90, 203081.945)` 按 (X,Y,Z) 落在原生 bbox X[-349966.6,322833.4] Y[-255711.4,259469.9]；若交换则 Y=-273215.9 越界。
 - 内联串尾部 NUL 计入长度（`消防控制室` 10 字节、长度 11），需剥离；短 ASCII 串（如 `"1"` 长度 2 含 NUL）走 ASCII 兜底，不能交给 `TchTextCodec.DecodeByteString`（长度<2 时其返回 null）。
-- 渲染字高 = own `height`（纸面 mm，实测 3.5/5.0/8.64）× TEntityBase `d8`（标注比例，实测 50/100/200/400/500）；`d8` 非有限或 ≤0 时按 1.0 回落（与 `TarchAssembler.DecodeTextHeight` 同口径）。
+- 渲染字高 = own `height`（纸面 mm，实测 3.5/5.0/8.64）× TEntityBase `d8`（标注比例，实测 50/100/200/400/500）；`d8` 非有限、≤0 或 ≥1e6（荒谬上限守卫）时按 1.0 回落（与 `TarchAssembler.DecodeTextHeight` 同口径）。
 - 实测解出率（全量，5 标本）：**882/882 全部结构化解出**（872 条非空文本 + 10 条空文本）；逐标本：arch-s1 240/240（233+7）、arch-s2 43/43（42+1）、arch-s3 506/506（505+1）、elec-tdbe-01 48/48（47+1）、elec-tdbe-02 45/45（45+0）。
 - 样本断言基准（来自全量实测，测试以容差断言）：
 
@@ -148,6 +148,8 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
 - 未支持项中存在占几何类（`!IsAnnotationOnly`）→ Yellow（既有 guidance 逐字不变）；
 - 未支持项全部为纯标注类且存在原生实体 → **Advisory**：`Unsupported` 列出这些标注项，`Guidance = AdvisoryGuidance`（含「仅警示」「不阻断修改」），**修改放行**。
 - `GateDetector.BlocksEdits(report)` = `Level is Yellow or Red`；CLI `GateRefusesRun` 改用之；CLI `intake` exit：Green/Advisory→0、Yellow→2、Red→3；`EditViewModel.ApplyAsync` 仅拦 Yellow/Red，Advisory 编辑成功后把 `gate.Guidance` 并入 `EditResult.Warning`；`VisionScanMode` 仅 Red 拒绝（Advisory 继续，审计带 `level` 字段）。
+- **CLI 修改路径不静默**：`run`/`skill run`/`repl`/`agent` 在 Advisory 放行时向 stderr 输出 `AdvisoryGuidance`，并写审计 `gate-advisory`（source 对应 run/skill/repl/agent，params `{level, unsupportedCount, unparsedCount, guidance}`）。
+- **export 保真口径更严**：导出的衍生产物会静默丢失未支持天正对象（含纯标注类），因此 `export` 不接受 Advisory——仅 `GateLevel.Green` 放行；Yellow/Red 用原 guidance，Advisory 用导出专属拒绝文案（含「丢失」「拒绝导出」），均 `export-rejected` 留痕且不产衍生产物、先于运行时创建。
 - `SupportMatrixNotes.Build` 拆分未支持计数：
   - 几何类 >0：`含 {G} 个未解析天正几何对象，显示不完整（只读审查）`
   - 标注类 >0：`含 {A} 个未解析天正标注对象（仅警示，不阻断修改）`
@@ -160,7 +162,7 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
 2. **标本断言**（`SkippableFact`，夹具缺失跳过）：`TchTextDecoder`/`TchOverlay` 逐标本解出总数 = §2.1 分母（arch-s1 240、s2 43、s3 506、elec-01 48、elec-02 45），逐样本表断言 text/X/Y/height/rotation；空文本计数一致。
 3. **Overlay/Store/矩阵**：overlay 含 Texts、侧车往返、旧侧车缺 Texts 兼容、坏文本元素降级 Empty、`TchSupportMatrix`/`TchSessionSupportMatrix` 点亮/未点亮、working 重建兼容旧 sidecar。
 4. **渲染**：`TchRenderItems` 生成 Text 图元（位置/文本/字高/旋转/层色/Locked/`tch:{handle}:t`）；空文本与块/纸面跳过；`EditRouting` 拦截 `tch:` 句柄只读；MainViewModel/headless 下 elec-01 与 arch-s1 的 TCH_TEXT 图元计数断言。
-5. **闸口**：Data 单测（Advisory/Yellow/Red/Green 决策表、annotation-only 清单、默认阻断）；CLI `GatePolicyTests`（Advisory 不拒）、`intake` exit 0 + guidance；View `EditViewModelTests`（纯标注 census + 原生实体 → 允许编辑且 Warning 含警示；混入几何类 → 仍拒）、`SupportMatrixNotesTests` 新文案、`VisionScanMode` 审计 level；既有 Yellow/Red 测试不改语义（仅必要时文案/夹具更新）。
+5. **闸口**：Data 单测（Advisory/Yellow/Red/Green 决策表、annotation-only 清单、默认阻断）；CLI `GatePolicyTests`（Advisory 不拒）、`intake` exit 0 + guidance、`run`/`skill run`/`repl`/`agent` Advisory 警示 + `gate-advisory` 审计、`export` Advisory 仍拒绝且无产物；View `EditViewModelTests`（纯标注 census + 原生实体 → 允许编辑且 Warning 含警示；混入几何类 → 仍拒）、`SupportMatrixNotesTests` 新文案、`VisionScanMode` 审计 level；既有 Yellow/Red 测试不改语义（仅必要时文案/夹具更新）。
 6. **门禁**：相关测试项目全绿；合并前 ISTQB（Csharp测试）审查；文档回填 closure 实测。
 
 ## 5. 契约与兼容
@@ -174,13 +176,16 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
 | `GateReport.Guidance` | 仅 Advisory 新增文案；Yellow/Red/Green 文案逐字不变 |
 | `SupportMatrixNotes` | 未解析行拆为几何/标注两行（文案变更，测试同步） |
 | CLI `intake` | Advisory 时 `level="Advisory"`、`unsupported` 列标注项、exit 0 |
+| CLI `run`/`skill run`/`repl`/`agent` | Advisory 放行时 stderr 警示 + 新审计 kind `gate-advisory`（source=对应命令） |
+| CLI `export` | 仅 Green 放行（Advisory 亦 `export-rejected`，导出专属 guidance），保真优先于修改闸 |
 | 手改 golden / 标本 | 无（不涉及 golden 重生成） |
 
 ## 6. Closure（2026-12-26 实测）
 
 - **Batch 1 交付**：`TchTextDecoder`（3 容器）、`TchTextRecord`/`TchOverlay.Texts`/侧车 `texts`（旧侧车缺字段兼容 + 旧侧车缺 texts 时源重建）、`TchSupportMatrix` 点亮 `TCH_TEXT`、会话级矩阵含 Texts、`TchRenderItems` 只读 Text 图元、`TchClassNature` + `GateLevel.Advisory` + `SupportMatrixNotes` 三行拆分；CLI/View/VisionScan 消费方适配。
 - **标本实测**：`TCH_TEXT` 5 标本 **882/882** 解出（arch-s1 240、arch-s2 43、arch-s3 506、elec-tdbe-01 48、elec-tdbe-02 45；其中空文本 10 条：7/1/1/1/0）；§2.1 样本表 10 项断言（文本/坐标/缩放后字高/旋转；含 `(Y,Z,X)` 序与 V6 文本流容器、V5/V6 内联容器）全绿（`TchTextSpecimenTests`）。
-- **点亮后 elec-tdbe-01 口径**：census 205 = 已支持 94（TCH_TEXT 48 + TCH_WALL 40 + TCH_DIMENSION2 6）+ 未解析 111（几何类 49 + 纯标注类 62）；渲染额外产出 TCH_TEXT 文本图元（47 条非空 + 尺寸标注文本），样本 `tch:1551C:t` = 液位显示仪 / 字高 175 / TEL_TEXT，二次打开侧车恢复一致。
+- **点亮后 elec-tdbe-01 口径**：census 205 = 已支持 94（TCH_TEXT 48 + TCH_WALL 40 + TCH_DIMENSION2 6）+ 未解析 111（几何类 49 + 纯标注类 62）；渲染额外产出模型空间非空 TCH_TEXT 文本图元 19 条（elec-01 TCH_TEXT 48 条中纸面/块内/空文本按渲染空间规则跳过）+ 尺寸标注文本；样本 `tch:1551C:t` = 液位显示仪 / 字高 175 / TEL_TEXT，二次打开侧车恢复一致。
 - **闸口细化实测**：纯标注未解析 census（TCH_TEXT）+ 原生实体 → `Advisory`（不拦修改；EditViewModel 放行并在 Warning 附警示文案；CLI intake exit 0、run 执行 tx-commit 无 run-rejected；VisionScan stdout/审计 level=Advisory）；混入几何类 → 仍 `Yellow` 只读审查；全部未支持且零原生实体 → 仍 `Red`；未知/非天正类默认阻断（fail-safe）。
-- **门禁**（worktree `feat/tch-remaining-classes`）：`dotnet test CadAgent.sln` **4369 通过 / 0 失败 / 47 跳过**（Core 716、Data 1632、View 769、Cli 596 等 11 个项目全绿）；临时探针测试已删，工作区无遗留。
-- **未决/后续**：§2.2 其余文本类（MULTILEADER 741、DRAWINGNAME 81 等）与几何类按批次继续；V8/V10 TCH_TEXT own ver2<3 legacy 路 specimens 未观测，实现 fail-closed 返回 null；`TCH_SPACE`/`TCH_RECT` 等未列入纯标注白名单保持阻断。本 PR 未做 ISTQB 审查（合并前按惯例执行）。
+- **门禁**（worktree `feat/tch-remaining-classes`，ISTQB 补强后）：`dotnet test CadAgent.sln` **4399 通过 / 0 失败 / 47 跳过**（Core 740、Data 1633、View 770、Cli 600 等 11 个项目全绿）；临时探针测试已删，工作区无遗留。
+- **ISTQB 审查（PR #68）**：4 Important + 3 Minor 全部关闭/补强——① export 对 Advisory 仍拒绝（仅 Green 放行，导出专属 guidance，保真优先于修改闸）；② CLI `run`/`skill run`/`repl`/`agent` Advisory 放行时 stderr 警示 + 审计 `gate-advisory`；③ legacy 路 `TEntityFields count` 非 0 改 fail-closed；④ 解码器截断/非有限/选择子3/ver2 边界/非法 ver18/GUID/layout/非空 XDataMap/空文本流测试补齐；⑤ 侧车坏文本元素多态用例、渲染跳过条件、elec-01 模型空间非空文本 19 条计数、样本旋转/图层/Space 断言补齐；⑥ `d8` 比例有效域 (0,1e6) 文档化并测 NaN/Inf/负值/1e7 回落；⑦ 更新过时注释。
+- **未决/后续**：§2.2 其余文本类（MULTILEADER 741、DRAWINGNAME 81 等）与几何类按批次继续；V8/V10 TCH_TEXT own ver2<3 legacy 路 specimens 未观测，实现 fail-closed 返回 null；`TCH_SPACE`/`TCH_RECT` 等未列入纯标注白名单保持阻断。

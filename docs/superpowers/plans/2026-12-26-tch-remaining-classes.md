@@ -4,7 +4,7 @@
 
 **Goal:** 为 `TCH_TEXT` 落地结构化解码（5 标本 882/882）→ overlay/侧车 → Text 渲染图元 → 矩阵点亮，并把闸口细化为「几何未解析阻断修改、纯标注未解析仅警示（Advisory）」。
 
-**状态：全部任务完成（2026-12-26），门禁 4369 通过 / 0 失败 / 47 跳过。**
+**状态：全部任务完成（2026-12-26）；ISTQB 审查发现已补强，门禁 4399 通过 / 0 失败 / 47 跳过。**
 
 **Architecture:** Core 新增纯函数 `TchTextDecoder`（三载荷容器：V5/V6 内联、V6 文本流、V8/V10 加密路）与 `TchClassNature` 标注类清单；Data 扩展 `TchOverlay.Texts`/`TchOverlayStore`/`TchOverlayDecoder`/`TchSessionSupportMatrix`/`TchSupportMatrix` 与 `GateDetector` 的 `Advisory` 级别；View 扩展 `TchRenderItems` Text 图元与 `SupportMatrixNotes` 拆分文案；CLI/View 消费方按 `GateDetector.BlocksEdits` 适配。
 

@@ -66,7 +66,7 @@ public static class TchTextDecoder
         if (ver > 1 && d8 is null) return null;
         if (ver > 2 && ReadBitDouble(r) is null) return null;
         if (ver > 3 && r.ReadBits(8) is null) return null;
-        if (ver > 4 && r.ReadBitLong() is null) return null;
+        if (ver > 4 && r.ReadBitLong() is not 0) return null; // TEntityFields count 实测恒 0
 
         bool hasTextStream = textStream is { Length: > 0 };
         TchBitReader? tr = hasTextStream ? new TchBitReader(textStream!) : null;
@@ -129,7 +129,7 @@ public static class TchTextDecoder
         if (r.ReadBits(8) is null) return null;
         if (ver2 > 1 && r.ReadBits(8) is null) return null;
 
-        double scale = d8 is > 0 and < 1.0e6 ? d8.Value : 1.0;
+        double scale = ScaleOf(d8);
         return Build(text, pt[0]!.Value, pt[1]!.Value, paperHeight.Value, rot.Value, scale);
     }
 
@@ -215,7 +215,7 @@ public static class TchTextDecoder
             return null;
         }
         int ver2 = (int)ver2Raw;
-        double scale = d8 is > 0 and < 1.0e6 ? d8.Value : 1.0;
+        double scale = ScaleOf(d8);
 
         if (ver2 >= 3)
         {
@@ -249,6 +249,9 @@ public static class TchTextDecoder
 
         return null; // ver2<3 的 V8/V10 legacy own 路未观测：fail-closed 不猜
     }
+
+    private static double ScaleOf(double? d8) =>
+        d8 is double d && double.IsFinite(d) && d > 0 && d < 1.0e6 ? d : 1.0;
 
     private static TchTextGeom? Build(
         string text, double x, double y, double paperHeight, double rotationRad, double scale)

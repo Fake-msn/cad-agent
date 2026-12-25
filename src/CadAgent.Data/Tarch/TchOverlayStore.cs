@@ -77,7 +77,7 @@ public static class TchOverlayStore
             {
                 foreach (TchTextRecord t in sc.Texts)
                 {
-                    if (t is null || string.IsNullOrEmpty(t.Handle) || string.IsNullOrEmpty(t.DxfClass)
+                    if (t is null || string.IsNullOrWhiteSpace(t.Handle) || string.IsNullOrWhiteSpace(t.DxfClass)
                         || t.Text is null
                         || !double.IsFinite(t.X) || !double.IsFinite(t.Y)
                         || !double.IsFinite(t.Height) || t.Height <= 0

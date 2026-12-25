@@ -29,7 +29,8 @@ public class TchTextSpecimenTests
     }
 
     private static void AssertSample(
-        List<TchTextRecord> texts, string handle, string expectedText, double x, double y, double height)
+        List<TchTextRecord> texts, string handle, string expectedText, double x, double y, double height,
+        double? rotation = null, string? layer = null)
     {
         TchTextRecord rec = texts.Single(t => string.Equals(t.Handle, handle, StringComparison.OrdinalIgnoreCase));
         Assert.Equal("TCH_TEXT", rec.DxfClass);
@@ -37,6 +38,9 @@ public class TchTextSpecimenTests
         Assert.Equal(x, rec.X, 1);
         Assert.Equal(y, rec.Y, 1);
         Assert.Equal(height, rec.Height, 1);
+        Assert.Null(rec.Space);
+        if (rotation is double rot) Assert.Equal(rot, rec.RotationRad, 3);
+        if (layer is not null) Assert.Equal(layer, rec.Layer);
     }
 
     [SkippableFact]
@@ -50,7 +54,7 @@ public class TchTextSpecimenTests
         Assert.Equal(240, ok);
         Assert.Equal(7, empty);
         Assert.Equal(240, texts.Count);
-        AssertSample(texts, "17B", "详幕施", 12802.52, -131569.99, 1400.0);
+        AssertSample(texts, "17B", "详幕施", 12802.52, -131569.99, 1400.0, rotation: 0.0);
         AssertSample(texts, "182", "不保温不上人屋面", -5155.82, -143917.89, 175.0);
     }
 
@@ -64,7 +68,7 @@ public class TchTextSpecimenTests
         Assert.Equal(43, total);
         Assert.Equal(43, ok);
         Assert.Equal(1, empty);
-        AssertSample(texts, "A15", "丰   安   路", 17144625.43, 30263046.84, 4320.0);
+        AssertSample(texts, "A15", "丰   安   路", 17144625.43, 30263046.84, 4320.0, rotation: 5.766721769);
         AssertSample(texts, "10", "", 59366.52, 53135.64, 250.0);
     }
 
@@ -92,7 +96,8 @@ public class TchTextSpecimenTests
         Assert.Equal(48, total);
         Assert.Equal(48, ok);
         Assert.Equal(1, empty);
-        AssertSample(texts, "1551C", "液位显示仪", 181201.52, 226204.89, 175.0);
+        Assert.Equal(19, texts.Count(t => t.Space is null && t.Text.Length > 0)); // 模型空间非空渲染口径
+        AssertSample(texts, "1551C", "液位显示仪", 181201.52, 226204.89, 175.0, rotation: 0.0, layer: "TEL_TEXT");
         AssertSample(texts, "10197A8", "弱电系统图（一）", -273215.90, 203081.94, 500.0);
     }
 
