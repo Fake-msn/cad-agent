@@ -1,5 +1,6 @@
 using CadAgent.Core;
 using CadAgent.Data;
+using CadAgent.Data.Tarch;
 using CadAgent.View.Rendering;
 
 namespace CadAgent.View.ViewModels;
@@ -42,9 +43,14 @@ public sealed class MainViewModel
             // （含已验证空 census——二次打开同图免重读源 DWG，项3 §5.1 R9 语义扩展）。
             // 单文件多源互斥限制见 UnparsedCensusStore 注释；Save 尽力写（只读项目不抛）。
             var persisted = UnparsedCensusStore.LoadTrusted(projectDir, drawingPath, out bool verifiedEmpty);
-            _session = DrawingSession.Load(drawingPath, persisted, verifiedEmpty);
+            var persistedTch = TchOverlayStore.Load(projectDir, drawingPath);
+            _session = DrawingSession.Load(drawingPath, persisted, verifiedEmpty, persistedTch);
             if (!verifiedEmpty && File.Exists(drawingPath))
+            {
                 _ = UnparsedCensusStore.Save(projectDir, drawingPath, _session.Unparsed);
+                if (!_session.TchOverlay.IsEmpty)
+                    _ = TchOverlayStore.Save(projectDir, drawingPath, _session.TchOverlay);
+            }
             // 项3 终审 Important 2：重活（Build + 幅面登记簿）与 Load 同处后台任务
             // （LoadAsync 的 Task.Run），结果由 MainWindow 消费（Items/Sheets）。
             _items = RenderModelBuilder.Build(_session);

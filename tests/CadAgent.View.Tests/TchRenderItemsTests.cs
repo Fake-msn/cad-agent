@@ -1,0 +1,125 @@
+using ACadSharp;
+using CadAgent.Core;
+using CadAgent.Core.Cad.Tarch;
+using CadAgent.Data;
+using CadAgent.Data.Tests;
+using CadAgent.Data.Tarch;
+using CadAgent.View.Editing;
+using CadAgent.View.Rendering;
+
+namespace CadAgent.View.Tests;
+
+public class TchRenderItemsTests
+{
+    [Fact]
+    public void Build_WallInjectedAsLockedPolyline_BlockScopedSkipped()
+    {
+        var overlay = new TchOverlay(
+            new[]
+            {
+                new TchGeomRecord("29E", "TCH_WALL", "WALL", null,
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0), (10.0, 5.0) }, false) }),
+                new TchGeomRecord("B2", "TCH_WALL", "WALL", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0) }, false) }),
+            },
+            Array.Empty<TarchDecodedRecord>());
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        RenderItem wall = Assert.Single(items);
+        Assert.Equal(RenderKind.Polyline, wall.Kind);
+        Assert.Equal("tch:29E:0", wall.Handle);
+        Assert.Equal("WALL", wall.Layer);
+        Assert.True(wall.Locked);
+        Assert.False(wall.Closed);
+        Assert.Equal(3, wall.Points.Count);
+    }
+
+    [Fact]
+    public void Build_DimSegmentsAndLabels_InjectedLocked()
+    {
+        var run = new TchDimensionRunView(0, 0, 0, 0, 50.0, null,
+            new[] { 100.0, 200.0 }, new[] { "100", "200" }, null);
+        var rec = new TarchDecodedRecord("318D", "TCH_DIMENSION2", TarchEntityKind.Dimension, "PUB_DIM", null,
+            Array.Empty<string>(), new Dictionary<string, string?>(), Array.Empty<TchPointTriple>(),
+            "none", 10, Array.Empty<string>(), run);
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), new[] { rec });
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        List<RenderItem> lines = items.Where(i => i.Kind == RenderKind.Line).ToList();
+        List<RenderItem> texts = items.Where(i => i.Kind == RenderKind.Text).ToList();
+        Assert.Equal(2, lines.Count);
+        Assert.Equal(2, texts.Count);
+        Assert.All(lines, l => Assert.True(l.Locked));
+        Assert.Contains(lines, l => l.Handle == "tch:318D:0");
+        Assert.All(texts, t => Assert.True(t.Locked));
+        Assert.Contains(texts, t => t.Text == "100" && t.TextHeight == 150.0 && t.Handle == "tch:318D:0:t");
+        Assert.Contains(texts, t => t.Text == "200" && t.Handle == "tch:318D:1:t");
+    }
+
+    [Fact]
+    public void Build_SessionOverlay_AppendedByRenderModelBuilder()
+    {
+        string dxf = DxfFixture.CreateTempDxf(DxfFixture.AddSampleLine);
+        try
+        {
+            var overlay = new TchOverlay(
+                new[]
+                {
+                    new TchGeomRecord("A1", "TCH_WALL", "WALL", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 0.0) }, false) }),
+                },
+                Array.Empty<TarchDecodedRecord>());
+            DrawingSession session = DrawingSession.Load(dxf, null, false, overlay);
+
+            IReadOnlyList<RenderItem> items = RenderModelBuilder.Build(session);
+
+            Assert.Contains(items, i => i.Handle == "tch:A1:0" && i.Kind == RenderKind.Polyline && i.Locked);
+            Assert.Contains(items, i => i.Kind == RenderKind.Line); // 原生 Line 照常
+        }
+        finally { File.Delete(dxf); }
+    }
+
+    [Fact]
+    public void EditRouting_LockedTchHandle_ReasonIsTchReadOnly()
+    {
+        var vp = new LayoutViewportContext("Q1", (0, 0), 100, 100, 100, (0, 0), 0);
+        var item = new RenderItem(RenderKind.Polyline, new[] { (0.0, 0.0), (1.0, 0.0) }, "WALL", 0xFFFFFF,
+            null, 0, 0, "tch:29E:0", Locked: true);
+
+        EditRoute route = EditRouting.Route(vp, item, (0, 0));
+
+        Assert.Equal(EditSpaceIntent.Locked, route.Intent);
+        Assert.Equal("天正对象只读（已解析显示，不参与编辑）", route.Reason);
+    }
+
+    [Fact]
+    public void MainViewModel_LoadsPersistedTchOverlay_AndPassesToSession()
+    {
+        string dxf = DxfFixture.CreateTempDxf(DxfFixture.AddSampleLine);
+        string projectDir = Directory.CreateTempSubdirectory("view-tch-overlay").FullName;
+        try
+        {
+            var overlay = new TchOverlay(
+                new[]
+                {
+                    new TchGeomRecord("A1", "TCH_WALL", "WALL", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 0.0) }, false) }),
+                },
+                Array.Empty<TarchDecodedRecord>());
+            Assert.True(TchOverlayStore.Save(projectDir, dxf, overlay));
+
+            var vm = new CadAgent.View.ViewModels.MainViewModel(dxf, projectDir);
+
+            Assert.Null(vm.ErrorMessage);
+            Assert.False(vm.Session.TchOverlay.IsEmpty);
+            Assert.Contains(vm.Items, i => i.Handle == "tch:A1:0" && i.Kind == RenderKind.Polyline && i.Locked);
+        }
+        finally
+        {
+            File.Delete(dxf);
+            try { Directory.Delete(projectDir, true); } catch { }
+        }
+    }
+}
