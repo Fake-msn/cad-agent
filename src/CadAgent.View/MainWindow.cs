@@ -1219,6 +1219,22 @@ public sealed class MainWindow : Window
         roomOverlayToggles.Children.Add(showRooms);
         roomOverlayToggles.Children.Add(showObstacles);
 
+        // manual-room T6：「从选中图形设为房间」+ 房间名输入框（可留空）——Click 走
+        // TryMakeRoomFromSelection（与 CLI semantic make-room 同一服务 ManualRoomService，
+        // 无第二套几何/去重逻辑；只改 overlay 不动图纸）。
+        var roomNameInput = new TextBox
+        {
+            Watermark = "房间名（可留空）",
+            Margin = new Thickness(4, 2)
+        };
+        RoomNameInput = roomNameInput;
+        var makeRoom = new Button { Content = "从选中图形设为房间", Margin = new Thickness(4, 2) };
+        makeRoom.Click += (_, _) => TryMakeRoomFromSelection();
+        MakeRoomButton = makeRoom;
+        var makeRoomRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        makeRoomRow.Children.Add(makeRoom);
+        makeRoomRow.Children.Add(roomNameInput);
+
         ListBox roomList = DeepReadSection<RoomCandidateRow>(roomCandidates.Rows, r =>
             $"{r.Id} · {r.Name ?? "—"} · {r.SheetId ?? "—"} · {r.AreaText} · {r.ConfidenceText}"
             + $"{Environment.NewLine}{r.StateText}");
@@ -1253,6 +1269,8 @@ public sealed class MainWindow : Window
         roomCandidatePanel.Children.Add(roomError);
         DockPanel.SetDock(roomOverlayToggles, Dock.Top);
         roomCandidatePanel.Children.Add(roomOverlayToggles);
+        DockPanel.SetDock(makeRoomRow, Dock.Top);
+        roomCandidatePanel.Children.Add(makeRoomRow);
         DockPanel.SetDock(roomButtons, Dock.Top);
         roomCandidatePanel.Children.Add(roomButtons);
         DockPanel.SetDock(roomStatus, Dock.Top);
@@ -1782,6 +1800,12 @@ public sealed class MainWindow : Window
 
     /// <summary>房间候选 overlay 错误文本（semantic.json 损坏/IO 失败时可见）。</summary>
     public TextBlock? RoomCandidateError { get; }
+
+    /// <summary>手动设房间：房间名输入框（manual-room T6；可留空 → 候选名 null）。</summary>
+    public TextBox? RoomNameInput { get; }
+
+    /// <summary>手动设房间按钮「从选中图形设为房间」（manual-room T6；Click → TryMakeRoomFromSelection）。</summary>
+    public Button? MakeRoomButton { get; }
 
     /// <summary>房间叠加开关（有房间才可勾选；默认关）。</summary>
     public CheckBox? ShowRoomsCheck { get; }
@@ -2659,6 +2683,64 @@ public sealed class MainWindow : Window
         _roomOverlay = TryLoadRoomOverlay();
         RoomCandidates.ReplaceOverlay(_roomOverlay);
         UpdateRoomPanel();
+    }
+
+    /// <summary>
+    /// manual-room T6：从画布选中图形设为房间候选——与 CLI <c>semantic make-room</c> 同一服务入口
+    /// （<see cref="CadAgent.Data.Semantic.ManualRoomService.Create"/>），View 不另写几何/去重逻辑。
+    /// 选中句柄取 <see cref="CanvasViewModel.SelectedHandle"/>：未选中 → 错误行明文 + false（不审计、
+    /// 不落盘）；几何拒收 → manual-room-rejected 审计 + 错误行 + false（overlay 零变更）；
+    /// 成功 → <b>overlay.Save 落盘先于 manual-room-created 审计</b> → Refresh 候选面（待确认行）+
+    /// 重推面板/画布叠加。落盘失败（Save 抛异常）→ 不留声称成功的审计行，错误行走错误行通道。
+    /// 所有异常 catch → SetRoomOverlayError（不崩 UI，崩溃防护 C1）。
+    /// SheetId 取当前幅面（spec §4：无则 null）；审计 Session="view"、Source="view-room"
+    /// （与面板 room-confirmed 同源口径），前后哈希一致（不写图纸）。
+    /// </summary>
+    internal bool TryMakeRoomFromSelection()
+    {
+        if (Canvas?.SelectedHandle is not string handle)
+        {
+            SetRoomOverlayError("请先在画布选中图形（闭合多段线 / 圆 / 矩形的一条边）");
+            return false;
+        }
+        // 编辑/对比/对话在途闸（镜像 OnDeleteClickAsync 首行结构闸）：本入口读 _session.Doc
+        // 与 ComputeHash（ApplyAsync 在 Task.Run 上并发写 Doc），在途期间拒绝而非并发读。
+        if (_roomOverlay is null || _editBusy || _diffBusy || ChatBusy)
+        {
+            SetRoomOverlayError(_roomOverlay is null
+                ? "房间叠加层未加载，无法设为房间"
+                : "编辑/对比/对话操作在途，请等待完成后再设为房间");
+            return false;
+        }
+        try
+        {
+            var op = _auditIdentity?.Current ?? new OperatorIdentity("unknown", Role.Draw);
+            string hash = "";
+            try { hash = _session.ComputeHash(); }
+            catch (Exception) { /* 哈希不可得不阻断人工设房间：审计前后哈希留空串 */ }
+            var r = CadAgent.Data.Semantic.ManualRoomService.Create(
+                _roomOverlay, _session, new[] { handle }, RoomNameInput?.Text, 10, _currentSheetId);
+            void Audit(string kind, object payload) => _writeAudit?.Append(new AuditEntry(
+                DateTimeOffset.UtcNow, op.Account, op.Role.ToString(), "view", "view-room",
+                kind, handle, JsonSerializer.Serialize(payload), hash, hash, "", ""));
+            if (!r.Ok)
+            {
+                Audit("manual-room-rejected", new { handle, reason = r.Error });
+                SetRoomOverlayError(r.Error);
+                return false;
+            }
+            _roomOverlay.Save(_roomOverlayPath); // 落盘先于审计
+            Audit("manual-room-created", new
+            {
+                id = r.Candidate!.Id, name = r.Candidate.Name, polygonHash = r.Candidate.PolygonHash,
+                areaM2 = r.Candidate.AreaM2, handle,
+            });
+            RoomCandidates?.Refresh();
+            UpdateRoomPanel(); // Refresh 只在 StatusMessage/IsStale 变化时经 PropertyChanged 间接触发；显式重推
+            SetRoomOverlayError(null);
+            return true;
+        }
+        catch (Exception ex) { SetRoomOverlayError(ex.Message); return false; }
     }
 
     /// <summary>
