@@ -25,19 +25,34 @@ public class ManualRoomServiceTests : IDisposable
                 new() { Location = new CSMath.XY(100, 4100) },
             };
             doc.Entities.Add(new LwPolyline(pts) { IsClosed = true, Layer = layer });
+            // 旋转 45° 的菱形（非轴对齐）：全部边 dx、dy 均 > 0 → Flags=Rotated 且 InscribeRect=null。
+            var rotated = new List<LwPolyline.Vertex>
+            {
+                new() { Location = new CSMath.XY(6000, 5000) },
+                new() { Location = new CSMath.XY(7000, 6000) },
+                new() { Location = new CSMath.XY(6000, 7000) },
+                new() { Location = new CSMath.XY(5000, 6000) },
+            };
+            doc.Entities.Add(new LwPolyline(rotated) { IsClosed = true, Layer = layer });
         });
         _session = DrawingSession.Load(_path);
     }
 
     public void Dispose() => File.Delete(_path);
 
-    private string HandleOf<T>() where T : Entity => _session.Doc.Entities.OfType<T>().Single().Handle.ToString();
+    private string AxisPolylineHandle() => ClosedPolylineHandleAt(100, 100);
+    private string RotatedPolylineHandle() => ClosedPolylineHandleAt(6000, 5000);
+
+    private string ClosedPolylineHandleAt(double x, double y) => _session.Doc.Entities
+        .OfType<LwPolyline>()
+        .Single(p => p.Vertices.Any(v => Math.Abs(v.Location.X - x) < 1e-3 && Math.Abs(v.Location.Y - y) < 1e-3))
+        .Handle.ToString();
 
     [Fact]
     public void Create_ClosedPolyline_CandidateFieldsPerSpec()
     {
         var o = new SemanticOverlay();
-        var r = ManualRoomService.Create(o, _session, new[] { HandleOf<LwPolyline>() }, "商铺", sheetId: "S0");
+        var r = ManualRoomService.Create(o, _session, new[] { AxisPolylineHandle() }, "商铺", sheetId: "S0");
         Assert.True(r.Ok);
         var c = r.Candidate!;
         Assert.StartsWith("room-manual-", c.Id);
@@ -57,7 +72,7 @@ public class ManualRoomServiceTests : IDisposable
     public void Create_NullName_StoredAsNull() // 显示层回退 (未命名)
     {
         var o = new SemanticOverlay();
-        var r = ManualRoomService.Create(o, _session, new[] { HandleOf<LwPolyline>() }, null);
+        var r = ManualRoomService.Create(o, _session, new[] { AxisPolylineHandle() }, null);
         Assert.True(r.Ok);
         Assert.Null(r.Candidate!.Name);
     }
@@ -66,7 +81,7 @@ public class ManualRoomServiceTests : IDisposable
     public void Create_Idempotent_SameGeometry_SameId_NoTwin()
     {
         var o = new SemanticOverlay();
-        string h = HandleOf<LwPolyline>();
+        string h = AxisPolylineHandle();
         var r1 = ManualRoomService.Create(o, _session, new[] { h }, "A");
         var r2 = ManualRoomService.Create(o, _session, new[] { h }, "B");
         Assert.Equal(r1.Candidate!.Id, r2.Candidate!.Id);
@@ -78,7 +93,7 @@ public class ManualRoomServiceTests : IDisposable
     public void Create_SameGeometryAsScanCandidate_UpdatesInPlace_KeepsScanId_ResetsConfirm()
     {
         var o = new SemanticOverlay();
-        var manual = ManualRoomService.Create(o, _session, new[] { HandleOf<LwPolyline>() }, null).Candidate!;
+        var manual = ManualRoomService.Create(o, _session, new[] { AxisPolylineHandle() }, null).Candidate!;
         var scanTwin = manual with
         {
             Id = "room-9F1", Provenance = Provenance.NativeParameter, Confidence = 0.75,
@@ -86,7 +101,7 @@ public class ManualRoomServiceTests : IDisposable
         };
         o = new SemanticOverlay();
         o.UpsertRoomCandidate(scanTwin);
-        var r = ManualRoomService.Create(o, _session, new[] { HandleOf<LwPolyline>() }, "新名");
+        var r = ManualRoomService.Create(o, _session, new[] { AxisPolylineHandle() }, "新名");
         Assert.True(r.Ok);
         Assert.Single(o.RoomCandidates);
         Assert.Equal("room-9F1", o.RoomCandidates[0].Id);      // 沿用扫描 Id
@@ -107,10 +122,30 @@ public class ManualRoomServiceTests : IDisposable
     }
 
     [Fact]
-    public void Create_ThreeHandles_Refuses()
+    public void Create_ThreeHandles_Refuses_WithDispatchMessage_NoOverlayMutation()
     {
         var o = new SemanticOverlay();
-        var r = ManualRoomService.Create(o, _session, new[] { "1", "2", "3" }, "x");
+        // 真实且可解析的句柄（同一实体重复三次）→ 通过句柄解析循环，进入 entities.Count==3 的 else 分派分支。
+        string h = AxisPolylineHandle();
+        var r = ManualRoomService.Create(o, _session, new[] { h, h, h }, "x");
         Assert.False(r.Ok);
+        Assert.Contains("需 1 个", r.Error);
+        Assert.Contains("或 4 条线", r.Error);
+        Assert.Empty(o.RoomCandidates);
+    }
+
+    [Fact]
+    public void Create_RotatedPolyline_FlagsRotated_InscribeRectNull()
+    {
+        var o = new SemanticOverlay();
+        var r = ManualRoomService.Create(o, _session, new[] { RotatedPolylineHandle() }, "斜房间");
+        Assert.True(r.Ok);
+        var c = r.Candidate!;
+        Assert.Equal(RoomCandidateFlags.Rotated, c.Flags);
+        Assert.Null(c.InscribeRect);
+        Assert.Equal(2.0, c.AreaM2, 1);                        // 对角线 2000×2000 的菱形 = 2 m²
+        Assert.Equal(64, c.PolygonHash.Length);
+        Assert.StartsWith("room-manual-", c.Id);
+        Assert.Single(o.RoomCandidates);
     }
 }
