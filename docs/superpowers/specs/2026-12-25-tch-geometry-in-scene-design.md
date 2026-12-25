@@ -1,0 +1,146 @@
+# TCH 几何入场景（tch_geometry_in_scene）切片·设计 spec
+
+**日期**：2026-12-25　**状态**：设计定稿待评审　**前置**：PR #65（TCH_DIMENSION2 两代结构化解码，待合）；dim-audit 切片（PR #63 已合）
+
+## 0. 目标与范围
+
+**痛点**：`archinfo dimaudit` 在真实天正图纸上锚点/链异常量偏大——arch-s1 实测 835 锚点 / 926 链（均截断），真炸开件场景实测 646 / 945。根因不是判据错，而是**场景（NormalizedScene）缺了 TCH 自有几何 / 块内几何**，TCH 尺寸锚点无约束可吸。
+
+**目标**：
+1. 让 dim-audit 的 `NormalizedScene` 覆盖 TCH 自有几何与 INSERT 块内几何（含变换），把「TCH 尺寸锚点落在场景外」造成的假孤立/假断链压下来；
+2. 让 **headless（identity，无 AutoCAD 炸开）** 与 **真炸开件** 两条链的场景口径一致；
+3. 把 TCH 记录的空间归属（模型空间 vs 块定义内）补对，块内局部坐标不再被当世界坐标审计。
+
+**范围内**：T1 归因定位；T2 块内 TCH 实体归属修正；T3 场景块展开；T4 原生解码 TCH 实体几何并入场景；T5 坐标帧/锚点语义核对 + golden 重生成 + 收口。
+
+**范围外**：编辑/回写；UI/报告渲染；非几何 TCH 字段的全量语义化；块内 TCH 尺寸按 INSERT 多实例展开入审计（本切片先「排除 + 计数披露」，留后续按需另开）；普通 DIMENSION 提取口径变更。
+
+**已定分叉（用户 2026-12-25 作答）**：四项全选——「锚点对不上先查因（T1 先行）+ 炸开/块内几何入场景 + 原生解码 TCH 实体几何 + 块内 TCH 实体归属修正」，以 arch-s1 835 锚点 / 926 链偏大（TCH 自定义尺寸锚点落在非原生几何上）为靶子。
+
+## 1. 现状实测（设计依据，可复现）
+
+### 1.1 两条场景链的审计结果（arch-s1）
+
+生成链：`DrawingSession.Load(副本) + TarchDecodeService.DecodeFile(原件) → DimAuditService.Run(..., ArchRuleSet.Empty, null, "ok", false, [])`。
+
+| 场景来源 | 实体量 | dimCount | 来源 (ord, tarch, dedupe) | anchorTotal | chainTotal |
+|---|---|---|---|---|---|
+| 原件（identity-override，golden 口径） | 4,991 | 2020 | (12, 2008, 0) | **835**（截断） | **926**（截断） |
+| 真炸开件（`outputs/archinfo-acceptance/s1/...exploded.dwg`） | 130,864（LINE 118,037 等） | 2008 | (0, 2008, 0) | **646**（截断） | **945**（截断） |
+
+→ 真炸开把 TCH 展开成原生几何后，锚点只降 835→646，主因并不止「没炸开」。
+
+### 1.2 TCH 解码记录的几何形态（arch-s1，2287 条）
+
+- 带 `PointTriples` 的记录 1,013 条，仅限：`TCH_DIMENSION2` 668、`TCH_TEXT` 231、`TCH_OPENING` 59、`TCH_DRAWINGNAME` 32、`TCH_SPACE` 10、`TCH_EQUIPMENT` 10、`TCH_MULTILEADER` 3。
+- **无任何几何**：`TCH_WALL` 305、`TCH_ELEVATION` 320、`TCH_CURTAIN_WALL` 57、`TCH_COLUMN` 46、`TCH_AXIS_LABEL` 20、`TCH_ARROW` 142 等。
+
+### 1.3 块内 TCH 实体（块局部坐标被误当世界坐标）
+
+- 166 个块中，`R54QA3H5` 块定义内嵌有 8 条 `TCH_DIMENSION2`（handle `1D4F,1D50,1D51,1D52,1D54,1D55,1D56,1D57`；该块原生实体 handle `1D48..1D4E` 后跳空 `1D4F..1D57` 再续 `1D58`，可对号）。
+- 实测 1D4F 解码锚点 `(343128.9, -225558.2)` 正是块内 LINE `1D48`/`1D49` 的端点（**块局部坐标**）；该块在模型空间以 `(-151416.64, 82325.55)` / `(-151416.64, 68361.67)` 两处 INSERT（scale=1）插入，世界坐标在另一处。
+- 现 audit 按世界坐标审计这批记录 → 必然孤立/错链（排序后孤立锚点样本头部即 `1D4F/1D50/1D51/1D52`）。
+
+### 1.4 锚点坐标与图面几何对不上（T1 待查因）
+
+- 例 318D（层 `PUB_DIM`）：解码 `anchor=(-431434.9513, 20512.1001)`、`dir=π`、`offset=9.2481`、segments `[1060,1500,1500,1060,1280×5]`；数值自洽，但 exploded 模型空间**负 x 区域无任何实体**，同 y 带（`20512~20513`）的真几何在 `x≈+432510 / +433994` 一侧。
+- 说明部分锚点存在**坐标帧 / 锚点语义**层面的问题，不是"往场景里加几何"能解决的；需要 T1 逐条归因。
+
+### 1.5 块展开单独做的收益（探针，非结论）
+
+- 用 `BlockWalker`（含嵌套块变换）走出 324,764 条线段；截断后的 200 条孤立锚点里，落在块几何 1 / 5 / 25 / 100 单位内的仅 0 / 0 / 2 / 6 条（194 条 >100）。
+- 单独做「块展开」收益有限——必须与 T1 归因、T2 归属、T4 TCH 原生几何合起来看。
+
+## 2. 设计（按阶段推进，T1 先行，有决策门）
+
+```
+原件 DWG ──┬─► TarchDecodeService（现有）+ 空间归属（T2）
+           │        └─► TCH 几何解码（T4：TCH_WALL/COLUMN/…）──┐
+           ├─► SceneBuilder（现有 native 类型）
+           │        ├─► + INSERT 块展开（T3，Affine 变换）       ├─► NormalizedScene
+           │        └─► + TCH 原生几何注入（T4）                 │
+           └─► DimAuditService.Run（现有）◄──────────────────────┘
+                     └─► T5 坐标帧/锚点语义修正 + golden 重生成 + 收口
+```
+
+### 2.1 T1 归因定位（先行，产出实测清单）
+
+- 诊断（测试/harness 或一次性工具，结论归档 `outputs/tch-geom-scene/`）把 5 标本的每条锚点异常归入互斥类别：
+  1. `block-local`：记录属于块定义内（T2 元数据/块区间实测）；
+  2. `scene-missing`：场景无对应 TCH 几何（原图 identity 无炸开）；
+  3. `frame-mismatch`：锚点参数自洽但坐标/语义与图面几何对不上（如 §1.4）；
+  4. `genuine`：真孤立/真假锚点。
+- 同时核对真炸开件场景的 `block-local`（块内 dim 是否仍在 exploded 中）与 `frame-mismatch` 占比。
+- **验收**：5 标本 `anchorTotal` == 四类计数之和（逐条可追）；给出各类占比与处置结论（哪些由 T2/T3/T4 消、哪些需 T5 修帧/语义）；据此确认 T4 的类优先级。
+- 若 T1 证明「场景缺 TCH 墙/柱几何」确为主因，T4 全力投入；否则如实缩减 T4 范围。
+
+### 2.2 T2 块内 TCH 实体归属修正
+
+- **捕获上下文**：ACadSharp 捕获补丁在 `captureTchPayload` 时记录载荷所属空间（Model / Paper / 块记录 handle+名）→ `TchRawPayload` 增 `BlockHandle`（或等价字段；模型空间为 null）。
+- **记录层**：`TarchDecodedRecord` 增可选空间归属字段（`null`=模型空间兼容旧侧车；块内=块名/句柄）；**10 键查看口投影不变**（`TarchRecordView` 不加键）；侧车旧文件无字段=null 容错。
+- **审计层**：`DimGeomAdapter.AdaptTarch` 只收模型空间 TCH_DIMENSION2；块内记录**排除**并加确定性 warning 披露（`块内 TCH_DIMENSION2 已排除: n 条`），不静默吞。块内 dim 的「按 INSERT 变换展开」不在本切片（范围外）。
+- **验收**：`R54QA3H5` 的 8 条 dim2 不再产生世界坐标锚点异常；warning 计数=8；其余 4 标本核对无块内 dim（若实测有，同口径处理并披露）；golden 随 T5 重生成。
+
+### 2.3 T3 场景块展开（INSERT → NormalizedScene）
+
+- `SceneBuilder` 支持 `Insert` 展开：按 `Affine.InsertAffine` 逐层叠加变换（平移/旋转/缩放/基点；嵌套块递归，环守卫=块名访问栈，深度上限如 32）。
+- 块内支持类型沿用现有集合：`LINE / LWPOLYLINE / POLYLINE2D（含 bulge 弧）/ ARC / CIRCLE / ELLIPSE / POINT / SOLID / 3DFACE`。
+- 变换语义：点/顶点施加刚体+缩放仿射；圆/弧/椭圆（含 bulge 弧）按 `ProjectedArc` 的 `(center, u, v)` 基向量变换（非均匀缩放下自然成椭圆）；镜像（行列式<0）时扫掠方向/绕向随变换校正。
+- 句柄路径：块内实体 `HandleHex = "{insertHandle}:{i}"`（或与 BlockWalker 同 convention，避免与顶层句柄撞键）；层名按 R-9 规则路由；块内标注/非几何实体静默跳过，不支持类型并入既有 skipped 计数 warning。
+- **验收**：单测钉死平移 / 旋转 / 均匀缩放 / 非均匀缩放（弧→椭圆）/ 嵌套 / 环守卫 / 退化空实体；s1 实测披露新增 scene 实体数与 dim-audit 前后对比。
+
+### 2.4 T4 原生解码 TCH 实体几何 → 场景
+
+- **优先级（按 arch-s1 数量与锚点靶子）**：`TCH_WALL`(305) → `TCH_COLUMN`(46) → `TCH_CURTAIN_WALL`(57) → `TCH_OPENING`(63) → `TCH_AXIS_LABEL`(20)。
+- **方法**：沿用 TCH_DIMENSION2 的逆向路径——Ghidra 反编译各类 `dwgInFields`/own 层字段（AC1027 V8/V10 加密路 + AC1018 V5 内联路，按 dim2 已有两代架构）；解出几何（墙基线/双线/轮廓多段线/Bulge/点列等）。
+- **落点**：
+  - Core `Cad/Tarch/`：逐类解码器（如 `TchWallGeomDecoder`），输出 `TchGeomRecord(Handle, Class, Layer, Polylines/Segments/Arcs)`；
+  - Data：`SceneBuilder` 消费 TCH 几何 → `SceneEntity`（`EType` 标 `TCH_<CLASS>`，`Layer`=载荷层名，`HandleHex="tch:{handle}"`），与原生/块展开实体同入场景；
+  - 不改 `TarchRecordView` 10 键投影（几何字段不进 10 键）；需要查看口/侧车透出时另加可选字段（旧侧车容错）。
+- **逐类门禁**：每类独立验收——标本解出率（arch-s1 该数 / 全量直方图）、几何与图面/DXF 对拍样本、注入场景后 dim-audit `anchorTotal/chainTotal` 实测对比；**解不动的类如实停损披露、不入场景**（不阻塞已得类）。
+- **重复几何**：真炸开件场景已含 TCH 炸开几何 + 原生注入几何可能并存——几何冗余不影响吸附判据，但必须在验收表里列出「identity + TCH 注入」与「真炸开」两口径的 `anchor/chain` 对比与差异说明。
+- **验收**：至少 `TCH_WALL` 解出并注入后 arch-s1 identity 口径锚点/链异常实测下降（数值如实记录）；其余类按门禁推进或停损披露。
+
+### 2.5 T5 坐标帧 / 锚点语义核对 + golden 重生成 + 收口
+
+- 按 T1 结论：若为解码帧错误（如某批记录坐标系/符号问题）修 `TchEncDim2Decoder` / `TchDim2V5Decoder` 的映射并补单测；若为锚点语义（如 origin 非测量段起点）调整适配口径并在 spec 披露。
+- 重生成 5 份 `tests/fixtures/dim-audit-golden/*.json`（同生成链，实测不手改）；同步 `ExpectedTarchDimension2`、`dimensionSources` 守恒与样本断言。
+- 补单测：块内 TCH 排除（合成侧车/记录）、SceneBuilder 块展开、TCH 几何解码（合成+真实标本）、TCH 几何注入场景。
+- 文档：本 spec 回填 closure 实测表（每标本 before/after `anchorTotal/chainTotal`、TCH 几何注入计数、块内排除计数）。
+- 收口门禁：Core/Data/CLI 相关全量；合并前 ISTQB 审查；按 `docs/superpowers/plans/2026-12-25-tch-geometry-in-scene.md` 分批绿。
+
+## 3. 契约与兼容
+
+| 面 | 变化 |
+|---|---|
+| `TchRawPayload` | 增可选空间归属字段（ACadSharp 捕获补丁；旧调用默认 null） |
+| `TarchDecodedRecord` | 增可选空间归属字段；`TarchJson.Project` 10 键不变；旧侧车缺字段=null 容错 |
+| dim-audit `dimensionSources` | 不改 5 字段结构；块内排除走 `warnings` 披露计数（不新增 JSON 键） |
+| dim-audit `warnings` | 新增两类确定性披露：块内 dim 排除 n 条；TCH 几何注入/解码失败统计 |
+| `SceneBuilder` | 签名增可选 TCH 几何入参（默认空 = 既有行为）；块展开默认开启（T3 后如影响既有测试仅 golden 重生成） |
+| golden | 5 份 dim-audit golden 按最终实测重生成；`ExpectedTarchDimension2` 同步 |
+
+## 4. 风险与兜底
+
+- **T4 每类逆向工作量不确定**：按类设门禁与停损，解不出的类如实披露；不为了凑数放宽解码校验。
+- **块展开可能引入新几何噪声**：只收既有支持实体类型；非均匀缩放下按 `ProjectedArc` 基向量变换；环/深度守卫防炸内存。
+- **真炸开 vs identity 两口径差异**：验收表并列两种场景的 before/after 数字；不以单一口径宣称"修好"。
+- **golden 数字大幅变化**：全部按新实测量测重生成、不手改；变更在 PR 说明中列出。
+- **块内 dim 排除可能少报**：依「宁可少报不造假」口径先排除+披露；后续如需按 INSERT 变换展开另开切片。
+
+## 5. 批次切分
+
+| 批 | 内容 | 验收 |
+|---|---|---|
+| T1 | 归因定位（诊断工具 + 归因清单） | 5 标本异常全量归类、计数守恒、结论表归档；T4 优先级确认 |
+| T2 | 块内 TCH 实体归属（捕获元数据 + 记录层 + audit 排除披露） | 8 条块内 dim2 不再入世界审计 + warning；单测 |
+| T3 | SceneBuilder INSERT 块展开（仿射/嵌套/弧） | 单测（平移/旋转/缩放/非均匀/嵌套/环）；s1 实测计数披露 |
+| T4 | 原生 TCH 几何解码逐类（TCH_WALL → …）；注入场景 | 每类解出率 + 注入后 dim-audit 前后对比；停损披露 |
+| T5 | 坐标帧/语义修正（按 T1）+ golden 重生成 + 收口 | 5 golden 重生成；Core/Data/CLI 门禁绿；ISTQB 无阻断 |
+
+## 6. 验收与测试策略
+
+- **T1 定位**：一次性诊断（产出归档，不入库）；归因表可对每条 handle 复核。
+- **单测**：T2 归属（合成 payload/record）；T3 块展开（合成 INSERT + 嵌套 + 非均匀弧）；T4 各类解码（合成 + 真实标本解出率）；T5 注入后适配/排除口径。
+- **e2e/golden**：5 标本 `DimAuditGolden` 重生成后逐值断言；`archinfo dimaudit` CLI 标本测同链对拍。
+- **口径对比表（最终 spec closure 必填）**：每标本 identity / 真炸开件 / identity+TCH 注入 三种场景的 `anchorTotal / chainTotal / warnings` 与块内排除数。
