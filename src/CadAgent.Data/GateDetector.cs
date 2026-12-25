@@ -1,8 +1,9 @@
 using CadAgent.Core;
+using CadAgent.Core.Cad.Tarch;
 
 namespace CadAgent.Data;
 
-public enum GateLevel { Green, Yellow, Red }
+public enum GateLevel { Green, Advisory, Yellow, Red }
 
 public sealed record GateReport(
     GateLevel Level,
@@ -15,9 +16,17 @@ public static class GateDetector
         "图纸含未完整解析的自定义对象（如天正 TCH_*）。请在天正中执行【文件布图→图形导出】，" +
         "保存类型选择天正T3文件(*.t3)后重新导入；或等待解析支持矩阵点亮对应对象类。";
 
-    // Yellow（有原生实体+未解析）guidance：T3 导出指引 + 只读审查说明（防假 Green 切片 T2）。
+    // Yellow（有原生实体+占几何未解析）guidance：T3 导出指引 + 只读审查说明（防假 Green 切片 T2）。
     public const string YellowReadOnlyGuidance =
         T3Guidance + " 当前为只读审查模式：修改操作已被拦截（未解析对象无句柄/几何，禁触区无法定位，全图级拦截）。";
+
+    // Advisory（未支持项全为纯标注类）：仅警示不阻断修改（闸口细化）。
+    public const string AdvisoryGuidance =
+        "图纸含未完整解析的天正标注类对象（不占几何空间）；仅警示，不阻断修改。建议仍以天正【图形导出】生成 T3 文件后重新导入以获得完整显示。";
+
+    /// <summary>修改闸是否拦截：仅 Yellow（几何未解析只读审查）与 Red（不可用）。</summary>
+    public static bool BlocksEdits(GateReport report) =>
+        report.Level is GateLevel.Yellow or GateLevel.Red;
 
     public static GateReport Inspect(DrawingSummary summary, ISupportMatrix matrix)
     {
@@ -36,6 +45,11 @@ public static class GateDetector
         int nativeCount = summary.Entities.Count;
         if (unsupported.Count == all.Count && nativeCount == 0)
             return new GateReport(GateLevel.Red, unsupported, T3Guidance);
+        // 闸口细化：未支持项全为纯标注类 → Advisory（仅警示、修改放行）；
+        // 混有任何占几何类（含未知/非天正）→ Yellow（只读审查，fail-safe）。
+        bool hasBlocking = unsupported.Any(u => TchClassNature.IsGeometryOccupying(u.CppClassName));
+        if (!hasBlocking)
+            return new GateReport(GateLevel.Advisory, unsupported, AdvisoryGuidance);
         return new GateReport(GateLevel.Yellow, unsupported, YellowReadOnlyGuidance);
     }
 }

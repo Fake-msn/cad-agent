@@ -11,8 +11,8 @@ namespace CadAgent.View.Rendering;
 /// <summary>
 /// 解析支持矩阵点亮（渲染侧）：已解 TCH 几何 → 只读 RenderItem（R-4）。
 /// TCH_WALL 折线（仅模型空间）+ TCH_DIMENSION2 量测段线/标注文本（经 DimGeomAdapter.AdaptTarch，
-/// dim-audit 同口径；块内/纸面由 AdaptTarch 排除）。句柄命名空间 tch:{handle}:{i}；
-/// 全部 Locked=true（只读图元，不参与编辑）。
+/// dim-audit 同口径；块内/纸面由 AdaptTarch 排除）+ TCH_TEXT 文本标注（仅模型空间、非空文本）。
+/// 句柄命名空间 tch:{handle}:{i} / tch:{handle}:{i}:t / tch:{handle}:t；全部 Locked=true。
 /// </summary>
 public static class TchRenderItems
 {
@@ -78,6 +78,23 @@ public static class TchRenderItems
                         $"{HandlePrefix}{d.Handle}:{segIndex}:t", Locked: true));
                 }
             }
+        }
+
+        foreach (TchTextRecord text in overlay.Texts)
+        {
+            if (text.Space is not null) continue;
+            if (string.IsNullOrEmpty(text.Text)) continue;
+            if (!double.IsFinite(text.X) || !double.IsFinite(text.Y)) continue;
+            if (!double.IsFinite(text.Height) || text.Height <= 0) continue;
+            if (!double.IsFinite(text.RotationRad)) continue;
+            string layer = text.Layer ?? "0";
+            uint color = LayerColor(doc, layer);
+            double rotDeg = text.RotationRad * 180.0 / Math.PI;
+            items.Add(new RenderItem(
+                RenderKind.Text,
+                new[] { (text.X, text.Y) },
+                layer, color, text.Text, text.Height, rotDeg,
+                $"{HandlePrefix}{text.Handle}:t", Locked: true));
         }
         return items;
     }

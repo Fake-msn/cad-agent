@@ -8,9 +8,10 @@ namespace CadAgent.Cli;
 /// <summary>
 /// export 命令（3c，spec §3 保真双闸口）：厂商 SaveAs DWG + ACadSharp 读回计数闸口；
 /// 无厂商→DXF 降级（显式风险审计）。RuntimeFactory 测试注入（null→降级路径）。
-/// 防假 Green（T3 R8）：加载接 census sidecar（LoadWithCensus）+ 准入闸——Yellow/Red
-/// 图纸产衍生产物（DWG/DXF）会静默丢失天正内容（spec ⑥/保真锚），一律先于交付路径
-/// 拒绝（export-rejected 既有 kind 留痕，不产任何衍生产物）；Green 路径逐字保持。
+/// 防假 Green（T3 R8）：加载接 census sidecar（LoadWithCensus）+ 准入闸——Yellow/Red 与
+/// 闸口细化后的 Advisory（纯标注未解析）图纸产衍生产物（DWG/DXF）都会静默丢失天正内容
+/// （spec ⑥/保真锚），一律先于交付路径拒绝（export-rejected 既有 kind 留痕，不产任何衍生产物）；
+/// export 保真口径比修改闸更严：仅 Green 放行。Green 路径逐字保持。
 /// </summary>
 public static partial class CommandRouter
 {
@@ -140,8 +141,13 @@ public static partial class CommandRouter
         // 路径产衍生产物静默丢失天正内容。闸先于 RuntimeFactory（vendor/降级均不可达），
         // 拒绝留痕复用既有 export-rejected kind（params level/unparsedCount/guidance）。
         var gateReport = GateDetector.Inspect(drawing.Summarize(), new EmptySupportMatrix());
-        if (GateRefusesRun(gateReport))
+        if (gateReport.Level != GateLevel.Green)
         {
+            // export 拒绝任何未支持对象（含仅标注类 Advisory）：导出的衍生产物会静默丢失
+            // 这些天正对象，保真口径不放行（与修改闸 BlocksEdits 的「标注仅警示」区分）。
+            string exportGuidance = gateReport.Level == GateLevel.Advisory
+                ? "图纸含未解析的天正标注类对象；导出衍生产物会丢失这些对象，已拒绝导出（export 要求全量可解析）。请以天正【文件布图→图形导出】生成 T3 文件后再处理。"
+                : gateReport.Guidance;
             string gateHash = drawing.ComputeHash();
             audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(),
                 session, "export", "export-rejected", drawingPath,
@@ -150,10 +156,10 @@ public static partial class CommandRouter
                     level = gateReport.Level.ToString(),
                     unsupportedCount = gateReport.Unsupported.Count,
                     unparsedCount = drawing.Unparsed.TotalCount,
-                    guidance = gateReport.Guidance
+                    guidance = exportGuidance
                 }),
                 gateHash, gateHash, "", ""));
-            stderr.WriteLine(gateReport.Guidance);
+            stderr.WriteLine(exportGuidance);
             return 1;
         }
 

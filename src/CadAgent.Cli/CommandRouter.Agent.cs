@@ -54,6 +54,11 @@ public static partial class CommandRouter
             stderr.WriteLine(gateReport.Guidance);
             return 1;
         }
+        if (gateReport.Level == GateLevel.Advisory)
+        {
+            stderr.WriteLine(gateReport.Guidance);
+            AppendGateAdvisory(audit, op, session, "agent", drawingPath, drawing, gateReport);
+        }
         string overlayPath = Path.Combine(agentDir, "semantic.json");
         var overlay = File.Exists(overlayPath)
             ? LoadOrReject(() => SemanticOverlay.Load(overlayPath), overlayPath, session, audit, op, stderr, source: "agent")

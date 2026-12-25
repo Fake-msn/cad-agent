@@ -1,0 +1,191 @@
+# TCH 剩余类解码与点亮补齐（tch_remaining_classes）切片·设计 spec
+
+**日期**：2026-12-26　**状态**：Batch 1 已实现（closure 见 §6）　**前置**：PR #67（解析支持矩阵点亮，已 squash 合入 main `9184a1b`）
+
+## 0. 目标与范围
+
+**痛点**（PR #67 收尾时用户提问）：`TCH_WALL`/`TCH_DIMENSION2` 点亮后，5 个真实标本仍有大量未解析天正对象；elec-tdbe-01 的 159 个未解析里约 110 个是纯文字/标注类（不占几何空间），却与几何类一样让整图 Yellow 只读、锁死修改。同时通用 `TarchDecodeService` 对文本类只做启发式扫描（点位噪声大、无字高、无渲染图元），AC1018 旧格式大面积解不出。
+
+**目标**：
+1. **按类分批补齐解码与点亮**：以 5 个样板文件各自的 `UnparsedCensus` 为分母，每类走完整闭环「RE 规格 → 解码器/点位 → 渲染图元 → 矩阵点亮 → 单测 + 标本来样断言」；**先文本标注类，再几何类**。
+2. **闸口细化**：只让「占几何空间」的未解析类阻断修改（Yellow 只读 / Red 不可用保持原语义）；纯标注类未解析仅警示（新增 `Advisory`：允许修改，带警示文案），不破坏既有防假 Green / T3 收紧语义。
+
+**范围内（Batch 1，本 PR）**：
+- `TCH_TEXT` 全量结构化解码（覆盖 5 标本全部三种载荷布局）→ `TchOverlay.Texts` → 渲染 Text 图元 → 支持矩阵点亮 → 会话级矩阵/侧车 → 样本断言；
+- 闸口细化（标注类清单 + `Advisory` 级别 + 所有消费方适配）；
+- 5 标本 census 分母表与后续批次排期落档。
+
+**范围外（后续批次，逐类交付）**：
+- 其他文本/标注类：`TCH_MULTILEADER`、`TCH_DRAWINGNAME`、`TCH_MTEXT`、`TCH_ELEVATION`、`TCH_ARROW`、`TCH_DRAWINGINDEX`、`TCH_INDEXPOINTER`、`TCH_AXIS_LABEL`、`TCH_SYMB_SECTION`、`TCH_COORD`、`TCH_RADIUSDIM`、`TCH_ERRORMSG`、`TCH_NORTHTHUMB`；
+- 几何类：`TCH_OPENING`、`TCH_COLUMN`、`TCH_CURTAIN_WALL`、`TCH_RUPTURE`、`TCH_RECTSTAIR`/`TCH_LINESTAIR`/`TCH_HANDRAIL`、`TCH_SLAB`、`TCH_EQUIPMENT`、`TCH_CABLETRY`、`TCH_EFITTING`、`TCH_PIPE`/`TCH_PIPEFITTING`/`TCH_PIPEVALVE`/`TCH_FLANGE`/`TCH_DOUBLELINEPIPE`、`TCH_WATERTANK`、`TCH_BLOCK_INSERT`、`TCH_PATH_ARRAY`、`TCH_RECT`、`TCH_SPACE`；
+- 编辑/回写；非文本类的 RE 规格（各批次补入 §2.2）。
+
+## 1. 5 标本 census 分母（实测，PR #67 同口径）
+
+`DwgReader` 通知侧未解析对象普查（`UnparsedCensus`）；总数为全部 TCH 类之和。已点亮类 = `TCH_WALL` + `TCH_DIMENSION2`（PR #67）。
+
+| 标本 | DWG | census 总数 | 类数 | 已点亮（WALL+DIM2） | 剩余 / 类数 | 其中 TCH_TEXT |
+|---|---|---|---|---|---|---|
+| arch-s1 | AC1027 | 2287 | 24 | 973（305+668） | 1314 / 22 | **240** |
+| arch-s2 | AC1018 | 121 | 7 | 0 | 121 / 7 | **43** |
+| arch-s3 | AC1018 | 3474 | 31 | 832（696+136） | 2642 / 29 | **506** |
+| elec-tdbe-01 | AC1018 | 205 | 11 | 46（40+6） | 159 / 9 | **48** |
+| elec-tdbe-02 | AC1027 | 342 | 7 | 0 | 342 / 7 | **45** |
+| 合计 | — | 6429 | 42（并集） | 1851 | 4578 | **882** |
+
+各标本类分布（按数量降序；Batch 1 以 `TCH_TEXT` 为分母）：
+
+- **arch-s1**（2287）：TCH_DIMENSION2 668、TCH_ELEVATION 320、TCH_WALL 305、**TCH_TEXT 240**、TCH_MULTILEADER 166、TCH_ARROW 142、TCH_DRAWINGINDEX 73、TCH_OPENING 63、TCH_RUPTURE 62、TCH_CURTAIN_WALL 57、TCH_COLUMN 46、TCH_DRAWINGNAME 32、TCH_INDEXPOINTER 29、TCH_AXIS_LABEL 20、TCH_EQUIPMENT 15、TCH_SPACE 10、TCH_RECTSTAIR 9、TCH_BLOCK_INSERT 8、TCH_LINESTAIR 8、TCH_HANDRAIL 4、TCH_MTEXT 3、TCH_SYMB_SECTION 3、TCH_PATH_ARRAY 3、TCH_NORTHTHUMB 1。
+- **arch-s2**（121）：**TCH_TEXT 43**、TCH_ELEVATION 23、TCH_MULTILEADER 17、TCH_COORD 15、TCH_ARROW 13、TCH_PATH_ARRAY 9、TCH_DRAWINGNAME 1。
+- **arch-s3**（3474）：TCH_WALL 696、**TCH_TEXT 506**、TCH_MULTILEADER 340、TCH_ARROW 322、TCH_OPENING 265、TCH_ELEVATION 258、TCH_COLUMN 214、TCH_CURTAIN_WALL 143、TCH_DIMENSION2 136、TCH_SPACE 128、TCH_EQUIPMENT 121、TCH_RADIUSDIM 85、TCH_INDEXPOINTER 45、TCH_LINESTAIR 45、TCH_PIPEFITTING 35、TCH_MTEXT 33、TCH_HANDRAIL 26、TCH_PIPE 15、TCH_DRAWINGNAME 14、TCH_RUPTURE 12、TCH_RECTSTAIR 8、TCH_DRAWINGINDEX 6、TCH_SLAB 5、TCH_PIPEVALVE 4、TCH_FLANGE 4、TCH_AXIS_LABEL 2、TCH_DOUBLELINEPIPE 2、TCH_SYMB_SECTION 1、TCH_NORTHTHUMB 1、TCH_WATERTANK 1、TCH_ERRORMSG 1。
+- **elec-tdbe-01**（205）：**TCH_TEXT 48**、TCH_WALL 40、TCH_DRAWINGNAME 33、TCH_MULTILEADER 28、TCH_OPENING 20、TCH_COLUMN 18、TCH_CABLETRY 7、TCH_DIMENSION2 6、TCH_EFITTING 3、TCH_RECT 1、TCH_MTEXT 1。
+- **elec-tdbe-02**（342）：TCH_MULTILEADER 190、TCH_EQUIPMENT 66、**TCH_TEXT 45**、TCH_CABLETRY 23、TCH_EFITTING 16、TCH_ERRORMSG 1、TCH_DRAWINGNAME 1。
+
+## 2. RE 规格
+
+逆向目标：`C:\Tangent\TElecT20V5\sys22x64\tch_kernal.arx`（V5，SHA `f610fd68…`）与 `C:\Tangent\TArchT20V10\sys22x64\tch_kernal.arx`（V10，SHA `0983e339…`），经 Ghidra 12.1.4 / REA 6.7.0。
+
+### 2.1 Batch 1：`TCH_TEXT`（TDbText）
+
+**类函数**（V10 地址 `0x1c39e7c0`；V5 `0x1c2fde20`）：
+`TDbText::dwgInFields` → `TDbCurveEntity::dwgInFields`（仅 `AcDbEntity::dwgInFields` + `TEntityBase::DwgInFields`，无额外字段）。
+
+**own 层字段序（V5 kernel 与 V10 legacy 路一致）**：
+```
+ver2 = readUChar                       (≤2；实测恒 2)
+HardPointerId                          (句柄流，不占主流)
+text = readString/readVariableText      (文本流)
+insert = readPoint3d                    (3 × BitDouble)
+height = readDouble                     (纸面字高 mm：实测 3.5 / 5.0 / 8.64)
+rotation = readDouble                   (弧度；实测 0 与 5.7667≈330°)
+b1 = readUChar                          (样式/对齐枚举；实测 5/7/8)
+if ver2 > 1: b2 = readUChar             (实测 0)
+```
+**V10 新路（own ver2 ≥ 3，实测 V8 样本 ver2=4）**：
+```
+own ver18 = readUChar                  (0x11=V8 / 0x12=V10)
+TDReadHardPointerId                    (句柄流)
+text = readString                      (文本流 UTF-16)
+insert = TDReadItem(Point3d)            (主数据流 3 × BitDouble，顺序见下)
+height = TDReadItem(double)            (文本流加密串解密)
+rotation = TDReadItem(double)
+b1 = TDReadItem(byte/uchar)
+b2 = TDReadItem(uchar)
+if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
+```
+
+**公共层 `TEntityBase::DwgInFields`（V5 kernel ver<7；PR #65 已解，V8/V10 新路见 §archive 11/12 号）**：
+- 旧路（`ver<7`：实测 5/6）：`ver` → `d8`（ver>1，标注比例，实测 50/100/200/400/500）→ `d10`（ver>2，实测 0）→ `tbf`（ver>3，实测 0）→ `TEntityFields` count（ver>4，BitLong，实测 0）→ [ver>5] `TDbXDataMap`（V5 内联串或 R2010+ 文本流串 BEGIN/END，实测均空表）。
+- 新路（`ver≥9`：实测 10=V8；`ver` + `ver18=0x11/0x12`）：`d8`/`d10`/`tbf` 为文本流加密数（GUID1 layout + ver18 密钥、trim 规则同 PR #65 `TchEncDim2Decoder.Dec`）；主数据流依次 `BitLong fieldCnt`（实测 0）→ XDataMap 条目（本次实测空表）→ GUID2 + layout 串。
+
+**三种载荷容器（5 标本全覆盖）**：
+
+| 容器 | 标本 | 判定 | 字符串位置 | 点/数位置 |
+|---|---|---|---|---|
+| V5/V6 内联 | arch-s2、arch-s3、elec-tdbe-01 | `ver` 5/6，`TextBytes` 为空 | 主数据流 `BitShort len + len 字节（含结尾 NUL，GB18030/ASCII）` | 主数据流明文 BitDouble/raw byte（ver=6 先内联 XDataMap BEGIN/END） |
+| V6 文本流 | elec-tdbe-02（容器 AC1027，TArch ver=6） | `ver` 6，`TextBytes` 非空 | 文本流 `ReadVariableText`（BitShort 单元数 + UTF-16LE）；XDataMap BEGIN/END 也在流内 | 主数据流明文；句柄在句柄流 |
+| V8/V10 加密路 | arch-s1（ver=10, ver18=0x11） | `ver≥9` | 文本流（GUID1 / d8 / d10 / tbf / BEGIN/END / GUID2 / layout / text / 4×加密数） | `insert` = 主数据流 3×BitDouble；其余数/字节 = 文本流加密串 |
+
+**实测关键事实**：
+- 插入点坐标序：**V5/V6 容器为标准 `(X, Y, Z)`**；**V8/V10 加密路为 `(Y, Z, X)`**（与 TCH_DIMENSION2 PR #65 同源顺序）。证据：arch-s1 `handle=17B` 直读 `[-131569.99, 0, 12802.52]`，按 (Y,Z,X) 得 X=12802.52、Y=-131569.99 落在原生 bbox X[-70314.9,455135.4] Y[-188416.8,304339.4]；若按 (X,Y,Z) 则 X=-131569.99 越界。elec-01 `handle=10197A8` 直读 `(-273215.90, 203081.945)` 按 (X,Y,Z) 落在原生 bbox X[-349966.6,322833.4] Y[-255711.4,259469.9]；若交换则 Y=-273215.9 越界。
+- 内联串尾部 NUL 计入长度（`消防控制室` 10 字节、长度 11），需剥离；短 ASCII 串（如 `"1"` 长度 2 含 NUL）走 ASCII 兜底，不能交给 `TchTextCodec.DecodeByteString`（长度<2 时其返回 null）。
+- 渲染字高 = own `height`（纸面 mm，实测 3.5/5.0/8.64）× TEntityBase `d8`（标注比例，实测 50/100/200/400/500）；`d8` 非有限、≤0 或 ≥1e6（荒谬上限守卫）时按 1.0 回落（与 `TarchAssembler.DecodeTextHeight` 同口径）。
+- 实测解出率（全量，5 标本）：**882/882 全部结构化解出**（872 条非空文本 + 10 条空文本）；逐标本：arch-s1 240/240（233+7）、arch-s2 43/43（42+1）、arch-s3 506/506（505+1）、elec-tdbe-01 48/48（47+1）、elec-tdbe-02 45/45（45+0）。
+- 样本断言基准（来自全量实测，测试以容差断言）：
+
+| 标本 | handle | text | X | Y | height（缩放后） | rot(rad) |
+|---|---|---|---|---|---|---|
+| arch-s1 | 17B | 详幕施 | 12802.52 | -131569.99 | 1400.00 | 0 |
+| arch-s1 | 182 | 不保温不上人屋面 | -5155.82 | -143917.89 | 175.00 | 0 |
+| arch-s2 | A15 | 丰   安   路 | 17144625.43 | 30263046.84 | 4320.00 | 5.7667 |
+| arch-s2 | 10 | ""（空文本） | 59366.52 | 53135.64 | 250.00 | 0 |
+| arch-s3 | 276 | 消防控制室 | 81827.90 | 20947.25 | 350.00 | 0 |
+| arch-s3 | 277 | 配套用房 | 81464.75 | 35424.09 | 350.00 | 0 |
+| elec-01 | 1551C | 液位显示仪 | 181201.52 | 226204.89 | 175.00 | 0 |
+| elec-01 | 10197A8 | 弱电系统图（一） | -273215.90 | 203081.94 | 500.00 | 0 |
+| elec-02 | 5931F | 柴油发电机房接地见详图 | -63441.49 | 141077.74 | 350.00 | 0 |
+
+### 2.2 后续批次 RE 现状（排期，不在本 PR 实现）
+
+- **TCH_DRAWINGNAME**（arch-s1 32、s2 1、s3 14、elec-01 33、elec-02 1 = 81）：V5 kernel `TDbDrawingName::dwgInFields`（`0x1c233360`）与 V10（`0x1c2a1130`）已反编译：`readShort version`（V8 实测 4）→ V10 `ver>3` 新路（own ver18 → `TDReadItem Point3d` → 两个 `readString` 图名/比例 → 5×双精度 → 2×硬指针 → bool/ushort/ushort → 中心点）；V5 legacy 路为直读。**未决**：arch-s1 V8 样本在 own ver18 后出现 6 位三连压缩零（`10 10 10`）再出现真点 `(Y=125498.67, X=22383.16)`，V8 kernel 的该 6 位字段待定位，定案后再落解码器。
+- **TCH_MULTILEADER**（s1 166、s2 17、s3 340、elec-01 28、elec-02 190 = 741）：V10 `TDbSymbMultiLeader::dwgInFields`（`0x1c3794e0`）/ V5（`0x1c2e25e0`）地址已定位，字段序未反编译；文本流实测多行内容与加密数已可见。
+- **其余文本/标注类**与**几何类**：按 §0 清单逐类 RE；几何类沿用 `TCH_WALL`/`TCH_DIMENSION2` 的 Ghidra 字段序 + 合成编码单测路径。
+
+## 3. 实现设计（Batch 1）
+
+### 3.1 解码器（Core）
+
+新增 `src/CadAgent.Core/Cad/Tarch/TchTextDecoder.cs`（纯函数、零 I/O）：
+- `public sealed record TchTextGeom(string Text, double X, double Y, double Height, double RotationRad);`
+- `public sealed record TchTextRecord(string Handle, string DxfClass, string? Layer, string? Space, string Text, double X, double Y, double Height, double RotationRad);`
+- `public static TchTextGeom? Decode(byte[]? main, byte[]? textStream)`：按 §2.1 三容器解码；任何结构不符/截断/非有限数 → null（单对象容错由上层继续）；空文本仍返回记录（`Text=""`）。V8/V10 own `ver2<3` 的 legacy 路 5 标本未观测（全量 ver2=4），实现 fail-closed 返回 null 不猜。
+- 内联串解码：去尾部 NUL，ASCII 直读；否则 `TchTextCodec.DecodeByteString`（失败返回 null）；全空串返回 `""`。
+- V8/V10 文本流串读取器：顺序读 `BitShort len + len×2 字节 UTF-16LE`，长度 0 视为空串继续，非法长度/越界 → null；XDataMap 类型码沿用 `TchDim2V5Decoder` 支持集合（3/5/8/0x4005..0x4008/0x4009），未知类型 → null。
+- 密钥/trim 复用 `TchEncDim2Decoder.Keys` 与 `TchEncDim2Decoder.Dec`（internal 同程序集）。
+
+### 3.2 Overlay 与持久化（Data）
+
+- `TchOverlay` 增 `Texts`（`IReadOnlyList<TchTextRecord>`，default init 空集合；`IsEmpty` 含 `Texts.Count == 0`）。
+- `TchOverlayDecoder.Decode`：遍历 `TCH_TEXT` payload，`TchTextDecoder.Decode(p.ClassBytes, p.TextBytes)` 非 null → `TchTextRecord(handle, "TCH_TEXT", layer, space, ...)` 进 `Texts`。
+- `TchOverlayStore`：sidecar 加 `Texts` 数组（DTO 直存 `TchTextRecord`；旧 sidecar 缺字段 → 空数组合容）；Load 对 `Texts` 元素校验（非 null、Handle/DxfClass 非空、Text 非 null、数值有限、Height>0）不符 → 整份降级 Empty（fail-closed 同既有语义）；Save 原子写。
+- `TchSupportMatrix`：登记 `TCH_TEXT`（Decoder=`TchTextDecoder`，Evidence=本 spec §2.1 解出率）。
+- `TchSessionSupportMatrix.For`：收集 `overlay.Texts` 的 `DxfClass`（静态矩阵已点亮且本次确有产物）。
+- `DrawingSession`：working 分支若 persisted overlay 无 Texts 且 persisted census 含 `TCH_TEXT` → 视同缺失，走源重建 overlay（升级旧 sidecar 兼容）；DXF/无源路径维持既有回落。
+
+### 3.3 渲染（View）
+
+- `TchRenderItems.Build`：对 `Texts` 中 `Space == null` 且 `Text` 非空、坐标/字高有限的记录生成 `RenderKind.Text`：`Points=[(X,Y)]`、`Text=Text`、`TextHeight=Height`、`RotationDeg=RotationRad*180/π`、`Layer`=记录层（颜色 `LayerColorRgb`）、`Handle="tch:{handle}:t"`、`Locked=true`（`EditRouting` 已对 `tch:` 前缀统一拦截只读）。
+- 空文本、块内/纸面文本不渲染（矩阵仍可点亮/计入）。
+
+### 3.4 闸口细化
+
+新增 `src/CadAgent.Core/Cad/Tarch/TchClassNature.cs`：`IsAnnotationOnly(string? className)` 白名单（仅观测到的 5 标本纯标注类）：
+`TCH_TEXT、TCH_MTEXT、TCH_MULTILEADER、TCH_DRAWINGNAME、TCH_DRAWINGINDEX、TCH_INDEXPOINTER、TCH_AXIS_LABEL、TCH_ELEVATION、TCH_ARROW、TCH_COORD、TCH_RADIUSDIM、TCH_DIMENSION2、TCH_SYMB_SECTION、TCH_NORTHTHUMB、TCH_ERRORMSG`。
+**未列入（含未知/非天正/TCH_SPACE/TCH_RECT 等）默认按占几何处理（fail-safe 阻断）**。
+
+`GateLevel` 增 `Advisory`（Green < Advisory < Yellow < Red）：
+- 无非支持项 → Green；全部未支持且无原生实体 → Red（既有判据不变，Red 优先）；
+- 未支持项中存在占几何类（`!IsAnnotationOnly`）→ Yellow（既有 guidance 逐字不变）；
+- 未支持项全部为纯标注类且存在原生实体 → **Advisory**：`Unsupported` 列出这些标注项，`Guidance = AdvisoryGuidance`（含「仅警示」「不阻断修改」），**修改放行**。
+- `GateDetector.BlocksEdits(report)` = `Level is Yellow or Red`；CLI `GateRefusesRun` 改用之；CLI `intake` exit：Green/Advisory→0、Yellow→2、Red→3；`EditViewModel.ApplyAsync` 仅拦 Yellow/Red，Advisory 编辑成功后把 `gate.Guidance` 并入 `EditResult.Warning`；`VisionScanMode` 仅 Red 拒绝（Advisory 继续，审计带 `level` 字段）。
+- **CLI 修改路径不静默**：`run`/`skill run`/`repl`/`agent` 在 Advisory 放行时向 stderr 输出 `AdvisoryGuidance`，并写审计 `gate-advisory`（source 对应 run/skill/repl/agent，params `{level, unsupportedCount, unparsedCount, guidance}`）。
+- **export 保真口径更严**：导出的衍生产物会静默丢失未支持天正对象（含纯标注类），因此 `export` 不接受 Advisory——仅 `GateLevel.Green` 放行；Yellow/Red 用原 guidance，Advisory 用导出专属拒绝文案（含「丢失」「拒绝导出」），均 `export-rejected` 留痕且不产衍生产物、先于运行时创建。
+- `SupportMatrixNotes.Build` 拆分未支持计数：
+  - 几何类 >0：`含 {G} 个未解析天正几何对象，显示不完整（只读审查）`
+  - 标注类 >0：`含 {A} 个未解析天正标注对象（仅警示，不阻断修改）`
+  - 已支持 >0：`另 {M} 个已支持天正对象已解析显示（…）`（逐字不变）
+  顺序：几何 → 标注 → 已支持。
+
+## 4. 验收与测试
+
+1. **Core 单测**（`TchTextDecoderTests`，合成 `TchTestBitWriter` 负载）：V5/V6 内联（含 ver=6 空 XDataMap、短 ASCII 串、GBK 串）、V6 文本流容器、V8 加密路（含 `(Y,Z,X)` 序、密钥/trim）、截断/非有限/未知 XDataMap 类型 → null、空文本合法。
+2. **标本断言**（`SkippableFact`，夹具缺失跳过）：`TchTextDecoder`/`TchOverlay` 逐标本解出总数 = §2.1 分母（arch-s1 240、s2 43、s3 506、elec-01 48、elec-02 45），逐样本表断言 text/X/Y/height/rotation；空文本计数一致。
+3. **Overlay/Store/矩阵**：overlay 含 Texts、侧车往返、旧侧车缺 Texts 兼容、坏文本元素降级 Empty、`TchSupportMatrix`/`TchSessionSupportMatrix` 点亮/未点亮、working 重建兼容旧 sidecar。
+4. **渲染**：`TchRenderItems` 生成 Text 图元（位置/文本/字高/旋转/层色/Locked/`tch:{handle}:t`）；空文本与块/纸面跳过；`EditRouting` 拦截 `tch:` 句柄只读；MainViewModel/headless 下 elec-01 与 arch-s1 的 TCH_TEXT 图元计数断言。
+5. **闸口**：Data 单测（Advisory/Yellow/Red/Green 决策表、annotation-only 清单、默认阻断）；CLI `GatePolicyTests`（Advisory 不拒）、`intake` exit 0 + guidance、`run`/`skill run`/`repl`/`agent` Advisory 警示 + `gate-advisory` 审计、`export` Advisory 仍拒绝且无产物；View `EditViewModelTests`（纯标注 census + 原生实体 → 允许编辑且 Warning 含警示；混入几何类 → 仍拒）、`SupportMatrixNotesTests` 新文案、`VisionScanMode` 审计 level；既有 Yellow/Red 测试不改语义（仅必要时文案/夹具更新）。
+6. **门禁**：相关测试项目全绿；合并前 ISTQB（Csharp测试）审查；文档回填 closure 实测。
+
+## 5. 契约与兼容
+
+| 面 | 变化 |
+|---|---|
+| `TchOverlay` | 增 `Texts`（init 默认空；位置构造兼容）；`IsEmpty` 含 Texts |
+| `tch-overlay.json` | 加性 `texts` 数组；旧 sidecar 缺字段=空数组 |
+| `TchSupportMatrix` | 新增 `TCH_TEXT` 登记项（静态矩阵列表增长） |
+| `GateLevel` | 新增 `Advisory`（序列化为字符串 "Advisory"）；CLI 退出码 0 |
+| `GateReport.Guidance` | 仅 Advisory 新增文案；Yellow/Red/Green 文案逐字不变 |
+| `SupportMatrixNotes` | 未解析行拆为几何/标注两行（文案变更，测试同步） |
+| CLI `intake` | Advisory 时 `level="Advisory"`、`unsupported` 列标注项、exit 0 |
+| CLI `run`/`skill run`/`repl`/`agent` | Advisory 放行时 stderr 警示 + 新审计 kind `gate-advisory`（source=对应命令） |
+| CLI `export` | 仅 Green 放行（Advisory 亦 `export-rejected`，导出专属 guidance），保真优先于修改闸 |
+| 手改 golden / 标本 | 无（不涉及 golden 重生成） |
+
+## 6. Closure（2026-12-26 实测）
+
+- **Batch 1 交付**：`TchTextDecoder`（3 容器）、`TchTextRecord`/`TchOverlay.Texts`/侧车 `texts`（旧侧车缺字段兼容 + 旧侧车缺 texts 时源重建）、`TchSupportMatrix` 点亮 `TCH_TEXT`、会话级矩阵含 Texts、`TchRenderItems` 只读 Text 图元、`TchClassNature` + `GateLevel.Advisory` + `SupportMatrixNotes` 三行拆分；CLI/View/VisionScan 消费方适配。
+- **标本实测**：`TCH_TEXT` 5 标本 **882/882** 解出（arch-s1 240、arch-s2 43、arch-s3 506、elec-tdbe-01 48、elec-tdbe-02 45；其中空文本 10 条：7/1/1/1/0）；§2.1 样本表 10 项断言（文本/坐标/缩放后字高/旋转；含 `(Y,Z,X)` 序与 V6 文本流容器、V5/V6 内联容器）全绿（`TchTextSpecimenTests`）。
+- **点亮后 elec-tdbe-01 口径**：census 205 = 已支持 94（TCH_TEXT 48 + TCH_WALL 40 + TCH_DIMENSION2 6）+ 未解析 111（几何类 49 + 纯标注类 62）；渲染额外产出模型空间非空 TCH_TEXT 文本图元 19 条（elec-01 TCH_TEXT 48 条中纸面/块内/空文本按渲染空间规则跳过）+ 尺寸标注文本；样本 `tch:1551C:t` = 液位显示仪 / 字高 175 / TEL_TEXT，二次打开侧车恢复一致。
+- **闸口细化实测**：纯标注未解析 census（TCH_TEXT）+ 原生实体 → `Advisory`（不拦修改；EditViewModel 放行并在 Warning 附警示文案；CLI intake exit 0、run 执行 tx-commit 无 run-rejected；VisionScan stdout/审计 level=Advisory）；混入几何类 → 仍 `Yellow` 只读审查；全部未支持且零原生实体 → 仍 `Red`；未知/非天正类默认阻断（fail-safe）。
+- **门禁**（worktree `feat/tch-remaining-classes`，ISTQB 补强后）：`dotnet test CadAgent.sln` **4399 通过 / 0 失败 / 47 跳过**（Core 740、Data 1633、View 770、Cli 600 等 11 个项目全绿）；临时探针测试已删，工作区无遗留。
+- **ISTQB 审查（PR #68）**：4 Important + 3 Minor 全部关闭/补强——① export 对 Advisory 仍拒绝（仅 Green 放行，导出专属 guidance，保真优先于修改闸）；② CLI `run`/`skill run`/`repl`/`agent` Advisory 放行时 stderr 警示 + 审计 `gate-advisory`；③ legacy 路 `TEntityFields count` 非 0 改 fail-closed；④ 解码器截断/非有限/选择子3/ver2 边界/非法 ver18/GUID/layout/非空 XDataMap/空文本流测试补齐；⑤ 侧车坏文本元素多态用例、渲染跳过条件、elec-01 模型空间非空文本 19 条计数、样本旋转/图层/Space 断言补齐；⑥ `d8` 比例有效域 (0,1e6) 文档化并测 NaN/Inf/负值/1e7 回落；⑦ 更新过时注释。
+- **未决/后续**：§2.2 其余文本类（MULTILEADER 741、DRAWINGNAME 81 等）与几何类按批次继续；V8/V10 TCH_TEXT own ver2<3 legacy 路 specimens 未观测，实现 fail-closed 返回 null；`TCH_SPACE`/`TCH_RECT` 等未列入纯标注白名单保持阻断。

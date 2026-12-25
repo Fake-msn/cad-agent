@@ -91,6 +91,37 @@ public class UnparsedGateExportTests : IDisposable
     }
 
     [Fact]
+    public void Export_AnnotationOnlyUnparsed_Advisory_StillRefused_NoArtifact()
+    {
+        // 闸口细化后纯标注类对「修改」仅警示；export 产衍生产物仍会丢这些标注对象 → 保真口径拒绝。
+        UnparsedCensusStore.Save(_project, _drawing,
+            new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_TEXT", 2) }));
+        bool runtimeCreated = false;
+        CommandRouter.RuntimeFactory = () =>
+        {
+            runtimeCreated = true;
+            throw new InvalidOperationException("厂商运行时不应被创建");
+        };
+        string outDwg = Path.Combine(_project, "out.dwg");
+
+        var (code, _, stderr) = Run("export", "--drawing", _drawing, "--out", outDwg);
+
+        Assert.Equal(1, code);
+        Assert.False(runtimeCreated);
+        Assert.Contains("丢失", stderr);
+        Assert.Contains("拒绝导出", stderr);
+        Assert.False(File.Exists(outDwg));
+        Assert.False(File.Exists(Path.Combine(_project, "out.dxf")));
+        var records = AuditRecords();
+        var rejected = Assert.Single(records, r => r.Entry.Kind == "export-rejected");
+        using var p = JsonDocument.Parse(rejected.Entry.ParamsJson);
+        Assert.Equal("Advisory", p.RootElement.GetProperty("level").GetString());
+        Assert.Contains("丢失", p.RootElement.GetProperty("guidance").GetString());
+        using var audit = new SqliteAuditStore(Path.Combine(_project, ".cadagent", "audit.db"));
+        Assert.True(audit.VerifyChain(out _));
+    }
+
+    [Fact]
     public void Export_NoCensus_GreenLegacy_DegradesToDxf()
     {
         // 无 sidecar → Green legacy：无厂商 DXF 降级路径逐字保持（显式风险审计）。

@@ -30,6 +30,29 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_TextV5_ReturnsTextRecordWithScaledHeight()
+    {
+        var doc = new CadDocument();
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.TextV5(0xE1, null, "TXT-1", 81827.9, 20947.25, 3.5, 0.5, 100.0),
+            TchSyntheticPayloads.WallV5(0xA1, null, 0, 0, 10, 0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, doc);
+
+        TchTextRecord text = Assert.Single(overlay.Texts);
+        Assert.Equal("E1", text.Handle);
+        Assert.Equal("TCH_TEXT", text.DxfClass);
+        Assert.Equal("TXT-1", text.Text);
+        Assert.Equal(81827.9, text.X, 3);
+        Assert.Equal(20947.25, text.Y, 3);
+        Assert.Equal(350.0, text.Height, 3);
+        Assert.Equal(0.5, text.RotationRad, 6);
+        Assert.False(overlay.IsEmpty);
+    }
+
+    [Fact]
     public void Decode_NoPayloads_ReturnsEmpty()
     {
         Assert.True(TchOverlayDecoder.Decode(Array.Empty<TchRawPayload>(), new CadDocument()).IsEmpty);

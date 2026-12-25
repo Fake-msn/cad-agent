@@ -8,7 +8,8 @@ namespace CadAgent.Data.Tarch;
 /// 静态 <see cref="TchSupportMatrix"/> 只说明某类「解码器已点亮」，本矩阵进一步要求
 /// 本次会话实际解出的 <see cref="TchOverlay"/> 中该类确有产物——TCH_WALL 须在
 /// <see cref="TchOverlay.Walls"/> 中有记录，TCH_DIMENSION2 须在
-/// <see cref="TchOverlay.DimRecords"/> 中有记录。overlay 为空（DXF 源/侧车缺失）→ 全 false：
+/// <see cref="TchOverlay.DimRecords"/> 中有记录，TCH_TEXT 须在
+/// <see cref="TchOverlay.Texts"/> 中有记录。overlay 为空（DXF 源/侧车缺失）→ 全 false：
 /// 已点亮类仍按未解析处理（Yellow 只读），防止假 Green 与写回源/工作副本丢 TCH 对象。
 /// </summary>
 public sealed class TchSessionSupportMatrix : ISupportMatrix
@@ -33,6 +34,8 @@ public sealed class TchSessionSupportMatrix : ISupportMatrix
             if (!string.IsNullOrWhiteSpace(wall.DxfClass)) produced.Add(wall.DxfClass.Trim());
         foreach (TarchDecodedRecord dim in overlay.DimRecords)
             if (!string.IsNullOrWhiteSpace(dim.DxfClass)) produced.Add(dim.DxfClass.Trim());
+        foreach (TchTextRecord text in overlay.Texts)
+            if (!string.IsNullOrWhiteSpace(text.DxfClass)) produced.Add(text.DxfClass.Trim());
         return new TchSessionSupportMatrix(produced);
     }
 

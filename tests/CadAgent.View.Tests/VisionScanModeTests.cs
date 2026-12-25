@@ -159,6 +159,32 @@ public class VisionScanModeTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void VisionScan_AnnotationOnlyCensus_Advisory_ContinuesAndAuditsLevel()
+    {
+        // 纯标注 census（TCH_TEXT×2，无 overlay）→ Advisory：扫描继续，stdout/审计 level=Advisory。
+        UnparsedCensusStore.Save(_project, _drawing,
+            new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_TEXT", 2) }));
+        var client = new FakeVisionClient(MatchingClaims);
+
+        var (code, stdout, stderr) = RunWith(client, "--confirm-egress");
+
+        Assert.Equal(0, code);
+        using (var doc = JsonDocument.Parse(stdout))
+        {
+            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal("Advisory", doc.RootElement.GetProperty("level").GetString());
+        }
+        var records = AuditRecords();
+        Assert.DoesNotContain(records, r => r.Entry.Kind == "run-rejected");
+        var scan = Assert.Single(records, r => r.Entry.Kind == "vision-scan");
+        using (var p = JsonDocument.Parse(scan.Entry.ParamsJson))
+            Assert.Equal("Advisory", p.RootElement.GetProperty("level").GetString());
+        Assert.True(client.Calls >= 1);
+        using var audit = new SqliteAuditStore(Path.Combine(_project, ".cadagent", "audit.db"));
+        Assert.True(audit.VerifyChain(out _));
+    }
+
+    [AvaloniaFact]
     public void VisionScan_YellowSpecimen_FakeClient_SeedsAndAudits()
     {
         InjectCensus();
