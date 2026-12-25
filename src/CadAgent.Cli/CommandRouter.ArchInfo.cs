@@ -101,10 +101,14 @@ public static partial class CommandRouter
         var facts = ArchInfoService.Run(exploded, original, rules, tarchRecords);
         facts = facts with { Warnings = facts.Warnings.Concat(warnings).ToList() };
         var name = Path.GetFileName(source);
+        // TCH 原生几何入场景（与 ArchInfoDimAudit 同接线；非 dwg / 无载荷 → 空列表）
+        IReadOnlyList<TchGeomRecord> tchGeometry;
+        try { tchGeometry = TchGeomService.DecodeFile(workCopy); }
+        catch (Exception ex) { tchGeometry = Array.Empty<TchGeomRecord>(); warnings.Add($"TCH 几何解码不可用: {ex.GetType().Name}"); }
         // T7：顶层 "dimAudit" 段（炸开且非 --no-explode → ok；否则 degraded 仅链式闭合）。
         bool isDwg = string.Equals(Path.GetExtension(source), ".dwg", StringComparison.OrdinalIgnoreCase);
         var dimView = DimAuditService.Run(exploded, tarchRecords, rules, null,
-            (explodedOk && !noExplode) ? "ok" : "degraded", !isDwg || tarchDecodeFailed, warnings);
+            (explodedOk && !noExplode) ? "ok" : "degraded", !isDwg || tarchDecodeFailed, warnings, tchGeometry);
         // I-4（R-P）：产物名对齐 spec §3（arch-info.json / arch-info-report.md）
         // stdout 与报告文件同带顶层 "tarch" + "dimAudit" 段（既有键/键序/值字节不变）。
         File.WriteAllText(Path.Combine(outDir, "arch-info.json"), ArchInfoJson.Serialize(facts, tarchRecords, dimView));
