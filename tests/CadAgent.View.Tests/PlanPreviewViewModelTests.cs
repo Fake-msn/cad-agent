@@ -22,6 +22,8 @@ internal sealed class FakeLlmClient : ILlmClient
 
     public FakeLlmClient(string content) => _content = content;
 
+    public int Calls => Volatile.Read(ref _calls);
+
     public Task<ChatResponse> ChatAsync(ChatRequest request, CancellationToken ct = default)
     {
         string body = Interlocked.Increment(ref _calls) == 1 ? _content : """{"verdict":"ok"}""";
@@ -99,6 +101,29 @@ public class PlanPreviewViewModelTests
         handler = () => tcs.TrySetResult();
         vm.PreviewReady += handler;
         return tcs;
+    }
+
+    /// <summary>真机验收回归（2026-12-26 实测缺陷）：Yellow 图（未解析对象>0）计划链必须
+    /// 先于 LLM 调用拒绝（spec hard-req 6，镜像 CLI RunPlan/EditViewModel 准入闸）——
+    /// 此前 PlanPreview 生成/执行链无此闸，对话把只读审查图写穿（真机 tx 46f8d0d0 实证）。</summary>
+    [Fact]
+    public async Task Generate_YellowCensus_RefusesBeforeLlmCall()
+    {
+        using var f = new Fixture();
+        var yellow = DrawingSession.Load(f.DxfPath,
+            persisted: new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_SPACE", 5) }));
+        Assert.True(yellow.Unparsed.TotalCount > 0); // 夹具前提：Yellow
+        var client = new FakeLlmClient(PlanJson);
+        PlanPreviewViewModel vm = new(yellow, f.ProjectDir, f.Audit,
+            new FixedIdentity(new OperatorIdentity("tester", Role.Draw)),
+            new RoleChecker(), new SemaphoreSlim(1, 1), client, LocalProfile);
+        // 有闸：生成前即拒绝，GenerateAsync 迅速收尾；无闸（当前缺陷）：进编排挂起等确认 → 超时红。
+        Task run = vm.GenerateAsync();
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.NotNull(vm.ErrorMessage);
+        Assert.Contains("只读审查", vm.ErrorMessage);   // 拒绝文案=gate.Guidance
+        Assert.False(vm.IsPreviewVisible);             // 不出预览
+        Assert.Equal(0, client.Calls);                 // 先于 LLM 调用拒绝
     }
 
     [Fact]
