@@ -1,18 +1,94 @@
 {
   "name": "arch-s1",
   "explode": "identity-override",
-  "dimensionCount": 12,
+  "dimensionCount": 1758,
   "dimensionSources": {
     "ordinary": 12,
-    "tarchDimension2": 0,
+    "tarchDimension2": 1746,
     "deduped": 0,
     "skippedNonLinear": 0,
     "skippedAnnotationText": 0
   },
   "anchorTotal": 0,
   "anchorTruncated": false,
-  "chainTotal": 0,
-  "chainTruncated": false,
+  "chainTotal": 128,
+  "chainTruncated": true,
   "anchorSamples": [],
-  "chainSamples": []
+  "chainSamples": [
+    {
+      "totalHandle": "16A3",
+      "kind": "ChainGap",
+      "severity": "High",
+      "totalShown": "",
+      "geometricDiffCad": -53199.9997231,
+      "subHandles": [
+        "1DA9",
+        "1DEC",
+        "1E1D",
+        "1DA9",
+        "1DEC",
+        "1E1D",
+        "1DA9",
+        "1DEC",
+        "1E1D",
+        "1DA9",
+        "1DEC",
+        "1E1D",
+        "1DA9",
+        "1DEC",
+        "1E1D",
+        "1DA9",
+        "1DEC",
+        "1E1D",
+        "1DA9",
+        "1DEC",
+        "1E1D",
+        "1DA9",
+        "1DEC",
+        "1E1D"
+      ]
+    },
+    {
+      "totalHandle": "1F67",
+      "kind": "ChainOverlap",
+      "severity": "High",
+      "totalShown": "",
+      "geometricDiffCad": -46080,
+      "subHandles": [
+        "20F9",
+        "1F66",
+        "20F9",
+        "1F66",
+        "20F9",
+        "1F66",
+        "20F9",
+        "1F66",
+        "20F9",
+        "1F66",
+        "20F9",
+        "1F66"
+      ]
+    },
+    {
+      "totalHandle": "20FA",
+      "kind": "ChainOverlap",
+      "severity": "High",
+      "totalShown": "",
+      "geometricDiffCad": -46080,
+      "subHandles": [
+        "20F9",
+        "1F66",
+        "20F9",
+        "1F66",
+        "20F9",
+        "1F66",
+        "20F9",
+        "1F66",
+        "20F9",
+        "1F66",
+        "20F9",
+        "1F66"
+      ]
+    }
+  ]
 }

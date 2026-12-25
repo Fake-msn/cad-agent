@@ -133,6 +133,17 @@ public sealed class TchTestBitWriter
         Bits(0b10, 2);
     }
 
+    /// <summary>BitLong 选择子-00 三十二位形式（小端四字节，低字节在前）。</summary>
+    public void BitLong32(int value)
+    {
+        Bits(0b00, 2);
+        uint u = unchecked((uint)value);
+        for (int shift = 0; shift <= 24; shift += 8)
+        {
+            Bits((u >> shift) & 0xff, 8);
+        }
+    }
+
     /// <summary>补 0 bit 至第 bit 位（供后续任务按位对齐布点）。</summary>
     public void PadTo(long bit)
     {

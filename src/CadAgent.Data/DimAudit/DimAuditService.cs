@@ -57,10 +57,11 @@ public static class DimAuditService
         Aabb? normBbox,
         string status,
         bool tarchDecodeUnavailable,
-        IReadOnlyList<string> preWarnings)
+        IReadOnlyList<string> preWarnings,
+        IReadOnlyList<TchGeomRecord>? tchGeometry = null)
     {
         var warnings = new List<string>(preWarnings);
-        var (scene, sceneWarnings) = SceneBuilder.Build(exploded, rules);
+        var (scene, sceneWarnings) = SceneBuilder.Build(exploded, rules, tchGeometry);
         warnings.AddRange(sceneWarnings);
         var scale = ScaleContextBuilder.Build(exploded, scene);
         var ordinary = DimGeomAdapter.AdaptOrdinary(exploded.Doc, scale);

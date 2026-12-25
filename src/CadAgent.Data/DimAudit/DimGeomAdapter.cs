@@ -76,15 +76,19 @@ public static class DimGeomAdapter
     /// 只取 DxfClass=TCH_DIMENSION2 且 DimensionRun 非 null、量测非空的记录；未解出 run 的记录
     /// （失败原因已随记录 Warnings 披露）与非该族记录静默跳过。方向/锚点缺失丢弃整条记录 +
     /// warning；段长非有限丢该段 + warning；标注文本与段数不匹配（且非空）不猜、shown 置空 + warning。
+    /// 非模型空间（块内，rec.Space 非 null）记录在任何 run 处理之前整条排除并计数，
+    /// 结束后仅当 n&gt;0 追加一条汇总 warning（T2c 口径：块内局部坐标不是世界坐标，不得入审计）。
     /// </summary>
     public static (IReadOnlyList<DimGeomRecord> Dims, IReadOnlyList<string> Warnings)
         AdaptTarch(IReadOnlyList<TarchDecodedRecord> records)
     {
         var dims = new List<DimGeomRecord>();
         var warnings = new List<string>();
+        int skippedNonModel = 0;
         foreach (var rec in records)
         {
             if (!string.Equals(rec.DxfClass, "TCH_DIMENSION2", StringComparison.OrdinalIgnoreCase)) continue;
+            if (rec.Space is not null) { skippedNonModel++; continue; }
             var run = rec.DimensionRun;
             if (run is null || run.Measurements is null || run.Measurements.Count == 0) continue;
             string handle = rec.Handle;
@@ -137,6 +141,8 @@ public static class DimGeomAdapter
                     handle, layer, textXy, p1, p2, dimLinePoint, axis, shown, Math.Abs(seg), parsed));
             }
         }
+        if (skippedNonModel > 0)
+            warnings.Add($"块内/非模型空间 TCH_DIMENSION2 已排除: {skippedNonModel} 条");
         return (dims, warnings);
     }
 

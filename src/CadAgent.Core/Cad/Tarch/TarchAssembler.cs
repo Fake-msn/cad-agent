@@ -57,7 +57,8 @@ public sealed record TarchDecodedRecord(
     string Generation,
     int RawBytesLen,
     IReadOnlyList<string> Warnings,
-    TchDimensionRunView? DimensionRun = null);
+    TchDimensionRunView? DimensionRun = null,
+    string? Space = null);
 
 /// <summary>
 /// fields 级解码产物（对应 Rust TarchDecodedEntity 的移植子集）：decode_binary_tarch_fields

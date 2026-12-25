@@ -7,6 +7,7 @@ using ACadSharp.Entities;
 using CadAgent.Core;
 using CadAgent.Core.Cad;
 using CadAgent.Core.Cad.Scene;
+using CadAgent.Core.Cad.Tarch;
 using CSMath;
 
 namespace CadAgent.Data.DimAudit;
@@ -18,6 +19,8 @@ namespace CadAgent.Data.DimAudit;
 /// <see cref="ArchRouteTarget.CurtainWall"/> 路由时采用规范化层名，否则保留原始层名。</item>
 /// <item>R-10：支持 LINE / LWPOLYLINE / POLYLINE2D / ARC / CIRCLE / ELLIPSE / POINT / SOLID / 3DFACE；
 /// 其余几何类型跳过并按类型名计数告警；标注/非几何实体不入场景且静默跳过。</item>
+/// <item>INSERT 块展开：块内几何经仿射变换入场景，Handle 路径 <c>insertHandle:序号</c> 嵌套连接；
+/// 块名栈 + 深度上限防自指环与深嵌套（T3）。</item>
 /// <item>Bbox 取保守超集：含投影弧（或 CurveSegments 弧）时并入该弧的整圆/椭圆半轴外包框。</item>
 /// <item>非有限坐标（NaN/∞）实体跳过并计数告警——防 NaN bbox 使 Aabb.Intersects 恒真。</item>
 /// </list>
@@ -45,7 +48,8 @@ public static class SceneBuilder
         IReadOnlyList<PolyCurveSeg>? CurveSegments,
         ProjectedArc? ProjectedArc);
 
-    public static (NormalizedScene Scene, IReadOnlyList<string> Warnings) Build(DrawingSession exploded, ArchRuleSet rules)
+    public static (NormalizedScene Scene, IReadOnlyList<string> Warnings) Build(
+        DrawingSession exploded, ArchRuleSet rules, IReadOnlyList<TchGeomRecord>? tchGeometry = null)
     {
         ArgumentNullException.ThrowIfNull(exploded);
         ArgumentNullException.ThrowIfNull(rules);
@@ -54,42 +58,83 @@ public static class SceneBuilder
         var skippedGeometry = new SortedDictionary<string, int>(StringComparer.Ordinal);
         int nonFiniteCount = 0;
 
-        foreach (Entity e in exploded.Doc.Entities)
+        foreach (Entity top in exploded.Doc.Entities)
         {
-            var (kind, geo) = Map(e);
-            if (kind == MapKind.Annotation) continue;
-            if (kind == MapKind.UnsupportedGeometry)
+            foreach (var (e, handlePath, t) in Expand(top, top.Handle.ToString("X"), Affine.Identity, 0,
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase)))
             {
-                string typeName = e.GetType().Name.ToUpperInvariant();
-                skippedGeometry[typeName] = skippedGeometry.TryGetValue(typeName, out int n) ? n + 1 : 1;
-                continue;
-            }
+                var (kind, geo) = Map(e);
+                if (kind == MapKind.Annotation) continue;
+                if (kind == MapKind.UnsupportedGeometry)
+                {
+                    string typeName = e.GetType().Name.ToUpperInvariant();
+                    skippedGeometry[typeName] = skippedGeometry.TryGetValue(typeName, out int n) ? n + 1 : 1;
+                    continue;
+                }
 
-            Aabb? bbox = ComputeBbox(geo!);
-            if (bbox is null) continue; // 无任何几何点/弧（退化空实体）→ 不入场景
-            if (!IsFinite(geo!, bbox.Value))
-            {
-                nonFiniteCount++;
-                continue;
-            }
+                geo = t == Affine.Identity ? geo : Transform(geo!, t);
+                Aabb? bbox = ComputeBbox(geo!);
+                if (bbox is null) continue; // 无任何几何点/弧（退化空实体）→ 不入场景
+                if (!IsFinite(geo!, bbox.Value))
+                {
+                    nonFiniteCount++;
+                    continue;
+                }
 
-            entities.Add(new SceneEntity
-            {
-                HandleHex = e.Handle.ToString("X"),
-                EType = geo!.EType,
-                Layer = ResolveLayer(e, rules),
-                Space = ModelSpace,
-                Bbox = bbox.Value,
-                Points = geo.Points,
-                Closed = geo.Closed,
-                CurveSegments = geo.CurveSegments,
-                ProjectedArc = geo.ProjectedArc,
-                NonplotInSource = !(e.Layer?.PlotFlag ?? true),
-                OccludedByWipeout = false,
-            });
+                entities.Add(new SceneEntity
+                {
+                    HandleHex = handlePath,
+                    EType = geo!.EType,
+                    Layer = ResolveLayer(e, rules),
+                    Space = ModelSpace,
+                    Bbox = bbox.Value,
+                    Points = geo.Points,
+                    Closed = geo.Closed,
+                    CurveSegments = geo.CurveSegments,
+                    ProjectedArc = geo.ProjectedArc,
+                    NonplotInSource = !(e.Layer?.PlotFlag ?? true),
+                    OccludedByWipeout = false,
+                });
+            }
         }
 
         var warnings = new List<string>();
+
+        // TCH 几何注入（T4-0）：解码器产物按类入场景；Space 非 null（块/图纸空间）不注入模型场景。
+        int tchInjected = 0;
+        if (tchGeometry is { Count: > 0 })
+        {
+            foreach (TchGeomRecord rec in tchGeometry)
+            {
+                if (rec.Space is not null) continue; // 非模型空间不注入
+                int pi = 0;
+                foreach (TchGeomPolyline poly in rec.Polylines)
+                {
+                    if (poly.Points.Count < 2) continue;
+                    var pts = poly.Points.Select(p => new Vec2(p.X, p.Y)).ToArray();
+                    var geo = new RawGeometry(rec.DxfClass, pts, poly.Closed, null, null);
+                    Aabb? bbox = ComputeBbox(geo);
+                    if (bbox is null || !IsFinite(geo, bbox.Value)) continue;
+                    entities.Add(new SceneEntity
+                    {
+                        HandleHex = $"tch:{rec.Handle}:{pi++}",
+                        EType = rec.DxfClass,
+                        Layer = rec.Layer ?? "0",
+                        Space = ModelSpace,
+                        Bbox = bbox.Value,
+                        Points = geo.Points,
+                        Closed = geo.Closed,
+                        CurveSegments = null,
+                        ProjectedArc = null,
+                        NonplotInSource = false,
+                        OccludedByWipeout = false,
+                    });
+                    tchInjected++;
+                }
+            }
+            if (tchInjected > 0) warnings.Add($"TCH 几何注入: {tchInjected} 条");
+        }
+
         if (skippedGeometry.Count > 0)
         {
             warnings.Add("场景构建跳过不支持的实体类型: "
@@ -99,6 +144,72 @@ public static class SceneBuilder
             warnings.Add($"场景构建跳过非有限坐标实体: {nonFiniteCount} 个");
 
         return (new NormalizedScene(entities), warnings);
+    }
+
+    private const int MaxBlockDepth = 32;
+
+    /// <summary>
+    /// INSERT 块展开：先产自身，再递归产块内实体（Handle 路径 `父:序号` 嵌套连接，
+    /// 仿射 t 由外向内 Compose）。块名入栈防自指/互指环，depth 上限防深嵌套。
+    /// </summary>
+    private static IEnumerable<(Entity Entity, string HandlePath, Affine T)> Expand(
+        Entity e, string path, Affine t, int depth, HashSet<string> stack)
+    {
+        yield return (e, path, t);
+        if (e is Insert ins && ins.Block is { } br && depth < MaxBlockDepth && stack.Add(br.Name))
+        {
+            Affine childT = t.Compose(Affine.InsertAffine(ins));
+            int i = 0;
+            foreach (Entity child in br.Entities)
+            {
+                foreach (var w in Expand(child, path + ":" + i, childT, depth + 1, stack))
+                    yield return w;
+                i++;
+            }
+            stack.Remove(br.Name);
+        }
+    }
+
+    private static RawGeometry Transform(RawGeometry geo, Affine t)
+    {
+        List<PolyCurveSeg>? segs = null;
+        if (geo.CurveSegments is { } cs)
+        {
+            segs = new List<PolyCurveSeg>(cs.Count);
+            foreach (PolyCurveSeg s in cs)
+            {
+                switch (s)
+                {
+                    case PolyCurveSeg.Line l:
+                        segs.Add(new PolyCurveSeg.Line(Tp(t, l.A), Tp(t, l.B))); break;
+                    case PolyCurveSeg.Arc a:
+                        segs.Add(new PolyCurveSeg.Arc(TransformArc(a.ProjectedArc, t))); break;
+                    case PolyCurveSeg.Shallow sh:
+                        segs.Add(new PolyCurveSeg.Shallow(TransformArc(sh.Arc, t), Tp(t, sh.A), Tp(t, sh.B))); break;
+                }
+            }
+        }
+        return geo with
+        {
+            Points = geo.Points.Select(p => Tp(t, p)).ToArray(),
+            CurveSegments = segs,
+            ProjectedArc = geo.ProjectedArc is { } pa ? TransformArc(pa, t) : null,
+        };
+    }
+
+    private static Vec2 Tp(Affine t, Vec2 p)
+    {
+        var (x, y) = t.Apply(p.X, p.Y);
+        return new Vec2(x, y);
+    }
+
+    /// <summary>投影弧参数化（中心+U/V 基）经仿射映射：U/V 走线性部、中心走全变换，Start/Sweep 保持。</summary>
+    private static ProjectedArc TransformArc(ProjectedArc a, Affine t)
+    {
+        var (cx, cy) = t.Apply(a.Center.X, a.Center.Y);
+        var u = new Vec2(t.A * a.U.X + t.B * a.U.Y, t.C * a.U.X + t.D * a.U.Y);
+        var v = new Vec2(t.A * a.V.X + t.B * a.V.Y, t.C * a.V.X + t.D * a.V.Y);
+        return new ProjectedArc(new Vec2(cx, cy), u, v, a.Start, a.Sweep);
     }
 
     /// <summary>R-9：规范化层名命中 Wall/CurtainWall 路由时用规范化名，否则原始名。</summary>

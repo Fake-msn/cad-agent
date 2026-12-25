@@ -9,37 +9,19 @@
     "skippedNonLinear": 0,
     "skippedAnnotationText": 0
   },
-  "anchorTotal": 16,
+  "anchorTotal": 1,
   "anchorTruncated": false,
   "chainTotal": 30,
   "chainTruncated": false,
   "anchorSamples": [
     {
-      "handle": "FB2F",
+      "handle": "FADD",
       "anchorWhich": "defpoint2",
       "kind": "AnchorSnapDrift",
       "severity": "High",
       "shown": "1000",
-      "measuredCad": 999.999986747,
-      "axisDriftCad": 299.999999821
-    },
-    {
-      "handle": "FB58",
-      "anchorWhich": "defpoint1",
-      "kind": "AnchorSnapDrift",
-      "severity": "High",
-      "shown": "600",
-      "measuredCad": 600.000026114,
-      "axisDriftCad": 299.999937401
-    },
-    {
-      "handle": "FAC3",
-      "anchorWhich": "defpoint1",
-      "kind": "AnchorSnapDrift",
-      "severity": "High",
-      "shown": "350",
-      "measuredCad": 350.000003287,
-      "axisDriftCad": -215.086773327
+      "measuredCad": 999.999996713,
+      "axisDriftCad": 199.999997595
     }
   ],
   "chainSamples": [

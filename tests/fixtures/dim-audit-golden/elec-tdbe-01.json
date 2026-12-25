@@ -1,10 +1,10 @@
 {
   "name": "elec-tdbe-01",
   "explode": "identity-override",
-  "dimensionCount": 0,
+  "dimensionCount": 25,
   "dimensionSources": {
     "ordinary": 0,
-    "tarchDimension2": 0,
+    "tarchDimension2": 25,
     "deduped": 0,
     "skippedNonLinear": 0,
     "skippedAnnotationText": 0

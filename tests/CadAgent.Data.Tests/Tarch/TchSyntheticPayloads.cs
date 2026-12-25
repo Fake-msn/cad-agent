@@ -1,0 +1,263 @@
+// 合成天正负载测试助手（Data.Tests 用）：最小 MSB-first 位写入器 + TCH_DIMENSION2(V5/V10) 与 TCH_WALL(V5) 构造器。
+using System.Text;
+using ACadSharp.IO;
+using CadAgent.Core.Cad.Tarch;
+
+namespace CadAgent.Data.Tests.Tarch;
+
+internal sealed class TchBitWriter
+{
+    private readonly List<byte> _bytes = new();
+    private long _pos;
+
+    public void Bits(ulong value, int count)
+    {
+        for (int shift = count - 1; shift >= 0; shift--)
+        {
+            if (_pos % 8 == 0)
+            {
+                _bytes.Add(0);
+            }
+            if (((value >> shift) & 1) != 0)
+            {
+                _bytes[^1] |= (byte)(0x80 >> (int)(_pos % 8));
+            }
+            _pos++;
+        }
+    }
+
+    public void BitShort8(long v)
+    {
+        Bits(0b01, 2);
+        Bits((ulong)v, 8);
+    }
+
+    public void BitLong8(byte n)
+    {
+        Bits(0b01, 2);
+        Bits(n, 8);
+    }
+
+    public void BitLongZero() => Bits(0b10, 2);
+
+    public void RawDouble(double v)
+    {
+        long bits = BitConverter.DoubleToInt64Bits(v);
+        for (int i = 0; i < 8; i++)
+        {
+            Bits((ulong)((bits >> (8 * i)) & 0xff), 8);
+        }
+    }
+
+    public void BitDouble(double v)
+    {
+        if (v == 1.0)
+        {
+            Bits(0b01, 2);
+        }
+        else if (v == 0.0)
+        {
+            Bits(0b10, 2);
+        }
+        else
+        {
+            Bits(0b00, 2);
+            RawDouble(v);
+        }
+    }
+
+    public void InlineStr(string s)
+    {
+        byte[] bytes = Encoding.ASCII.GetBytes(s);
+        BitShort8(bytes.Length + 1);
+        foreach (byte b in bytes)
+        {
+            Bits(b, 8);
+        }
+        Bits(0, 8);
+    }
+
+    public void Utf16Str(string s)
+    {
+        BitShort8(s.Length);
+        foreach (char c in s)
+        {
+            Bits((ulong)(c & 0xff), 8);
+            Bits((ulong)(c >> 8), 8);
+        }
+    }
+
+    public byte[] ToArray() => _bytes.ToArray();
+}
+
+internal static class TchSyntheticPayloads
+{
+    private const string ZeroGuid = "{00000000-0000-0000-0000-000000000000}";
+    private const string Guid2 = "{11111111-1111-1111-1111-111111111111}";
+
+    public static byte[] TextStream(IEnumerable<string> strings)
+    {
+        var w = new TchBitWriter();
+        foreach (string s in strings)
+        {
+            w.Utf16Str(s);
+        }
+        w.Bits(0b10, 2); // BitShort 0 终止
+        return w.ToArray();
+    }
+
+    public static string EncodedNumber(string plain, int y, int xor, bool v10)
+    {
+        string t = (v10 ? "AB" : "A") + plain[0] + 'Z' + plain.Substring(1);
+        var chars = new char[t.Length * 2];
+        for (int i = 0; i < t.Length; i++)
+        {
+            int w = t[i] ^ xor;
+            chars[i * 2] = (char)(w / 26 + y);
+            chars[i * 2 + 1] = (char)(w % 26 + y);
+        }
+        return new string(chars);
+    }
+
+    /// <summary>AC1018 V5 TCH_DIMENSION2 类数据流（明文数值 + 内联 ASCII 文本表）。</summary>
+    public static TchRawPayload Dim2V5(
+        ulong handle, ulong? layerHandle, double x, double y,
+        double[] segments, (int Key, string Text)[]? texts = null)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8); // ver
+        w.BitDouble(10.0);
+        w.BitDouble(0.0);
+        w.Bits(0, 8); // tbf
+        w.BitLongZero(); // fieldCnt
+        w.Bits(1, 8); // ver2
+        w.BitDouble(x);
+        w.BitDouble(y);
+        w.BitDouble(0.0);
+        w.BitDouble(0.5); // d140
+        w.BitDouble(2.0); // d148
+        w.BitShort8(segments.Length);
+        foreach (double seg in segments)
+        {
+            w.BitDouble(seg);
+        }
+        bool hasTexts = texts is { Length: > 0 };
+        w.BitShort8(hasTexts ? 4 : 0);
+        if (hasTexts)
+        {
+            w.BitShort8(texts!.Length);
+            foreach (var (key, text) in texts)
+            {
+                w.BitShort8(key);
+                w.InlineStr(text);
+            }
+        }
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_DIMENSION2", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
+    }
+
+    /// <summary>AC1027 V10 TCH_DIMENSION2（layout 0：Y=0x76/xor=0；加密串 + 文本流）。</summary>
+    public static TchRawPayload Dim2EncV10(
+        ulong handle, ulong? layerHandle, double x, double y,
+        double[] segments, string? label = null, double d168 = 0.5, double d170 = 1.25)
+    {
+        const int yKey = 0x76, xor = 0;
+        const bool v10 = true;
+        string Enc(string s) => EncodedNumber(s, yKey, xor, v10);
+
+        var texts = new List<string>
+        {
+            ZeroGuid,
+            Enc("50"),
+            Enc("0"),
+            Enc("0"), // tbf = 0
+            "TDBXDATAMAP_BLOCK_BEGIN_",
+            "T20V9_dRealDist2DimLine",
+            "TDBXDATAMAP_BLOCK_END_",
+            Guid2,
+            "L0",
+            Enc(d168.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+            Enc(d170.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+            Enc(segments.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        };
+        foreach (double seg in segments)
+        {
+            texts.Add(Enc(seg.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        }
+        bool hasLabel = label is not null;
+        texts.Add(Enc(hasLabel ? "4" : "0"));
+        if (hasLabel)
+        {
+            texts.Add(Enc("1")); // tn
+            texts.Add(Enc("2")); // text key
+            texts.Add(label!);
+        }
+
+        var m = new TchBitWriter();
+        m.Bits(11, 8); // ver
+        m.Bits(0x12, 8); // ver18
+        m.BitLongZero(); // fieldCnt
+        m.BitLong8(5); // XDataMap type double
+        m.BitDouble(1.25);
+        m.Bits(2, 8); // ver2
+        m.Bits(0x12, 8); // own ver18
+        m.BitDouble(y); // 流内第 1 个 = Y
+        m.BitDouble(0.0); // 第 2 个 = Z
+        m.BitDouble(x); // 第 3 个 = X
+        byte[] classBytes = m.ToArray();
+        return new TchRawPayload(handle, "TCH_DIMENSION2", classBytes, layerHandle,
+            TextBytes: TextStream(texts), HandleBytes: null, ClassBytes: classBytes);
+    }
+
+    /// <summary>AC1018 V5 TCH_WALL 类数据流（ver=5 + 闸 7 + 0x55 blob，头低 nibble 0xA）。</summary>
+    public static TchRawPayload WallV5(
+        ulong handle, ulong? layerHandle, double x1, double y1, double x2, double y2,
+        double bulge = 0.0, byte entityMode = 2, ulong? ownerBlockHandle = null)
+    {
+        var plain = new byte[0x55];
+        WriteDouble(plain, 0x01, x1);
+        WriteDouble(plain, 0x09, y1);
+        WriteDouble(plain, 0x11, 0.0);
+        WriteDouble(plain, 0x19, x2);
+        WriteDouble(plain, 0x21, y2);
+        WriteDouble(plain, 0x29, 0.0);
+        WriteDouble(plain, 0x31, bulge);
+
+        byte key = 0x0A;
+        var enc = new byte[0x55];
+        enc[0] = key;
+        for (int i = 1; i < enc.Length; i++)
+        {
+            byte d = (byte)(plain[i] ^ key);
+            enc[i] = (byte)((d >> 4) | (d << 4));
+        }
+
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(50.0);
+        w.BitDouble(10.0);
+        w.Bits(3, 8); // tbf
+        w.Bits(0, 8);
+        w.Bits(0, 8);
+        w.BitLongZero(); // fieldCnt
+        w.Bits(7, 8); // own 闸 v=7
+        foreach (byte b in enc)
+        {
+            w.Bits(b, 8);
+        }
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_WALL", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes,
+            EntityMode: entityMode, OwnerBlockHandle: ownerBlockHandle);
+    }
+
+    private static void WriteDouble(byte[] buf, int off, double v)
+    {
+        long bits = BitConverter.DoubleToInt64Bits(v);
+        for (int i = 0; i < 8; i++)
+        {
+            buf[off + i] = (byte)((bits >> (8 * i)) & 0xff);
+        }
+    }
+}
