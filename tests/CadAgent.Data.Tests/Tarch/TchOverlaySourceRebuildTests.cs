@@ -1,0 +1,97 @@
+using CadAgent.Core.Cad.Tarch;
+using CadAgent.Data;
+using CadAgent.Data.Tarch;
+
+namespace CadAgent.Data.Tests.Tarch;
+
+/// <summary>
+/// 终审 Important #3：working 分支 sidecar 缺失/升级窗口不得持久假称「已解析显示」——
+/// persisted census 非空且 persistedTch 缺失/空、源存在时从源 DWG 重建 overlay；
+/// 源不存在维持 persistedTch ?? Empty；persistedTch 非空时直接沿用（不重读源）。
+/// </summary>
+public class TchOverlaySourceRebuildTests
+{
+    [SkippableFact]
+    public void WorkingBranch_PersistedCensus_NoOverlaySidecar_RebuildsOverlayFromSource()
+    {
+        string? specimen = TarchSpecimens.ElecTdbe01();
+        Skip.If(specimen is null, "elec-tdbe-01.dwg 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "elec-tdbe-01.dwg");
+            File.Copy(specimen!, dwgCopy);
+
+            // 首载物化 working + 解码出 40 墙 / 6 量测。
+            var first = DrawingSession.Load(dwgCopy);
+            Assert.True(File.Exists(DrawingSession.WorkingPathFor(dwgCopy)));
+            Assert.Equal(40, first.TchOverlay.Walls.Count);
+            Assert.Equal(6, first.TchOverlay.DimRecords.Count);
+
+            // 模拟侧车缺失/损坏（persistedTch=null）的二次打开：working 已存在 → 从源重建 overlay。
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, persistedTch: null);
+
+            Assert.Equal(DrawingSession.WorkingPathFor(dwgCopy), reopened.SourcePath);
+            Assert.Equal(40, reopened.TchOverlay.Walls.Count);
+            Assert.Equal(6, reopened.TchOverlay.DimRecords.Count);
+            Assert.True(reopened.TchSupport.IsSupported("TCH_WALL"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_DIMENSION2"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void WorkingBranch_PersistedCensus_NoOverlaySidecar_SourceMissing_KeepsEmptyOverlay()
+    {
+        string dwg = DxfFixture.CreateTempDwg(DxfFixture.AddSampleLine);
+        string working = DrawingSession.WorkingPathFor(dwg);
+        try
+        {
+            DrawingSession.Load(dwg); // 物化 working
+            File.Delete(dwg); // 源不存在
+            var census = new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_WALL", 2) });
+
+            var session = DrawingSession.Load(dwg, census, false, persistedTch: null);
+
+            Assert.True(session.TchOverlay.IsEmpty);
+            Assert.False(session.TchSupport.IsSupported("TCH_WALL"));
+        }
+        finally
+        {
+            if (File.Exists(dwg)) File.Delete(dwg);
+            if (File.Exists(working)) File.Delete(working);
+        }
+    }
+
+    [Fact]
+    public void WorkingBranch_PersistedCensus_WithPersistedOverlay_ReusesItWithoutReread()
+    {
+        string dwg = DxfFixture.CreateTempDwg(DxfFixture.AddSampleLine);
+        string working = DrawingSession.WorkingPathFor(dwg);
+        try
+        {
+            DrawingSession.Load(dwg); // 物化 working
+            var persistedTch = new TchOverlay(
+                new[]
+                {
+                    new TchGeomRecord("A1", "TCH_WALL", "WALL", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (1.0, 0.0) }, false) }),
+                },
+                Array.Empty<TarchDecodedRecord>());
+            var census = new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_WALL", 2) });
+
+            var session = DrawingSession.Load(dwg, census, false, persistedTch);
+
+            Assert.Same(persistedTch, session.TchOverlay);
+            Assert.True(session.TchSupport.IsSupported("TCH_WALL"));
+        }
+        finally
+        {
+            if (File.Exists(dwg)) File.Delete(dwg);
+            if (File.Exists(working)) File.Delete(working);
+        }
+    }
+}

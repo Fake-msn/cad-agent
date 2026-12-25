@@ -40,7 +40,10 @@ public static class EditRouting
     public static EditRoute Route(LayoutViewportContext? vp, RenderItem? hit, (double X, double Y) paperPoint)
     {
         if (hit?.Locked == true)
-            return new EditRoute(EditSpaceIntent.Locked, false, "视口边框只读");
+            return new EditRoute(EditSpaceIntent.Locked, false,
+                hit.Handle.StartsWith(TchRenderItems.HandlePrefix, StringComparison.Ordinal)
+                    ? "天正对象只读（已解析显示，不参与编辑）"
+                    : "视口边框只读");
 
         // 块子图元：Plan-1 调用方按父实体整体处理（Imp#3）。模型空间子图元需模型增量，
         // 故保留可映射性（与 Model 同判据/同原因）；纸面子图元不消费映射，仅分类。

@@ -1,0 +1,94 @@
+using ACadSharp;
+using ACadSharp.Tables;
+using CadAgent.Core.Cad.DimAudit;
+using CadAgent.Core.Cad.Tarch;
+using CadAgent.Data;
+using CadAgent.Data.DimAudit;
+using CadAgent.Data.Tarch;
+
+namespace CadAgent.View.Rendering;
+
+/// <summary>
+/// 解析支持矩阵点亮（渲染侧）：已解 TCH 几何 → 只读 RenderItem（R-4）。
+/// TCH_WALL 折线（仅模型空间）+ TCH_DIMENSION2 量测段线/标注文本（经 DimGeomAdapter.AdaptTarch，
+/// dim-audit 同口径；块内/纸面由 AdaptTarch 排除）。句柄命名空间 tch:{handle}:{i}；
+/// 全部 Locked=true（只读图元，不参与编辑）。
+/// </summary>
+public static class TchRenderItems
+{
+    public const string HandlePrefix = "tch:";
+
+    /// <summary>TCH_DIMENSION2 标注纸面字高 mm（同 TarchAssembler.Dim2LabelPaperHeightMm）。</summary>
+    private const double DimLabelPaperHeightMm = 3.0;
+
+    public static IReadOnlyList<RenderItem> Build(DrawingSession session) =>
+        Build(session.TchOverlay, session.Doc);
+
+    public static IReadOnlyList<RenderItem> Build(TchOverlay overlay, CadDocument doc)
+    {
+        if (overlay.IsEmpty) return Array.Empty<RenderItem>();
+        var items = new List<RenderItem>();
+
+        foreach (TchGeomRecord wall in overlay.Walls)
+        {
+            if (wall.Space is not null) continue;
+            string layer = wall.Layer ?? "0";
+            uint color = LayerColor(doc, layer);
+            int i = 0;
+            foreach (TchGeomPolyline poly in wall.Polylines)
+            {
+                if (poly.Points.Count < 2) { i++; continue; }
+                items.Add(new RenderItem(
+                    RenderKind.Polyline,
+                    poly.Points.Select(p => (p.X, p.Y)).ToList(),
+                    layer, color, null, 0, 0,
+                    $"{HandlePrefix}{wall.Handle}:{i++}", Closed: poly.Closed, Locked: true));
+            }
+        }
+
+        var scaleByHandle = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        foreach (TarchDecodedRecord rec in overlay.DimRecords)
+        {
+            if (rec.DimensionRun?.ObjectScale is double s && double.IsFinite(s) && s > 0)
+                scaleByHandle[rec.Handle] = s;
+        }
+
+        var (dims, _) = DimGeomAdapter.AdaptTarch(overlay.DimRecords);
+        int j = 0;
+        foreach (DimGeomRecord d in dims)
+        {
+            uint color = LayerColor(doc, d.Layer);
+            int segIndex = j++;
+            items.Add(new RenderItem(
+                RenderKind.Line,
+                new[] { (d.DefPoint1.X, d.DefPoint1.Y), (d.DefPoint2.X, d.DefPoint2.Y) },
+                d.Layer, color, null, 0, 0,
+                $"{HandlePrefix}{d.Handle}:{segIndex}", Locked: true));
+
+            if (d.Shown.Length > 0 && scaleByHandle.TryGetValue(d.Handle, out double scale))
+            {
+                double height = DimLabelPaperHeightMm * scale;
+                if (double.IsFinite(height) && height > 0)
+                {
+                    double rotDeg = Math.Atan2(d.AxisU.Y, d.AxisU.X) * 180.0 / Math.PI;
+                    items.Add(new RenderItem(
+                        RenderKind.Text,
+                        new[] { (d.TextXy.X, d.TextXy.Y) },
+                        d.Layer, color, d.Shown, height, rotDeg,
+                        $"{HandlePrefix}{d.Handle}:{segIndex}:t", Locked: true));
+                }
+            }
+        }
+        return items;
+    }
+
+    private static uint LayerColor(CadDocument doc, string layerName)
+    {
+        Layer? layer = null;
+        foreach (Layer l in doc.Layers)
+        {
+            if (string.Equals(l.Name, layerName, StringComparison.OrdinalIgnoreCase)) { layer = l; break; }
+        }
+        return RenderModelBuilder.LayerColorRgb(layer);
+    }
+}

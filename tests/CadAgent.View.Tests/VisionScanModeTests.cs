@@ -66,10 +66,10 @@ public class VisionScanModeTests : IDisposable
         File.Delete(_drawing);
     }
 
-    /// <summary>sidecar 注入 census（TCH_WALL×2，源哈希匹配）→ Yellow（有原生+未解析）。</summary>
+    /// <summary>sidecar 注入 census（TCH_OPENING×2，源哈希匹配）→ Yellow（有原生+未解析）。</summary>
     private void InjectCensus(string? drawing = null) =>
         UnparsedCensusStore.Save(_project, drawing ?? _drawing,
-            new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_WALL", 2) }));
+            new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_OPENING", 2) }));
 
     private static ProviderProfile FakeProfile() =>
         new("fake-vl", "https://api.test/v1", "fake-vl", VisionCapable: true, DataPolicy.CloudAllowed, new ProfileLimits());
@@ -129,6 +129,34 @@ public class VisionScanModeTests : IDisposable
     }
 
     private const string MatchingClaims = """{"claims":[{"text":"深照型灯","region":"tile-1","confidence":0.8}]}""";
+
+    [AvaloniaFact]
+    public void VisionScan_LitClassCensus_NoOverlay_GateYellow_NotGreen()
+    {
+        // DXF 源 + sidecar census TCH_WALL×2（无 overlay 产物）：会话有效矩阵不点亮已点亮类 →
+        // gate 为 Yellow（非 Green），扫描按只读审查继续，stdout level=Yellow；
+        // 审计留 vision-scan（非 run-rejected），level 不冒充 Green。
+        UnparsedCensusStore.Save(_project, _drawing,
+            new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_WALL", 2) }));
+        var client = new FakeVisionClient(MatchingClaims);
+
+        var (code, stdout, stderr) = RunWith(client, "--confirm-egress");
+
+        Assert.Equal(0, code);
+        using (var doc = JsonDocument.Parse(stdout))
+        {
+            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal("Yellow", doc.RootElement.GetProperty("level").GetString());
+        }
+        var records = AuditRecords();
+        Assert.DoesNotContain(records, r => r.Entry.Kind == "run-rejected");
+        var scan = Assert.Single(records, r => r.Entry.Kind == "vision-scan");
+        using (var p = JsonDocument.Parse(scan.Entry.ParamsJson))
+            Assert.Equal("Yellow", p.RootElement.GetProperty("level").GetString());
+        Assert.True(client.Calls >= 1);
+        using var audit = new SqliteAuditStore(Path.Combine(_project, ".cadagent", "audit.db"));
+        Assert.True(audit.VerifyChain(out _));
+    }
 
     [AvaloniaFact]
     public void VisionScan_YellowSpecimen_FakeClient_SeedsAndAudits()

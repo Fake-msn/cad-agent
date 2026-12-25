@@ -9,62 +9,21 @@
     "skippedNonLinear": 0,
     "skippedAnnotationText": 0
   },
-  "anchorTotal": 10,
+  "anchorTotal": 0,
   "anchorTruncated": false,
-  "chainTotal": 2,
+  "chainTotal": 1,
   "chainTruncated": false,
-  "anchorSamples": [
-    {
-      "handle": "1D89",
-      "anchorWhich": "defpoint1",
-      "kind": "AnchorSnapDrift",
-      "severity": "High",
-      "shown": "15.1202",
-      "measuredCad": 15.1202381722,
-      "axisDriftCad": -3341.4627793
-    },
-    {
-      "handle": "1D55",
-      "anchorWhich": "defpoint1",
-      "kind": "AnchorSnapDrift",
-      "severity": "High",
-      "shown": "5",
-      "measuredCad": 5.00000000001,
-      "axisDriftCad": 2500.00000005
-    },
-    {
-      "handle": "1D55",
-      "anchorWhich": "defpoint2",
-      "kind": "AnchorSnapDrift",
-      "severity": "High",
-      "shown": "5",
-      "measuredCad": 5.00000000001,
-      "axisDriftCad": 1667.67265076
-    }
-  ],
+  "anchorSamples": [],
   "chainSamples": [
     {
-      "totalHandle": "1E73",
+      "totalHandle": "1E0B",
       "kind": "ChainGap",
       "severity": "High",
-      "totalShown": "45.3",
-      "geometricDiffCad": 10.2999999654,
+      "totalShown": "112",
+      "geometricDiffCad": 38.6860295092,
       "subHandles": [
-        "1DA3",
-        "1DB0",
-        "1DBD",
-        "1DCA"
-      ]
-    },
-    {
-      "totalHandle": "1E4C",
-      "kind": "ChainGap",
-      "severity": "High",
-      "totalShown": "11.9745",
-      "geometricDiffCad": 4.77448318617,
-      "subHandles": [
-        "1DF1",
-        "1DFE"
+        "1D7C",
+        "1D48"
       ]
     }
   ]
