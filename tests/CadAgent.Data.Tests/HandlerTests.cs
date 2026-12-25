@@ -116,7 +116,7 @@ public class HandlerTests : IDisposable
     public void Registry_ContainsAllKinds()
     {
         var kinds = HandlerRegistry.All().Select(h => h.Kind).ToHashSet();
-        Assert.Equal(new[] { "add-line", "add-text", "add-circle", "delete-entity", "move-entity", "change-layer", "set-text", "set-attribute", "insert-block", "layout-lighting", "label-luminaires" }.ToHashSet(), kinds);
+        Assert.Equal(new[] { "add-line", "add-text", "add-circle", "add-polyline", "delete-entity", "move-entity", "change-layer", "set-text", "set-attribute", "insert-block", "layout-lighting", "label-luminaires" }.ToHashSet(), kinds);
     }
 
     [Fact]
@@ -128,5 +128,38 @@ public class HandlerTests : IDisposable
         Assert.Equal(2.5, c.Radius);
         Assert.Equal(5, c.Center.X);
         Assert.False(new AddCircleHandler().Apply(_session, P("""{"x":0,"y":0,"radius":0}""")).Ok);
+    }
+
+    [Fact]
+    public void AddPolyline_Closed_RoundTripsLwPolyline()
+    {
+        var r = new AddPolylineHandler().Apply(_session,
+            P("""{"points":[0,0,100,0,100,50,0,50],"closed":true,"layer":"ROOM-A"}"""));
+        Assert.True(r.Ok);
+        var pl = _session.Doc.Entities.OfType<ACadSharp.Entities.LwPolyline>().Single();
+        Assert.True(pl.IsClosed);
+        Assert.Equal(4, pl.Vertices.Count);
+        Assert.Equal("ROOM-A", pl.Layer?.Name);
+    }
+
+    [Fact]
+    public void AddPolyline_OddCoords_Refuses()
+    {
+        var r = new AddPolylineHandler().Apply(_session, P("""{"points":[0,0,100],"closed":true}"""));
+        Assert.False(r.Ok);
+        Assert.Contains("至少 3 个点", r.Error);
+    }
+
+    [Fact]
+    public void AddPolyline_TooFewPoints_Refuses()
+    {
+        var r = new AddPolylineHandler().Apply(_session, P("""{"points":[0,0,100,0],"closed":true}"""));
+        Assert.False(r.Ok);
+    }
+
+    [Fact]
+    public void HandlerRegistry_ContainsAddPolyline()
+    {
+        Assert.Contains(HandlerRegistry.All(), h => h.Kind == "add-polyline");
     }
 }
