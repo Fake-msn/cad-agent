@@ -11,6 +11,7 @@ public class TchSupportMatrixTests
     [InlineData(" TCH_DIMENSION2 ", true)]
     [InlineData("TCH_OPENING", false)]
     [InlineData("TCH_TEXT", true)]
+    [InlineData("TCH_MULTILEADER", true)]
     [InlineData("TCH_COLUMN", false)]
     [InlineData("", false)]
     [InlineData("   ", false)]
@@ -27,13 +28,14 @@ public class TchSupportMatrixTests
     }
 
     [Fact]
-    public void Instance_ImplementsISupportMatrix_WithThreeLitEntriesAndEvidence()
+    public void Instance_ImplementsISupportMatrix_WithFourLitEntriesAndEvidence()
     {
         Assert.IsAssignableFrom<ISupportMatrix>(TchSupportMatrix.Instance);
         IReadOnlyList<TchSupportEntry> lit = TchSupportMatrix.Instance.Supported;
-        Assert.Equal(3, lit.Count);
+        Assert.Equal(4, lit.Count);
         Assert.Contains(lit, e => e.DxfClassName == "TCH_WALL" && e.Decoder.Length > 0 && e.Evidence.Length > 0);
         Assert.Contains(lit, e => e.DxfClassName == "TCH_DIMENSION2" && e.Decoder.Length > 0 && e.Evidence.Length > 0);
         Assert.Contains(lit, e => e.DxfClassName == "TCH_TEXT" && e.Decoder == "TchTextDecoder" && e.Evidence.Contains("882/882"));
+        Assert.Contains(lit, e => e.DxfClassName == "TCH_MULTILEADER" && e.Decoder == "TchMultiLeaderDecoder" && e.Evidence.Contains("741/741"));
     }
 }
