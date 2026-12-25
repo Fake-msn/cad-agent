@@ -135,6 +135,20 @@ public class ManualRoomServiceTests : IDisposable
     }
 
     [Fact]
+    public void Create_RebaselinesRoomSourceHash_ConfirmPassesStaleGate()
+    {
+        var o = new SemanticOverlay { RoomSourceHash = "old-hash" };
+        var r = ManualRoomService.Create(o, _session, new[] { AxisPolylineHandle() }, "人工房");
+        Assert.True(r.Ok);
+        // Ruling：人工设房以当前几何为新基准 → 重锚 RoomSourceHash 到当前图纸哈希。
+        Assert.Equal(_session.ComputeHash(), o.RoomSourceHash);
+        // 端到端：紧随其后的确认必须过 stale 闸①。
+        var confirm = RoomConfirmationService.Confirm(o, r.Candidate!.Id, "Fake-msn", _session.ComputeHash());
+        Assert.True(confirm.Ok, confirm.Error);
+        Assert.True(confirm.Candidate!.Confirmed);
+    }
+
+    [Fact]
     public void Create_RotatedPolyline_FlagsRotated_InscribeRectNull()
     {
         var o = new SemanticOverlay();

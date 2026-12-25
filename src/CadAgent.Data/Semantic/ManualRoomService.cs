@@ -71,6 +71,9 @@ public static class ManualRoomService
             norm, rect, area, 1.0, Provenance.HumanConfirmed, handles.ToList(), flags, hash,
             false, null, null, false);
         overlay.UpsertRoomCandidate(cand);
+        // Ruling：人工设房用的是当前几何，作为房间来源的新基准——重锚 RoomSourceHash 为当前图纸哈希，
+        // 使紧随其后的确认能通过 stale 闸①（保持单一 fail-closed 新鲜度规则，不豁免 manual 候选）。
+        overlay.RoomSourceHash = session.ComputeHash();
         return ManualRoomMakeResult.Success(cand);
     }
 
