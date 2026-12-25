@@ -8,7 +8,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-26-tch-multileader-design.md`
 
-**状态：全部任务完成（2026-12-26），全量门禁 4585 通过 / 0 失败 / 47 跳过。**
+**状态：全部任务完成（2026-12-26，含旋转/多行修正波），全量门禁 4590 通过 / 0 失败 / 47 跳过。**
 
 ## Global Constraints
 
@@ -57,4 +57,6 @@
 **Steps:**
 - [x] 删临时探针测试，工作区无遗留。
 - [x] `dotnet test CadAgent.sln` 全绿，回填 spec §6 门禁数字与 plan 状态。
+- [x] 审查修正波：布局旋转 +0x10 与文本旋转 +0x160 解码并测试（arch-s2 17 条 330.4°、arch-s3 3 条 270°）；多行字盒度量 `RenderTextMetrics` 统一修复 Drawer/Index/Canvas 并测试。
+- [x] 重跑全量门禁并回填 spec §6 门禁数字与 plan 状态。
 - [x] 提交 `docs(tarch): TCH_MULTILEADER Batch 2 收口实测`。

@@ -87,7 +87,13 @@ public static class TchMultiLeaderDecoder
     {
         double? d8 = ver > 1 ? TchPayloadCodec.ReadBitDouble(r) : null;
         if (ver > 1 && d8 is null) return null;
-        if (ver > 2 && TchPayloadCodec.ReadBitDouble(r) is null) return null;
+        double layoutRotation = 0.0;
+        if (ver > 2)
+        {
+            double? d10 = TchPayloadCodec.ReadBitDouble(r);
+            if (d10 is null) return null;
+            layoutRotation = d10.Value;
+        }
         if (ver > 3 && r.ReadBits(8) is null) return null;
 
         bool hasStream = textStream is { Length: > 0 };
@@ -102,7 +108,13 @@ public static class TchMultiLeaderDecoder
         int vw = (int)vwRaw;
         double? paperHeight = TchPayloadCodec.ReadBitDouble(r);
         if (paperHeight is null) return null;
-        if (vw >= 2 && TchPayloadCodec.ReadBitDouble(r) is null) return null;
+        double rotation = 0.0;
+        if (vw >= 2)
+        {
+            double? d160 = TchPayloadCodec.ReadBitDouble(r);
+            if (d160 is null) return null;
+            rotation = d160.Value;
+        }
         if (vw >= 3 && r.ReadBitShort() is null) return null;
 
         // TDbSymbMultiLeader own（legacy ver2 0..6）
@@ -141,7 +153,8 @@ public static class TchMultiLeaderDecoder
         {
             if (ReadStr() is null || ReadStr() is null) return null;
         }
-        return Build(JoinLines(s1, s2), anchor.Value.X, anchor.Value.Y, paperHeight.Value, d8);
+        return Build(JoinLines(s1, s2), anchor.Value.X, anchor.Value.Y, paperHeight.Value, d8,
+            layoutRotation, rotation);
     }
 
     private static TchTextGeom? DecodeStreamGeneration(int ver, TchBitReader r, byte[]? textStream)
@@ -162,6 +175,7 @@ public static class TchMultiLeaderDecoder
         double? d10 = DecNext(tr, Y, xor, v10);
         double? tbf = DecNext(tr, Y, xor, v10);
         if (d8 is null || d10 is null || tbf is null || tbf.Value != 0) return null;
+        double layoutRotation = d10.Value;
 
         if (!ReadEntityFields(r, () => TchPayloadCodec.ReadUtf16String(tr))) return null;
         if (!SkipXDataMap(r, () => TchPayloadCodec.ReadUtf16String(tr))) return null;
@@ -178,7 +192,8 @@ public static class TchMultiLeaderDecoder
         bool v10W = own18 == 0x12;
         double? paperHeight = DecNext(tr, Yw, xorW, v10W);
         if (paperHeight is null) return null;
-        if (DecNext(tr, Yw, xorW, v10W) is null) return null; // +0x160
+        double? rotation = DecNext(tr, Yw, xorW, v10W); // +0x160 SetTextRotation
+        if (rotation is null) return null;
         if (DecNext(tr, Yw, xorW, v10W) is null) return null; // +0x170 ushort
 
         // TDbSymbMultiLeader own：实测 V8 走 ver2=7 新路（own ver18 + TDReadItem）。
@@ -210,7 +225,8 @@ public static class TchMultiLeaderDecoder
         if (TchPayloadCodec.ReadBitDoublePoint3d(r) is null) return null; // +0x240
         if (TchPayloadCodec.ReadBitDoublePoint3d(r) is null) return null; // +0x258
 
-        return Build(JoinLines(s1, s2), anchor.Value.X, anchor.Value.Y, paperHeight.Value, d8);
+        return Build(JoinLines(s1, s2), anchor.Value.X, anchor.Value.Y, paperHeight.Value, d8,
+            layoutRotation, rotation.Value);
     }
 
     private static double? DecNext(TchBitReader tr, int y, int xor, bool v10)
@@ -236,12 +252,23 @@ public static class TchMultiLeaderDecoder
         return s1 + "\n" + s2;
     }
 
-    private static TchTextGeom? Build(string text, double x, double y, double paperHeight, double? d8)
+    private static TchTextGeom? Build(
+        string text, double x, double y, double paperHeight, double? d8,
+        double layoutRotation, double textRotation)
     {
         if (!double.IsFinite(x) || !double.IsFinite(y)) return null;
         if (!double.IsFinite(paperHeight) || paperHeight <= 0) return null;
+        if (!double.IsFinite(layoutRotation) || !double.IsFinite(textRotation)) return null;
         double height = paperHeight * TchPayloadCodec.ScaleOf(d8);
         if (!double.IsFinite(height) || height <= 0) return null;
-        return new TchTextGeom(text, x, y, height, 0.0);
+        return new TchTextGeom(text, x, y, height, NormalizeAngle(layoutRotation + textRotation));
+    }
+
+    private static double NormalizeAngle(double radians)
+    {
+        const double twoPi = Math.PI * 2.0;
+        double r = radians % twoPi;
+        if (r < 0) r += twoPi;
+        return r >= twoPi ? 0.0 : r;
     }
 }

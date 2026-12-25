@@ -8,7 +8,7 @@
 
 **范围内**：`TCH_MULTILEADER`（TDbSymbMultiLeader + TDbSymbWithText）三容器结构化解码（V5/V6 内联、V6 文本流容器、V8/V10 加密路）、overlay/侧车复用 `TchOverlay.Texts`、渲染只读文本图元（两行文本以 `\n` 连接）、支持矩阵点亮、5 标本全量断言与样本表。
 
-**范围外**：引线折线渲染（引线顶点已按格式解码/校验，但顶点次序语义未定，本批只渲染文本）；多行文本逐行排版/行距（交由既有 Text 渲染通道，保留 `\n`）；旋转角（未确认专用角度字段，统一 0°）；其余文本类（`TCH_DRAWINGNAME` 81、`TCH_MTEXT`、`TCH_ELEVATION`、`TCH_ARROW` 等）与几何类留后续批次。
+**范围外**：引线折线渲染（引线顶点已按格式解码/校验，但顶点次序语义未定，本批只渲染文本）；其余文本类（`TCH_DRAWINGNAME` 81、`TCH_MTEXT`、`TCH_ELEVATION`、`TCH_ARROW` 等）与几何类留后续批次。
 
 ## 1. 分母（5 标本 census 实测）
 
@@ -92,29 +92,31 @@ TEntityFields：BitLong count；每条：readString 名称 → readShort 类型�
 - **文本锚点**：p180 = `(X, Y)`（主数据流 raw double ×2；两种代际一致），V5/V6 与 V8 样本均落在原生模型 bbox 内。
 - **文本内容**：`s1` 与 `s2` 去尾部 NUL；两者非空时以 `\n` 连接；空行折叠（s2 空则仅 s1）。
 - **字高**：`d158`（纸面 mm，实测恒 3.5）× TEntityBase `d8`（比例，实测 50/100/150/400/500，有效域 (0,1e6) 否则回落 1.0）→ 175/350/525/1400 等。
-- **旋转**：本批统一 0°（专用角度字段未确认；arch-s2 的 `TEntityBase d10=5.7667` 与文本方向可能相关但未定，留后续）。
+- **旋转**：最终文本角 = **布局旋转**（`TEntityBase +0x10`，即 `GetLayoutRotation`；`TDbSymbMultiLeader::GetTextPt` 用该角做 `acutPolar` 文本定位，`ExplodeOrDraw2d` 用 `SetLayoutRotation` 传给展开文本）+ **文本旋转**（`TDbSymbWithText +0x160`，`SetTextRotation` 经 `FUN_1c009a60` 归一化到 `[0,2π)`，`IsTextRotated` 以 `|+0x160| > _angSnap` 判定），归一化到 `[0,2π)`。5 标本实测非零：arch-s2 全部 17 条 `5.7667 rad`（330.4°）、arch-s3 3 条 `3π/2 rad`（270°），其余 0；样本表已补 arch-s2 旋转断言。
 - **引线**：顶点列表按格式读取校验（count + raw point2d），本批不落盘/不渲染（次序语义未定：arch-s2 单点、elec-01 两点且顺序不单调）。
+- **多行文本渲染（审查修正）**：Avalonia `FormattedText` 本身支持 `\n` 绘制（实测 2 行高度=2×单行、宽=最长行），但既有 `RenderItemDrawer.TryScreenBounds`、简化档横线宽度、`RenderItemIndex.TryBox/HitTest`、`DrawingCanvas.TextCullingMarginsWorld/DrawStrike` 均用单行公式（长度含 `\n`、高只算单行）→ 多行会漏命中/错剔除/错包围盒。新增共享 `RenderTextMetrics`（按 `\n` 分行：行数×字高、最长行宽、忽略 `\r`，单行无换行时与原公式逐字一致）并统一替换上述消费点，单测覆盖多行命中与包围盒。
 - **样本表（标本来样断言基准）**：
 
-| 标本 | handle | 文本 | X | Y | 缩放后字高 |
-|---|---|---|---|---|---|
-| arch-s1 | 170 | 消防救援窗 | 184576.98 | 119028.16 | 175.0 |
-| arch-s1 | 173 | 消防救援窗 | 84576.98 | 119028.16 | 175.0 |
-| arch-s1 | 174 | 结构斜梁 | 175134.68 | 217320.95 | 350.0 |
-| arch-s2 | 24 | 无障碍停车位 | 17051916.76 | 30154605.10 | 1400.0 |
-| arch-s2 | 29 | 无障碍停车位 | 17099741.86 | 30127305.57 | 1400.0 |
-| arch-s3 | 11AA | 消防取水口 | 26274.78 | -310962.17 | 350.0 |
-| arch-s3 | 12CE | 平坡出入口 | 35901.83 | -3436.93 | 350.0 |
-| elec-01 | 11931 | DC24V电源线，ZNRV-2X2.5-JDG20-WC.CC 余同⏎火灾报警总线，ZNRVS-2X1.5-JDG20-WC.CC 余同 | 1287.76 | 220971.92 | 350.0 |
-| elec-01 | 11C47 | 同上两行 | 252887.43 | 255957.47 | 350.0 |
-| elec-02 | 59254 | 接地线：热镀锌扁钢25X4,H=0.3m⏎沿墙明敷，余同 | -160480.12 | 142553.20 | 525.0 |
-| elec-02 | 59270 | LEB   H=0.3m与主筋采用⏎-40x5热镀锌扁钢焊接连通详15D502 | -163900.00 | 139949.54 | 525.0 |
+| 标本 | handle | 文本 | X | Y | 缩放后字高 | 旋转(rad) |
+|---|---|---|---|---|---|---|
+| arch-s1 | 170 | 消防救援窗 | 184576.98 | 119028.16 | 175.0 | 0 |
+| arch-s1 | 173 | 消防救援窗 | 84576.98 | 119028.16 | 175.0 | 0 |
+| arch-s1 | 174 | 结构斜梁 | 175134.68 | 217320.95 | 350.0 | 0 |
+| arch-s2 | 24 | 无障碍停车位 | 17051916.76 | 30154605.10 | 1400.0 | 5.7667 |
+| arch-s2 | 29 | 无障碍停车位 | 17099741.86 | 30127305.57 | 1400.0 | 5.7667 |
+| arch-s3 | 11AA | 消防取水口 | 26274.78 | -310962.17 | 350.0 | 0 |
+| arch-s3 | 12CE | 平坡出入口 | 35901.83 | -3436.93 | 350.0 | 0 |
+| elec-01 | 11931 | DC24V电源线，ZNRV-2X2.5-JDG20-WC.CC 余同⏎火灾报警总线，ZNRVS-2X1.5-JDG20-WC.CC 余同 | 1287.76 | 220971.92 | 350.0 | 0 |
+| elec-01 | 11C47 | 同上两行 | 252887.43 | 255957.47 | 350.0 | 0 |
+| elec-02 | 59254 | 接地线：热镀锌扁钢25X4,H=0.3m⏎沿墙明敷，余同 | -160480.12 | 142553.20 | 525.0 | 0 |
+| elec-02 | 59270 | LEB   H=0.3m与主筋采用⏎-40x5热镀锌扁钢焊接连通详15D502 | -163900.00 | 139949.54 | 525.0 | 0 |
 
 ## 3. 实现设计
 
 - **Core**：`TchPayloadCodec`（从 `TchTextDecoder` 提取的位读公共原语：BitDouble 严格读、UTF-16/内联串、比例、layout、raw Point2d、Point3d）；新增 `TchMultiLeaderDecoder`（`Decode(main, textStream) → TchTextGeom?`，失败返回 null）。
 - **Data**：`TchOverlayDecoder` 新增 `TCH_MULTILEADER` 分支（复用 `TchOverlay.Texts`，记录 `DxfClass="TCH_MULTILEADER"`）；`TchSupportMatrix` 增 `TCH_MULTILEADER` 登记项（Decoder=`TchMultiLeaderDecoder`，Evidence=741/741）；`TchSessionSupportMatrix` 自然覆盖（同 Texts）；`DrawingSession` working 分支重建条件泛化为「census 中任一静态已点亮类在 persisted overlay 无产物 → 源重建」（兼容 PR #67/#68 旧侧车缺 ML 记录）。
-- **View**：`TchRenderItems` 既有 Texts 文本分支直接渲染（`tch:{handle}:t`，Locked=true，层色，`\n` 保留两行）；无新增渲染代码。引线本批不渲染。
+- **旋转/多行修正波（用户审查）**：ML 旋转角改从 `TEntityBase +0x10`（布局旋转）+ `TDbSymbWithText +0x160`（文本旋转）解码并归一化；多行字盒度量抽 `RenderTextMetrics` 统一修复渲染/索引/剔除/删除线；新增对应单测（Core 12 例含旋转、View `RenderTextMetricsTests` 3 例 + 标本旋转分布断言）。
+- **View**：`TchRenderItems` 既有 Texts 文本分支渲染（`tch:{handle}:t`，Locked=true，层色，`\n` 保留两行 + 旋转角来自 `TchTextGeom.RotationRad`）；新增 `RenderTextMetrics` 修复 `RenderItemDrawer`/`RenderItemIndex`/`DrawingCanvas` 的多行字盒度量（见 §2.3）。引线本批不渲染。
 - **侧车**：复用 `texts` 数组，无 schema 变更；旧侧车缺 ML 记录时靠重建补齐。
 
 ## 4. 验收与测试
@@ -141,5 +143,5 @@ TEntityFields：BitLong count；每条：readString 名称 → readShort 类型�
 - **Batch 2 交付**：`TchMultiLeaderDecoder`（三容器 + TDbSymbWithText/MultiLeader/TEntityFields 全链）；`TCH_MULTILEADER` 入 overlay/矩阵/渲染文本（两行 `\n`）；working 旧侧车重建泛化；`TchPayloadCodec` 抽取。
 - **标本实测**：`TCH_MULTILEADER` 5 标本 **741/741** 解出（arch-s1 166、arch-s2 17、arch-s3 340、elec-tdbe-01 28、elec-tdbe-02 190），空文本 0；模型空间非空 613、块内跳过 128；样本表 11 项断言全绿。
 - **点亮后 elec-tdbe-01 口径**：census 205 = **122 已支持**（TCH_TEXT 48 + TCH_WALL 40 + TCH_MULTILEADER 28 + TCH_DIMENSION2 6）+ **83 未解析**（几何 49 + 纯标注 34）；渲染模型空间非空文本图元 47（TCH_TEXT 19 + ML 28）+ 25 尺寸标注行。
-- **门禁**（worktree `feat/tch-multileader`）：`dotnet test CadAgent.sln` **4585 通过 / 0 失败 / 47 跳过**（Core 786、Data 1682、View 835、Cli 615 等 11 个项目全绿）；临时探针已删，工作区无遗留。
+- **门禁**（worktree `feat/tch-multileader`，旋转/多行修正波后）：`dotnet test CadAgent.sln` **4590 通过 / 0 失败 / 47 跳过**（Core 788、Data 1682、View 838、Cli 615 等 11 个项目全绿）；临时探针已删。
 - **未决/后续**：引线折线渲染与多行排版留后续；`TCH_DRAWINGNAME`（81）为下一文本类（V8 6 位前缀待定位），随后 `TCH_MTEXT`/`TCH_ELEVATION`/`TCH_ARROW` 等与几何类。

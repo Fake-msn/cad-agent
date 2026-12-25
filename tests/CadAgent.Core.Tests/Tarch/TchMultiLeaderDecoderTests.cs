@@ -49,17 +49,19 @@ public class TchMultiLeaderDecoderTests
         }
     }
 
-    private static byte[] BuildLegacyV5(int v2 = 3, string s1 = "Line1", string s2 = "Line2")
+    private static byte[] BuildLegacyV5(
+        int v2 = 3, string s1 = "Line1", string s2 = "Line2",
+        double layoutRotation = 0.0, double textRotation = 0.0)
     {
         var w = new TchTestBitWriter();
         w.Bits(5, 8);
         w.BitDouble(100.0);
-        w.BitDouble(0.0);
+        w.BitDouble(layoutRotation);
         w.Bits(0, 8);
         WriteLegacyFields(w, inlineStrings: true);
         w.Bits(3, 8); // TDbSymbWithText ver
         w.BitDouble(3.5);
-        w.BitDouble(0.0);
+        w.BitDouble(textRotation);
         w.BitShort8(7);
         WriteLegacyMultiLeaderTail(w, v2, 123.5, -45.25, s1, s2, 120.0, -50.0);
         return w.ToArray();
@@ -76,6 +78,20 @@ public class TchMultiLeaderDecoderTests
         Assert.Equal(-45.25, g.Y, 3);
         Assert.Equal(350.0, g.Height, 3); // 3.5mm × 100
         Assert.Equal(0.0, g.RotationRad, 6);
+    }
+
+    [Fact]
+    public void Decode_LegacyRotation_LayoutPlusTextNormalized()
+    {
+        TchTextGeom? sum = TchMultiLeaderDecoder.Decode(
+            BuildLegacyV5(layoutRotation: 0.5, textRotation: 0.25), null);
+        Assert.NotNull(sum);
+        Assert.Equal(0.75, sum!.RotationRad, 6);
+
+        TchTextGeom? wrapped = TchMultiLeaderDecoder.Decode(
+            BuildLegacyV5(layoutRotation: 6.0, textRotation: 0.5), null);
+        Assert.NotNull(wrapped);
+        Assert.Equal(6.5 - 2.0 * Math.PI, wrapped!.RotationRad, 6);
     }
 
     [Fact]
@@ -224,7 +240,7 @@ public class TchMultiLeaderDecoderTests
     private const string Guid1 = "{B57091A6-F071-40A1-90B5-CF05B09C431A}";
     private const string Guid2 = "{2143F26C-50DE-40D1-8DC1-33A8F24F5E74}";
 
-    private static (byte[] main, byte[] text) BuildV8()
+    private static (byte[] main, byte[] text) BuildV8(double layoutRotation = 0.0, double textRotation = 0.0)
     {
         var main = new TchTestBitWriter();
         main.Bits(10, 8);       // ver
@@ -248,7 +264,7 @@ public class TchMultiLeaderDecoderTests
         var text = new TchTestBitWriter();
         text.Utf16Str(Guid1);
         text.Utf16Str(EncV8("50.0")); // d8
-        text.Utf16Str(EncV8("0"));    // d10
+        text.Utf16Str(EncV8(layoutRotation.ToString(System.Globalization.CultureInfo.InvariantCulture))); // d10
         text.Utf16Str(EncV8("0"));    // tbf
         text.Utf16Str("线下文字页宽");
         text.Utf16Str("TDBXDATAMAP_BLOCK_BEGIN_");
@@ -256,7 +272,7 @@ public class TchMultiLeaderDecoderTests
         text.Utf16Str(Guid2);
         text.Utf16Str(EncV8("0"));    // layout 串
         text.Utf16Str(EncV8("3.5"));  // paper height
-        text.Utf16Str(EncV8("0"));    // +0x160
+        text.Utf16Str(EncV8(textRotation.ToString(System.Globalization.CultureInfo.InvariantCulture)));    // +0x160
         text.Utf16Str(EncV8("7"));    // +0x170
         text.Utf16Str(EncV8("1"));    // +0x178
         text.Utf16Str(EncV8("0.5"));  // +0x198
@@ -284,6 +300,15 @@ public class TchMultiLeaderDecoderTests
         Assert.Equal(100.0, g.X, 3);
         Assert.Equal(-200.0, g.Y, 3);
         Assert.Equal(175.0, g.Height, 3); // 3.5 × 50
+    }
+
+    [Fact]
+    public void Decode_V8Encrypted_LayoutRotationApplied()
+    {
+        var (main, text) = BuildV8(layoutRotation: 5.7667, textRotation: 0.0);
+        TchTextGeom? g = TchMultiLeaderDecoder.Decode(main, text);
+        Assert.NotNull(g);
+        Assert.Equal(5.7667, g!.RotationRad, 4);
     }
 
     [Fact]

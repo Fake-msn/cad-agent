@@ -31,7 +31,7 @@ public class TchMultiLeaderSpecimenTests
 
     private static void AssertSample(
         List<TchTextRecord> records, string handle, string expectedText, double x, double y, double height,
-        string? layer = null)
+        double expectedRotation = 0.0, string? layer = null)
     {
         TchTextRecord rec = records.Single(r => string.Equals(r.Handle, handle, StringComparison.OrdinalIgnoreCase));
         Assert.Equal("TCH_MULTILEADER", rec.DxfClass);
@@ -39,7 +39,7 @@ public class TchMultiLeaderSpecimenTests
         Assert.Equal(x, rec.X, 1);
         Assert.Equal(y, rec.Y, 1);
         Assert.Equal(height, rec.Height, 1);
-        Assert.Equal(0.0, rec.RotationRad, 6);
+        Assert.Equal(expectedRotation, rec.RotationRad, 3);
         Assert.Null(rec.Space);
         if (layer is not null) Assert.Equal(layer, rec.Layer);
     }
@@ -73,8 +73,9 @@ public class TchMultiLeaderSpecimenTests
         Assert.Equal(0, empty);
         Assert.Equal(17, overlayTotal);
         Assert.Equal(17, records.Count(r => r.Space is null && r.Text.Length > 0));
-        AssertSample(records, "24", "无障碍停车位", 17051916.76, 30154605.10, 1400.0);
-        AssertSample(records, "29", "无障碍停车位", 17099741.86, 30127305.57, 1400.0);
+        Assert.All(records, r => Assert.Equal(5.766721769, r.RotationRad, 3)); // 布局旋转 330.4°
+        AssertSample(records, "24", "无障碍停车位", 17051916.76, 30154605.10, 1400.0, 5.766721769);
+        AssertSample(records, "29", "无障碍停车位", 17099741.86, 30127305.57, 1400.0, 5.766721769);
     }
 
     [SkippableFact]
@@ -89,6 +90,9 @@ public class TchMultiLeaderSpecimenTests
         Assert.Equal(0, empty);
         Assert.Equal(340, overlayTotal);
         Assert.Equal(302, records.Count(r => r.Space is null && r.Text.Length > 0));
+        Assert.Equal(3, records.Count(r => r.RotationRad > 1e-6)); // 3 条布局旋转 270°
+        Assert.All(records.Where(r => r.RotationRad > 1e-6),
+            r => Assert.Equal(3.0 * Math.PI / 2.0, r.RotationRad, 3));
         AssertSample(records, "11AA", "消防取水口", 26274.78, -310962.17, 350.0);
         AssertSample(records, "12CE", "平坡出入口", 35901.83, -3436.93, 350.0);
     }

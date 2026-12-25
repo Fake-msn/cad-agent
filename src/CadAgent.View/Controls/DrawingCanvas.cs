@@ -783,15 +783,17 @@ public sealed class DrawingCanvas : Control
     {
         if (!ReferenceEquals(_textMarginItems, ViewModel.Items))
         {
-            double maxHeight = 0, maxWidth = 0;
+            double maxAscent = 0, maxWidth = 0;
             foreach (RenderItem item in ViewModel.Items)
             {
                 if (item.Kind != RenderKind.Text) continue;
-                if (item.TextHeight > maxHeight) maxHeight = item.TextHeight;
-                double width = (item.Text?.Length ?? 0) * item.TextHeight * _options.Text.WidthPerHeight;
+                double ascent = 1.2 * item.TextHeight
+                    + Math.Max(0, RenderTextMetrics.Measure(item.Text).Lines - 1) * item.TextHeight;
+                if (ascent > maxAscent) maxAscent = ascent;
+                double width = RenderTextMetrics.Width(item.Text, item.TextHeight, _options.Text.WidthPerHeight);
                 if (width > maxWidth) maxWidth = width;
             }
-            _textMarginAscentWorld = 1.2 * maxHeight;
+            _textMarginAscentWorld = maxAscent;
             _textMarginRightWorld = maxWidth;
             _textMarginItems = ViewModel.Items;
         }
@@ -812,10 +814,11 @@ public sealed class DrawingCanvas : Control
             if (item.Points.Count < 1 || string.IsNullOrEmpty(item.Text)) return;
             if (!FinitePoint(item.Points[0])) return; // 插入点非有限 → 字盒无位置，不画
             double fontSize = item.TextHeight * projection.Scale;
-            double width = item.Text.Length * item.TextHeight * _options.Text.WidthPerHeight * projection.Scale;
+            double width = RenderTextMetrics.Width(item.Text, item.TextHeight, _options.Text.WidthPerHeight) * projection.Scale;
             if (fontSize <= 0 || width <= 0) return;
             Point p = ScreenPoint(projection, item.Points[0]);
-            double y = p.Y - fontSize / 2; // 基线上方半字高 ≈ 字形中线
+            double totalHeight = RenderTextMetrics.Height(item.Text, item.TextHeight) * projection.Scale;
+            double y = p.Y - totalHeight / 2; // 多行按总字盒中线横划
             context.DrawLine(DiffRemovedPen, new Point(p.X, y), new Point(p.X + width, y));
             return;
         }
