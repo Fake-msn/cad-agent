@@ -300,6 +300,20 @@ public class TchWallGeomDecoderTests
     }
 
     [Fact]
+    public void Decode_Ac1027_V8_TbfCountUnparseable_ReturnsNull()
+    {
+        const int y = 0xdf, xor = 0x09;
+        bool v10 = false;
+        // tbf=3 → 2 条计数字符串；第二条无法解密为数值 → 拒收。
+        var texts = Ac1027Texts(y, xor, v10, tbf: "3", bulge: "0", extraCounts: new[] { "5", "notanumber" });
+        byte[] main = Ac1027Main(10, 17, 12, 17,
+            pa: 1000.5, pb: 0.0, pc: 200.25,
+            qa: 1000.5, qb: 0.0, qc: 400.25);
+
+        Assert.Null(TchWallGeomDecoder.Decode("29E", "WALL", null, main, WriteTextStream(texts)));
+    }
+
+    [Fact]
     public void Decode_Ac1027_V10_WithXDataMapEntry_AndBulge()
     {
         const int y = 0x76, xor = 0x00;

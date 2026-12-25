@@ -369,8 +369,20 @@ public static class TchWallGeomDecoder
             return null;
         }
         int tbf = (int)tbfV;
-        if ((tbf & 1) != 0) tp++;
-        if ((tbf & 2) != 0) tp++;
+        if ((tbf & 1) != 0)
+        {
+            if (tp >= nText || TchEncDim2Decoder.Dec(strs[tp++], keyY, xor, v10Key) is null)
+            {
+                return null;
+            }
+        }
+        if ((tbf & 2) != 0)
+        {
+            if (tp >= nText || TchEncDim2Decoder.Dec(strs[tp++], keyY, xor, v10Key) is null)
+            {
+                return null;
+            }
+        }
 
         // bulge = 文本 ti 位加密串（缺省/解析失败 → 0）
         double bulge = 0.0;
