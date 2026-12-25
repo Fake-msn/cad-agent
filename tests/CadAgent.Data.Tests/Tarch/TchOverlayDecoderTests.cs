@@ -36,6 +36,21 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_DimWithEmptyMeasurements_ExcludedFromOverlay()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.WallV5(0xA1, null, 0, 0, 10, 0),
+            TchSyntheticPayloads.Dim2V5(0xB2, null, 1, 2, Array.Empty<double>()),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        Assert.Single(overlay.Walls);
+        Assert.Empty(overlay.DimRecords); // 无段量测的 dim 记录不进 overlay（R-3 过滤）
+    }
+
+    [Fact]
     public void DrawingSession_InternalCtor_CarriesOverlay_AndDefaultIsEmpty()
     {
         var doc = new CadDocument();

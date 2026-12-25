@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data.Tarch;
 
@@ -89,6 +90,37 @@ public class TchOverlayStoreTests
             Directory.CreateDirectory(Path.Combine(projectDir, ".cadagent"));
             File.WriteAllText(Path.Combine(projectDir, ".cadagent", "tch-overlay.json"), "{not-json");
             Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty); // 损坏 fail-closed
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_MatchingEnvelopeButInvalidElements_ReturnsEmpty()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            // (a) 墙条目缺 Handle → 元素非法 → fail-closed Empty
+            Assert.True(TchOverlayStore.Save(projectDir, source, SampleOverlay()));
+            var wallBad = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            wallBad["walls"]![0]!["handle"] = "";
+            File.WriteAllText(sidecarPath, wallBad.ToJsonString());
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+
+            // (b) 墙 Polylines 为 null → 元素非法 → Empty
+            Assert.True(TchOverlayStore.Save(projectDir, source, SampleOverlay()));
+            var polyBad = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            polyBad["walls"]![0]!["polylines"] = null;
+            File.WriteAllText(sidecarPath, polyBad.ToJsonString());
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+
+            // (c) dim 记录缺 Handle → 元素非法 → Empty
+            Assert.True(TchOverlayStore.Save(projectDir, source, SampleOverlay()));
+            var dimBad = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            dimBad["dimRecords"]![0]!["handle"] = "";
+            File.WriteAllText(sidecarPath, dimBad.ToJsonString());
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
         }
         finally { Directory.Delete(projectDir, true); }
     }

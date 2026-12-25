@@ -80,6 +80,18 @@ public class TchSessionSupportMatrixTests
     }
 
     [Fact]
+    public void For_WallAndDimOverlay_BothClassesSupported()
+    {
+        var overlay = new TchOverlay(WallOverlay().Walls, DimOverlay().DimRecords);
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_WALL"));
+        Assert.True(matrix.IsSupported("TCH_DIMENSION2"));
+        Assert.False(matrix.IsSupported("TCH_OPENING"));
+    }
+
+    [Fact]
     public void DxfSourceWithRealTchEntity_NoOverlay_SessionMatrixDoesNotLightWall()
     {
         string dxf = DxfFixture.CreateTempTchDxf(withClass: true);
