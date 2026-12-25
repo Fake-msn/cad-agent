@@ -59,6 +59,45 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_TextRecords_InjectedLocked_EmptyAndBlockScopedSkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("E1", "TCH_TEXT", "TEL_TEXT", null, "液位显示仪", 100.0, 200.0, 175.0, Math.PI),
+                new TchTextRecord("E2", "TCH_TEXT", "TEL_TEXT", null, "", 1.0, 2.0, 175.0, 0.0),
+                new TchTextRecord("E3", "TCH_TEXT", "TEL_TEXT", "block:B1", "块内", 1.0, 2.0, 175.0, 0.0),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        RenderItem item = Assert.Single(items);
+        Assert.Equal(RenderKind.Text, item.Kind);
+        Assert.Equal("tch:E1:t", item.Handle);
+        Assert.Equal("液位显示仪", item.Text);
+        Assert.Equal(175.0, item.TextHeight, 3);
+        Assert.Equal(180.0, item.RotationDeg, 6);
+        Assert.Equal("TEL_TEXT", item.Layer);
+        Assert.True(item.Locked);
+        Assert.Equal((100.0, 200.0), item.Points[0]);
+    }
+
+    [Fact]
+    public void EditRouting_LockedTchTextHandle_ReasonIsTchReadOnly()
+    {
+        var vp = new LayoutViewportContext("Q1", (0, 0), 100, 100, 100, (0, 0), 0);
+        var item = new RenderItem(RenderKind.Text, new[] { (0.0, 0.0) }, "TEL_TEXT", 0xFFFFFF,
+            "液位显示仪", 175.0, 0.0, "tch:E1:t", Locked: true);
+
+        EditRoute route = EditRouting.Route(vp, item, (0, 0));
+
+        Assert.Equal(EditSpaceIntent.Locked, route.Intent);
+        Assert.Equal("天正对象只读（已解析显示，不参与编辑）", route.Reason);
+    }
+
+    [Fact]
     public void Build_SessionOverlay_AppendedByRenderModelBuilder()
     {
         string dxf = DxfFixture.CreateTempDxf(DxfFixture.AddSampleLine);

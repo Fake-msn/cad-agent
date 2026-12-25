@@ -17,7 +17,8 @@ public static class TchOverlayStore
     private sealed record WallDto(string Handle, string DxfClass, string? Layer, string? Space,
         IReadOnlyList<PolylineDto> Polylines);
     private sealed record Sidecar(string SourcePath, string SourceHash,
-        IReadOnlyList<WallDto> Walls, IReadOnlyList<TarchDecodedRecord> DimRecords, string? Producer = null);
+        IReadOnlyList<WallDto> Walls, IReadOnlyList<TarchDecodedRecord> DimRecords,
+        string? Producer = null, IReadOnlyList<TchTextRecord>? Texts = null);
 
     /// <summary>写入侧车标（"CadAgent/&lt;版本&gt;"）：仅可观测；载入忽略，不参与信任判定。</summary>
     private static readonly string ProducerId =
@@ -70,7 +71,22 @@ public static class TchOverlayStore
                 if (r is null || string.IsNullOrEmpty(r.Handle) || string.IsNullOrEmpty(r.DxfClass)
                     || r.TextItems is null || r.Properties is null || r.Warnings is null)
                     throw new InvalidOperationException("Invalid tch-overlay dim record");
-            return new TchOverlay(walls, sc.DimRecords);
+            // 旧侧车缺 texts → 空数组兼容；出现元素则逐项校验（原文/坐标/字高/旋转必须合法）。
+            var texts = new List<TchTextRecord>();
+            if (sc.Texts is not null)
+            {
+                foreach (TchTextRecord t in sc.Texts)
+                {
+                    if (t is null || string.IsNullOrEmpty(t.Handle) || string.IsNullOrEmpty(t.DxfClass)
+                        || t.Text is null
+                        || !double.IsFinite(t.X) || !double.IsFinite(t.Y)
+                        || !double.IsFinite(t.Height) || t.Height <= 0
+                        || !double.IsFinite(t.RotationRad))
+                        throw new InvalidOperationException("Invalid tch-overlay text record");
+                    texts.Add(t);
+                }
+            }
+            return new TchOverlay(walls, sc.DimRecords) { Texts = texts };
         }
         catch { return TchOverlay.Empty; }
     }
@@ -94,7 +110,8 @@ public static class TchOverlayStore
                     w.Polylines.Select(pl => new PolylineDto(
                         pl.Points.Select(pt => new PointDto(pt.X, pt.Y)).ToList(), pl.Closed)).ToList())).ToList(),
                 overlay.DimRecords.ToList(),
-                ProducerId);
+                ProducerId,
+                overlay.Texts.ToList());
             string tmp = p + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(sc, TarchJson.Opts));
             File.Move(tmp, p, overwrite: true);
