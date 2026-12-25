@@ -94,7 +94,8 @@ TEntityFields：BitLong count；每条：readString 名称 → readShort 类型�
 - **字高**：`d158`（纸面 mm，实测恒 3.5）× TEntityBase `d8`（比例，实测 50/100/150/400/500，有效域 (0,1e6) 否则回落 1.0）→ 175/350/525/1400 等。
 - **旋转**：最终文本角 = **布局旋转**（`TEntityBase +0x10`，即 `GetLayoutRotation`；`TDbSymbMultiLeader::GetTextPt` 用该角做 `acutPolar` 文本定位，`ExplodeOrDraw2d` 用 `SetLayoutRotation` 传给展开文本）+ **文本旋转**（`TDbSymbWithText +0x160`，`SetTextRotation` 经 `FUN_1c009a60` 归一化到 `[0,2π)`，`IsTextRotated` 以 `|+0x160| > _angSnap` 判定），归一化到 `[0,2π)`。5 标本实测非零：arch-s2 全部 17 条 `5.7667 rad`（330.4°）、arch-s3 3 条 `3π/2 rad`（270°），其余 0；样本表已补 arch-s2 旋转断言。
 - **引线**：顶点列表按格式读取校验（count + raw point2d），本批不落盘/不渲染（次序语义未定：arch-s2 单点、elec-01 两点且顺序不单调）。
-- **多行文本渲染（审查修正）**：Avalonia `FormattedText` 本身支持 `\n` 绘制（实测 2 行高度=2×单行、宽=最长行），但既有 `RenderItemDrawer.TryScreenBounds`、简化档横线宽度、`RenderItemIndex.TryBox/HitTest`、`DrawingCanvas.TextCullingMarginsWorld/DrawStrike` 均用单行公式（长度含 `\n`、高只算单行）→ 多行会漏命中/错剔除/错包围盒。新增共享 `RenderTextMetrics`（按 `\n` 分行：行数×字高、最长行宽、忽略 `\r`，单行无换行时与原公式逐字一致）并统一替换上述消费点，单测覆盖多行命中与包围盒。
+- **多行文本渲染（审查修正）**：Avalonia `FormattedText` 本身支持 `\n` 绘制（实测 2 行高度=2×单行、宽=最长行），但既有 `RenderItemDrawer.TryScreenBounds`、简化档横线宽度、`RenderItemIndex.TryBox/HitTest`、`DrawingCanvas.TextCullingMarginsWorld/DrawStrike` 均用单行公式（长度含 `\n`、高只算单行）→ 多行会漏命中/错剔除/错包围盒。新增共享 `RenderTextMetrics`（按 `\n` 分行：行数×字高、最长行宽、忽略 `\r`，单行无换行时与原公式一致；`\r` 统一忽略）并统一替换上述消费点；`TextCullingMarginsWorld` 抽为 `RenderTextMetrics.CullingMargins` 可单测；单测覆盖多行命中、`BoundsOf`、剔除边距、简化档逐行像素。
+- **旋转展示边界（显式披露）**：`TchTextRecord.RotationRad` → `RenderItem.RotationDeg`（rad×180/π）映射已测试（5.7667→330.4°、3π/2→270°）；`RenderItemDrawer.DrawText` 沿用既有全应用「文本水平绘制（RotationDeg 暂不参与）」策略（见 `DrawingCanvas.cs` 注释），本批不改全局文字旋转绘制与旋转命中盒。
 - **样本表（标本来样断言基准）**：
 
 | 标本 | handle | 文本 | X | Y | 缩放后字高 | 旋转(rad) |
@@ -143,5 +144,6 @@ TEntityFields：BitLong count；每条：readString 名称 → readShort 类型�
 - **Batch 2 交付**：`TchMultiLeaderDecoder`（三容器 + TDbSymbWithText/MultiLeader/TEntityFields 全链）；`TCH_MULTILEADER` 入 overlay/矩阵/渲染文本（两行 `\n`）；working 旧侧车重建泛化；`TchPayloadCodec` 抽取。
 - **标本实测**：`TCH_MULTILEADER` 5 标本 **741/741** 解出（arch-s1 166、arch-s2 17、arch-s3 340、elec-tdbe-01 28、elec-tdbe-02 190），空文本 0；模型空间非空 613、块内跳过 128；样本表 11 项断言全绿。
 - **点亮后 elec-tdbe-01 口径**：census 205 = **122 已支持**（TCH_TEXT 48 + TCH_WALL 40 + TCH_MULTILEADER 28 + TCH_DIMENSION2 6）+ **83 未解析**（几何 49 + 纯标注 34）；渲染模型空间非空文本图元 47（TCH_TEXT 19 + ML 28）+ 25 尺寸标注行。
-- **门禁**（worktree `feat/tch-multileader`，旋转/多行修正波后）：`dotnet test CadAgent.sln` **4590 通过 / 0 失败 / 47 跳过**（Core 788、Data 1682、View 838、Cli 615 等 11 个项目全绿）；临时探针已删。
+- **ISTQB 审查（PR #69）**：3 Important + 5 Minor 全部关闭/补强——① 补 V8 文本旋转/V10(0x12) 整路/legacy 负角与 2π 归一化测试；② 补 `BoundsOf`、剔除边距 helper、简化档多行像素断言；③ 补 ML 解码器 XDataMap/字段表/ver2 边界/非有限值/ByteOf/`tbf!=0` fail-closed 与 V8 逐字节截断测试；④ 旋转和溢出守卫 + 测试；⑤ 补 walls 缺失重建/源损坏回落测试；⑥ 补 ML 未点亮 Advisory/notes 测试；⑦ `\r` 口径统一并补边界测试；⑧ 补 View 旋转角度映射断言并显式披露渲染器水平绘制边界。
+- **门禁**（worktree `feat/tch-multileader`，ISTQB 补强后）：`dotnet test CadAgent.sln` **4612 通过 / 0 失败 / 47 跳过**（Core 802、Data 1685、View 843、Cli 615 等 11 个项目全绿）；临时探针已删。
 - **未决/后续**：引线折线渲染与多行排版留后续；`TCH_DRAWINGNAME`（81）为下一文本类（V8 6 位前缀待定位），随后 `TCH_MTEXT`/`TCH_ELEVATION`/`TCH_ARROW` 等与几何类。

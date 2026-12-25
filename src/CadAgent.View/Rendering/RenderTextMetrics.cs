@@ -43,4 +43,24 @@ public static class RenderTextMetrics
         (int lines, _) = Measure(text);
         return lines * textHeight;
     }
+
+    /// <summary>
+    /// 文本剔除边距（世界单位）：上升边距 = 1.2×字高 + (行数-1)×字高；右向边距 = 最长行宽。
+    /// 单行无换行时与原 1.2×最大字高 / len×字高×0.6 同口径。
+    /// </summary>
+    public static (double Ascent, double Right) CullingMargins(
+        IEnumerable<RenderItem> items, double widthPerHeight)
+    {
+        double maxAscent = 0, maxWidth = 0;
+        foreach (RenderItem item in items)
+        {
+            if (item.Kind != RenderKind.Text) continue;
+            double ascent = 1.2 * item.TextHeight
+                + Math.Max(0, Measure(item.Text).Lines - 1) * item.TextHeight;
+            if (ascent > maxAscent) maxAscent = ascent;
+            double width = Width(item.Text, item.TextHeight, widthPerHeight);
+            if (width > maxWidth) maxWidth = width;
+        }
+        return (maxAscent, maxWidth);
+    }
 }

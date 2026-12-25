@@ -94,7 +94,7 @@ public static class TchMultiLeaderDecoder
             if (d10 is null) return null;
             layoutRotation = d10.Value;
         }
-        if (ver > 3 && r.ReadBits(8) is null) return null;
+        if (ver > 3 && r.ReadBits(8) is not 0UL) return null; // tbf 实测恒 0（非 0 列表布局未覆盖，fail-closed）
 
         bool hasStream = textStream is { Length: > 0 };
         TchBitReader? tr = hasStream ? new TchBitReader(textStream!) : null;
@@ -259,9 +259,11 @@ public static class TchMultiLeaderDecoder
         if (!double.IsFinite(x) || !double.IsFinite(y)) return null;
         if (!double.IsFinite(paperHeight) || paperHeight <= 0) return null;
         if (!double.IsFinite(layoutRotation) || !double.IsFinite(textRotation)) return null;
+        double totalRotation = layoutRotation + textRotation;
+        if (!double.IsFinite(totalRotation)) return null;
         double height = paperHeight * TchPayloadCodec.ScaleOf(d8);
         if (!double.IsFinite(height) || height <= 0) return null;
-        return new TchTextGeom(text, x, y, height, NormalizeAngle(layoutRotation + textRotation));
+        return new TchTextGeom(text, x, y, height, NormalizeAngle(totalRotation));
     }
 
     private static double NormalizeAngle(double radians)

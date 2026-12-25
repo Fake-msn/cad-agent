@@ -603,7 +603,7 @@ public sealed class RenderItemDrawer
             double lineStep = RenderTextMetrics.Height(item.Text, item.TextHeight) / Math.Max(1, simplifiedLines.Length) * p.Scale;
             for (int li = 0; li < simplifiedLines.Length; li++)
             {
-                string line = simplifiedLines[li].TrimEnd('\r');
+                string line = simplifiedLines[li].Replace("\r", string.Empty);
                 double width = line.Length * item.TextHeight * _options.Text.WidthPerHeight * p.Scale;
                 if (width <= 0) continue;
                 double ly = sy - (simplifiedLines.Length - 1 - li) * lineStep;

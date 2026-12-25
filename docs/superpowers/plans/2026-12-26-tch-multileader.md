@@ -8,7 +8,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-26-tch-multileader-design.md`
 
-**状态：全部任务完成（2026-12-26，含旋转/多行修正波），全量门禁 4590 通过 / 0 失败 / 47 跳过。**
+**状态：全部任务完成（2026-12-26，含旋转/多行修正波 + ISTQB PR#69 补强），全量门禁 4612 通过 / 0 失败 / 47 跳过。**
 
 ## Global Constraints
 

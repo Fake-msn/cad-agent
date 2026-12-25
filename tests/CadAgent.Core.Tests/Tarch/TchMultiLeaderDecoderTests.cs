@@ -47,6 +47,11 @@ public class TchMultiLeaderDecoderTests
             for (int i = 0; i < 3; i++) w.BitDouble(0.0);
             for (int i = 0; i < 3; i++) w.BitDouble(0.0);
         }
+        if (v2 == 6)
+        {
+            w.InlineStr(Encoding.ASCII.GetBytes("E1"));
+            w.InlineStr(Encoding.ASCII.GetBytes("E2"));
+        }
     }
 
     private static byte[] BuildLegacyV5(
@@ -237,17 +242,31 @@ public class TchMultiLeaderDecoderTests
         return sb.ToString();
     }
 
+    private static string EncV10(string target, int y = 0x76, int xor = 0x00)
+    {
+        string u = "AB" + target[0] + "C" + target.Substring(1);
+        var sb = new StringBuilder();
+        foreach (char ch in u)
+        {
+            int w = (ch ^ xor) & 0xffff;
+            sb.Append((char)(y + w / 26)).Append((char)(y + w % 26));
+        }
+        return sb.ToString();
+    }
+
     private const string Guid1 = "{B57091A6-F071-40A1-90B5-CF05B09C431A}";
     private const string Guid2 = "{2143F26C-50DE-40D1-8DC1-33A8F24F5E74}";
 
-    private static (byte[] main, byte[] text) BuildV8(double layoutRotation = 0.0, double textRotation = 0.0)
+    private static (byte[] main, byte[] text) BuildV8(
+        double layoutRotation = 0.0, double textRotation = 0.0,
+        int fieldType = 200, string b178 = "1")
     {
         var main = new TchTestBitWriter();
         main.Bits(10, 8);       // ver
         main.Bits(0x11, 8);     // ver18
         main.BitLong8(1);       // fieldCnt
-        main.BitShort8(200);    // field type double
-        main.BitDouble(0.0);    // field value
+        main.BitShort8(fieldType);    // field type
+        if (fieldType == 200) main.BitDouble(0.0);    // field value
         main.Bits(4, 8);        // TDbSymbWithText ver
         main.Bits(0x11, 8);     // own ver18
         main.Bits(7, 8);        // ML ver2
@@ -274,7 +293,7 @@ public class TchMultiLeaderDecoderTests
         text.Utf16Str(EncV8("3.5"));  // paper height
         text.Utf16Str(EncV8(textRotation.ToString(System.Globalization.CultureInfo.InvariantCulture)));    // +0x160
         text.Utf16Str(EncV8("7"));    // +0x170
-        text.Utf16Str(EncV8("1"));    // +0x178
+        text.Utf16Str(EncV8(b178));    // +0x178
         text.Utf16Str(EncV8("0.5"));  // +0x198
         text.Utf16Str(EncV8("0"));    // +0x1e8
         text.Utf16Str("第一行");
@@ -311,14 +330,221 @@ public class TchMultiLeaderDecoderTests
         Assert.Equal(5.7667, g!.RotationRad, 4);
     }
 
+    private static (byte[] main, byte[] text) BuildV10(double layoutRotation = 0.0, double textRotation = 0.0)
+    {
+        var main = new TchTestBitWriter();
+        main.Bits(11, 8);
+        main.Bits(0x12, 8);
+        main.BitLong8(1);
+        main.BitShort8(200);
+        main.BitDouble(0.0);
+        main.Bits(4, 8);
+        main.Bits(0x12, 8);
+        main.Bits(7, 8);
+        main.Bits(0x12, 8);
+        main.RawDouble(10.0);
+        main.RawDouble(20.0);
+        main.RawDouble(9.0);
+        main.RawDouble(19.0);
+        main.RawDouble(11.0);
+        main.RawDouble(21.0);
+        for (int i = 0; i < 3; i++) main.BitDouble(0.0);
+        for (int i = 0; i < 3; i++) main.BitDouble(0.0);
+
+        var text = new TchTestBitWriter();
+        text.Utf16Str(Guid1);
+        text.Utf16Str(EncV10("50.0"));
+        text.Utf16Str(EncV10(layoutRotation.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        text.Utf16Str(EncV10("0"));
+        text.Utf16Str("线下文字页宽");
+        text.Utf16Str("TDBXDATAMAP_BLOCK_BEGIN_");
+        text.Utf16Str("TDBXDATAMAP_BLOCK_END_");
+        text.Utf16Str(Guid2);
+        text.Utf16Str(EncV10("0"));
+        text.Utf16Str(EncV10("3.5"));
+        text.Utf16Str(EncV10(textRotation.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        text.Utf16Str(EncV10("7"));
+        text.Utf16Str(EncV10("1"));
+        text.Utf16Str(EncV10("0.5"));
+        text.Utf16Str(EncV10("0"));
+        text.Utf16Str("L1");
+        text.Utf16Str("L2");
+        text.Utf16Str(EncV10("1"));
+        text.Utf16Str(EncV10("3.0"));
+        text.Utf16Str(EncV10("-1000"));
+        text.Utf16Str(EncV10("3"));
+        text.Utf16Str(EncV10("0"));
+        text.Utf16Str(EncV10("0"));
+        return (main.ToArray(), text.ToArray());
+    }
+
+    [Fact]
+    public void Decode_V8TextRotationAddedAndNormalized()
+    {
+        var (main, text) = BuildV8(layoutRotation: 6.0, textRotation: 0.5);
+        TchTextGeom? g = TchMultiLeaderDecoder.Decode(main, text);
+        Assert.NotNull(g);
+        Assert.Equal(6.5 - 2.0 * Math.PI, g!.RotationRad, 6);
+
+        var (main2, text2) = BuildV8(layoutRotation: 0.0, textRotation: 4.71238898038469);
+        TchTextGeom? g2 = TchMultiLeaderDecoder.Decode(main2, text2);
+        Assert.NotNull(g2);
+        Assert.Equal(3.0 * Math.PI / 2.0, g2!.RotationRad, 4);
+    }
+
+    [Fact]
+    public void Decode_V10Encrypted_FullPathDecoded()
+    {
+        var (main, text) = BuildV10(layoutRotation: 0.25, textRotation: 0.5);
+        TchTextGeom? g = TchMultiLeaderDecoder.Decode(main, text);
+        Assert.NotNull(g);
+        Assert.Equal("L1\nL2", g!.Text);
+        Assert.Equal(10.0, g.X, 3);
+        Assert.Equal(20.0, g.Y, 3);
+        Assert.Equal(175.0, g.Height, 3);
+        Assert.Equal(0.75, g.RotationRad, 6);
+    }
+
+    [Fact]
+    public void Decode_LegacyNegativeAndTwoPiRotation_Normalized()
+    {
+        TchTextGeom? neg = TchMultiLeaderDecoder.Decode(
+            BuildLegacyV5(layoutRotation: -0.5, textRotation: 0.0), null);
+        Assert.NotNull(neg);
+        Assert.Equal(2.0 * Math.PI - 0.5, neg!.RotationRad, 6);
+        TchTextGeom? full = TchMultiLeaderDecoder.Decode(
+            BuildLegacyV5(layoutRotation: 2.0 * Math.PI, textRotation: 0.0), null);
+        Assert.NotNull(full);
+        Assert.Equal(0.0, full!.RotationRad, 6);
+    }
+
+    [Fact]
+    public void Decode_RotationSumOverflow_ReturnsNull()
+    {
+        Assert.Null(TchMultiLeaderDecoder.Decode(
+            BuildLegacyV5(layoutRotation: 1.0e308, textRotation: 1.0e308), null));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(4)]
+    [InlineData(6)]
+    public void Decode_LegacyVer2Boundaries_StillDecoded(int v2)
+    {
+        TchTextGeom? g = TchMultiLeaderDecoder.Decode(BuildLegacyV5(v2: v2), null);
+        Assert.NotNull(g);
+        Assert.Equal("Line1\nLine2", g!.Text);
+    }
+
+    [Fact]
+    public void Decode_LegacyTbfNonZero_ReturnsNull()
+    {
+        var w = new TchTestBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(100.0);
+        w.BitDouble(0.0);
+        w.Bits(1, 8); // tbf 非 0（未覆盖列表布局）
+        w.BitLongZero();
+        Assert.Null(TchMultiLeaderDecoder.Decode(w.ToArray(), null));
+    }
+
+    [Fact]
+    public void Decode_LegacyNonEmptyXDataMapSupportedTypes_StillDecodes()
+    {
+        var w = new TchTestBitWriter();
+        w.Bits(6, 8);
+        w.BitDouble(100.0);
+        w.BitDouble(0.0);
+        w.Bits(0, 8);
+        w.BitLongZero(); // 字段表空
+        w.InlineStr(Encoding.ASCII.GetBytes("TDBXDATAMAP_BLOCK_BEGIN_"));
+        w.InlineStr(Encoding.ASCII.GetBytes("k5"));
+        w.BitLong8(5);
+        w.BitDouble(1.5);
+        w.InlineStr(Encoding.ASCII.GetBytes("k8"));
+        w.BitLong8(8);
+        w.InlineStr(Encoding.ASCII.GetBytes("v"));
+        w.InlineStr(Encoding.ASCII.GetBytes("k3"));
+        w.BitLong8(3);
+        w.BitLong8(7);
+        w.InlineStr(Encoding.ASCII.GetBytes("TDBXDATAMAP_BLOCK_END_"));
+        w.Bits(3, 8);
+        w.BitDouble(3.5);
+        w.BitDouble(0.0);
+        w.BitShort8(7);
+        WriteLegacyMultiLeaderTail(w, 3, 5.0, 6.0, "X", "", 1.0, 1.0);
+
+        TchTextGeom? g = TchMultiLeaderDecoder.Decode(w.ToArray(), null);
+
+        Assert.NotNull(g);
+        Assert.Equal("X", g!.Text);
+    }
+
+    [Fact]
+    public void Decode_XDataMapUnknownType_ReturnsNull()
+    {
+        var w = new TchTestBitWriter();
+        w.Bits(6, 8);
+        w.BitDouble(100.0);
+        w.BitDouble(0.0);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.InlineStr(Encoding.ASCII.GetBytes("TDBXDATAMAP_BLOCK_BEGIN_"));
+        w.InlineStr(Encoding.ASCII.GetBytes("k"));
+        w.BitLong8(99); // 未知类型
+        Assert.Null(TchMultiLeaderDecoder.Decode(w.ToArray(), null));
+    }
+
+    [Fact]
+    public void Decode_V8UnknownFieldTypeOrNonIntegerByte_ReturnsNull()
+    {
+        var (main, text) = BuildV8(fieldType: 5);
+        Assert.Null(TchMultiLeaderDecoder.Decode(main, text));
+
+        var (main2, text2) = BuildV8(b178: "1.5");
+        Assert.Null(TchMultiLeaderDecoder.Decode(main2, text2));
+    }
+
+    [Fact]
+    public void Decode_LegacyNonFiniteHeightOrRotation_ReturnsNull()
+    {
+        var w = new TchTestBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(100.0);
+        w.BitDouble(0.0);
+        w.Bits(0, 8);
+        WriteLegacyFields(w, inlineStrings: true);
+        w.Bits(3, 8);
+        w.BitDoubleRaw(double.PositiveInfinity); // +0x158
+        w.BitDouble(0.0);
+        w.BitShort8(7);
+        WriteLegacyMultiLeaderTail(w, 3, 1.0, 2.0, "A", "", 1.0, 1.0);
+        Assert.Null(TchMultiLeaderDecoder.Decode(w.ToArray(), null));
+
+        var w2 = new TchTestBitWriter();
+        w2.Bits(5, 8);
+        w2.BitDouble(100.0);
+        w2.BitDouble(0.0);
+        w2.Bits(0, 8);
+        WriteLegacyFields(w2, inlineStrings: true);
+        w2.Bits(3, 8);
+        w2.BitDouble(3.5);
+        w2.BitDoubleRaw(double.NaN); // +0x160
+        w2.BitShort8(7);
+        WriteLegacyMultiLeaderTail(w2, 3, 1.0, 2.0, "A", "", 1.0, 1.0);
+        Assert.Null(TchMultiLeaderDecoder.Decode(w2.ToArray(), null));
+    }
+
     [Fact]
     public void Decode_V8TruncatedMainOrText_ReturnsNull()
     {
         var (main, text) = BuildV8();
         Assert.Null(TchMultiLeaderDecoder.Decode(main, null));
-        for (int len = 0; len < main.Length; len += 3)
+        for (int len = 0; len < main.Length; len++)
             Assert.Null(TchMultiLeaderDecoder.Decode(main[..len], text));
-        for (int len = 1; len < text.Length; len += 7)
+        for (int len = 1; len < text.Length; len++)
             Assert.Null(TchMultiLeaderDecoder.Decode(main, text[..len]));
     }
 }

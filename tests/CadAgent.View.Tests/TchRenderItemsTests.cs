@@ -116,7 +116,7 @@ public class TchRenderItemsTests
             Texts = new[]
             {
                 new TchTextRecord("11931", "TCH_MULTILEADER", "TEL_LEAD", null,
-                    "第一行\n第二行", 1287.76, 220971.92, 350.0, 0.0),
+                    "第一行\n第二行", 1287.76, 220971.92, 350.0, 5.766721769),
             },
         };
 
@@ -127,8 +127,25 @@ public class TchRenderItemsTests
         Assert.Equal("tch:11931:t", item.Handle);
         Assert.Equal("第一行\n第二行", item.Text);
         Assert.Equal(350.0, item.TextHeight, 3);
+        Assert.Equal(330.43, item.RotationDeg, 1); // 5.7667 rad ≈ 330.4°
         Assert.Equal("TEL_LEAD", item.Layer);
         Assert.True(item.Locked);
+    }
+
+    [Fact]
+    public void Build_MultiLeaderRotation270_MapsToDegrees()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("R1", "TCH_MULTILEADER", "L", null, "竖排", 1, 2, 350.0, 3.0 * Math.PI / 2.0),
+            },
+        };
+
+        RenderItem item = Assert.Single(TchRenderItems.Build(overlay, new CadDocument()));
+
+        Assert.Equal(270.0, item.RotationDeg, 3);
     }
 
     [Fact]

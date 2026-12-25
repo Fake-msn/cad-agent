@@ -783,18 +783,10 @@ public sealed class DrawingCanvas : Control
     {
         if (!ReferenceEquals(_textMarginItems, ViewModel.Items))
         {
-            double maxAscent = 0, maxWidth = 0;
-            foreach (RenderItem item in ViewModel.Items)
-            {
-                if (item.Kind != RenderKind.Text) continue;
-                double ascent = 1.2 * item.TextHeight
-                    + Math.Max(0, RenderTextMetrics.Measure(item.Text).Lines - 1) * item.TextHeight;
-                if (ascent > maxAscent) maxAscent = ascent;
-                double width = RenderTextMetrics.Width(item.Text, item.TextHeight, _options.Text.WidthPerHeight);
-                if (width > maxWidth) maxWidth = width;
-            }
-            _textMarginAscentWorld = maxAscent;
-            _textMarginRightWorld = maxWidth;
+            (double ascent, double right) = RenderTextMetrics.CullingMargins(
+                ViewModel.Items, _options.Text.WidthPerHeight);
+            _textMarginAscentWorld = ascent;
+            _textMarginRightWorld = right;
             _textMarginItems = ViewModel.Items;
         }
         return (_textMarginAscentWorld, _textMarginRightWorld);
