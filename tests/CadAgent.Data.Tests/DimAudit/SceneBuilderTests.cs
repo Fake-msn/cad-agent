@@ -299,4 +299,56 @@ routes:
         Assert.Empty(warnings);
         Assert.Equal("LINE", Assert.Single(scene.Entities).EType);
     }
+
+    [Fact]
+    public void Build_InsertBlock_TranslatesRotatesScalesGeometry()
+    {
+        var (scene, _) = Build(doc =>
+        {
+            var br = new BlockRecord("B1");
+            doc.BlockRecords.Add(br);
+            br.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) });
+            doc.Entities.Add(new Insert(br) { InsertPoint = new XYZ(100, 200, 0), Rotation = Math.PI / 2, XScale = 2, YScale = 2 });
+        });
+        var line = Assert.Single(scene.Entities, e => e.EType == "LINE");
+        Assert.Equal(new Vec2(100, 200), line.Points[0]);
+        Assert.Equal(100, line.Points[1].X, 9);
+        Assert.Equal(220, line.Points[1].Y, 9);
+        Assert.Contains(":", line.HandleHex);
+    }
+
+    [Fact]
+    public void Build_InsertBlock_NonUniformScale_TurnsCircleToEllipseBasis()
+    {
+        var (scene, _) = Build(doc =>
+        {
+            var br = new BlockRecord("B2");
+            doc.BlockRecords.Add(br);
+            br.Entities.Add(new Circle { Center = new XYZ(0, 0, 0), Radius = 10 });
+            doc.Entities.Add(new Insert(br) { InsertPoint = new XYZ(50, 60, 0), XScale = 2, YScale = 1 });
+        });
+        var c = Assert.Single(scene.Entities, e => e.EType == "CIRCLE");
+        var pa = c.ProjectedArc!.Value;
+        Assert.Equal(50, pa.Center.X, 9);
+        Assert.Equal(20, pa.U.X, 9);
+        Assert.Equal(10, pa.V.Y, 9);
+    }
+
+    [Fact]
+    public void Build_InsertBlock_CycleGuard_DoesNotHang()
+    {
+        // 注：顶层 Insert 必须在 br 出现自引用前构造——ACadSharp `new Insert(br)` 在
+        // br.Document != null 时会深克隆 br，克隆自指块图（BlockRecord↔Insert）会
+        // 栈溢出（brief 原序实测崩溃）；断言与环语义不变。
+        var (scene, _) = Build(doc =>
+        {
+            var br = new BlockRecord("BC");
+            doc.BlockRecords.Add(br);
+            br.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) });
+            var top = new Insert(br) { InsertPoint = new XYZ(0, 0, 0) };
+            br.Entities.Add(new Insert(br) { InsertPoint = new XYZ(1, 0, 0) }); // 自指（入块即成环）
+            doc.Entities.Add(top);
+        });
+        Assert.Contains(scene.Entities, e => e.EType == "LINE");
+    }
 }

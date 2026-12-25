@@ -9,7 +9,7 @@
     "skippedNonLinear": 0,
     "skippedAnnotationText": 0
   },
-  "anchorTotal": 4,
+  "anchorTotal": 1,
   "anchorTruncated": false,
   "chainTotal": 0,
   "chainTruncated": false,
@@ -22,24 +22,6 @@
       "shown": "",
       "measuredCad": 999.999999999,
       "axisDriftCad": 999.999999999
-    },
-    {
-      "handle": "101BAA6",
-      "anchorWhich": "defpoint1",
-      "kind": "AnchorSnapDrift",
-      "severity": "High",
-      "shown": "",
-      "measuredCad": 1000,
-      "axisDriftCad": 514.648010724
-    },
-    {
-      "handle": "101BA9C",
-      "anchorWhich": "defpoint2",
-      "kind": "AnchorSnapDrift",
-      "severity": "High",
-      "shown": "1000",
-      "measuredCad": 1005.8125033,
-      "axisDriftCad": -358.37436134
     }
   ],
   "chainSamples": []
