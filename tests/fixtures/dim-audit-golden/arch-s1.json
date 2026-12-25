@@ -1,45 +1,45 @@
 {
   "name": "arch-s1",
   "explode": "identity-override",
-  "dimensionCount": 2020,
+  "dimensionCount": 1758,
   "dimensionSources": {
     "ordinary": 12,
-    "tarchDimension2": 2008,
+    "tarchDimension2": 1746,
     "deduped": 0,
     "skippedNonLinear": 0,
     "skippedAnnotationText": 0
   },
-  "anchorTotal": 835,
+  "anchorTotal": 311,
   "anchorTruncated": true,
   "chainTotal": 926,
   "chainTruncated": true,
   "anchorSamples": [
     {
-      "handle": "1D4F",
+      "handle": "1361",
       "anchorWhich": "defpoint1",
-      "kind": "AnchorOrphaned",
+      "kind": "AnchorSnapDrift",
       "severity": "High",
       "shown": "",
-      "measuredCad": 44580,
-      "axisDriftCad": null
+      "measuredCad": 200.000000004,
+      "axisDriftCad": 2275.70669513
     },
     {
-      "handle": "1D4F",
+      "handle": "1361",
       "anchorWhich": "defpoint2",
-      "kind": "AnchorOrphaned",
+      "kind": "AnchorSnapDrift",
       "severity": "High",
       "shown": "",
-      "measuredCad": 44580,
-      "axisDriftCad": null
+      "measuredCad": 2769.99999999,
+      "axisDriftCad": 2275.70669513
     },
     {
-      "handle": "1D50",
+      "handle": "2F98",
       "anchorWhich": "defpoint1",
-      "kind": "AnchorOrphaned",
+      "kind": "AnchorSnapDrift",
       "severity": "High",
       "shown": "",
-      "measuredCad": 3480,
-      "axisDriftCad": null
+      "measuredCad": 3600,
+      "axisDriftCad": -2250
     }
   ],
   "chainSamples": [

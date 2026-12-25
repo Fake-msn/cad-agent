@@ -132,6 +132,20 @@ public class DimGeomAdapterTarchTests
         Assert.Empty(warnings);
     }
 
+    // ---------- T2c：块内/非模型空间记录排除 ----------
+
+    [Fact]
+    public void AdaptTarch_SkipsBlockScopedRecord_WithWarning()
+    {
+        var run = new TchDimensionRunView(0, 0, 0, 0, null, null, new[] { 100.0 }, Array.Empty<string>(), null);
+        var rec = new TarchDecodedRecord("AB", "TCH_DIMENSION2", TarchEntityKind.Dimension, "PUB_DIM", null,
+            Array.Empty<string>(), new Dictionary<string, string?>(), Array.Empty<TchPointTriple>(),
+            "stream", 10, Array.Empty<string>(), run, "block:B1");
+        var (dims, warnings) = DimGeomAdapter.AdaptTarch(new[] { rec });
+        Assert.Empty(dims);
+        Assert.Contains(warnings, w => w.Contains("已排除") && w.Contains("1"));
+    }
+
     [Fact]
     public void Merge_MultiSegmentTchHandle_AllKept_WarnsOnlyWhenNoTchShownMatches()
     {
