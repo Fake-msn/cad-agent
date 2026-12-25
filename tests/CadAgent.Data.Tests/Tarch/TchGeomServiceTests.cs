@@ -1,0 +1,105 @@
+// TchGeomService 单测：真实标本 TCH_WALL 解码计数与样本坐标（SkippableFact 门控标本在场）。
+using CadAgent.Core.Cad.Tarch;
+using CadAgent.Data.Tarch;
+
+namespace CadAgent.Data.Tests.Tarch;
+
+public class TchGeomServiceTests
+{
+    [Fact]
+    public void DecodeFile_NonDwg_ReturnsEmpty()
+    {
+        Assert.Empty(TchGeomService.DecodeFile("not-a-drawing.dxf"));
+        Assert.Empty(TchGeomService.DecodeFile(Path.Combine(Path.GetTempPath(), "tch-geom.txt")));
+    }
+
+    [SkippableFact]
+    public void DecodeFile_ArchS1_DecodesAll305Walls()
+    {
+        var path = TarchSpecimens.ArchS1();
+        Skip.If(path is null, "arch-s1 标本不在场");
+        var geoms = TchGeomService.DecodeFile(path!);
+
+        Assert.Equal(305, geoms.Count);
+        Assert.All(geoms, g =>
+        {
+            Assert.Equal("TCH_WALL", g.DxfClass);
+            Assert.NotEmpty(g.Polylines);
+            Assert.All(g.Polylines, pl =>
+            {
+                Assert.NotEmpty(pl.Points);
+                Assert.All(pl.Points, pt =>
+                    Assert.True(double.IsFinite(pt.X) && double.IsFinite(pt.Y), "坐标须有限"));
+            });
+        });
+
+        // 证据 doc §3：s1 wall 29E 流序 p1=(a=291257.94, b=0, c=99573.857) → 世界 X=c, Y=a。
+        TchGeomRecord wall = Assert.Single(geoms.Where(g => g.Handle == "29E"));
+        Assert.Equal("TCH_WALL", wall.DxfClass);
+        TchGeomPolyline poly = wall.Polylines[0];
+        Assert.False(poly.Closed);
+        Assert.Equal(2, poly.Points.Count);
+        Assert.Equal(99573.857, poly.Points[0].X, 2);
+        Assert.Equal(291257.94, poly.Points[0].Y, 2);
+        Assert.Equal(99573.857, poly.Points[1].X, 2);
+        Assert.Equal(290057.94, poly.Points[1].Y, 2);
+    }
+
+    [SkippableFact]
+    public void DecodeFile_ArchS3_DecodesAll696Walls()
+    {
+        var path = TarchSpecimens.ArchS3();
+        Skip.If(path is null, "arch-s3 标本不在场");
+        var geoms = TchGeomService.DecodeFile(path!);
+
+        Assert.Equal(696, geoms.Count);
+        Assert.All(geoms, g =>
+        {
+            Assert.Equal("TCH_WALL", g.DxfClass);
+            Assert.NotEmpty(g.Polylines);
+            Assert.All(g.Polylines, pl =>
+            {
+                Assert.NotEmpty(pl.Points);
+                Assert.All(pl.Points, pt =>
+                    Assert.True(double.IsFinite(pt.X) && double.IsFinite(pt.Y), "坐标须有限"));
+            });
+        });
+
+        // 证据 doc §3：s3 wall 241 p1=(68499.69, 28599.69, 0)（标准 X,Y,Z）。
+        TchGeomRecord wall = Assert.Single(geoms.Where(g => g.Handle == "241"));
+        (double X, double Y) p0 = wall.Polylines[0].Points[0];
+        Assert.Equal(68499.69, p0.X, 2);
+        Assert.Equal(28599.69, p0.Y, 2);
+    }
+
+    [SkippableFact]
+    public void DecodeFile_ElecTdbe01_DecodesAll40Walls()
+    {
+        var path = TarchSpecimens.ElecTdbe01();
+        Skip.If(path is null, "elec-tdbe-01 标本不在场");
+        var geoms = TchGeomService.DecodeFile(path!);
+
+        // elec-tdbe-01：AC1018 ver=6 + 内联 XDataMap + own 闸 v=9（0x55 blob 头 nibble=0xB，仅 XOR）
+        Assert.Equal(40, geoms.Count);
+        Assert.All(geoms, g =>
+        {
+            Assert.Equal("TCH_WALL", g.DxfClass);
+            Assert.NotEmpty(g.Polylines);
+            Assert.All(g.Polylines, pl =>
+            {
+                Assert.NotEmpty(pl.Points);
+                Assert.All(pl.Points, pt =>
+                    Assert.True(double.IsFinite(pt.X) && double.IsFinite(pt.Y), "坐标须有限"));
+            });
+        });
+
+        // 实测钉值（与同标本 TCH_DIMENSION2 origin ≈ (-144189.76, 254368.55) 同区，墙网端点互连）。
+        TchGeomRecord wall = Assert.Single(geoms.Where(g => g.Handle == "101B6BD"));
+        TchGeomPolyline poly = wall.Polylines[0];
+        Assert.Equal(2, poly.Points.Count);
+        Assert.Equal(-141470.128, poly.Points[0].X, 2);
+        Assert.Equal(254468.546, poly.Points[0].Y, 2);
+        Assert.Equal(-145370.128, poly.Points[1].X, 2);
+        Assert.Equal(254468.546, poly.Points[1].Y, 2);
+    }
+}

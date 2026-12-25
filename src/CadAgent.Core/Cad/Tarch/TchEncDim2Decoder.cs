@@ -193,7 +193,7 @@ public static class TchEncDim2Decoder
         return new TchEncDim2Result(ver, ver2, layout, (ox, oy, oz), d168, d170, segs, flags, texts);
     }
 
-    private static (int X, int Y) Keys(int ver18, int layout)
+    internal static (int X, int Y) Keys(int ver18, int layout)
     {
         if (ver18 == 0x12)
         {
@@ -213,7 +213,7 @@ public static class TchEncDim2Decoder
         return (X, Y);
     }
 
-    private static double? Dec(string s, int y, int xor, bool v10)
+    internal static double? Dec(string s, int y, int xor, bool v10)
     {
         if (s.Length < 2)
         {
