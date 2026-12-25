@@ -1,0 +1,95 @@
+using CadAgent.Core.Cad.Tarch;
+using CadAgent.Data.Tarch;
+
+namespace CadAgent.Data.Tests.Tarch;
+
+public class TchOverlayStoreTests
+{
+    private static TchOverlay SampleOverlay() => new(
+        new[]
+        {
+            new TchGeomRecord("29E", "TCH_WALL", "WALL", null,
+                new[]
+                {
+                    new TchGeomPolyline(new[] { (99573.857, 291257.94), (99573.857, 290057.94) }, false),
+                }),
+        },
+        new[]
+        {
+            new TarchDecodedRecord("318D", "TCH_DIMENSION2", TarchEntityKind.Dimension, "PUB_DIM", null,
+                Array.Empty<string>(), new Dictionary<string, string?>(), Array.Empty<TchPointTriple>(),
+                "none", 10, Array.Empty<string>(),
+                new TchDimensionRunView(10.0, 20.0, 0.0, 5.0, 50.0, null,
+                    new[] { 100.0, 200.0 }, new[] { "100", "200" }, null)),
+        });
+
+    private static (string ProjectDir, string Source) MakeSource(string content = "dummy")
+    {
+        string projectDir = Directory.CreateTempSubdirectory("tch-overlay-store").FullName;
+        string source = Path.Combine(projectDir, "src.dxf");
+        File.WriteAllText(source, content);
+        return (projectDir, source);
+    }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsWallsAndDims()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, SampleOverlay()));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord wall = Assert.Single(loaded.Walls);
+            Assert.Equal("29E", wall.Handle);
+            Assert.Equal("TCH_WALL", wall.DxfClass);
+            Assert.Equal("WALL", wall.Layer);
+            Assert.Null(wall.Space);
+            TchGeomPolyline poly = Assert.Single(wall.Polylines);
+            Assert.False(poly.Closed);
+            Assert.Equal(2, poly.Points.Count);
+            Assert.Equal(99573.857, poly.Points[0].X, 9);
+            Assert.Equal(291257.94, poly.Points[0].Y, 9);
+
+            TarchDecodedRecord dim = Assert.Single(loaded.DimRecords);
+            Assert.Equal("318D", dim.Handle);
+            Assert.Equal("TCH_DIMENSION2", dim.DxfClass);
+            Assert.Equal("PUB_DIM", dim.Layer);
+            TchDimensionRunView run = dim.DimensionRun!;
+            Assert.Equal(10.0, run.AnchorX);
+            Assert.Equal(20.0, run.AnchorY);
+            Assert.Equal(new[] { 100.0, 200.0 }, run.Measurements);
+            Assert.Equal(new[] { "100", "200" }, run.MeasurementLabels);
+            Assert.Equal(50.0, run.ObjectScale);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_SourceChanged_ReturnsEmpty()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, SampleOverlay()));
+            File.WriteAllText(source, "changed");
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_MissingOrCorrupt_ReturnsEmpty()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty); // 侧车缺失
+            Directory.CreateDirectory(Path.Combine(projectDir, ".cadagent"));
+            File.WriteAllText(Path.Combine(projectDir, ".cadagent", "tch-overlay.json"), "{not-json");
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty); // 损坏 fail-closed
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+}
