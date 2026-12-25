@@ -7,6 +7,7 @@ using ACadSharp.Entities;
 using CadAgent.Core;
 using CadAgent.Core.Cad;
 using CadAgent.Core.Cad.Scene;
+using CadAgent.Core.Cad.Tarch;
 using CSMath;
 
 namespace CadAgent.Data.DimAudit;
@@ -47,7 +48,8 @@ public static class SceneBuilder
         IReadOnlyList<PolyCurveSeg>? CurveSegments,
         ProjectedArc? ProjectedArc);
 
-    public static (NormalizedScene Scene, IReadOnlyList<string> Warnings) Build(DrawingSession exploded, ArchRuleSet rules)
+    public static (NormalizedScene Scene, IReadOnlyList<string> Warnings) Build(
+        DrawingSession exploded, ArchRuleSet rules, IReadOnlyList<TchGeomRecord>? tchGeometry = null)
     {
         ArgumentNullException.ThrowIfNull(exploded);
         ArgumentNullException.ThrowIfNull(rules);
@@ -97,6 +99,42 @@ public static class SceneBuilder
         }
 
         var warnings = new List<string>();
+
+        // TCH 几何注入（T4-0）：解码器产物按类入场景；Space 非 null（块/图纸空间）不注入模型场景。
+        int tchInjected = 0;
+        if (tchGeometry is { Count: > 0 })
+        {
+            foreach (TchGeomRecord rec in tchGeometry)
+            {
+                if (rec.Space is not null) continue; // 非模型空间不注入
+                int pi = 0;
+                foreach (TchGeomPolyline poly in rec.Polylines)
+                {
+                    if (poly.Points.Count < 2) continue;
+                    var pts = poly.Points.Select(p => new Vec2(p.X, p.Y)).ToArray();
+                    var geo = new RawGeometry(rec.DxfClass, pts, poly.Closed, null, null);
+                    Aabb? bbox = ComputeBbox(geo);
+                    if (bbox is null || !IsFinite(geo, bbox.Value)) continue;
+                    entities.Add(new SceneEntity
+                    {
+                        HandleHex = $"tch:{rec.Handle}:{pi++}",
+                        EType = rec.DxfClass,
+                        Layer = rec.Layer ?? "0",
+                        Space = ModelSpace,
+                        Bbox = bbox.Value,
+                        Points = geo.Points,
+                        Closed = geo.Closed,
+                        CurveSegments = null,
+                        ProjectedArc = null,
+                        NonplotInSource = false,
+                        OccludedByWipeout = false,
+                    });
+                    tchInjected++;
+                }
+            }
+            if (tchInjected > 0) warnings.Add($"TCH 几何注入: {tchInjected} 条");
+        }
+
         if (skippedGeometry.Count > 0)
         {
             warnings.Add("场景构建跳过不支持的实体类型: "

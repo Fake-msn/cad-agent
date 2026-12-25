@@ -3,6 +3,7 @@ using ACadSharp.Entities;
 using ACadSharp.Tables;
 using CadAgent.Core;
 using CadAgent.Core.Cad.Scene;
+using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data.DimAudit;
 using CSMath;
 
@@ -13,13 +14,13 @@ public class SceneBuilderTests
     private const double Tol = 1e-9;
 
     private static (NormalizedScene Scene, IReadOnlyList<string> Warnings) Build(
-        Action<CadDocument> populate, ArchRuleSet? rules = null)
+        Action<CadDocument> populate, ArchRuleSet? rules = null, IReadOnlyList<TchGeomRecord>? tchGeometry = null)
     {
         string path = DxfFixture.CreateTempDxf(populate);
         try
         {
             var session = DrawingSession.Load(path);
-            return SceneBuilder.Build(session, rules ?? ArchRuleSet.Empty);
+            return SceneBuilder.Build(session, rules ?? ArchRuleSet.Empty, tchGeometry);
         }
         finally
         {
@@ -350,5 +351,25 @@ routes:
             doc.Entities.Add(top);
         });
         Assert.Contains(scene.Entities, e => e.EType == "LINE");
+    }
+
+    [Fact]
+    public void Build_TchGeometry_InjectedAsSceneEntities_BlockScopedSkipped()
+    {
+        var (scene, warnings) = Build(
+            doc => doc.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) }),
+            tchGeometry: new[]
+            {
+                new TchGeomRecord("A1", "TCH_WALL", "WALL", null,
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (100.0, 0.0), (100.0, 50.0) }, false) }),
+                new TchGeomRecord("B2", "TCH_WALL", "WALL", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0) }, false) }),
+            });
+        var wall = Assert.Single(scene.Entities, e => e.EType == "TCH_WALL");
+        Assert.Equal("WALL", wall.Layer);
+        Assert.StartsWith("tch:", wall.HandleHex);
+        Assert.Equal(3, wall.Points.Count);
+        AssertAabbNear(new Aabb(0, 0, 100, 50), wall.Bbox);
+        Assert.Contains(warnings, w => w.Contains("TCH 几何注入") && w.Contains("1"));
     }
 }
