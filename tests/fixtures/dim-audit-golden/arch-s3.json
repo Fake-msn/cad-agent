@@ -1,10 +1,10 @@
 {
   "name": "arch-s3",
   "explode": "identity-override",
-  "dimensionCount": 0,
+  "dimensionCount": 903,
   "dimensionSources": {
     "ordinary": 0,
-    "tarchDimension2": 0,
+    "tarchDimension2": 903,
     "deduped": 0,
     "skippedNonLinear": 0,
     "skippedAnnotationText": 0

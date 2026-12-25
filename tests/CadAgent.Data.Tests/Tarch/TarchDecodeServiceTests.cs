@@ -51,4 +51,113 @@ public class TarchDecodeServiceTests
         Assert.Equal("污水", ok.Properties["PIPE_SYSTEM_NAME"]);
         Assert.DoesNotContain(ok.Warnings, w => w.StartsWith("decode-error: ", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void DecodeOne_TchDimension2V5_OverlaysStructuredRun()
+    {
+        var payload = TchSyntheticPayloads.Dim2V5(
+            0xCAFE, null, 123.5, 456.25, new[] { 100.0, 200.5 }, new[] { (2, "100X2=200") });
+
+        TarchDecodedRecord rec = TarchDecodeService.DecodeOne(payload, "CAFE", "PUB_DIM");
+
+        Assert.Equal(TarchEntityKind.Dimension, rec.Kind);
+        Assert.Equal("TCH_DIMENSION2", rec.DxfClass);
+        var run = Assert.IsType<TchDimensionRunView>(rec.DimensionRun);
+        Assert.Equal(123.5, run.AnchorX);
+        Assert.Equal(456.25, run.AnchorY);
+        Assert.Equal(0.5, run.DirectionRad);
+        Assert.Equal(2.0, run.DimlineOffset);
+        Assert.Equal(new[] { 100.0, 200.5 }, run.Measurements);
+        Assert.Equal(new[] { "100X2=200" }, run.MeasurementLabels);
+        Assert.Null(run.UnavailableReason);
+        Assert.DoesNotContain(rec.Warnings, w => w.StartsWith("decode-error: ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void DecodeOne_TchDimension2Ac1027_OverlaysStructuredRun()
+    {
+        var payload = TchSyntheticPayloads.Dim2EncV10(
+            0xC0DE, null, 1000.5, 2000.25, new[] { 150.0, 250.5 }, label: "150X2=300");
+
+        TarchDecodedRecord rec = TarchDecodeService.DecodeOne(payload, "C0DE", "PUB_DIM");
+
+        Assert.Equal(TarchEntityKind.Dimension, rec.Kind);
+        var run = Assert.IsType<TchDimensionRunView>(rec.DimensionRun);
+        Assert.Equal(1000.5, run.AnchorX);
+        Assert.Equal(2000.25, run.AnchorY);
+        Assert.Equal(0.5, run.DirectionRad);
+        Assert.Equal(1.25, run.DimlineOffset);
+        Assert.Equal(new[] { 150.0, 250.5 }, run.Measurements);
+        Assert.Equal(new[] { "150X2=300" }, run.MeasurementLabels);
+        Assert.Null(run.UnavailableReason);
+        Assert.DoesNotContain(rec.Warnings, w => w.StartsWith("decode-error: ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void DecodeOne_TchDimension2MissingClassBytes_KeepsR5RunWithoutOverlay()
+    {
+        var payload = new TchRawPayload(
+            0xD1, "TCH_DIMENSION2", new byte[] { 0xFF, 0xFF, 0xFF }, null,
+            TextBytes: null, HandleBytes: null, ClassBytes: null);
+
+        TarchDecodedRecord rec = TarchDecodeService.DecodeOne(payload, "D1", "PUB_DIM");
+
+        Assert.NotNull(rec.DimensionRun);
+        Assert.Null(rec.DimensionRun!.AnchorX);
+        Assert.Empty(rec.DimensionRun.Measurements);
+    }
+
+    [Fact]
+    public void DecodeOne_TchDimension2TamperedClassBytes_FallsBackWithoutThrowing()
+    {
+        var payload = new TchRawPayload(
+            0xD2, "TCH_DIMENSION2", new byte[] { 0x05 }, null,
+            TextBytes: null, HandleBytes: null, ClassBytes: new byte[] { 0x05 });
+
+        TarchDecodedRecord rec = TarchDecodeService.DecodeOne(payload, "D2", "PUB_DIM");
+
+        Assert.NotNull(rec.DimensionRun);
+        Assert.Null(rec.DimensionRun!.AnchorX);
+        Assert.Empty(rec.DimensionRun.Measurements);
+    }
+
+    [Fact]
+    public void DecodeOne_StampsSpace_OnSuccessAndFallbackPaths()
+    {
+        var okPayload = TchSyntheticPayloads.Dim2V5(0xA1, null, 1, 2, new[] { 10.0 });
+        TarchDecodedRecord ok = TarchDecodeService.DecodeOne(okPayload, "A1", "L", "block:B1");
+        Assert.Equal("block:B1", ok.Space);
+
+        var broken = new TchRawPayload(0xA2, null!, new byte[] { 1 }, null);
+        TarchDecodedRecord fallback = TarchDecodeService.DecodeOne(broken, "A2", null, "paper");
+        Assert.Equal("paper", fallback.Space);
+        Assert.Contains("decode-error: ", Assert.Single(fallback.Warnings));
+    }
+
+    [SkippableFact]
+    public void DecodeFile_AssignsSpace_BlockVsModel()
+    {
+        var path = TarchSpecimens.ArchS1();
+        Skip.If(path is null, "arch-s1 标本不在场");
+        var records = TarchDecodeService.DecodeFile(path!);
+        var inBlock = records.Single(r => r.Handle == "1D4F");
+        Assert.Equal("block:R54QA3H5", inBlock.Space);
+        var model = records.Single(r => r.Handle == "12");
+        Assert.Null(model.Space);
+    }
+
+    // Task 3 review ruling 闭合：ACadSharp readEntityMode 契约 —— entmode=0 不适用于
+    // *MODEL_SPACE/*PAPER_SPACE 块定义内实体，模型/图纸空间实体不会被误标成 "block:*Model_Space"。
+    // 语料断言：arch-s1 解码记录中不得出现 Space 含 *Model_Space / *Paper_Space 的记录。
+    [SkippableFact]
+    public void DecodeFile_SpaceNeverModelOrPaperSpaceBlock()
+    {
+        var path = TarchSpecimens.ArchS1();
+        Skip.If(path is null, "arch-s1 标本不在场");
+        var records = TarchDecodeService.DecodeFile(path!);
+        Assert.NotEmpty(records);
+        Assert.DoesNotContain(records, r => r.Space is not null
+            && (r.Space.Contains("*Model_Space", StringComparison.OrdinalIgnoreCase)
+                || r.Space.Contains("*Paper_Space", StringComparison.OrdinalIgnoreCase)));
+    }
 }
