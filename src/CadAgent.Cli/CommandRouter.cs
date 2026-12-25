@@ -102,10 +102,29 @@ public static partial class CommandRouter
     }
 
     /// <summary>
-    /// Gate-at-run policy (spec hard-req 6; 防假 Green T3 收紧): Yellow/Red 一律拒绝修改——
-    /// 未解析对象无句柄/几何，禁触区无法定位，全图级拦截（只读审查）。仅 Green 放行。
+    /// Gate-at-run policy (spec hard-req 6; 防假 Green T3 收紧 + 闸口细化): Yellow/Red 一律拒绝修改——
+    /// 未解析占几何对象无句柄/几何，禁触区无法定位，全图级拦截（只读审查）；Advisory（未支持项
+    /// 全为纯标注类）放行并须写警示文案/审计 gate-advisory；仅 Green 无警示。
     /// </summary>
-    internal static bool GateRefusesRun(GateReport report) => report.Level != GateLevel.Green;
+    internal static bool GateRefusesRun(GateReport report) => GateDetector.BlocksEdits(report);
+
+    /// <summary>Advisory 放行留痕（修改消费点共用）：审计 gate-advisory（level/unsupportedCount/unparsedCount/guidance）。</summary>
+    internal static void AppendGateAdvisory(IAuditStore audit, OperatorIdentity op, string session,
+        string source, string drawingPath, DrawingSession drawing, GateReport report, string planId = "")
+    {
+        if (report.Level != GateLevel.Advisory) return;
+        string hash = drawing.ComputeHash();
+        audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(),
+            session, source, "gate-advisory", drawingPath,
+            JsonSerializer.Serialize(new
+            {
+                level = report.Level.ToString(),
+                unsupportedCount = report.Unsupported.Count,
+                unparsedCount = drawing.Unparsed.TotalCount,
+                guidance = report.Guidance
+            }),
+            hash, hash, "", planId));
+    }
 
     /// <summary>
     /// 统一读图 + census sidecar 接线（防假 Green T3）：intake/run/skill run/agent/repl/export
@@ -192,7 +211,7 @@ public static partial class CommandRouter
             // 空 census → null → WhenWritingNull 省略（legacy stdout 逐字不变）。
             unparsed = drawing.Unparsed.TotalCount > 0 ? drawing.Unparsed.Classes : null
         }, IntakeJsonOpts));
-        return report.Level switch { GateLevel.Green => 0, GateLevel.Yellow => 2, _ => 3 };
+        return report.Level switch { GateLevel.Green or GateLevel.Advisory => 0, GateLevel.Yellow => 2, _ => 3 };
     }
 
     private static StepEngine Engine(string agentDir, IAuditStore audit, ISemanticGate? semanticGate = null,
@@ -276,6 +295,11 @@ public static partial class CommandRouter
                 hash, hash, "", ""));
             stderr.WriteLine(report.Guidance);
             return 1;
+        }
+        if (report.Level == GateLevel.Advisory)
+        {
+            stderr.WriteLine(report.Guidance);
+            AppendGateAdvisory(audit, op, session, "run", drawingPath, drawing, report, plan.PlanId);
         }
         // 语义闸口接线：overlay 存在→加载注入；不存在→null（几何级流程不受影响，诚实降级）。
         // 存在但损坏→审计拒绝、不执行（最终审查裁定：不得静默降级为 null 闸口）。

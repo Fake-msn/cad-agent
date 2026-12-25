@@ -43,6 +43,33 @@ public class TchOverlaySourceRebuildTests
         }
     }
 
+    [SkippableFact]
+    public void WorkingBranch_OldSidecarWithoutTexts_RebuildsOverlayFromSource()
+    {
+        string? specimen = TarchSpecimens.ElecTdbe01();
+        Skip.If(specimen is null, "elec-tdbe-01.dwg 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-text").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "elec-tdbe-01.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+
+            // PR #67 旧侧车：仅墙/量测，无 texts；census 含 TCH_TEXT → 源重建补齐文本记录。
+            var oldOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords);
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, oldOverlay);
+
+            Assert.Equal(48, reopened.TchOverlay.Texts.Count);
+            Assert.True(reopened.TchSupport.IsSupported("TCH_TEXT"));
+            Assert.Equal(40, reopened.TchOverlay.Walls.Count);
+            Assert.Equal(6, reopened.TchOverlay.DimRecords.Count);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
     [Fact]
     public void WorkingBranch_PersistedCensus_NoOverlaySidecar_SourceMissing_KeepsEmptyOverlay()
     {

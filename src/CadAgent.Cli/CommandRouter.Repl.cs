@@ -134,6 +134,11 @@ public static partial class CommandRouter
                 stderr.WriteLine(gateReport.Guidance);
                 continue;
             }
+            if (gateReport.Level == GateLevel.Advisory)
+            {
+                stderr.WriteLine(gateReport.Guidance);
+                AppendGateAdvisory(audit, op, session, "repl", drawingPath, drawing, gateReport);
+            }
             string summary = DrawingSummarizer.Summarize(drawing, overlay);
             var orch = new AgentOrchestrator(client, meter, egress, engine, audit,
                 IdentityOverride ?? Identity(agentDir), profile.Model, profile);

@@ -39,7 +39,7 @@ public class SupportMatrixNotesTests
 
         Assert.Equal(new[]
         {
-            "含 20 个未解析天正对象，显示不完整（只读审查）",
+            "含 20 个未解析天正几何对象，显示不完整（只读审查）",
             "另 40 个已支持天正对象已解析显示（TCH_WALL 40）",
         }, notes);
     }
@@ -51,6 +51,36 @@ public class SupportMatrixNotesTests
 
         IReadOnlyList<string> notes = SupportMatrixNotes.Build(census, TchSupportMatrix.Instance);
 
-        Assert.Equal(new[] { "含 3 个未解析天正对象，显示不完整（只读审查）" }, notes);
+        Assert.Equal(new[] { "含 3 个未解析天正几何对象，显示不完整（只读审查）" }, notes);
+    }
+
+    [Fact]
+    public void Build_AnnotationOnlyUnsupported_OnlyAnnotationWarning()
+    {
+        var census = new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_MULTILEADER", 5) });
+
+        IReadOnlyList<string> notes = SupportMatrixNotes.Build(census, TchSupportMatrix.Instance);
+
+        Assert.Equal(new[] { "含 5 个未解析天正标注对象（仅警示，不阻断修改）" }, notes);
+    }
+
+    [Fact]
+    public void Build_GeometryAndAnnotationUnsupported_ThreeNotesInOrder()
+    {
+        var census = new UnparsedCensus(new[]
+        {
+            new UnparsedClassBrief("TCH_OPENING", 20),
+            new UnparsedClassBrief("TCH_MULTILEADER", 5),
+            new UnparsedClassBrief("TCH_WALL", 40),
+        });
+
+        IReadOnlyList<string> notes = SupportMatrixNotes.Build(census, TchSupportMatrix.Instance);
+
+        Assert.Equal(new[]
+        {
+            "含 20 个未解析天正几何对象，显示不完整（只读审查）",
+            "含 5 个未解析天正标注对象（仅警示，不阻断修改）",
+            "另 40 个已支持天正对象已解析显示（TCH_WALL 40）",
+        }, notes);
     }
 }

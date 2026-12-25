@@ -972,6 +972,49 @@ public class EditViewModelTests
         }
     }
 
+    /// <summary>
+    /// 闸口细化：纯标注未解析 census（TCH_TEXT×2，无 overlay；原生实体在场）→ Advisory：
+    /// 修改放行，Warning 附警示文案；审计有 tx-commit 无 run-rejected。
+    /// </summary>
+    [Fact]
+    public async Task Edit_AnnotationOnlyCensus_Advisory_EditAllowedWithWarning()
+    {
+        string dxf = DxfFixture.CreateTempDxf(DxfFixture.AddSampleLine);
+        string projectDir = Path.Combine(Path.GetTempPath(), "cadagent-edit-advisory-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(projectDir, ".cadagent"));
+        var census = new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_TEXT", 2) });
+        try
+        {
+            DrawingSession session = DrawingSession.Load(dxf, census);
+            Assert.False(session.TchSupport.IsSupported("TCH_TEXT"));
+            GateReport report = GateDetector.Inspect(session.Summarize(), session.TchSupport);
+            Assert.Equal(GateLevel.Advisory, report.Level);
+            using var audit = new SqliteAuditStore(Path.Combine(projectDir, ".cadagent", "audit.db"));
+            var vm = new EditViewModel(session, audit, new SnapshotStore(Path.Combine(projectDir, ".cadagent", "snapshots")),
+                new FixedIdentity(new OperatorIdentity("tester", Role.Draw)),
+                new RoleChecker(), projectDir);
+            int countBefore = session.Doc.Entities.Count;
+
+            EditResult r = await vm.DrawLineAsync(0, 0, 50, 50);
+
+            Assert.True(r.Ok, r.Error);
+            Assert.NotEqual("", r.TxId);
+            Assert.Contains("仅警示", r.Warning);
+            Assert.Contains("不阻断修改", r.Warning);
+            Assert.Equal(countBefore + 1, session.Doc.Entities.Count);
+            List<AuditRecord> records = audit.ReadAll().ToList();
+            Assert.DoesNotContain(records, x => x.Entry.Kind == "run-rejected");
+            Assert.Single(records, x => x.Entry.Kind == "tx-commit");
+            Assert.True(audit.VerifyChain(out string error), error);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            File.Delete(dxf);
+            if (Directory.Exists(projectDir)) Directory.Delete(projectDir, true);
+        }
+    }
+
     [Fact]
     public async Task Edit_LitOnlyCensus_GateGreen_EditAllowed()
     {

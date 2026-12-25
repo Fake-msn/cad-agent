@@ -141,8 +141,8 @@ internal static class VisionScanMode
         if (doc is null) return 1;
 
         // 3. 准入闸：视觉扫描只读不改图——仅 Red 拒绝（零原生实体，读图无意义）；
-        // Yellow 继续（只读审查）。注意与 Cli GateRefusesRun（Level!=Green，修改闸）口径不同：
-        // 此处等价判定=Level==Red，Yellow 视觉读图属只读审查放行（绑定约束：Red 拒，Yellow/Green 继续）。
+        // Yellow 继续（只读审查），Advisory（纯标注未解析）继续。注意与 Cli GateRefusesRun
+        // （Yellow/Red 拦修改）口径不同：此处等价判定=Level==Red（绑定约束：Red 拒，其余继续）。
         var gate = GateDetector.Inspect(doc.Summarize(), doc.TchSupport);
         if (gate.Level == GateLevel.Red)
         {

@@ -133,6 +133,11 @@ public static partial class CommandRouter
             stderr.WriteLine(report.Guidance);
             return 1;
         }
+        if (report.Level == GateLevel.Advisory)
+        {
+            stderr.WriteLine(report.Guidance);
+            AppendGateAdvisory(audit, op, session, "skill", drawingPath, drawing, report, plan.PlanId);
+        }
         // 语义闸口接线（镜像 RunPlan）：overlay 存在→加载注入；不存在→null（几何级流程
         // 不受影响）；存在但损坏→审计拒绝、不执行（不得静默降级为 null 闸口）。
         string overlayPath = SemanticOverlayPath(agentDir);

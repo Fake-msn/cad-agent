@@ -22,7 +22,14 @@ public class TchOverlayStoreTests
                 "none", 10, Array.Empty<string>(),
                 new TchDimensionRunView(10.0, 20.0, 0.0, 5.0, 50.0, null,
                     new[] { 100.0, 200.0 }, new[] { "100", "200" }, null)),
-        });
+        })
+    {
+        Texts = new[]
+        {
+            new TchTextRecord("1551C", "TCH_TEXT", "TEL_TEXT", null,
+                "液位显示仪", 181201.52, 226204.89, 175.0, 0.0),
+        },
+    };
 
     private static (string ProjectDir, string Source) MakeSource(string content = "dummy")
     {
@@ -63,6 +70,16 @@ public class TchOverlayStoreTests
             Assert.Equal(new[] { 100.0, 200.0 }, run.Measurements);
             Assert.Equal(new[] { "100", "200" }, run.MeasurementLabels);
             Assert.Equal(50.0, run.ObjectScale);
+
+            TchTextRecord text = Assert.Single(loaded.Texts);
+            Assert.Equal("1551C", text.Handle);
+            Assert.Equal("TCH_TEXT", text.DxfClass);
+            Assert.Equal("TEL_TEXT", text.Layer);
+            Assert.Null(text.Space);
+            Assert.Equal("液位显示仪", text.Text);
+            Assert.Equal(181201.52, text.X, 2);
+            Assert.Equal(226204.89, text.Y, 2);
+            Assert.Equal(175.0, text.Height, 3);
         }
         finally { Directory.Delete(projectDir, true); }
     }
@@ -121,6 +138,72 @@ public class TchOverlayStoreTests
             dimBad["dimRecords"]![0]!["handle"] = "";
             File.WriteAllText(sidecarPath, dimBad.ToJsonString());
             Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+
+            // (d) text 元素字高非法（<=0）→ 整份 Empty（fail-closed）
+            Assert.True(TchOverlayStore.Save(projectDir, source, SampleOverlay()));
+            var textBad = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            textBad["texts"]![0]!["height"] = 0.0;
+            File.WriteAllText(sidecarPath, textBad.ToJsonString());
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+
+            // (e) 坏文本元素逐项：null 元素 / 空白 handle / 空白 DxfClass / Text=null / 负字高
+            var corruptions = new (string Name, Action<JsonNode> Mutate)[]
+            {
+                ("null-element", root => root["texts"] = new JsonArray { null }),
+                ("blank-handle", root => root["texts"]![0]!["handle"] = "   "),
+                ("blank-class", root => root["texts"]![0]!["dxfClass"] = " "),
+                ("null-text", root => root["texts"]![0]!["text"] = null),
+                ("negative-height", root => root["texts"]![0]!["height"] = -1.0),
+            };
+            foreach (var (name, mutate) in corruptions)
+            {
+                Assert.True(TchOverlayStore.Save(projectDir, source, SampleOverlay()), name);
+                var root = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+                mutate(root);
+                File.WriteAllText(sidecarPath, root.ToJsonString());
+                Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty, name);
+            }
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutTexts_LoadsWallsAndDimsWithEmptyTexts()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, SampleOverlay()));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("texts"); // 模拟 PR #67 旧侧车
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Single(loaded.Walls);
+            Assert.Single(loaded.DimRecords);
+            Assert.Empty(loaded.Texts);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_ExplicitNullTexts_TreatedAsEmptyTexts()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, SampleOverlay()));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["texts"] = null;
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Single(loaded.Walls);
+            Assert.Empty(loaded.Texts);
         }
         finally { Directory.Delete(projectDir, true); }
     }

@@ -4,6 +4,7 @@ using ACadSharp.IO;
 using CadAgent.Core;
 using CadAgent.Data;
 using CadAgent.Data.Tests;
+using CadAgent.Llm;
 
 namespace CadAgent.Cli.Tests;
 
@@ -40,6 +41,11 @@ public class UnparsedGateCliTests : IDisposable
     private void InjectCensus() =>
         UnparsedCensusStore.Save(_project, _drawing,
             new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_WALL", 2) }));
+
+    /// <summary>纯标注 census（TCH_TEXT×2）→ Advisory（仅警示，不阻断修改）。</summary>
+    private void InjectAnnotationCensus() =>
+        UnparsedCensusStore.Save(_project, _drawing,
+            new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_TEXT", 2) }));
 
     private (int code, string stdout, string stderr) Run(params string[] args)
     {
@@ -141,6 +147,99 @@ public class UnparsedGateCliTests : IDisposable
         var wall = Assert.Single(unparsed.EnumerateArray());
         Assert.Equal("TCH_WALL", wall.GetProperty("CppClassName").GetString());
         Assert.Equal(2, wall.GetProperty("Count").GetInt32());
+    }
+
+    private sealed class AdvisoryPlanClient : ILlmClient
+    {
+        public Task<ChatResponse> ChatAsync(ChatRequest request, CancellationToken ct = default) =>
+            Task.FromResult(new ChatResponse(
+                request.Messages[0].Content.Contains("验证智能体")
+                    ? "{\"verdict\":\"ok\"}"
+                    : "{\"steps\":[{\"kind\":\"add-line\",\"params\":{\"x1\":0,\"y1\":0,\"x2\":5,\"y2\":5}}]}",
+                new TokenUsage(10, 5), "m"));
+        public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<string>>(new[] { "m" });
+    }
+
+    [Fact]
+    public void Agent_AnnotationOnlyUnparsed_Advisory_WarnsAndAuditsGateAdvisory()
+    {
+        InjectAnnotationCensus();
+        Run("llm", "add", "--name", "p", "--endpoint", "https://api.test/v1", "--model", "m", "--key", "sk-agentkey12345678");
+        Run("llm", "use", "--name", "p");
+        CommandRouter.LlmClientFactory = (p, k) => new AdvisoryPlanClient();
+
+        var (code, stdout, stderr) = Run("agent", "--drawing", _drawing, "--intent", "画一条线", "--yes");
+
+        Assert.Equal(0, code);
+        Assert.Contains("仅警示", stderr);
+        var records = AuditRecords();
+        var advisory = Assert.Single(records, r => r.Entry.Kind == "gate-advisory");
+        Assert.Equal("agent", advisory.Entry.Source);
+        using (var p = JsonDocument.Parse(advisory.Entry.ParamsJson))
+            Assert.Equal("Advisory", p.RootElement.GetProperty("level").GetString());
+        Assert.DoesNotContain(records, r => r.Entry.Kind == "run-rejected");
+        Assert.Contains(records, r => r.Entry.Kind == "tx-commit");
+        Assert.All(records, r => Assert.DoesNotContain("sk-agentkey12345678", r.Entry.ParamsJson));
+    }
+
+    [Fact]
+    public void Intake_AnnotationOnlyUnparsed_AdvisoryExit0()
+    {
+        InjectAnnotationCensus();
+        var (code, stdout, _) = Run("intake", _drawing);
+        Assert.Equal(0, code); // Advisory：仅警示，intake 放行
+        using var doc = JsonDocument.Parse(stdout);
+        Assert.Equal("Advisory", doc.RootElement.GetProperty("level").GetString());
+        string guidance = doc.RootElement.GetProperty("guidance").GetString()!;
+        Assert.Contains("仅警示", guidance);
+        Assert.Contains("不阻断修改", guidance);
+        var unparsed = doc.RootElement.GetProperty("unparsed");
+        var item = Assert.Single(unparsed.EnumerateArray());
+        Assert.Equal("TCH_TEXT", item.GetProperty("CppClassName").GetString());
+    }
+
+    [Fact]
+    public void Run_AnnotationOnlyUnparsed_Advisory_ExecutesNoReject()
+    {
+        InjectAnnotationCensus();
+        string planPath = WritePlan();
+
+        var (code, stdout, stderr) = Run("run", planPath, "--drawing", _drawing);
+
+        Assert.Equal(0, code);
+        Assert.DoesNotContain("只读审查", stderr);
+        Assert.Contains("仅警示", stderr); // Advisory 警示文案不被静默吞掉
+        Assert.Contains("ok", stdout);
+        var records = AuditRecords();
+        Assert.DoesNotContain(records, r => r.Entry.Kind == "run-rejected");
+        Assert.Contains(records, r => r.Entry.Kind == "tx-commit");
+        var advisory = Assert.Single(records, r => r.Entry.Kind == "gate-advisory");
+        Assert.Equal("run", advisory.Entry.Source);
+        using var ap = JsonDocument.Parse(advisory.Entry.ParamsJson);
+        Assert.Equal("Advisory", ap.RootElement.GetProperty("level").GetString());
+        Assert.Equal(2, ap.RootElement.GetProperty("unparsedCount").GetInt32());
+        Assert.Contains("仅警示", ap.RootElement.GetProperty("guidance").GetString());
+    }
+
+    [Fact]
+    public void SkillRun_AnnotationOnlyUnparsed_Advisory_WarnsAndAuditsGateAdvisory()
+    {
+        InjectAnnotationCensus();
+        string skillCopy = Path.Combine(_project, "sample-institute");
+        CopyDirectory(Path.Combine(RepoRoot(), "examples", "skills", "sample-institute"), skillCopy);
+
+        var (code, stdout, stderr) = Run("skill", "run", skillCopy,
+            "--template", "lay-line", "--drawing", _drawing, "--args", """{"x1":0,"y1":0,"x2":50,"y2":50}""");
+
+        Assert.Equal(0, code);
+        Assert.Contains("仅警示", stderr);
+        var records = AuditRecords();
+        Assert.Single(records, r => r.Entry.Kind == "skill-run");
+        var advisory = Assert.Single(records, r => r.Entry.Kind == "gate-advisory");
+        Assert.Equal("skill", advisory.Entry.Source);
+        Assert.DoesNotContain(records, r => r.Entry.Kind == "run-rejected");
+        Assert.Contains(records, r => r.Entry.Kind == "tx-commit");
     }
 
     [Fact]

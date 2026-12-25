@@ -87,6 +87,25 @@ public class UnparsedGateReplTests : IDisposable
     }
 
     [Fact]
+    public void Repl_AnnotationOnlyUnparsed_Advisory_WarnsExecutesAndAudits()
+    {
+        SetupProfile();
+        UnparsedCensusStore.Save(_project, _drawing,
+            new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_TEXT", 2) }));
+        CommandRouter.LlmClientFactory = (p, k) => new PlanClient();
+
+        int code = Repl("画一条线\n:quit\n", out string stdout, out string stderr);
+
+        Assert.Equal(0, code);
+        Assert.Contains("仅警示", stderr);
+        var records = AuditRecords();
+        var advisory = Assert.Single(records, r => r.Entry.Kind == "gate-advisory");
+        Assert.Equal("repl", advisory.Entry.Source);
+        Assert.DoesNotContain(records, r => r.Entry.Kind == "run-rejected");
+        Assert.Contains(records, r => r.Entry.Kind == "tx-commit");
+    }
+
+    [Fact]
     public void Repl_YellowUnparsed_IntentRefused_ReadOnlyStillWorks()
     {
         SetupProfile();

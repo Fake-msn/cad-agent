@@ -77,10 +77,10 @@ public class UnparsedStateNoteHeadlessTests
             Assert.NotNull(window.Canvas);
             Assert.Equal(2, window.Canvas!.Items.Count); // 原生实体照常渲染
             Assert.NotNull(window.ErrorMessage);
-            Assert.Contains("含 2 个未解析天正对象，显示不完整（只读审查）", window.ErrorMessage);
+            Assert.Contains("含 2 个未解析天正几何对象，显示不完整（只读审查）", window.ErrorMessage);
             Assert.NotNull(window.StateNote);
             Assert.True(window.StateNote!.IsVisible);
-            Assert.Contains("含 2 个未解析天正对象，显示不完整（只读审查）", window.StateNote.Text);
+            Assert.Contains("含 2 个未解析天正几何对象，显示不完整（只读审查）", window.StateNote.Text);
             // StateNote dock Bottom 不抢画布填充位（CorruptState 先例守卫）。
             Dispatcher.UIThread.RunJobs();
             DrawingCanvas canvas = window.GetVisualDescendants().OfType<DrawingCanvas>().Single();
@@ -118,7 +118,7 @@ public class UnparsedStateNoteHeadlessTests
         try
         {
             Assert.NotNull(window.StateNote);
-            Assert.Contains("含 1 个未解析天正对象，显示不完整（只读审查）", window.StateNote!.Text);
+            Assert.Contains("含 1 个未解析天正几何对象，显示不完整（只读审查）", window.StateNote!.Text);
             Assert.Contains("另 2 个已支持天正对象已解析显示（TCH_WALL 2）", window.StateNote.Text);
         }
         finally { window.Close(); }
@@ -126,7 +126,7 @@ public class UnparsedStateNoteHeadlessTests
 
     /// <summary>
     /// 终审 Critical #1：DXF 源 + sidecar census TCH_WALL×2（无 overlay 产物）→ 有效矩阵不点亮，
-    /// 文案保持旧形「含 2 个未解析天正对象，显示不完整（只读审查）」且无「已支持」行；
+    /// 文案保持旧形「含 2 个未解析天正几何对象，显示不完整（只读审查）」且无「已支持」行；
     /// 不得假称「已解析显示」。
     /// </summary>
     [AvaloniaFact]
@@ -143,7 +143,7 @@ public class UnparsedStateNoteHeadlessTests
         Assert.Equal(GateLevel.Yellow,
             GateDetector.Inspect(vm.Session.Summarize(), vm.Session.TchSupport).Level);
         IReadOnlyList<string> notes = SupportMatrixNotes.Build(vm.Session.Unparsed, vm.Session.TchSupport);
-        Assert.Equal(new[] { "含 2 个未解析天正对象，显示不完整（只读审查）" }, notes);
+        Assert.Equal(new[] { "含 2 个未解析天正几何对象，显示不完整（只读审查）" }, notes);
         Assert.DoesNotContain(notes, n => n.Contains("已支持"));
         var window = new MainWindow(vm, new FixedIdentity(new OperatorIdentity("tester", Role.Draw)));
         window.Show();
@@ -151,10 +151,10 @@ public class UnparsedStateNoteHeadlessTests
         try
         {
             Assert.NotNull(window.StateNote);
-            Assert.Contains("含 2 个未解析天正对象，显示不完整（只读审查）", window.StateNote!.Text);
+            Assert.Contains("含 2 个未解析天正几何对象，显示不完整（只读审查）", window.StateNote!.Text);
             Assert.DoesNotContain("已支持", window.StateNote.Text);
             Assert.NotNull(window.ErrorMessage);
-            Assert.Contains("含 2 个未解析天正对象，显示不完整（只读审查）", window.ErrorMessage);
+            Assert.Contains("含 2 个未解析天正几何对象，显示不完整（只读审查）", window.ErrorMessage);
             Assert.DoesNotContain("已支持", window.ErrorMessage);
         }
         finally { window.Close(); }
@@ -189,10 +189,10 @@ public class UnparsedStateNoteHeadlessTests
             Assert.NotNull(window.Canvas);
             Assert.Equal(2, window.Canvas!.Items.Count); // 原生实体照常渲染
             Assert.NotNull(window.ErrorMessage);
-            Assert.Contains("含 2 个未解析天正对象，显示不完整（只读审查）", window.ErrorMessage);
+            Assert.Contains("含 2 个未解析天正几何对象，显示不完整（只读审查）", window.ErrorMessage);
             Assert.NotNull(window.StateNote);
             Assert.True(window.StateNote!.IsVisible);
-            Assert.Contains("含 2 个未解析天正对象，显示不完整（只读审查）", window.StateNote.Text);
+            Assert.Contains("含 2 个未解析天正几何对象，显示不完整（只读审查）", window.StateNote.Text);
         }
         finally { window.Close(); }
     }
