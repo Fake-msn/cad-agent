@@ -1,0 +1,38 @@
+using CadAgent.Core;
+using CadAgent.Core.Cad.Tarch;
+
+namespace CadAgent.Core.Tests.Tarch;
+
+public class TchSupportMatrixTests
+{
+    [Theory]
+    [InlineData("TCH_WALL", true)]
+    [InlineData("tch_wall", true)]
+    [InlineData(" TCH_DIMENSION2 ", true)]
+    [InlineData("TCH_OPENING", false)]
+    [InlineData("TCH_TEXT", false)]
+    [InlineData("TCH_COLUMN", false)]
+    [InlineData("", false)]
+    [InlineData("   ", false)]
+    [InlineData("ACDBLINE", false)]
+    public void IsSupported_MatchesLitClassesCaseInsensitive(string className, bool expected)
+    {
+        Assert.Equal(expected, TchSupportMatrix.Instance.IsSupported(className));
+    }
+
+    [Fact]
+    public void IsSupported_Null_IsFalse()
+    {
+        Assert.False(TchSupportMatrix.Instance.IsSupported(null!));
+    }
+
+    [Fact]
+    public void Instance_ImplementsISupportMatrix_WithTwoLitEntriesAndEvidence()
+    {
+        Assert.IsAssignableFrom<ISupportMatrix>(TchSupportMatrix.Instance);
+        IReadOnlyList<TchSupportEntry> lit = TchSupportMatrix.Instance.Supported;
+        Assert.Equal(2, lit.Count);
+        Assert.Contains(lit, e => e.DxfClassName == "TCH_WALL" && e.Decoder.Length > 0 && e.Evidence.Length > 0);
+        Assert.Contains(lit, e => e.DxfClassName == "TCH_DIMENSION2" && e.Decoder.Length > 0 && e.Evidence.Length > 0);
+    }
+}
