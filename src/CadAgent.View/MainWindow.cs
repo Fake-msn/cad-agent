@@ -1709,9 +1709,25 @@ public sealed class MainWindow : Window
         {
             Margin = new Thickness(6, 2),
             TextWrapping = TextWrapping.Wrap,
-            Foreground = Brushes.IndianRed // 布局状态行仅用于错误明文披露（不依赖隐式 TextBlock 样式）
+            // 错误行用设计令牌 DangerBrush（不用硬编码色；未命中时回退内置红）
+            Foreground = this.TryFindResource("DangerBrush", out var dangerObj) && dangerObj is IBrush dangerBrush
+                ? dangerBrush
+                : Brushes.IndianRed
         };
         SettingsLayoutStatus = layoutStatus;
+        // Spec §5：说明文案「切换即时生效」——令牌暗色小字（TextDimBrush / Font11）。
+        var layoutHint = new TextBlock
+        {
+            Text = "切换即时生效",
+            Margin = new Thickness(6, 2),
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = this.TryFindResource("Font11", out var hintFontObj) && hintFontObj is double hintFontSize
+                ? hintFontSize
+                : 11d,
+            Foreground = this.TryFindResource("TextDimBrush", out var dimObj) && dimObj is IBrush dimBrush
+                ? dimBrush
+                : Brushes.Gray
+        };
         layoutCombo.SelectionChanged += (_, _) =>
         {
             if (_syncingLayoutCombo) return;
@@ -1749,6 +1765,7 @@ public sealed class MainWindow : Window
         settingsSections.Children.Add(mineruStatus);
         settingsSections.Children.Add(layoutHeader);
         settingsSections.Children.Add(layoutCombo);
+        settingsSections.Children.Add(layoutHint);
         settingsSections.Children.Add(layoutStatus);
 
         _settingsPanel = new DockPanel();
@@ -2368,7 +2385,7 @@ public sealed class MainWindow : Window
         }
         catch (Exception ex)
         {
-            if (SettingsLayoutStatus is not null) SettingsLayoutStatus.Text = ex.Message;
+            if (SettingsLayoutStatus is not null) SettingsLayoutStatus.Text = "布局保存失败：" + ex.Message;
             SyncLayoutCombo();
             return;
         }

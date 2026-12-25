@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Media;
@@ -430,6 +431,8 @@ public class UiShellTests
         Assert.Equal(0, w.LayoutCombo.SelectedIndex); // 选中回滚到实际布局
         Assert.NotNull(w.SettingsLayoutStatus);
         Assert.False(string.IsNullOrEmpty(w.SettingsLayoutStatus!.Text)); // 错误明文披露
+        Assert.StartsWith("布局保存失败：", w.SettingsLayoutStatus.Text); // 中文错误前缀
+        Assert.Equal(TokenColor("DangerBrush"), ((ISolidColorBrush)w.SettingsLayoutStatus.Foreground!).Color); // 令牌色 DangerBrush
         // 直接入口同口径：不抛、披露错误、状态不变。
         w.SetLayoutForTest(UiLayout.Classic);
         Dispatcher.UIThread.RunJobs();
@@ -437,6 +440,36 @@ public class UiShellTests
         Assert.Null(w.LeftTabs);
         Assert.Equal(0, w.LayoutCombo.SelectedIndex);
         Assert.False(string.IsNullOrEmpty(w.SettingsLayoutStatus.Text));
+        Assert.StartsWith("布局保存失败：", w.SettingsLayoutStatus.Text);
+    }
+
+    /// <summary>
+    /// Spec §5：设置「界面布局」小节须带说明文案「切换即时生效」（令牌暗色小字，
+    /// 与布局下拉同挂设置区块 StackPanel）。
+    /// </summary>
+    [AvaloniaFact]
+    public void Settings_LayoutSection_ShowsImmediateEffectHint()
+    {
+        using var f = new UiFixture();
+        var w = f.Window;
+        w.ActivatePanel(6); // 设置
+        Dispatcher.UIThread.RunJobs();
+        Assert.NotNull(w.LayoutCombo);
+        var hint = w.GetVisualDescendants().OfType<TextBlock>().SingleOrDefault(t => t.Text == "切换即时生效");
+        Assert.NotNull(hint);
+        // 挂在设置区块（与布局下拉同一 StackPanel）上。
+        var section = w.LayoutCombo!.GetVisualAncestors().OfType<StackPanel>().First();
+        Assert.Contains(section, hint!.GetVisualAncestors());
+        // 令牌暗色小字：Foreground=TextDimBrush，FontSize=Font11。
+        Assert.Equal(TokenColor("TextDimBrush"), ((ISolidColorBrush)hint.Foreground!).Color);
+        Assert.True(Application.Current!.TryFindResource("Font11", out var fontObj));
+        Assert.Equal((double)fontObj!, hint.FontSize);
+    }
+
+    private static Color TokenColor(string key)
+    {
+        Assert.True(Application.Current!.TryFindResource(key, out var v), $"缺少资源 {key}");
+        return ((ISolidColorBrush)v!).Color;
     }
 
     /// <summary>
