@@ -51,6 +51,42 @@ public class ClauseIngestCliTests
         }
     }
 
+    // I-5（同机理）：落盘失败不写审计——--standards 指向已有文件 → ClauseIngestService.Write
+    // 的 CreateDirectory 抛异常 → 落盘失败 exit 1；审计在 Write 成功后才打开 → 无 clause-ingested 行。
+    [Fact]
+    public void Cli_WriteFails_Exit1_NoAuditRow()
+    {
+        string project = Path.Combine(Path.GetTempPath(), "cadagent-ingest-cli-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(project, ".cadagent"));
+        string pdf = Path.Combine(project, "x.pdf");
+        File.WriteAllBytes(pdf, new byte[] { 1 });
+        string standardsAsFile = Path.Combine(project, "not-a-dir");
+        File.WriteAllText(standardsAsFile, "x");
+        var prev = CommandRouter.MineruClientFactoryForTests;
+        CommandRouter.MineruClientFactoryForTests = (_, _) => new FakeMineru();
+        string? old = Environment.GetEnvironmentVariable("MINERU_TOKEN");
+        try
+        {
+            Environment.SetEnvironmentVariable("MINERU_TOKEN", "test-token");
+            var sw = new StringWriter();
+            var ew = new StringWriter();
+            int rc = CommandRouter.Run(new[] { "clause", "ingest", pdf, "--name", "GBXXXX", "--project", project, "--standards", standardsAsFile }, sw, ew);
+            Assert.Equal(1, rc);
+            Assert.Contains("落盘失败", ew.ToString());
+            Assert.Equal("", sw.ToString().Trim());
+            string auditDb = Path.Combine(project, ".cadagent", "audit.db");
+            Assert.False(File.Exists(auditDb));            // 落盘失败即返回：不建/不写审计库
+            Assert.Empty(Directory.GetFiles(project, "MinerU_*", SearchOption.TopDirectoryOnly));
+        }
+        finally
+        {
+            CommandRouter.MineruClientFactoryForTests = prev;
+            Environment.SetEnvironmentVariable("MINERU_TOKEN", old);
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(project, true);
+        }
+    }
+
     [Fact]
     public void Cli_WithFakeClient_WritesStampedJson()
     {

@@ -47,6 +47,24 @@ public class SemanticMakeRoomTests : IDisposable
                 new() { Location = new CSMath.XY(9000, 2100) },
             };
             doc.Entities.Add(new LwPolyline(open) { IsClosed = false, Layer = layer });
+            // I-6 多形态夹具：4 条独立 LINE 成闭合矩形 4m×3m（x 10000..14000, y 100..3100）
+            // → areaM2 = 12；圆 圆心 (16000,5000) 半径 2000 → 内接方形 2r² = 8 m²。
+            void AddLine(double x1, double y1, double x2, double y2) => doc.Entities.Add(new Line
+            {
+                StartPoint = (CSMath.XYZ)new CSMath.XY(x1, y1),
+                EndPoint = (CSMath.XYZ)new CSMath.XY(x2, y2),
+                Layer = layer,
+            });
+            AddLine(10000, 100, 14000, 100);
+            AddLine(14000, 100, 14000, 3100);
+            AddLine(14000, 3100, 10000, 3100);
+            AddLine(10000, 3100, 10000, 100);
+            doc.Entities.Add(new Circle
+            {
+                Center = (CSMath.XYZ)new CSMath.XY(16000, 5000),
+                Radius = 2000,
+                Layer = layer,
+            });
         });
         try { File.WriteAllBytes(_drawing, File.ReadAllBytes(temp)); }
         finally { File.Delete(temp); }
@@ -69,6 +87,22 @@ public class SemanticMakeRoomTests : IDisposable
         .OfType<LwPolyline>()
         .Single(p => !p.IsClosed)
         .Handle.ToString();
+
+    private string CircleHandle() => DrawingSession.Load(_drawing).Doc.Entities
+        .OfType<Circle>()
+        .Single()
+        .Handle.ToString();
+
+    /// <summary>按端点坐标定位一条独立 LINE（方向不敏感，DXF 往返可能反向）。</summary>
+    private string LineHandleBetween(double x1, double y1, double x2, double y2) =>
+        DrawingSession.Load(_drawing).Doc.Entities
+            .OfType<Line>()
+            .Single(l =>
+                (Math.Abs(l.StartPoint.X - x1) < 1e-3 && Math.Abs(l.StartPoint.Y - y1) < 1e-3
+                 && Math.Abs(l.EndPoint.X - x2) < 1e-3 && Math.Abs(l.EndPoint.Y - y2) < 1e-3)
+                || (Math.Abs(l.StartPoint.X - x2) < 1e-3 && Math.Abs(l.StartPoint.Y - y2) < 1e-3
+                    && Math.Abs(l.EndPoint.X - x1) < 1e-3 && Math.Abs(l.EndPoint.Y - y1) < 1e-3))
+            .Handle.ToString();
 
     private (int Code, string Out, string Err) Run(params string[] args) => RunIn(_dir, args);
 
@@ -212,6 +246,94 @@ public class SemanticMakeRoomTests : IDisposable
         var overlay = SemanticOverlay.Load(_overlayPath);
         var cand = Assert.Single(overlay.RoomCandidates);
         Assert.Equal(hexId, cand.Id);
+    }
+
+    // I-6：CLI 多形态分派——4 条独立 LINE 成闭合矩形 → 候选 + 收据字段 + 审计。
+    [Fact]
+    public void MakeRoom_FourLines_Ok_ReceiptAndOverlayAndAudit()
+    {
+        string[] handles =
+        {
+            LineHandleBetween(10000, 100, 14000, 100),
+            LineHandleBetween(14000, 100, 14000, 3100),
+            LineHandleBetween(14000, 3100, 10000, 3100),
+            LineHandleBetween(10000, 3100, 10000, 100),
+        };
+        var (code, stdout, err) = Run("semantic", "make-room", "--drawing", _drawing,
+            "--handles", string.Join(",", handles), "--name", "四线房");
+
+        Assert.Equal(0, code);
+        Assert.Equal("", err.Trim());
+        using var doc = JsonDocument.Parse(stdout);
+        string id = doc.RootElement.GetProperty("id").GetString()!;
+        Assert.StartsWith("room-manual-", id);
+        Assert.Equal("四线房", doc.RootElement.GetProperty("name").GetString());
+        Assert.Equal(12.0, doc.RootElement.GetProperty("areaM2").GetDouble(), 6);
+        string hash = doc.RootElement.GetProperty("polygonHash").GetString()!;
+        Assert.Equal(64, hash.Length);
+
+        var overlay = SemanticOverlay.Load(_overlayPath);
+        var cand = Assert.Single(overlay.RoomCandidates);
+        Assert.Equal(id, cand.Id);
+        Assert.Equal(hash, cand.PolygonHash);
+        Assert.Equal(12.0, cand.AreaM2, 3);
+        Assert.Equal(Provenance.HumanConfirmed, cand.Provenance);
+        Assert.False(cand.Confirmed);
+        Assert.False(cand.Rejected);
+        Assert.Equal(handles, cand.EvidenceHandles);
+
+        var audit = new SqliteAuditStore(_auditPath);
+        var row = Assert.Single(audit.ReadAll(), r => r.Entry.Kind == "manual-room-created");
+        Assert.Equal("semantic", row.Entry.Source);
+        using var p = JsonDocument.Parse(row.Entry.ParamsJson);
+        Assert.Equal(id, p.RootElement.GetProperty("id").GetString());
+        Assert.Equal("四线房", p.RootElement.GetProperty("name").GetString());
+        Assert.Equal(12.0, p.RootElement.GetProperty("areaM2").GetDouble(), 6);
+        Assert.Equal(handles, p.RootElement.GetProperty("handles").EnumerateArray()
+            .Select(e => e.GetString()).ToArray());
+    }
+
+    // I-6：CLI 圆形态分派——单 CIRCLE 句柄 → 内接方形候选（2r² = 8 m²）。
+    [Fact]
+    public void MakeRoom_Circle_Ok_ReceiptAndOverlay()
+    {
+        string handle = CircleHandle();
+        var (code, stdout, err) = Run("semantic", "make-room", "--drawing", _drawing,
+            "--handles", handle, "--name", "圆房");
+
+        Assert.Equal(0, code);
+        Assert.Equal("", err.Trim());
+        using var doc = JsonDocument.Parse(stdout);
+        string id = doc.RootElement.GetProperty("id").GetString()!;
+        Assert.StartsWith("room-manual-", id);
+        Assert.Equal(8.0, doc.RootElement.GetProperty("areaM2").GetDouble(), 6);
+        Assert.Equal(64, doc.RootElement.GetProperty("polygonHash").GetString()!.Length);
+
+        var cand = Assert.Single(SemanticOverlay.Load(_overlayPath).RoomCandidates);
+        Assert.Equal(id, cand.Id);
+        Assert.Equal(8.0, cand.AreaM2, 3);
+        Assert.Equal(new[] { handle }, cand.EvidenceHandles);
+        Assert.Equal(Provenance.HumanConfirmed, cand.Provenance);
+        Assert.False(cand.Confirmed);
+    }
+
+    // I-5（spec §5：落盘先于审计）：失败注入——semantic.json 预建为目录 → overlay.Save 的
+    // File.Move 抛异常（落盘失败）；断言 exit≠0、错误可见、无「manual-room-created」审计行。
+    // 顺序对调变异（先 Audit 后 Save）会在此留 created 行 → 本用例判红。
+    [Fact]
+    public void MakeRoom_OverlaySaveFails_ExitNonZero_NoCreatedAuditRow()
+    {
+        string handle = ClosedPolylineHandle();
+        Directory.CreateDirectory(Path.Combine(_dir, ".cadagent", "semantic.json"));
+
+        var (code, stdout, err) = Run("semantic", "make-room", "--drawing", _drawing,
+            "--handles", handle, "--name", "商铺");
+
+        Assert.NotEqual(0, code);
+        Assert.Equal("", stdout.Trim());
+        Assert.False(string.IsNullOrWhiteSpace(err));     // 错误可见（落盘异常消息）
+        using var audit = new SqliteAuditStore(_auditPath);
+        Assert.DoesNotContain(audit.ReadAll(), r => r.Entry.Kind == "manual-room-created");
     }
 
     [Fact]

@@ -11,6 +11,7 @@ using Avalonia.VisualTree;
 using CadAgent.Core;
 using CadAgent.Core.Chat;
 using CadAgent.Data;
+using CadAgent.Data.Semantic;
 using CadAgent.Data.Tests;
 using CadAgent.View.Controls;
 using CadAgent.View.Services;
@@ -46,6 +47,8 @@ public class MakeRoomUiTests
         public string CurrentHash { get; }
         public string ClosedHandle { get; }
         public string OpenHandle { get; }
+        public string QuadSeedHandle { get; }
+        public string DivergenceSeedHandle { get; }
 
         public Fixture()
         {
@@ -72,15 +75,46 @@ public class MakeRoomUiTests
                     new() { Location = new CSMath.XY(9000, 2100) },
                 };
                 doc.Entities.Add(new LwPolyline(open) { IsClosed = false, Layer = layer });
+                // I-6 四线矩形夹具（x 10000..14000, y 100..3100 → 12 m²）：选中一条边 → ChainQuad 成环。
+                // 与既有图形/下一夹具相距 1000（远大于拾取容差换算的世界单位）。
+                void AddLine(double x1, double y1, double x2, double y2) => doc.Entities.Add(new Line
+                {
+                    StartPoint = (CSMath.XYZ)new CSMath.XY(x1, y1),
+                    EndPoint = (CSMath.XYZ)new CSMath.XY(x2, y2),
+                    Layer = layer,
+                });
+                AddLine(10000, 100, 14000, 100);
+                AddLine(14000, 100, 14000, 3100);
+                AddLine(14000, 3100, 10000, 3100);
+                AddLine(10000, 3100, 10000, 100);
+                // I-6 角点分歧夹具（x 15000..19000）：角点 (15000,3100) 再挂一条竖线 →
+                // 单边 seed 链走在该角点遇 2 条续接边 → 拒收「端点分歧」。
+                AddLine(15000, 100, 19000, 100);
+                AddLine(19000, 100, 19000, 3100);
+                AddLine(19000, 3100, 15000, 3100);
+                AddLine(15000, 3100, 15000, 100);
+                AddLine(15000, 3100, 15000, 4100);
             });
             Vm = new MainViewModel(DxfPath, ProjectDir);
             Assert.Null(Vm.ErrorMessage);
             CurrentHash = Vm.Session.ComputeHash(); // 与 MainWindow.SafeDrawingHash 同源
             ClosedHandle = Vm.Session.Doc.Entities.OfType<LwPolyline>().Single(p => p.IsClosed).Handle.ToString();
             OpenHandle = Vm.Session.Doc.Entities.OfType<LwPolyline>().Single(p => !p.IsClosed).Handle.ToString();
+            QuadSeedHandle = LineHandleBetween(10000, 100, 14000, 100);
+            DivergenceSeedHandle = LineHandleBetween(15000, 100, 19000, 100);
             // 模拟已扫描项目：overlay 存在且 RoomSourceHash=当前图纸哈希（非 stale，确认闸①前提）。
             new SemanticOverlay { RoomSourceHash = CurrentHash }.Save(OverlayPath);
         }
+
+        /// <summary>按端点坐标定位一条独立 LINE（方向不敏感，DXF 往返可能反向）。</summary>
+        private string LineHandleBetween(double x1, double y1, double x2, double y2) =>
+            Vm.Session.Doc.Entities.OfType<Line>()
+                .Single(l =>
+                    (Math.Abs(l.StartPoint.X - x1) < 1e-3 && Math.Abs(l.StartPoint.Y - y1) < 1e-3
+                     && Math.Abs(l.EndPoint.X - x2) < 1e-3 && Math.Abs(l.EndPoint.Y - y2) < 1e-3)
+                    || (Math.Abs(l.StartPoint.X - x2) < 1e-3 && Math.Abs(l.StartPoint.Y - y2) < 1e-3
+                        && Math.Abs(l.EndPoint.X - x1) < 1e-3 && Math.Abs(l.EndPoint.Y - y1) < 1e-3))
+                .Handle.ToString();
 
         public void Dispose()
         {
@@ -230,6 +264,109 @@ public class MakeRoomUiTests
         finally { Cleanup(window, f); }
     }
 
+    // I-6：GUI 选中四线矩形的一条边 → ChainQuad 从单边 seed 链走成环 → 候选行出现（待确认）。
+    [AvaloniaFact]
+    public void MakeRoomButton_QuadEdgeSelected_FromFourLines_AddsPendingCandidate()
+    {
+        (MainWindow window, MainViewModel vm, Fixture f) = ShowWindow();
+        try
+        {
+            SelectRoomTab(window);
+            // 点选四线矩形底边中点 → SelectedHandle 为该 LINE 句柄（单线 seed）。
+            ClickCanvasAtWorld(window, 12000, 100);
+            Assert.Equal(f.QuadSeedHandle, window.Canvas!.SelectedHandle);
+
+            window.RoomNameInput!.Text = "四线房";
+            bool ok = window.TryMakeRoomFromSelection();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.True(ok);
+            Assert.False(window.RoomCandidateError!.IsVisible);
+            RoomCandidateRow row = Assert.Single(window.RoomCandidates!.Rows);
+            Assert.Equal("四线房", row.Name);
+            Assert.Contains("12.0", row.AreaText);
+            Assert.Contains("待确认", row.StateText);
+            Assert.False(row.Confirmed);
+
+            // 落盘：候选待确认，证据=选中那条边（池内续接边不入证据）。
+            SemanticOverlay saved = SemanticOverlay.Load(f.OverlayPath);
+            RoomCandidate c = Assert.Single(saved.RoomCandidates);
+            Assert.StartsWith("room-manual-", c.Id);
+            Assert.Equal(12.0, c.AreaM2, 3);
+            Assert.Equal(Provenance.HumanConfirmed, c.Provenance);
+            Assert.False(c.Confirmed);
+            Assert.Equal(new[] { f.QuadSeedHandle }, c.EvidenceHandles);
+
+            using var audit = new SqliteAuditStore(f.AuditDbPath);
+            AuditRecord created = Assert.Single(audit.ReadAll(), r => r.Entry.Kind == "manual-room-created");
+            Assert.Equal(f.QuadSeedHandle, created.Entry.Target);
+            Assert.Equal("view-room", created.Entry.Source);
+            Assert.True(audit.VerifyChain(out string chainError), chainError);
+        }
+        finally { Cleanup(window, f); }
+    }
+
+    // I-6：GUI 选中分歧夹具一条边 → seed 链走在角点遇多条续接边 → 错误行含「端点分歧」明文拒收。
+    [AvaloniaFact]
+    public void MakeRoomButton_CornerDivergence_RefusedWithMessageAndRejectedAudit()
+    {
+        (MainWindow window, MainViewModel vm, Fixture f) = ShowWindow();
+        try
+        {
+            SelectRoomTab(window);
+            ClickCanvasAtWorld(window, 17000, 100); // 分歧夹具底边中点（seed）
+            Assert.Equal(f.DivergenceSeedHandle, window.Canvas!.SelectedHandle);
+
+            bool ok = window.TryMakeRoomFromSelection();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(ok);
+            Assert.True(window.RoomCandidateError!.IsVisible);
+            Assert.Contains("端点分歧", window.RoomCandidateError.Text);
+            Assert.Empty(window.RoomCandidates!.Rows);
+            Assert.Empty(SemanticOverlay.Load(f.OverlayPath).RoomCandidates); // 失败不落盘候选
+            using var audit = new SqliteAuditStore(f.AuditDbPath);
+            AuditRecord rejected = Assert.Single(audit.ReadAll(), r => r.Entry.Kind == "manual-room-rejected");
+            Assert.Equal(f.DivergenceSeedHandle, rejected.Entry.Target);
+            using var doc = JsonDocument.Parse(rejected.Entry.ParamsJson);
+            Assert.Contains("端点分歧", doc.RootElement.GetProperty("reason").GetString());
+            Assert.True(audit.VerifyChain(out string chainError), chainError);
+        }
+        finally { Cleanup(window, f); }
+    }
+
+    // I-5（spec §5：落盘先于审计）：失败注入——把 semantic.json 换成目录 → overlay.Save 的
+    // File.Move 抛异常；断言返回 false、错误行可见、无「manual-room-created」审计行。
+    // 顺序对调变异（先 Audit 后 Save）会在此留 created 行 → 本用例判红。
+    [AvaloniaFact]
+    public void MakeRoomButton_OverlaySaveFails_ReturnsFalse_ErrorVisible_NoCreatedAuditRow()
+    {
+        (MainWindow window, MainViewModel vm, Fixture f) = ShowWindow();
+        try
+        {
+            SelectRoomTab(window);
+            File.Delete(f.OverlayPath);
+            Directory.CreateDirectory(f.OverlayPath); // 同名目录 → Save 落盘必败（窗口已加载 overlay 不受影响）
+            ClickCanvasAtWorld(window, 2600, 100);
+            Assert.Equal(f.ClosedHandle, window.Canvas!.SelectedHandle);
+            window.RoomNameInput!.Text = "商铺";
+
+            bool ok = window.TryMakeRoomFromSelection();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.False(ok);
+            Assert.True(window.RoomCandidateError!.IsVisible);
+            Assert.False(string.IsNullOrWhiteSpace(window.RoomCandidateError.Text)); // 错误可见
+            Assert.Empty(window.RoomCandidates!.Rows);
+            if (File.Exists(f.AuditDbPath))
+            {
+                using var audit = new SqliteAuditStore(f.AuditDbPath);
+                Assert.DoesNotContain(audit.ReadAll(), r => r.Entry.Kind == "manual-room-created");
+            }
+        }
+        finally { Cleanup(window, f); }
+    }
+
     [AvaloniaFact]
     public async Task MakeRoomButton_ThenConfirm_RoomAnnotationVisibleToQuery()
     {
@@ -243,6 +380,12 @@ public class MakeRoomUiTests
             Assert.True(window.TryMakeRoomFromSelection());
             Dispatcher.UIThread.RunJobs();
 
+            // I-6「确认后布灯预览过闸」：SemanticGate 即 PlanPreviewViewModel 执行 layout-lighting 时注入的闸
+            // （既有 Cli LightingGateTests 覆盖 semantic map 标注路径；本链钉住 manual-room 确认→过闸）。
+            // 待确认候选不算 Room 语义 → 闸拒；确认后升 Room 语义 → 闸放行。
+            Assert.False(new SemanticGate(SemanticOverlay.Load(f.OverlayPath))
+                .Check(new[] { SemanticClass.Room }).Allowed);
+
             RoomCandidateRow row = Assert.Single(window.RoomCandidates!.Rows);
             window.RoomCandidates.SelectedRow = row;
             window.RoomCandidates.ConfirmCommand.Execute(null);
@@ -251,6 +394,8 @@ public class MakeRoomUiTests
             Assert.True(window.RoomCandidates.Rows[0].Confirmed);
             Assert.Equal("已确认", window.RoomCandidates.Rows[0].StateText);
             Assert.True(SemanticOverlay.Load(f.OverlayPath).RoomCandidates[0].Confirmed);
+            GateDecision gate = new SemanticGate(SemanticOverlay.Load(f.OverlayPath)).Check(new[] { SemanticClass.Room });
+            Assert.True(gate.Allowed, gate.Reason);
             Assert.True(Assert.Single(window.Canvas.Rooms).Confirmed); // 画布叠加同源刷新
             using (var audit = new SqliteAuditStore(f.AuditDbPath))
                 Assert.Single(audit.ReadAll(), r => r.Entry.Kind == "room-confirmed");
