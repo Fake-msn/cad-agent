@@ -382,6 +382,13 @@ public sealed class MainWindow : Window
     /// <summary>当前布局（构造器读 UiLayoutStore.Load 决定；ApplyLayout 更新）。</summary>
     public UiLayout CurrentLayout { get; private set; }
 
+    /// <summary>T7：设置面板「界面布局」下拉（0=悬浮布局（默认），1=经典布局（回滚））；
+    /// 初始选中=启动读到的布局；用户改选 → 保存 + ApplyLayout 即时切换。</summary>
+    public ComboBox? LayoutCombo { get; private set; }
+
+    /// <summary>T7：布局下拉选中回写重入护栏（初始赋值/失败回滚不应再触发保存）。</summary>
+    private bool _syncingLayoutCombo;
+
     /// <summary>七类面板标题（顺序与经典 LeftTabs / 悬浮 rail 0..6 一致）。</summary>
     public IReadOnlyList<string> PanelTitles { get; } =
         new[] { "图层", "纠偏", "裁定", "对话", "天读证据", "房间候选", "设置" };
@@ -1682,6 +1689,39 @@ public sealed class MainWindow : Window
         };
         SettingsMineruSaveButton = mineruSave;
 
+        // ---- 界面布局区块（T7）：悬浮（默认）/ 经典（回滚）即时切换 + 持久化 ----
+        var layoutHeader = new TextBlock
+        {
+            Text = "界面布局",
+            FontWeight = FontWeight.Bold,
+            Margin = new Thickness(0, 8, 0, 2)
+        };
+        var layoutCombo = new ComboBox
+        {
+            ItemsSource = new[] { "悬浮布局（默认）", "经典布局（回滚）" },
+            Width = 220,
+            Margin = new Thickness(4, 2),
+            // 初始选中=启动读到的布局（此处 CurrentLayout 尚未由 ApplyLayout 赋值，取 initialLayout）；
+            // 先设 SelectedIndex 再挂 SelectionChanged → 初始赋值不触发保存。
+            SelectedIndex = initialLayout.Layout == UiLayout.Classic ? 1 : 0
+        };
+        var layoutStatus = new TextBlock
+        {
+            Margin = new Thickness(6, 2),
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = Brushes.IndianRed // 布局状态行仅用于错误明文披露（不依赖隐式 TextBlock 样式）
+        };
+        SettingsLayoutStatus = layoutStatus;
+        layoutCombo.SelectionChanged += (_, _) =>
+        {
+            if (_syncingLayoutCombo) return;
+            if (layoutCombo.SelectedIndex is not (0 or 1)) { SyncLayoutCombo(); return; }
+            var target = layoutCombo.SelectedIndex == 1 ? UiLayout.Classic : UiLayout.Floating;
+            if (target == CurrentLayout) return; // 选已是当前布局：no-op（不重建、不保存）
+            SetLayoutForTest(target); // 保存失败在内部入状态行并回滚选中，不抛
+        };
+        LayoutCombo = layoutCombo;
+
         var settingsSections = new StackPanel { Spacing = 2 };
         settingsSections.Children.Add(llmHeader);
         settingsSections.Children.Add(llmList);
@@ -1707,6 +1747,9 @@ public sealed class MainWindow : Window
         settingsSections.Children.Add(mineruToken);
         settingsSections.Children.Add(mineruSave);
         settingsSections.Children.Add(mineruStatus);
+        settingsSections.Children.Add(layoutHeader);
+        settingsSections.Children.Add(layoutCombo);
+        settingsSections.Children.Add(layoutStatus);
 
         _settingsPanel = new DockPanel();
         DockPanel.SetDock(settingsHeader, Dock.Top);
@@ -2312,6 +2355,37 @@ public sealed class MainWindow : Window
         _layoutHost!.Content = layout == UiLayout.Classic ? BuildClassicLayout() : BuildFloatingLayout();
     }
 
+    /// <summary>
+    /// T7：切换并持久化界面布局（设置下拉与测试同一路径：Save → ApplyLayout）。
+    /// 保存失败不抛：错误明文入设置布局状态行，下拉选中回滚到实际 CurrentLayout，
+    /// 不留「选中≠实际布局」的半切换态；成功清空状态行。
+    /// </summary>
+    public void SetLayoutForTest(UiLayout layout)
+    {
+        try
+        {
+            UiLayoutStore.Save(_projectDir, layout);
+        }
+        catch (Exception ex)
+        {
+            if (SettingsLayoutStatus is not null) SettingsLayoutStatus.Text = ex.Message;
+            SyncLayoutCombo();
+            return;
+        }
+        ApplyLayout(layout);
+        if (SettingsLayoutStatus is not null) SettingsLayoutStatus.Text = "";
+        SyncLayoutCombo();
+    }
+
+    /// <summary>T7：把设置下拉选中同步到 CurrentLayout（重入护栏内，不触发保存）。</summary>
+    private void SyncLayoutCombo()
+    {
+        if (LayoutCombo is null) return;
+        _syncingLayoutCombo = true;
+        try { LayoutCombo.SelectedIndex = CurrentLayout == UiLayout.Classic ? 1 : 0; }
+        finally { _syncingLayoutCombo = false; }
+    }
+
     /// <summary>经典=切 LeftTabs 第 index 项；悬浮=打开第 index 张卡（0..9 全接线，T5）。</summary>
     public void ActivatePanel(int index)
     {
@@ -2771,6 +2845,9 @@ public sealed class MainWindow : Window
 
     /// <summary>MinerU 状态行（token 三态；不回显明文）。</summary>
     internal TextBlock? SettingsMineruStatus { get; }
+
+    /// <summary>T7：界面布局状态行（保存失败明文披露；成功清空）。</summary>
+    internal TextBlock? SettingsLayoutStatus { get; private set; }
 
     /// <summary>全模型渲染图元（终审 seam：应即 <see cref="MainViewModel.Items"/> 同一实例——
     /// 证明 MainWindow 不再于 UI 线程调用 RenderModelBuilder.Build）。</summary>

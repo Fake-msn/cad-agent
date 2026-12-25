@@ -326,4 +326,139 @@ public class UiShellTests
         Assert.True(w.EditTextInput!.IsEffectivelyEnabled);
         Assert.True(w.DrawToolDrawer!.IsEnabled);
     }
+
+    // ===== T7：设置「界面布局」回滚项 + 即时切换 + 持久化 =====
+
+    [AvaloniaFact]
+    public void Settings_ChangeLayout_AppliesImmediately_AndPersists()
+    {
+        using var f = new UiFixture();
+        var w = f.Window;
+        w.ActivatePanel(6); // 设置
+        Dispatcher.UIThread.RunJobs();
+        Assert.NotNull(w.LayoutCombo);
+        w.SetLayoutForTest(UiLayout.Classic);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(UiLayout.Classic, w.CurrentLayout);
+        Assert.NotNull(w.LeftTabs);
+        Assert.Equal(UiLayout.Classic, UiLayoutStore.Load(f.ProjectDir).Layout);
+        w.SetLayoutForTest(UiLayout.Floating);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(UiLayout.Floating, w.CurrentLayout);
+        Assert.Null(w.LeftTabs);
+        Assert.Equal(UiLayout.Floating, UiLayoutStore.Load(f.ProjectDir).Layout);
+    }
+
+    [AvaloniaFact]
+    public void Restart_ReadsPersistedClassic()
+    {
+        using var f = new UiFixture(UiLayout.Classic);
+        Assert.Equal(UiLayout.Classic, f.Window.CurrentLayout);
+        Assert.NotNull(f.Window.LeftTabs);
+    }
+
+    /// <summary>
+    /// T7：真实 ComboBox 选中路径（用户操作）→ 保存 + ApplyLayout 即时切换；
+    /// 初始选中=启动读到的布局；选已是当前的索引不触发保存（不写盘、不重建）。
+    /// </summary>
+    [AvaloniaFact]
+    public void Settings_LayoutCombo_Select_AppliesImmediately_AndPersists()
+    {
+        using var f = new UiFixture();
+        var w = f.Window;
+        w.ActivatePanel(6); // 设置
+        Dispatcher.UIThread.RunJobs();
+        Assert.NotNull(w.LayoutCombo);
+        Assert.Equal(0, w.LayoutCombo!.SelectedIndex); // 初始选中=悬浮（启动读到的布局）
+        // 同索引选中（当前已是悬浮）不得保存：删掉持久化文件后选 0 不应重建文件。
+        File.Delete(UiLayoutStore.PathOf(f.ProjectDir));
+        w.LayoutCombo.SelectedIndex = 0;
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(UiLayout.Floating, w.CurrentLayout);
+        Assert.Null(w.LeftTabs);
+        Assert.False(File.Exists(UiLayoutStore.PathOf(f.ProjectDir)));
+        // 用户改选「经典布局（回滚）」→ 即时切换 + 持久化。
+        w.LayoutCombo.SelectedIndex = 1;
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(UiLayout.Classic, w.CurrentLayout);
+        Assert.NotNull(w.LeftTabs);
+        Assert.Equal(UiLayout.Classic, UiLayoutStore.Load(f.ProjectDir).Layout);
+        // 再选已是当前的索引（1）不报错、仍为经典。
+        w.LayoutCombo.SelectedIndex = 1;
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(UiLayout.Classic, w.CurrentLayout);
+        Assert.NotNull(w.LeftTabs);
+        // 改回「悬浮布局（默认）」→ 即时切回 + 持久化。
+        w.LayoutCombo.SelectedIndex = 0;
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(UiLayout.Floating, w.CurrentLayout);
+        Assert.Null(w.LeftTabs);
+        Assert.Equal(UiLayout.Floating, UiLayoutStore.Load(f.ProjectDir).Layout);
+    }
+
+    /// <summary>T7：经典布局启动 → 设置下拉初始选中经典（1）。</summary>
+    [AvaloniaFact]
+    public void Settings_LayoutCombo_InitialSelection_MatchesPersistedClassic()
+    {
+        using var f = new UiFixture(UiLayout.Classic);
+        var w = f.Window;
+        w.ActivatePanel(6); // 设置
+        Dispatcher.UIThread.RunJobs();
+        Assert.NotNull(w.LayoutCombo);
+        Assert.Equal(1, w.LayoutCombo!.SelectedIndex);
+    }
+
+    /// <summary>
+    /// T7 错误通道：保存抛异常（ui-layout.json 被目录占位 → Save 必抛）→ 不崩进程，
+    /// 经设置布局状态行明文披露，CurrentLayout/ComboBox 选中保持原布局（不半切换）。
+    /// </summary>
+    [AvaloniaFact]
+    public void Settings_LayoutSaveFailure_DisclosesError_AndKeepsStateConsistent()
+    {
+        using var f = new UiFixture();
+        var w = f.Window;
+        w.ActivatePanel(6); // 设置
+        Dispatcher.UIThread.RunJobs();
+        string path = UiLayoutStore.PathOf(f.ProjectDir);
+        File.Delete(path);
+        Directory.CreateDirectory(path); // 占位为目录：任何 Save 的 WriteAllText 必抛
+        // ComboBox 用户改选经典 → 失败不崩、状态行披露、选中回滚。
+        w.LayoutCombo!.SelectedIndex = 1;
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(UiLayout.Floating, w.CurrentLayout); // 未切换
+        Assert.Null(w.LeftTabs);
+        Assert.Equal(0, w.LayoutCombo.SelectedIndex); // 选中回滚到实际布局
+        Assert.NotNull(w.SettingsLayoutStatus);
+        Assert.False(string.IsNullOrEmpty(w.SettingsLayoutStatus!.Text)); // 错误明文披露
+        // 直接入口同口径：不抛、披露错误、状态不变。
+        w.SetLayoutForTest(UiLayout.Classic);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(UiLayout.Floating, w.CurrentLayout);
+        Assert.Null(w.LeftTabs);
+        Assert.Equal(0, w.LayoutCombo.SelectedIndex);
+        Assert.False(string.IsNullOrEmpty(w.SettingsLayoutStatus.Text));
+    }
+
+    /// <summary>
+    /// T7：构造期初始 SelectedIndex 赋值不得触发保存——把 ui-layout.json 占位为目录
+    /// 使任何 Save 必抛；窗口仍须正常构造（Load 视无文件 → 悬浮，选中 0）。
+    /// </summary>
+    [AvaloniaFact]
+    public void Construction_LayoutInitialSelection_DoesNotSave()
+    {
+        using var f = new UiFixture();
+        string path = UiLayoutStore.PathOf(f.ProjectDir);
+        File.Delete(path);
+        Directory.CreateDirectory(path); // Save 会抛；构造期若无保存则正常
+        var w2 = new MainWindow(f.Vm, sessionGate: f.Gate, planPreview: f.PlanVm, chat: f.ChatVm);
+        try
+        {
+            w2.Show();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(UiLayout.Floating, w2.CurrentLayout);
+            Assert.NotNull(w2.LayoutCombo);
+            Assert.Equal(0, w2.LayoutCombo!.SelectedIndex);
+        }
+        finally { w2.Close(); }
+    }
 }
