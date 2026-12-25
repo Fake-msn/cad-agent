@@ -14,6 +14,7 @@ using CadAgent.Core;
 using CadAgent.Data.Tests;
 using CadAgent.View.Controls;
 using CadAgent.View.Rendering;
+using CadAgent.View.Services;
 using CadAgent.View.ViewModels;
 using CSMath;
 using Point = Avalonia.Point; // ACadSharp.Entities.Point 冲突
@@ -91,6 +92,9 @@ public class PaperEditHeadlessTests
     private static (MainWindow Window, string Path, string ProjectDir) Show(string dxfPath)
     {
         string projectDir = UniqueProjectDir();
+        // UI 重设计：本组用例按窗口坐标点击画布并依赖经典停靠几何；显式落盘经典布局偏好
+        // （悬浮布局为默认且浮卡会消费首次画布点击——布局壳行为由 UiShellTests 覆盖）。
+        UiLayoutStore.Save(projectDir, UiLayout.Classic);
         var vm = new MainViewModel(dxfPath, projectDir);
         Assert.Null(vm.ErrorMessage);
         var window = new MainWindow(vm, DrawIdentity());
@@ -107,9 +111,14 @@ public class PaperEditHeadlessTests
         if (Directory.Exists(projectDir)) Directory.Delete(projectDir, true);
     }
 
-    private static Button ToolButton(MainWindow window, string label) =>
-        window.GetVisualDescendants().OfType<Button>()
+    private static Button ToolButton(MainWindow window, string label)
+    {
+        // 工具栏内查找优先（「删除」等文案在设置面板也有同名按钮）。
+        Button? toolbar = window.EditToolbar?.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(b => b is not CheckBox && (b.Content as string) == label);
+        return toolbar ?? window.GetVisualDescendants().OfType<Button>()
             .First(b => b is not CheckBox && (b.Content as string) == label);
+    }
 
     private static void ClickCanvasAtWorld(MainWindow window, double wx, double wy)
     {
@@ -180,7 +189,7 @@ public class PaperEditHeadlessTests
         try
         {
             SelectLayoutSheet(window);
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 150, 100); // 命中纸面线 → 选中 + 基准 (100,100)
             Assert.NotNull(window.Canvas!.SelectedHandle);
@@ -214,12 +223,12 @@ public class PaperEditHeadlessTests
             int index = PaperLineIndex(window);
             Assert.True(index >= 0);
 
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             window.Canvas!.Select(index);
             window.ConfirmDeleteOverride = _ => Task.FromResult(true);
             await ActAndWaitForEditAsync(window, () =>
-                ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+                ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
 
             Assert.Null(window.Edit!.ErrorMessage);
             Assert.Single(window.Edit.RecentTxIds);
@@ -241,7 +250,7 @@ public class PaperEditHeadlessTests
         try
         {
             SelectLayoutSheet(window);
-            ToolButton(window, "ChangeLayer").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "改图层").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             int index = PaperLineIndex(window);
             Assert.True(index >= 0);
@@ -270,7 +279,7 @@ public class PaperEditHeadlessTests
         try
         {
             SelectLayoutSheet(window);
-            ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 150, 300); // 视口外纸面（x<200）→ 预览锚点
             Assert.NotNull(window.Canvas!.PendingPoint);
@@ -302,7 +311,7 @@ public class PaperEditHeadlessTests
         try
         {
             SelectLayoutSheet(window);
-            ToolButton(window, "Text").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "文字").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             window.EditTextInput!.Text = "纸面字";
             window.TextHeightInput!.Text = "12"; // 纸面单位字高（不做换算）
@@ -364,12 +373,12 @@ public class PaperEditHeadlessTests
             SelectLayoutSheet(window);
             int index = PaperAttributeIndex(window);
             Assert.True(index >= 0);
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             window.Canvas!.Select(index);
             window.ConfirmDeleteOverride = _ => Task.FromResult(true);
             await ActAndWaitForEditAsync(window, () =>
-                ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+                ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
 
             Assert.Null(window.Edit!.ErrorMessage);
             Assert.Single(window.Edit.RecentTxIds);
@@ -389,7 +398,7 @@ public class PaperEditHeadlessTests
         try
         {
             SelectLayoutSheet(window);
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 305, 625); // 命中属性文字（盒内）→ 选中 + 基准 (300,620)
             Assert.NotNull(window.Canvas!.SelectedHandle);
@@ -454,7 +463,7 @@ public class PaperEditHeadlessTests
             Assert.True(index >= 0, "夹具块子图元未入视口");
 
             // Move：首击命中块子图元 → 守卫拒绝（不选中、不落基准）
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 578, 428); // 子线纸面位置 = s·(insert(20,20)+子(19,19)) + center = (578,428)
             Assert.Null(window.Canvas.SelectedHandle);
@@ -463,12 +472,12 @@ public class PaperEditHeadlessTests
             Assert.Empty(window.Edit!.RecentTxIds);
 
             // Delete：选中块子图元 → 守卫先于确认拒绝
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             window.Canvas.Select(index);
             bool confirmInvoked = false;
             window.ConfirmDeleteOverride = _ => { confirmInvoked = true; return Task.FromResult(true); };
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
 
             Assert.False(confirmInvoked);
@@ -488,14 +497,14 @@ public class PaperEditHeadlessTests
         try
         {
             SelectLayoutSheet(window);
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             int frameIndex = window.Canvas!.Items.ToList().FindIndex(i => i.Locked);
             Assert.True(frameIndex >= 0);
             window.Canvas.Select(frameIndex);
             bool confirmInvoked = false;
             window.ConfirmDeleteOverride = _ => { confirmInvoked = true; return Task.FromResult(true); };
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
 
             Assert.False(confirmInvoked);
@@ -515,7 +524,7 @@ public class PaperEditHeadlessTests
         try
         {
             SelectLayoutSheet(window);
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 150, 100);
             await ActAndWaitForEditAsync(window, () => ClickCanvasAtWorld(window, 250, 250));
@@ -544,7 +553,7 @@ public class PaperEditHeadlessTests
         {
             SelectLayoutSheet(window);
             int before = window.Canvas!.Items.Count;
-            ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 500, 350); // 视口内 → 模型锚点
             Assert.NotNull(window.Canvas.PendingPoint);
@@ -567,7 +576,7 @@ public class PaperEditHeadlessTests
         try
         {
             SelectLayoutSheet(window);
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 150, 100); // 纸面线 → 选中 + 基准 (100,100)
             Assert.NotNull(window.Canvas!.SelectedHandle);
@@ -600,7 +609,7 @@ public class PaperEditHeadlessTests
         try
         {
             SelectLayoutSheet(window);
-            ToolButton(window, "InsertBlock").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "插入块").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             window.EditBlockInput!.Text = "LUM_P";
             window.BlockScaleInput!.Text = "2";
@@ -634,7 +643,7 @@ public class PaperEditHeadlessTests
         {
             Assert.Equal(2, window.SheetSelector!.ItemCount); // 旋转不影响幅面登记（尺寸合法）
             SelectLayoutSheet(window);
-            ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 150, 300); // PaperRect(200,150)-(800,550) 外 → 纸面锚点
             Assert.NotNull(window.Canvas!.PendingPoint);
@@ -663,7 +672,7 @@ public class PaperEditHeadlessTests
         try
         {
             SelectLayoutSheet(window);
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 150, 100); // 纸面线命中（PaperRect 外）
             Assert.NotNull(window.Canvas!.SelectedHandle);
@@ -693,7 +702,7 @@ public class PaperEditHeadlessTests
         try
         {
             SelectLayoutSheet(window);
-            ToolButton(window, "ChangeLayer").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "改图层").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             int index = PaperAttributeIndex(window);
             Assert.True(index >= 0);

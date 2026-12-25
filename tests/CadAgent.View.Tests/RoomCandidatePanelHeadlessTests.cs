@@ -89,7 +89,7 @@ public class RoomCandidatePanelHeadlessTests
 
     private static void SelectRoomTab(MainWindow window)
     {
-        window.LeftTabs!.SelectedIndex = 5; // 房间候选 = 第 6 tab
+        window.ActivatePanel(5); // 房间候选 = 第 6 面板（悬浮=开第 5 张卡；经典=切 LeftTabs[5]）
         Dispatcher.UIThread.RunJobs();
     }
 

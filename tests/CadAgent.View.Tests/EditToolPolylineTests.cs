@@ -9,6 +9,7 @@ using Avalonia.VisualTree;
 using CadAgent.Core;
 using CadAgent.Data.Tests;
 using CadAgent.View.Rendering;
+using CadAgent.View.Services;
 using CadAgent.View.ViewModels;
 using CSMath;
 
@@ -65,6 +66,9 @@ public class EditToolPolylineTests
     private static (MainWindow Window, MainViewModel Vm, Fixture F) ShowWindow()
     {
         var f = new Fixture();
+        // UI 重设计：工具点击经 ToolClickHandler 不经鼠标几何，但悬浮默认浮卡会先消费首击；
+        // 本组测绘制工具语义，显式用经典布局避开浮卡消费（浮卡交互由 UiShellTests 覆盖）。
+        UiLayoutStore.Save(f.ProjectDir, UiLayout.Classic);
         var vm = new MainViewModel(f.DxfPath, f.ProjectDir);
         Assert.Null(vm.ErrorMessage);
         var window = new MainWindow(vm, new FixedIdentity(new OperatorIdentity("tester", Role.Draw)));
@@ -79,9 +83,15 @@ public class EditToolPolylineTests
         f.Dispose();
     }
 
-    private static Button ToolButton(MainWindow window, string label) =>
-        window.GetVisualDescendants().OfType<Button>()
+    private static Button ToolButton(MainWindow window, string label)
+    {
+        // 工具栏内查找优先（「删除」等文案在设置面板也有同名按钮）；绘制抽屉选项不在 EditToolbar 内，
+        // 回退到整窗查找（抽屉控件常驻视觉树，IsVisible 仅开合）。
+        Button? toolbar = window.EditToolbar?.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(b => b is not CheckBox && (b.Content as string) == label);
+        return toolbar ?? window.GetVisualDescendants().OfType<Button>()
             .First(b => b is not CheckBox && (b.Content as string) == label);
+    }
 
     private static void ActivateTool(MainWindow window, string label)
     {
@@ -268,7 +278,7 @@ public class EditToolPolylineTests
             Assert.Empty(vm.Session.Doc.Entities.OfType<LwPolyline>());
 
             // 2 点后切工具（SetActiveTool 等价）：清缓冲与预览锚点，未成图、无审计
-            ActivateTool(window, "Select");
+            ActivateTool(window, "选择");
             Assert.Equal(EditTool.Select, window.Edit!.ActiveTool);
             Assert.Null(window.Canvas.PendingPoint);
             Assert.Empty(window.Edit.RecentTxIds);

@@ -86,6 +86,9 @@ public class SignoffPanelHeadlessTests
     private static (MainWindow Window, Fixture F) ShowWindow(IIdentityProvider? identity = null)
     {
         var f = new Fixture();
+        // UI 重设计：本组用例以真实指针点击 Approve/Reject（经典停靠几何）；
+        // 显式落盘经典布局偏好（悬浮默认浮卡壳交互由 UiShellTests 覆盖）。
+        UiLayoutStore.Save(f.ProjectDir, UiLayout.Classic);
         var vm = new MainViewModel(f.DxfPath, f.ProjectDir);
         Assert.Null(vm.ErrorMessage);
         var window = new MainWindow(vm, identity);

@@ -9,6 +9,7 @@ using CadAgent.Data;
 using CadAgent.Data.Tarch;
 using CadAgent.Data.Tests;
 using CadAgent.View.Controls;
+using CadAgent.View.Services;
 using CadAgent.View.ViewModels;
 using CSMath;
 
@@ -81,15 +82,29 @@ public class UnparsedStateNoteHeadlessTests
             Assert.NotNull(window.StateNote);
             Assert.True(window.StateNote!.IsVisible);
             Assert.Contains("含 2 个未解析天正几何对象，显示不完整（只读审查）", window.StateNote.Text);
-            // StateNote dock Bottom 不抢画布填充位（CorruptState 先例守卫）。
+            // StateNote 不抢画布填充位（CorruptState 先例守卫）；置于画布底部区域：
+            // 经典 = Dock.Bottom 停靠画布下方；悬浮 = 底部左侧叠层（含在画布底部内、不全宽）。
             Dispatcher.UIThread.RunJobs();
             DrawingCanvas canvas = window.GetVisualDescendants().OfType<DrawingCanvas>().Single();
             Assert.True(canvas.Bounds.Width > 0, $"DrawingCanvas collapsed: width={canvas.Bounds.Width}");
             Assert.True(canvas.Bounds.Height > 0, $"DrawingCanvas collapsed: height={canvas.Bounds.Height}");
             TextBlock note = window.StateNote!;
-            Assert.Equal(Dock.Bottom, DockPanel.GetDock(note));
-            Assert.True(note.Bounds.Y >= canvas.Bounds.Bottom - 0.5,
-                $"StateNote not below canvas: note.Y={note.Bounds.Y}, canvas.Bottom={canvas.Bounds.Bottom}");
+            Assert.True(note.Bounds.Height > 0 && note.Bounds.Height < canvas.Bounds.Height);
+            if (window.CurrentLayout == UiLayout.Classic)
+            {
+                Assert.Equal(Dock.Bottom, DockPanel.GetDock(note));
+                Assert.True(note.Bounds.Y >= canvas.Bounds.Bottom - 0.5,
+                    $"StateNote not below canvas: note.Y={note.Bounds.Y}, canvas.Bottom={canvas.Bounds.Bottom}");
+            }
+            else
+            {
+                Assert.Equal(Avalonia.Layout.HorizontalAlignment.Left, note.HorizontalAlignment);
+                Assert.Equal(Avalonia.Layout.VerticalAlignment.Bottom, note.VerticalAlignment);
+                Assert.True(note.Bounds.Y > canvas.Bounds.Y && note.Bounds.Bottom <= canvas.Bounds.Bottom + 0.5,
+                    $"StateNote not inside canvas bottom: note={note.Bounds}, canvas={canvas.Bounds}");
+                Assert.True(note.Bounds.Width < canvas.Bounds.Width,
+                    $"StateNote spans full width: note={note.Bounds}, canvas={canvas.Bounds}");
+            }
         }
         finally { window.Close(); }
     }
