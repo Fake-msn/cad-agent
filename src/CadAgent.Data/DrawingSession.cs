@@ -7,6 +7,7 @@ using ACadSharp.Entities;
 using ACadSharp.IO;
 using ACadSharp.Tables;
 using CadAgent.Core;
+using CadAgent.Data.Tarch;
 
 namespace CadAgent.Data;
 
@@ -111,12 +112,29 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
     /// </summary>
     public UnparsedCensus Unparsed { get; }
 
+    /// <summary>
+    /// 已点亮天正类的解码产物（TCH_WALL 几何 + TCH_DIMENSION2 量测）：DWG 首载随同一次读取解码，
+    /// working/DXF 分支沿用 sidecar persisted 值或 Empty。
+    /// </summary>
+    public TchOverlay TchOverlay { get; }
+
+    /// <summary>
+    /// 会话级有效支持矩阵（R-2 不变量 (c)）：静态 TchSupportMatrix 只判「解码器已点亮」，
+    /// 本矩阵进一步要求本次会话 <see cref="TchOverlay"/> 中该类确有解码产物。
+    /// overlay 空（DXF 源/侧车缺失）→ 全 false：已点亮类仍按未解析处理（Yellow 只读），
+    /// 防假 Green 与写回源/工作副本丢 TCH 对象。由 ctor 经 <see cref="TchSessionSupportMatrix.For"/> 计算。
+    /// </summary>
+    public ISupportMatrix TchSupport { get; }
+
     // R1：internal（原 private）+ 第三可选参——经 InternalsVisibleTo 供 Data.Tests 合成 session；public 面不变。
-    internal DrawingSession(string path, CadDocument doc, UnparsedCensus? unparsed = null)
+    internal DrawingSession(string path, CadDocument doc, UnparsedCensus? unparsed = null,
+        TchOverlay? tchOverlay = null)
     {
         SourcePath = path;
         Doc = doc;
         Unparsed = unparsed ?? UnparsedCensus.Empty;
+        TchOverlay = tchOverlay ?? TchOverlay.Empty;
+        TchSupport = TchSessionSupportMatrix.For(TchOverlay);
     }
 
     /// <summary>
@@ -150,8 +168,13 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
     /// 项3 §5.1（R9 语义扩展）：<paramref name="trustEmptySource"/>=true 表示调用方已用 sidecar v2
     /// 验证过「源指纹未变且 census 为空」（UnparsedCensusStore.LoadTrusted）——working 分支直接信任
     /// Empty、不重读源 DWG（源缺失亦放行）；false/缺省 → 既有 R9 fail-closed 重读源。
+    /// <paramref name="persistedTch"/>：TCH overlay 侧车（<see cref="TchOverlayStore.Load"/> 结果；
+    /// null → Empty）。working 分支 persisted census 非空但 persistedTch 缺失/空（升级或侧车损坏）
+    /// 且源存在时，从源 DWG 重建 overlay（Important #3：不持久假称「已解析显示」）；源缺失/不可读
+    /// 维持 persistedTch ?? Empty（有效矩阵全 false → 已点亮类按未解析只读处理）。
     /// </summary>
-    public static DrawingSession Load(string path, UnparsedCensus? persisted = null, bool trustEmptySource = false)
+    public static DrawingSession Load(string path, UnparsedCensus? persisted = null,
+        bool trustEmptySource = false, TchOverlay? persistedTch = null)
     {
         string ext = Path.GetExtension(path).ToLowerInvariant();
         if (ext == ".dwg")
@@ -165,11 +188,30 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
                 // （LoadDxf 通知 census 此处丢弃：working 无 TCH 通知，证据走 persisted/R9 重建。）
                 var (workingDoc, _) = LoadDxf(workingPath);
                 if (persisted is { TotalCount: > 0 })
-                    return Scanned(new DrawingSession(workingPath, workingDoc, persisted));
+                {
+                    TchOverlay overlay = persistedTch ?? TchOverlay.Empty;
+                    // 终审 Important #3：census 称有 TCH 对象但 overlay 侧车缺失/损坏（或旧版无侧车）→
+                    // 源存在时从源 DWG 重建 overlay（与 R9 同口径），杜绝「0 图元却持久宣称已解析显示」。
+                    if (overlay.IsEmpty && File.Exists(path))
+                    {
+                        try
+                        {
+                            var (_, _, sourceOverlay) = LoadDwg(path);
+                            overlay = sourceOverlay.IsEmpty ? (persistedTch ?? TchOverlay.Empty) : sourceOverlay;
+                        }
+                        catch (Exception)
+                        {
+                            // 源不可读（损坏/截断）→ 维持 persistedTch ?? Empty（不点亮、不中断 working 载入）。
+                            overlay = persistedTch ?? TchOverlay.Empty;
+                        }
+                    }
+                    return Scanned(new DrawingSession(workingPath, workingDoc, persisted, overlay));
+                }
                 // 项3 §5.1：sidecar v2 已验证空 census（源哈希/size/mtime 全匹配）→ 信任 Empty，
                 // 不重读源 DWG（二次打开 Green 图免 6–12s 源解析；源缺失也合法——指纹已核验过）。
                 if (trustEmptySource)
-                    return Scanned(new DrawingSession(workingPath, workingDoc, UnparsedCensus.Empty));
+                    return Scanned(new DrawingSession(workingPath, workingDoc,
+                        UnparsedCensus.Empty, TchOverlay.Empty));
                 // R9：persisted Empty/缺（切片前物化的陈旧 working + 新项目无 sidecar）——
                 // 此前直接 Empty 放行 = 假 Green 旁路（intake exit 0 + run tx-commit）。
                 if (!File.Exists(path))
@@ -177,12 +219,13 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
                         "working 副本无源图且无 census，无法核验完整性：请提供源图或删除 working 副本重新导入");
                 // 源存在 → 从源 DWG 通知一次性重建 census（只取 census，doc 丢弃——
                 // working 仍是持久编辑态，绝不重物化）；调用方 LoadWithCensus 既有逻辑回写 sidecar。
-                var (_, rebuilt) = LoadDwg(path);
-                return Scanned(new DrawingSession(workingPath, workingDoc, rebuilt));
+                var (_, rebuilt, rebuiltTch) = LoadDwg(path);
+                var rebuiltOverlay = rebuiltTch.IsEmpty ? (persistedTch ?? TchOverlay.Empty) : rebuiltTch;
+                return Scanned(new DrawingSession(workingPath, workingDoc, rebuilt, rebuiltOverlay));
             }
             // First load only: materialize the working DXF from the read-only original.
-            var (dwgDoc, census) = LoadDwg(path);
-            var session = new DrawingSession(workingPath, dwgDoc, census);
+            var (dwgDoc, census, tchOverlay) = LoadDwg(path);
+            var session = new DrawingSession(workingPath, dwgDoc, census, tchOverlay);
             session.SaveWorking();
             return session;
         }
@@ -192,7 +235,8 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
         // R11：用户 DXF 源含 TCH → 通知 census 为直接证据（优先于 sidecar）；无通知
         // （plain DXF / 引擎 working DXF）→ 回退 persisted（T3 sidecar 恢复，无 census 行为逐字保持）。
         var dxfCensus = fresh.TotalCount > 0 ? fresh : persisted;
-        return Scanned(new DrawingSession(WorkingPathFor(path), doc, dxfCensus));
+        return Scanned(new DrawingSession(WorkingPathFor(path), doc, dxfCensus,
+            persistedTch ?? TchOverlay.Empty));
     }
 
     /// <summary>项3b Task 8：载入态只扫描悬空引用刷披露计数（不物化不改文档——只读语义不变）。</summary>
@@ -226,13 +270,14 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
     /// DWG 读取 + 通知 census 捕获：ACadSharp 3.8.35 将天正 TCH_* 读为 UnknownEntity 但
     /// 不暴露进文档对象图（实证：OnNotification 数千条/全块表普查 0）——通知是唯一证据通道。
     /// </summary>
-    private static (CadDocument Doc, UnparsedCensus Census) LoadDwg(string path)
+    private static (CadDocument Doc, UnparsedCensus Census, TchOverlay TchOverlay) LoadDwg(string path)
     {
         using var reader = new DwgReader(path);
         var messages = new List<string>();
         reader.OnNotification += (_, e) => messages.Add(e.Message);
         var doc = reader.Read();
-        return (doc, UnparsedCensus.FromNotifications(messages));
+        return (doc, UnparsedCensus.FromNotifications(messages),
+            TchOverlayDecoder.Decode(reader.TchPayloads.Items, doc));
     }
 
     /// <summary>

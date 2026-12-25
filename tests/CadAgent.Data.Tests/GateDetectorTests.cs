@@ -166,6 +166,35 @@ public class GateDetectorTests
     }
 
     [Fact]
+    public void Inspect_TchSupportMatrix_LitClassesNotUnsupported()
+    {
+        var summary = new DrawingSummary("test.dxf", "AC1027", new[] { "0" },
+            new[] { new EntityBrief("1", "Line", "0") },
+            new[] { new UnknownBrief("2", "TCH_WALL", "TCH_WALL", "Tangent") },
+            new[] { UnparsedBrief("TCH_WALL"), UnparsedBrief("TCH_DIMENSION2"), UnparsedBrief("TCH_OPENING") });
+
+        var report = GateDetector.Inspect(summary, CadAgent.Core.Cad.Tarch.TchSupportMatrix.Instance);
+
+        Assert.Equal(GateLevel.Yellow, report.Level);
+        Assert.Equal("TCH_OPENING", Assert.Single(report.Unsupported).CppClassName);
+        Assert.Contains("只读审查", report.Guidance);
+    }
+
+    [Fact]
+    public void Inspect_TchSupportMatrix_AllLit_Green()
+    {
+        var summary = new DrawingSummary("test.dxf", "AC1027", new[] { "0" },
+            new[] { new EntityBrief("1", "Line", "0") },
+            Array.Empty<UnknownBrief>(),
+            new[] { UnparsedBrief("TCH_WALL"), UnparsedBrief("TCH_DIMENSION2") });
+
+        var report = GateDetector.Inspect(summary, CadAgent.Core.Cad.Tarch.TchSupportMatrix.Instance);
+
+        Assert.Equal(GateLevel.Green, report.Level);
+        Assert.Empty(report.Unsupported);
+    }
+
+    [Fact]
     public void Inspect_GraphUnknownsPartialSupport_Yellow_LegacyMatrixPath()
     {
         // 图内 Unknowns 2（1 支持 1 不支持）+ Entities 仅 1 条原生（Summarize 实际口径：

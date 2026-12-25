@@ -1,0 +1,35 @@
+namespace CadAgent.Core.Cad.Tarch;
+
+/// <summary>已点亮类登记项（解析支持矩阵，spec §11）：DXF 类名 + 解码器 + 实测证据。</summary>
+public sealed record TchSupportEntry(string DxfClassName, string Decoder, string Evidence);
+
+/// <summary>
+/// 解析支持矩阵（View 层点亮首个切片）：按 DXF 类名判定「已支持」。
+/// 点亮口径（R-2）：解码器已入库且 5 标本实测解出率 100%、几何进入 View 渲染模型；
+/// 其余天正类（TCH_TEXT/TCH_OPENING/TCH_COLUMN/…）保持未点亮。
+/// 纯静态登记表：零 I/O、零 ACadSharp 依赖。
+/// </summary>
+public sealed class TchSupportMatrix : ISupportMatrix
+{
+    // 静态字段初始化按源码顺序执行：Entries 必须先于 Instance（Instance 构造时读取 Entries）。
+    private static readonly TchSupportEntry[] Entries =
+    {
+        new("TCH_WALL", "TchWallGeomDecoder",
+            "arch-s1 305/305、arch-s3 696/696、elec-tdbe-01 40/40（#66 TchGeomServiceTests）"),
+        new("TCH_DIMENSION2", "TchEncDim2Decoder/TchDim2V5Decoder",
+            "arch-s1 668/668、arch-s3 136/136、elec-tdbe-01 6/6（#65 解码器单测+golden）"),
+    };
+
+    public static readonly TchSupportMatrix Instance = new();
+
+    private readonly HashSet<string> _lit =
+        new(Entries.Select(e => e.DxfClassName), StringComparer.OrdinalIgnoreCase);
+
+    private TchSupportMatrix() { }
+
+    /// <summary>已点亮类（确定性顺序 = 登记顺序）。</summary>
+    public IReadOnlyList<TchSupportEntry> Supported => Entries;
+
+    public bool IsSupported(string cppClassName) =>
+        !string.IsNullOrWhiteSpace(cppClassName) && _lit.Contains(cppClassName.Trim());
+}
