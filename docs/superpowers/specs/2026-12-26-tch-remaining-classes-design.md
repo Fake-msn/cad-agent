@@ -1,6 +1,6 @@
 # TCH 剩余类解码与点亮补齐（tch_remaining_classes）切片·设计 spec
 
-**日期**：2026-12-26　**状态**：Batch 1 实施中　**前置**：PR #67（解析支持矩阵点亮，已 squash 合入 main `9184a1b`）
+**日期**：2026-12-26　**状态**：Batch 1 已实现（closure 见 §6）　**前置**：PR #67（解析支持矩阵点亮，已 squash 合入 main `9184a1b`）
 
 ## 0. 目标与范围
 
@@ -118,7 +118,7 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
 新增 `src/CadAgent.Core/Cad/Tarch/TchTextDecoder.cs`（纯函数、零 I/O）：
 - `public sealed record TchTextGeom(string Text, double X, double Y, double Height, double RotationRad);`
 - `public sealed record TchTextRecord(string Handle, string DxfClass, string? Layer, string? Space, string Text, double X, double Y, double Height, double RotationRad);`
-- `public static TchTextGeom? Decode(byte[]? main, byte[]? textStream)`：按 §2.1 三容器解码；任何结构不符/截断/非有限数 → null（单对象容错由上层继续）；空文本仍返回记录（`Text=""`）。
+- `public static TchTextGeom? Decode(byte[]? main, byte[]? textStream)`：按 §2.1 三容器解码；任何结构不符/截断/非有限数 → null（单对象容错由上层继续）；空文本仍返回记录（`Text=""`）。V8/V10 own `ver2<3` 的 legacy 路 5 标本未观测（全量 ver2=4），实现 fail-closed 返回 null 不猜。
 - 内联串解码：去尾部 NUL，ASCII 直读；否则 `TchTextCodec.DecodeByteString`（失败返回 null）；全空串返回 `""`。
 - V8/V10 文本流串读取器：顺序读 `BitShort len + len×2 字节 UTF-16LE`，长度 0 视为空串继续，非法长度/越界 → null；XDataMap 类型码沿用 `TchDim2V5Decoder` 支持集合（3/5/8/0x4005..0x4008/0x4009），未知类型 → null。
 - 密钥/trim 复用 `TchEncDim2Decoder.Keys` 与 `TchEncDim2Decoder.Dec`（internal 同程序集）。
@@ -175,3 +175,12 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
 | `SupportMatrixNotes` | 未解析行拆为几何/标注两行（文案变更，测试同步） |
 | CLI `intake` | Advisory 时 `level="Advisory"`、`unsupported` 列标注项、exit 0 |
 | 手改 golden / 标本 | 无（不涉及 golden 重生成） |
+
+## 6. Closure（2026-12-26 实测）
+
+- **Batch 1 交付**：`TchTextDecoder`（3 容器）、`TchTextRecord`/`TchOverlay.Texts`/侧车 `texts`（旧侧车缺字段兼容 + 旧侧车缺 texts 时源重建）、`TchSupportMatrix` 点亮 `TCH_TEXT`、会话级矩阵含 Texts、`TchRenderItems` 只读 Text 图元、`TchClassNature` + `GateLevel.Advisory` + `SupportMatrixNotes` 三行拆分；CLI/View/VisionScan 消费方适配。
+- **标本实测**：`TCH_TEXT` 5 标本 **882/882** 解出（arch-s1 240、arch-s2 43、arch-s3 506、elec-tdbe-01 48、elec-tdbe-02 45；其中空文本 10 条：7/1/1/1/0）；§2.1 样本表 10 项断言（文本/坐标/缩放后字高/旋转；含 `(Y,Z,X)` 序与 V6 文本流容器、V5/V6 内联容器）全绿（`TchTextSpecimenTests`）。
+- **点亮后 elec-tdbe-01 口径**：census 205 = 已支持 94（TCH_TEXT 48 + TCH_WALL 40 + TCH_DIMENSION2 6）+ 未解析 111（几何类 49 + 纯标注类 62）；渲染额外产出 TCH_TEXT 文本图元（47 条非空 + 尺寸标注文本），样本 `tch:1551C:t` = 液位显示仪 / 字高 175 / TEL_TEXT，二次打开侧车恢复一致。
+- **闸口细化实测**：纯标注未解析 census（TCH_TEXT）+ 原生实体 → `Advisory`（不拦修改；EditViewModel 放行并在 Warning 附警示文案；CLI intake exit 0、run 执行 tx-commit 无 run-rejected；VisionScan stdout/审计 level=Advisory）；混入几何类 → 仍 `Yellow` 只读审查；全部未支持且零原生实体 → 仍 `Red`；未知/非天正类默认阻断（fail-safe）。
+- **门禁**（worktree `feat/tch-remaining-classes`）：`dotnet test CadAgent.sln` **4369 通过 / 0 失败 / 47 跳过**（Core 716、Data 1632、View 769、Cli 596 等 11 个项目全绿）；临时探针测试已删，工作区无遗留。
+- **未决/后续**：§2.2 其余文本类（MULTILEADER 741、DRAWINGNAME 81 等）与几何类按批次继续；V8/V10 TCH_TEXT own ver2<3 legacy 路 specimens 未观测，实现 fail-closed 返回 null；`TCH_SPACE`/`TCH_RECT` 等未列入纯标注白名单保持阻断。本 PR 未做 ISTQB 审查（合并前按惯例执行）。

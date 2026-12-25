@@ -247,21 +247,7 @@ public static class TchTextDecoder
             return Build(text, pt[2]!.Value, pt[0]!.Value, h.Value, rot.Value, scale);
         }
 
-        // V8/V10 legacy own 路（ver2<3，未见真实样本）：字符串与加密数仍在文本流/主流。
-        string? ltext = ReadUtf16String(tr);
-        if (ltext is null) return null;
-        double?[] lpt = new double?[3];
-        for (int i = 0; i < 3; i++) lpt[i] = ReadBitDouble(r);
-        if (lpt.Any(p => p is null)) return null;
-        string? d1 = ReadUtf16String(tr);
-        string? d2 = ReadUtf16String(tr);
-        string? d3 = ReadUtf16String(tr);
-        string? d4 = ReadUtf16String(tr);
-        if (d1 is null || d2 is null || d3 is null || d4 is null) return null;
-        double? lh = TchEncDim2Decoder.Dec(d1, Y, xor, v10);
-        double? lrot = TchEncDim2Decoder.Dec(d2, Y, xor, v10);
-        if (lh is null || lrot is null) return null;
-        return Build(ltext, lpt[0]!.Value, lpt[1]!.Value, lh.Value, lrot.Value, scale);
+        return null; // ver2<3 的 V8/V10 legacy own 路未观测：fail-closed 不猜
     }
 
     private static TchTextGeom? Build(
