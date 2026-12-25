@@ -52,6 +52,88 @@ public class TarchDecodeServiceTests
         Assert.DoesNotContain(ok.Warnings, w => w.StartsWith("decode-error: ", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void DecodeOne_TchDimension2V5_OverlaysStructuredRun()
+    {
+        var payload = TchSyntheticPayloads.Dim2V5(
+            0xCAFE, null, 123.5, 456.25, new[] { 100.0, 200.5 }, new[] { (2, "100X2=200") });
+
+        TarchDecodedRecord rec = TarchDecodeService.DecodeOne(payload, "CAFE", "PUB_DIM");
+
+        Assert.Equal(TarchEntityKind.Dimension, rec.Kind);
+        Assert.Equal("TCH_DIMENSION2", rec.DxfClass);
+        var run = Assert.IsType<TchDimensionRunView>(rec.DimensionRun);
+        Assert.Equal(123.5, run.AnchorX);
+        Assert.Equal(456.25, run.AnchorY);
+        Assert.Equal(0.5, run.DirectionRad);
+        Assert.Equal(2.0, run.DimlineOffset);
+        Assert.Equal(new[] { 100.0, 200.5 }, run.Measurements);
+        Assert.Equal(new[] { "100X2=200" }, run.MeasurementLabels);
+        Assert.Null(run.UnavailableReason);
+        Assert.DoesNotContain(rec.Warnings, w => w.StartsWith("decode-error: ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void DecodeOne_TchDimension2Ac1027_OverlaysStructuredRun()
+    {
+        var payload = TchSyntheticPayloads.Dim2EncV10(
+            0xC0DE, null, 1000.5, 2000.25, new[] { 150.0, 250.5 }, label: "150X2=300");
+
+        TarchDecodedRecord rec = TarchDecodeService.DecodeOne(payload, "C0DE", "PUB_DIM");
+
+        Assert.Equal(TarchEntityKind.Dimension, rec.Kind);
+        var run = Assert.IsType<TchDimensionRunView>(rec.DimensionRun);
+        Assert.Equal(1000.5, run.AnchorX);
+        Assert.Equal(2000.25, run.AnchorY);
+        Assert.Equal(0.5, run.DirectionRad);
+        Assert.Equal(1.25, run.DimlineOffset);
+        Assert.Equal(new[] { 150.0, 250.5 }, run.Measurements);
+        Assert.Equal(new[] { "150X2=300" }, run.MeasurementLabels);
+        Assert.Null(run.UnavailableReason);
+        Assert.DoesNotContain(rec.Warnings, w => w.StartsWith("decode-error: ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void DecodeOne_TchDimension2MissingClassBytes_KeepsR5RunWithoutOverlay()
+    {
+        var payload = new TchRawPayload(
+            0xD1, "TCH_DIMENSION2", new byte[] { 0xFF, 0xFF, 0xFF }, null,
+            TextBytes: null, HandleBytes: null, ClassBytes: null);
+
+        TarchDecodedRecord rec = TarchDecodeService.DecodeOne(payload, "D1", "PUB_DIM");
+
+        Assert.NotNull(rec.DimensionRun);
+        Assert.Null(rec.DimensionRun!.AnchorX);
+        Assert.Empty(rec.DimensionRun.Measurements);
+    }
+
+    [Fact]
+    public void DecodeOne_TchDimension2TamperedClassBytes_FallsBackWithoutThrowing()
+    {
+        var payload = new TchRawPayload(
+            0xD2, "TCH_DIMENSION2", new byte[] { 0x05 }, null,
+            TextBytes: null, HandleBytes: null, ClassBytes: new byte[] { 0x05 });
+
+        TarchDecodedRecord rec = TarchDecodeService.DecodeOne(payload, "D2", "PUB_DIM");
+
+        Assert.NotNull(rec.DimensionRun);
+        Assert.Null(rec.DimensionRun!.AnchorX);
+        Assert.Empty(rec.DimensionRun.Measurements);
+    }
+
+    [Fact]
+    public void DecodeOne_StampsSpace_OnSuccessAndFallbackPaths()
+    {
+        var okPayload = TchSyntheticPayloads.Dim2V5(0xA1, null, 1, 2, new[] { 10.0 });
+        TarchDecodedRecord ok = TarchDecodeService.DecodeOne(okPayload, "A1", "L", "block:B1");
+        Assert.Equal("block:B1", ok.Space);
+
+        var broken = new TchRawPayload(0xA2, null!, new byte[] { 1 }, null);
+        TarchDecodedRecord fallback = TarchDecodeService.DecodeOne(broken, "A2", null, "paper");
+        Assert.Equal("paper", fallback.Space);
+        Assert.Contains("decode-error: ", Assert.Single(fallback.Warnings));
+    }
+
     [SkippableFact]
     public void DecodeFile_AssignsSpace_BlockVsModel()
     {

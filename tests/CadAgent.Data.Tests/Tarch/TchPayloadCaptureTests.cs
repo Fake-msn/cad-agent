@@ -19,6 +19,8 @@ public class TchPayloadCaptureTests
             Assert.Equal(s.DxfClass, rec.DxfClassName);
             Assert.Equal(s.RawBytesLen!.Value, rec.RawBytes.Length);   // 118F1 = 225
             Assert.NotNull(rec.LayerHandle);
+            Assert.NotNull(rec.ClassBytes);
+            Assert.NotEmpty(rec.ClassBytes!);
         }
     }
 
@@ -37,6 +39,8 @@ public class TchPayloadCaptureTests
             Assert.Equal(s.DxfClass, rec.DxfClassName);
             Assert.Equal(s.RawBytesLen!.Value, rec.RawBytes.Length);   // 42950 = 280 / 42953 = 288
             Assert.NotNull(rec.LayerHandle);
+            Assert.NotNull(rec.ClassBytes);
+            Assert.NotEmpty(rec.ClassBytes!);
         }
     }
 
@@ -51,8 +55,16 @@ public class TchPayloadCaptureTests
         var inBlock = reader.TchPayloads.Items.Single(x => x.Handle == 0x1D4F);
         Assert.Equal(0, inBlock.EntityMode);
         Assert.Equal(blk.Handle, inBlock.OwnerBlockHandle);
+        Assert.NotNull(inBlock.ClassBytes);
+        Assert.NotEmpty(inBlock.ClassBytes!);
+        Assert.NotNull(inBlock.TextBytes);
+        Assert.NotEmpty(inBlock.TextBytes!);
         var model = reader.TchPayloads.Items.Single(x => x.Handle == 0x12);
         Assert.Equal(2, model.EntityMode);
         Assert.Null(model.OwnerBlockHandle);
+        Assert.NotNull(model.ClassBytes);
+        Assert.NotEmpty(model.ClassBytes!);
+        Assert.NotNull(model.TextBytes);
+        Assert.NotEmpty(model.TextBytes!);
     }
 }
