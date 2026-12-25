@@ -223,6 +223,117 @@ public class UiShellTests
         Assert.True(w.FloatingCard.IsVisible);
     }
 
+    /// <summary>
+    /// 真机验收修复 1（spec §4「浮卡 z 高于工具岛（叠压可接受，稿同）」）：
+    /// 悬浮根 Grid 子序中浮卡必须排在工具岛之后（z 更高），宽窗口工具岛不得盖住卡头。
+    /// </summary>
+    [AvaloniaFact]
+    public void FloatingLayout_FloatingCard_ZAboveToolbarIsland()
+    {
+        using var f = new UiFixture();
+        var w = f.Window;
+        Assert.NotNull(w.FloatingCard);
+        Assert.NotNull(w.ToolbarIsland);
+        var root = Assert.IsType<Grid>(w.FloatingCard!.Parent);
+        Assert.Same(root, w.ToolbarIsland!.Parent);
+        int islandIdx = root.Children.IndexOf(w.ToolbarIsland);
+        int cardIdx = root.Children.IndexOf(w.FloatingCard);
+        Assert.True(islandIdx >= 0, "工具岛须在悬浮根 Grid 内");
+        Assert.True(cardIdx > islandIdx,
+            $"浮卡 z 须高于工具岛（实际 island={islandIdx}, card={cardIdx}）");
+        // 临时绘制抽屉仍叠在浮卡之上（菜单可显示在卡上）。
+        if (w.DrawToolDrawer is not null)
+            Assert.True(root.Children.IndexOf(w.DrawToolDrawer) > cardIdx);
+    }
+
+    /// <summary>
+    /// 真机验收修复 2：卡头「钉住」chip 存在且接线——点它钉住（PinnedPage 非 null、
+    /// 画布左让位 52+360、文案「取消钉住」）；再点恢复悬浮；切页/关页后文案复位。
+    /// </summary>
+    [AvaloniaFact]
+    public void PinButton_HeaderChip_TogglesPin_AndResyncsLabel()
+    {
+        using var f = new UiFixture();
+        var w = f.Window;
+        Assert.NotNull(w.PinButton);
+        Assert.Equal("钉住", w.PinButton!.Content);
+        w.OpenFromRail(3); Dispatcher.UIThread.RunJobs();
+        Assert.Equal("钉住", w.PinButton.Content);
+        var canvas = w.GetVisualDescendants().OfType<CadAgent.View.Controls.DrawingCanvas>().Single();
+
+        // 点卡头 chip → 钉住
+        w.PinButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(3, w.PinnedPage);
+        Assert.Null(w.OpenCardPage);
+        Assert.Equal(52 + 360, canvas.Margin.Left);
+        Assert.Equal("取消钉住", w.PinButton.Content);
+
+        // 再点 → 恢复悬浮
+        w.PinButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Assert.Null(w.PinnedPage);
+        Assert.Equal(3, w.OpenCardPage);
+        Assert.Equal(0, canvas.Margin.Left);
+        Assert.Equal("钉住", w.PinButton.Content);
+
+        // 钉住后切页 → 自动取消钉住且文案复位
+        w.PinButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(3, w.PinnedPage);
+        w.OpenFromRail(4); Dispatcher.UIThread.RunJobs();
+        Assert.Null(w.PinnedPage);
+        Assert.Equal(4, w.OpenCardPage);
+        Assert.Equal("钉住", w.PinButton.Content);
+
+        // 钉住后关闭 → 画布回满宽且文案复位
+        w.PinButton.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(4, w.PinnedPage);
+        Assert.Equal("取消钉住", w.PinButton.Content);
+        w.CloseCard(); Dispatcher.UIThread.RunJobs();
+        Assert.Null(w.PinnedPage);
+        Assert.Equal(0, canvas.Margin.Left);
+        Assert.Equal("钉住", w.PinButton.Content);
+    }
+
+    /// <summary>
+    /// 真机验收修复 3：rail 10 项标签完整可读——4 字标题改为换行 TextBlock（2+2 断行），
+    /// 去空白后与标题一致（「天读证据」「房间候选」不再被 52px 轨截断）；Tag/Click 接线不变。
+    /// </summary>
+    [AvaloniaFact]
+    public void RailLabels_AllTenTitlesComplete_WithWrapping()
+    {
+        using var f = new UiFixture();
+        var w = f.Window;
+        Assert.NotNull(w.RailHost);
+        var expected = w.PanelTitles.Concat(new[] { "问题", "审计", "签核" }).ToList();
+        var buttons = w.RailHost!.GetVisualDescendants().OfType<Button>()
+            .Where(b => b.Tag is int).OrderBy(b => (int)b.Tag!).ToList();
+        Assert.Equal(expected.Count, buttons.Count);
+        for (int i = 0; i < expected.Count; i++)
+        {
+            var b = buttons[i];
+            Assert.Equal(i, (int)b.Tag!);
+            var tb = Assert.IsType<TextBlock>(b.Content);
+            Assert.Equal(TextWrapping.Wrap, tb.TextWrapping);
+            Assert.Equal(TextAlignment.Center, tb.TextAlignment);
+            string visible = string.Concat(tb.Text!.Where(c => !char.IsWhiteSpace(c)));
+            Assert.Equal(expected[i], visible);
+        }
+        var visibleTexts = buttons
+            .Select(b => string.Concat(((TextBlock)b.Content!).Text!.Where(c => !char.IsWhiteSpace(c))))
+            .ToList();
+        Assert.Contains("天读证据", visibleTexts);
+        Assert.Contains("房间候选", visibleTexts);
+        // Click 接线不变：点 rail「天读证据」(page 4) 打开对应卡。
+        var b4 = buttons.Single(b => (int)b.Tag! == 4);
+        b4.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(4, w.OpenCardPage);
+        Assert.True(w.FloatingCard!.IsVisible);
+    }
+
     /// <summary>T5：未钉浮卡开时点画布空白 → 收起并消费该击；钉住卡点画布不收起。</summary>
     [AvaloniaFact]
     public void CanvasClick_ClosesUnpinnedCard_ButNotPinned()

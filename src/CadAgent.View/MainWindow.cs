@@ -345,6 +345,15 @@ public sealed class MainWindow : Window
     /// <summary>悬浮浮卡（标题 + 面板内容宿主；T5 扩展开合/钉住）。</summary>
     public Border? FloatingCard { get; private set; }
 
+    /// <summary>浮卡卡头「钉住」chip 按钮（真机验收修复：PinToggle 的 UI 入口）。
+    /// 未钉文案「钉住」、已钉「取消钉住」；点击调 PinToggle。</summary>
+    public Button? PinButton { get; private set; }
+
+    private const string PinLabel = "钉住";
+    private const string UnpinLabel = "取消钉住";
+    private const string PinTooltip = "钉住为固定左侧栏（画布让位）";
+    private const string UnpinTooltip = "取消钉住，恢复悬浮";
+
     /// <summary>悬浮工具岛（T6：圆角 12 + Surface 底 + 投影；内两行工具/输入 + 折叠把手）。</summary>
     public Border? ToolbarIsland { get; private set; }
 
@@ -1964,14 +1973,18 @@ public sealed class MainWindow : Window
         RailHost = BuildRail();
         root.Children.Add(RailHost);
 
+        // 真机验收修复：浮卡 z 须高于工具岛（spec §4「浮卡 z 高于工具岛（叠压可接受，稿同）」）——
+        // 先加工具岛、后加浮卡，使宽窗口下工具岛不再盖住卡头（✕/钉住 chip 可达）。
+        ToolbarIsland = BuildIsland();
+        root.Children.Add(ToolbarIsland);
+
         FloatingCard = BuildFloatCard(out _floatCardTitle, out _floatCardContentHost);
         root.Children.Add(FloatingCard);
 
-        ToolbarIsland = BuildIsland();
-        root.Children.Add(ToolbarIsland);
         if (DrawToolDrawer is Border drawer)
         {
             // T6：绘制抽屉叠在岛上（root 子序在岛之后 → z 更高；常驻树内，IsVisible 开合）。
+            // 子序仍在浮卡之后：临时下拉菜单可显示在卡上。
             drawer.IsVisible = _drawDrawerOpen;
             root.Children.Add(drawer);
         }
@@ -1999,9 +2012,25 @@ public sealed class MainWindow : Window
         for (int i = 0; i < railTitles.Count; i++)
         {
             int page = i;
+            // 真机验收修复：52px 轨内单行 4 字标签被截断（「天读证据」→「天读证」）——
+            // 改用可换行 TextBlock（4 字按 2+2 断行），10 项完整可读；Tag/Click/ToolTip 不变。
+            var label = new TextBlock
+            {
+                Text = WrapRailTitle(railTitles[i]),
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                FontSize = this.TryFindResource("Font11", out var railFontObj) && railFontObj is double railFontSize
+                    ? railFontSize
+                    : 11,
+                LineHeight = 14,
+                Foreground = this.TryFindResource("TextBrush", out var railFgObj) && railFgObj is IBrush railFg
+                    ? railFg
+                    : Brushes.White,
+            };
             var b = new Button
             {
-                Content = railTitles[i],
+                Content = label,
                 Tag = page,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Center,
@@ -2023,7 +2052,20 @@ public sealed class MainWindow : Window
         };
     }
 
-    /// <summary>T4 最小浮卡：标题行（含关闭）+ 面板内容宿主；T5 扩展开合/钉住/动画。</summary>
+    /// <summary>rail 标签断行：≤2 字单行；更长按每 2 字一行（4 字 → 「天读\n证据」「房间\n候选」）。</summary>
+    private static string WrapRailTitle(string title)
+    {
+        if (title.Length <= 2) return title;
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < title.Length; i++)
+        {
+            if (i > 0 && i % 2 == 0) sb.Append('\n');
+            sb.Append(title[i]);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>T4 最小浮卡：标题行（含钉住 chip + 关闭）+ 面板内容宿主；T5 扩展开合/钉住/动画。</summary>
     private Border BuildFloatCard(out TextBlock title, out Control contentHost)
     {
         title = new TextBlock
@@ -2033,6 +2075,16 @@ public sealed class MainWindow : Window
             Margin = new Thickness(8, 6),
             Text = PageTitle(0),
         };
+        var pin = new Button
+        {
+            Content = PinLabel,
+            Margin = new Thickness(4, 4, 0, 4),
+            Padding = new Thickness(6, 0),
+            MinHeight = 0,
+            [ToolTip.TipProperty] = PinTooltip,
+        };
+        pin.Click += (_, _) => PinToggle();
+        PinButton = pin;
         var close = new Button
         {
             Content = "✕",
@@ -2045,9 +2097,13 @@ public sealed class MainWindow : Window
         var header = new Grid();
         header.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
         header.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+        header.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
         header.Children.Add(title);
-        Grid.SetColumn(close, 1);
+        Grid.SetColumn(pin, 1);
+        header.Children.Add(pin);
+        Grid.SetColumn(close, 2);
         header.Children.Add(close);
+        UpdatePinButton();
 
         var host = new ContentControl();
         contentHost = host;
@@ -2279,6 +2335,15 @@ public sealed class MainWindow : Window
             _canvasControl.Margin = new Thickness(PinnedCardCanvasReserve, 0, 0, 0);
     }
 
+    /// <summary>卡头钉住 chip 文案/ToolTip 同步（未钉=「钉住」；已钉=「取消钉住」）。</summary>
+    private void UpdatePinButton()
+    {
+        if (PinButton is null) return;
+        bool pinned = PinnedPage is not null;
+        PinButton.Content = pinned ? UnpinLabel : PinLabel;
+        ToolTip.SetTip(PinButton, pinned ? UnpinTooltip : PinTooltip);
+    }
+
     /// <summary>恢复画布满幅（取消钉住/关闭钉住卡）。</summary>
     private void RestoreCanvasFullWidth()
     {
@@ -2298,6 +2363,7 @@ public sealed class MainWindow : Window
             PinnedPage = null;
             RestoreCanvasFullWidth();
         }
+        UpdatePinButton(); // 新卡/切页恒为悬浮态 → chip 回「钉住」
         if (_floatCardTitle is not null) _floatCardTitle.Text = PageTitle(page);
         if (_floatCardContentHost is ContentControl cc)
         {
@@ -2344,6 +2410,7 @@ public sealed class MainWindow : Window
         if (StatusPill is not null) StatusPill.Child = null;
         if (RailHost is not null) RailHost.Child = null;
         RailHost = null; FloatingCard = null; ToolbarIsland = null; StatusPill = null;
+        PinButton = null;
         _islandBody = null;
         FoldIslandButton = null;
         _drawDrawerOpen = false;
@@ -2447,6 +2514,7 @@ public sealed class MainWindow : Window
             ApplyFloatCardForm();
             RestoreCanvasFullWidth();
         }
+        UpdatePinButton(); // 关闭后（含钉住卡）chip 恒回「钉住」
     }
 
     /// <summary>
@@ -2465,6 +2533,7 @@ public sealed class MainWindow : Window
         OpenCardPage = null;
         ApplyPinnedCardForm();
         if (FloatingCard is not null) FloatingCard.IsVisible = true;
+        UpdatePinButton();
     }
 
     private void Unpin()
@@ -2474,6 +2543,7 @@ public sealed class MainWindow : Window
         OpenCardPage = p; // 回到悬浮态（同一控件 FloatingCard 承载两态，IsVisible 保持 true）
         ApplyFloatCardForm();
         RestoreCanvasFullWidth();
+        UpdatePinButton();
     }
 
     /// <summary>Esc 处理：未钉浮卡开 → 关并消费；钉住卡/无卡 → 不处理。KeyDown 与 RaiseEscForTest 共用。</summary>
