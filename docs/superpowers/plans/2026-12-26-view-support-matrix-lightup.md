@@ -648,16 +648,17 @@ git commit -m "feat(drawing): DrawingSession 单读捕获 TCH overlay（墙几�
 
 ---
 
-### Task 4: View 渲染注入（`TchRenderItems` + `RenderModelBuilder` + Locked 文案）
+### Task 4: View 渲染注入（`TchRenderItems` + `RenderModelBuilder` + Locked 文案 + MainViewModel overlay 接线）
 
 **Files:**
 - Create: `src/CadAgent.View/Rendering/TchRenderItems.cs`
 - Modify: `src/CadAgent.View/Rendering/RenderModel.cs:119-127`（`Build(session, out skipped)` 末尾追加 `items.AddRange(TchRenderItems.Build(session));`）
 - Modify: `src/CadAgent.View/Editing/EditRouting.cs:40-43`（Locked 分支按 `tch:` 前缀区分文案）
+- Modify: `src/CadAgent.View/ViewModels/MainViewModel.cs:42-55`（载入 persistedTch → 传入 `DrawingSession.Load` → 非空时保存 overlay 侧车；补 `using CadAgent.View.ViewModels` 已有、追加 `using CadAgent.Data.Tarch;`）
 - Test: `tests/CadAgent.View.Tests/TchRenderItemsTests.cs`
 
 **Interfaces:**
-- Consumes: `TchOverlay`、`TchGeomRecord`、`TarchDecodedRecord`、`DimGeomAdapter.AdaptTarch(records) → (Dims, Warnings)`、`RenderModelBuilder.LayerColorRgb(Layer?)`、`RenderItem` record
+- Consumes: `TchOverlay`、`TchGeomRecord`、`TarchDecodedRecord`、`DimGeomAdapter.AdaptTarch(records) → (Dims, Warnings)`、`RenderModelBuilder.LayerColorRgb(Layer?)`、`RenderItem` record、`TchOverlayStore.Load/Save`、`DrawingSession.Load(..., TchOverlay? persistedTch = null)`
 - Produces: `TchRenderItems.HandlePrefix = "tch:"`；`TchRenderItems.Build(DrawingSession session)`；`TchRenderItems.Build(TchOverlay overlay, CadDocument doc) → IReadOnlyList<RenderItem>`
 
 - [ ] **Step 1: Write the failing test**
@@ -758,6 +759,35 @@ public class TchRenderItemsTests
 
         Assert.Equal(EditSpaceIntent.Locked, route.Intent);
         Assert.Equal("天正对象只读（已解析显示，不参与编辑）", route.Reason);
+    }
+
+    [Fact]
+    public void MainViewModel_LoadsPersistedTchOverlay_AndPassesToSession()
+    {
+        string dxf = DxfFixture.CreateTempDxf(DxfFixture.AddSampleLine);
+        string projectDir = Directory.CreateTempSubdirectory("view-tch-overlay").FullName;
+        try
+        {
+            var overlay = new TchOverlay(
+                new[]
+                {
+                    new TchGeomRecord("A1", "TCH_WALL", "WALL", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 0.0) }, false) }),
+                },
+                Array.Empty<TarchDecodedRecord>());
+            Assert.True(TchOverlayStore.Save(projectDir, dxf, overlay));
+
+            var vm = new CadAgent.View.ViewModels.MainViewModel(dxf, projectDir);
+
+            Assert.Null(vm.ErrorMessage);
+            Assert.False(vm.Session.TchOverlay.IsEmpty);
+            Assert.Contains(vm.Items, i => i.Handle == "tch:A1:0" && i.Kind == RenderKind.Polyline && i.Locked);
+        }
+        finally
+        {
+            File.Delete(dxf);
+            try { Directory.Delete(projectDir, true); } catch { }
+        }
     }
 }
 ```
@@ -892,6 +922,20 @@ public static class TchRenderItems
                 hit.Handle.StartsWith(TchRenderItems.HandlePrefix, StringComparison.Ordinal)
                     ? "天正对象只读（已解析显示，不参与编辑）"
                     : "视口边框只读");
+```
+
+`src/CadAgent.View/ViewModels/MainViewModel.cs` 修改（顶部 usings 追加 `using CadAgent.Data.Tarch;`；try 块约 :43-49）：
+
+```csharp
+            var persisted = UnparsedCensusStore.LoadTrusted(projectDir, drawingPath, out bool verifiedEmpty);
+            var persistedTch = TchOverlayStore.Load(projectDir, drawingPath);
+            _session = DrawingSession.Load(drawingPath, persisted, verifiedEmpty, persistedTch);
+            if (!verifiedEmpty && File.Exists(drawingPath))
+            {
+                _ = UnparsedCensusStore.Save(projectDir, drawingPath, _session.Unparsed);
+                if (!_session.TchOverlay.IsEmpty)
+                    _ = TchOverlayStore.Save(projectDir, drawingPath, _session.TchOverlay);
+            }
 ```
 
 - [ ] **Step 4: Run test to verify it passes**
@@ -1205,8 +1249,7 @@ public class TchSupportMatrixLightUpTests
 
             IReadOnlyList<string> notes = SupportMatrixNotes.Build(census, TchSupportMatrix.Instance);
             Assert.Contains(notes, n => n == "含 159 个未解析天正对象，显示不完整（只读审查）");
-            Assert.Contains(notes, n => n == "另 46 个已支持天正对象已解析显示（TCH_DIMENSION2 6、TCH_WALL 40）"
-                || n == "另 46 个已支持天正对象已解析显示（TCH_WALL 40、TCH_DIMENSION2 6）");
+            Assert.Contains(notes, n => n == "另 46 个已支持天正对象已解析显示（TCH_WALL 40、TCH_DIMENSION2 6）");
 
             // 渲染注入：40 墙折线 + 25 尺寸段线（#65 golden tarchDimension2=25），全部 Locked
             List<RenderItem> tchItems = vm.Items.Where(i => i.Handle.StartsWith(TchRenderItems.HandlePrefix)).ToList();
@@ -1230,7 +1273,7 @@ public class TchSupportMatrixLightUpTests
 }
 ```
 
-> 注：`SupportMatrixNotes` 的类清单顺序由 `SplitBy` 遍历 `census.Classes` 顺序决定（`UnparsedCensus` 按计数降序：TCH_TEXT 48、TCH_WALL 40、…、TCH_DIMENSION2 6）→ 实际输出应为 `TCH_WALL 40、TCH_DIMENSION2 6`。实现后按实测把断言收紧为唯一精确串。
+> 注：`SupportMatrixNotes` 的类清单顺序由 `SplitBy` 遍历 `census.Classes` 顺序决定（`FromNotifications` 按计数降序：TCH_TEXT 48、TCH_WALL 40、…、TCH_DIMENSION2 6）→ 唯一精确串为 `TCH_WALL 40、TCH_DIMENSION2 6`（断言已钉）。
 
 - [ ] **Step 2: Run test to verify it fails**
 
