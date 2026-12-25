@@ -39,6 +39,7 @@ public class TchSessionSupportMatrixTests
         Assert.False(matrix.IsSupported("TCH_DIMENSION2"));
         Assert.False(matrix.IsSupported("TCH_TEXT"));
         Assert.False(matrix.IsSupported("TCH_MULTILEADER"));
+        Assert.False(matrix.IsSupported("TCH_DRAWINGNAME"));
         Assert.False(matrix.IsSupported("TCH_OPENING"));
         Assert.False(matrix.IsSupported(null!));
     }
@@ -92,7 +93,28 @@ public class TchSessionSupportMatrixTests
         Assert.True(matrix.IsSupported("TCH_DIMENSION2"));
         Assert.False(matrix.IsSupported("TCH_TEXT"));
         Assert.False(matrix.IsSupported("TCH_MULTILEADER"));
+        Assert.False(matrix.IsSupported("TCH_DRAWINGNAME"));
         Assert.False(matrix.IsSupported("TCH_OPENING"));
+    }
+
+    [Fact]
+    public void For_DrawingNameOverlay_LightsOnlyDrawingName()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("118F1", "TCH_DRAWINGNAME", "TEL_SYMB", null,
+                    "图名", 1, 2, 700, 0),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_DRAWINGNAME"));
+        Assert.False(matrix.IsSupported("TCH_TEXT"));
+        Assert.False(matrix.IsSupported("TCH_MULTILEADER"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
     }
 
     [Fact]
@@ -111,6 +133,7 @@ public class TchSessionSupportMatrixTests
 
         Assert.True(matrix.IsSupported("TCH_MULTILEADER"));
         Assert.False(matrix.IsSupported("TCH_TEXT"));
+        Assert.False(matrix.IsSupported("TCH_DRAWINGNAME"));
         Assert.False(matrix.IsSupported("TCH_WALL"));
     }
 
@@ -129,6 +152,7 @@ public class TchSessionSupportMatrixTests
 
         Assert.True(matrix.IsSupported("TCH_TEXT"));
         Assert.False(matrix.IsSupported("TCH_MULTILEADER"));
+        Assert.False(matrix.IsSupported("TCH_DRAWINGNAME"));
         Assert.False(matrix.IsSupported("TCH_WALL"));
         Assert.False(matrix.IsSupported("TCH_DIMENSION2"));
         Assert.False(matrix.IsSupported("TCH_OPENING"));

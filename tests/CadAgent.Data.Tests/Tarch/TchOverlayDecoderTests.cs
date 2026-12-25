@@ -73,6 +73,27 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_DrawingNameV5_ReturnsTextRecordWithCenterAndRotation()
+    {
+        var doc = new CadDocument();
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.DrawingNameV5(0xD1, null, "Plan", 10115.25, 202420.5, 7.0, 100.0, 0.5),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, doc);
+
+        TchTextRecord rec = Assert.Single(overlay.Texts);
+        Assert.Equal("D1", rec.Handle);
+        Assert.Equal("TCH_DRAWINGNAME", rec.DxfClass);
+        Assert.Equal("Plan", rec.Text);
+        Assert.Equal(10115.25, rec.X, 3);
+        Assert.Equal(202420.5, rec.Y, 3);
+        Assert.Equal(700.0, rec.Height, 3);
+        Assert.Equal(0.5, rec.RotationRad, 6);
+    }
+
+    [Fact]
     public void Decode_NoPayloads_ReturnsEmpty()
     {
         Assert.True(TchOverlayDecoder.Decode(Array.Empty<TchRawPayload>(), new CadDocument()).IsEmpty);

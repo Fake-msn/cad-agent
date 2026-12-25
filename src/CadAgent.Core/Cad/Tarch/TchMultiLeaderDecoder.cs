@@ -31,58 +31,6 @@ public static class TchMultiLeaderDecoder
         }
     }
 
-    private static bool ReadEntityFields(TchBitReader r, Func<string?> readStr)
-    {
-        if (r.ReadBitLong() is not long count || count < 0 || count > 1024) return false;
-        for (int i = 0; i < count; i++)
-        {
-            if (readStr() is null) return false;
-            if (r.ReadBitShort() is not long ty) return false;
-            // 实测 ML 字段表仅出现 type=200 double（线下文字页宽=0.0）；其余类型未观测，fail-closed。
-            if (ty != 200 || TchPayloadCodec.ReadBitDouble(r) is null) return false;
-        }
-        return true;
-    }
-
-    private static bool SkipXDataMap(TchBitReader r, Func<string?> readStr)
-    {
-        string? begin = readStr();
-        if (begin is null || !begin.StartsWith("TDBXDATAMAP_BLOCK_BEGIN_", StringComparison.Ordinal))
-            return false;
-        while (true)
-        {
-            string? key = readStr();
-            if (key is null) return false;
-            if (key.StartsWith("TDBXDATAMAP_BLOCK_END_", StringComparison.Ordinal)) return true;
-            long? ty = r.ReadBitLong();
-            if (ty is null) return false;
-            switch (ty.Value)
-            {
-                case 3:
-                    if (r.ReadBitLong() is null) return false;
-                    break;
-                case 5:
-                    if (TchPayloadCodec.ReadBitDouble(r) is null) return false;
-                    break;
-                case 8:
-                    if (readStr() is null) return false;
-                    break;
-                case 0x4005:
-                case 0x4006:
-                case 0x4007:
-                case 0x4008:
-                    for (int i = 0; i < 3; i++)
-                        if (TchPayloadCodec.ReadBitDouble(r) is null) return false;
-                    break;
-                case 0x4009:
-                    if (readStr() is null) return false;
-                    break;
-                default:
-                    return false;
-            }
-        }
-    }
-
     private static TchTextGeom? DecodeLegacy(int ver, TchBitReader r, byte[]? textStream)
     {
         double? d8 = ver > 1 ? TchPayloadCodec.ReadBitDouble(r) : null;
@@ -100,8 +48,8 @@ public static class TchMultiLeaderDecoder
         TchBitReader? tr = hasStream ? new TchBitReader(textStream!) : null;
         string? ReadStr() => hasStream ? TchPayloadCodec.ReadUtf16String(tr!) : TchPayloadCodec.ReadInlineAnsi(r);
 
-        if (ver > 4 && !ReadEntityFields(r, ReadStr)) return null;
-        if (ver > 5 && !SkipXDataMap(r, ReadStr)) return null;
+        if (ver > 4 && !TchPayloadCodec.ReadEntityFields(r, ReadStr)) return null;
+        if (ver > 5 && !TchPayloadCodec.SkipXDataMap(r, ReadStr)) return null;
 
         // TDbSymbWithText own（legacy ver 0..3）
         if (r.ReadBits(8) is not ulong vwRaw || vwRaw > 3) return null;
@@ -177,8 +125,8 @@ public static class TchMultiLeaderDecoder
         if (d8 is null || d10 is null || tbf is null || tbf.Value != 0) return null;
         double layoutRotation = d10.Value;
 
-        if (!ReadEntityFields(r, () => TchPayloadCodec.ReadUtf16String(tr))) return null;
-        if (!SkipXDataMap(r, () => TchPayloadCodec.ReadUtf16String(tr))) return null;
+        if (!TchPayloadCodec.ReadEntityFields(r, () => TchPayloadCodec.ReadUtf16String(tr))) return null;
+        if (!TchPayloadCodec.SkipXDataMap(r, () => TchPayloadCodec.ReadUtf16String(tr))) return null;
         string? guid2 = TchPayloadCodec.ReadUtf16String(tr);
         if (guid2 is null || !guid2.StartsWith("{", StringComparison.Ordinal)) return null;
         if (TchPayloadCodec.ReadUtf16String(tr) is null) return null; // layout 串（消费）

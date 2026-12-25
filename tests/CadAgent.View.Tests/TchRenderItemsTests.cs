@@ -149,6 +149,28 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_DrawingNameTextRecord_InjectedLocked()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("118F1", "TCH_DRAWINGNAME", "TEL_SYMB", null,
+                    "地下室A区防火分区一火灾报警及消防联动系统图", 10115.24, 202420.34, 700.0, 0.0),
+            },
+        };
+
+        RenderItem item = Assert.Single(TchRenderItems.Build(overlay, new CadDocument()));
+
+        Assert.Equal(RenderKind.Text, item.Kind);
+        Assert.Equal("tch:118F1:t", item.Handle);
+        Assert.Equal("地下室A区防火分区一火灾报警及消防联动系统图", item.Text);
+        Assert.Equal(700.0, item.TextHeight, 1);
+        Assert.Equal("TEL_SYMB", item.Layer);
+        Assert.True(item.Locked);
+    }
+
+    [Fact]
     public void EditRouting_LockedTchTextHandle_ReasonIsTchReadOnly()
     {
         var vp = new LayoutViewportContext("Q1", (0, 0), 100, 100, 100, (0, 0), 0);

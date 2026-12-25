@@ -22,6 +22,8 @@ public sealed class TchSupportMatrix : ISupportMatrix
             "5 标本 882/882（arch-s1 240、arch-s2 43、arch-s3 506、elec-tdbe-01 48、elec-tdbe-02 45）"),
         new("TCH_MULTILEADER", "TchMultiLeaderDecoder",
             "5 标本 741/741（arch-s1 166、arch-s2 17、arch-s3 340、elec-tdbe-01 28、elec-tdbe-02 190）"),
+        new("TCH_DRAWINGNAME", "TchDrawingNameDecoder",
+            "5 标本 81/81（arch-s1 32、arch-s2 1、arch-s3 14、elec-tdbe-01 33、elec-tdbe-02 1）"),
     };
 
     public static readonly TchSupportMatrix Instance = new();

@@ -220,6 +220,37 @@ internal static class TchSyntheticPayloads
             TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
     }
 
+    /// <summary>AC1018 V5 TCH_DRAWINGNAME 类数据流（版本 3 legacy + 名称串 + 中心点）。</summary>
+    public static TchRawPayload DrawingNameV5(
+        ulong handle, ulong? layerHandle, string name, double x, double y,
+        double paperHeight = 7.0, double scale = 100.0, double rotation = 0.0)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(scale);
+        w.BitDouble(0.0);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.BitShort8(3);
+        w.BitDouble(0.0); w.BitDouble(0.0); w.BitDouble(0.0);
+        w.InlineStr(name);
+        w.InlineStr("1:100");
+        w.BitDouble(rotation);
+        w.BitDouble(paperHeight);
+        w.BitDouble(5.0);
+        w.BitDouble(0.7);
+        w.BitDouble(0.6);
+        w.Bits(1, 1);
+        w.BitShort8(1);
+        w.BitShort8(7);
+        w.BitDouble(x);
+        w.BitDouble(y);
+        w.BitDouble(0.0);
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_DRAWINGNAME", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
+    }
+
     /// <summary>AC1027 V10 TCH_DIMENSION2（layout 0：Y=0x76/xor=0；加密串 + 文本流）。</summary>
     public static TchRawPayload Dim2EncV10(
         ulong handle, ulong? layerHandle, double x, double y,

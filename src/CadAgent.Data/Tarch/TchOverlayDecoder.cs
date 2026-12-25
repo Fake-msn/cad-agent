@@ -7,8 +7,8 @@ namespace CadAgent.Data.Tarch;
 /// <summary>
 /// DrawingSession DWG 读取顺带解码（零额外读盘，R-3）：从 DwgReader.TchPayloads 解已点亮类产物——
 /// TCH_WALL 几何（TchGeomService.DecodePayloads）+ TCH_DIMENSION2 量测记录（TarchDecodeService.DecodeOne，
-/// 仅留 DimensionRun 有量测者；供 DimGeomAdapter 渲染）+ TCH_TEXT / TCH_MULTILEADER 文本标注
-/// （TchTextDecoder / TchMultiLeaderDecoder）。其余类不产物。
+/// 仅留 DimensionRun 有量测者；供 DimGeomAdapter 渲染）+ TCH_TEXT / TCH_MULTILEADER / TCH_DRAWINGNAME
+/// 文本标注（TchTextDecoder / TchMultiLeaderDecoder / TchDrawingNameDecoder）。其余类不产物。
 /// </summary>
 public static class TchOverlayDecoder
 {
@@ -29,7 +29,8 @@ public static class TchOverlayDecoder
             bool isDim = string.Equals(p.DxfClassName, "TCH_DIMENSION2", StringComparison.OrdinalIgnoreCase);
             bool isText = string.Equals(p.DxfClassName, "TCH_TEXT", StringComparison.OrdinalIgnoreCase);
             bool isMLeader = string.Equals(p.DxfClassName, "TCH_MULTILEADER", StringComparison.OrdinalIgnoreCase);
-            if (!isDim && !isText && !isMLeader) continue;
+            bool isDrawingName = string.Equals(p.DxfClassName, "TCH_DRAWINGNAME", StringComparison.OrdinalIgnoreCase);
+            if (!isDim && !isText && !isMLeader && !isDrawingName) continue;
             string? layer = p.LayerHandle is ulong lh && layerNames.TryGetValue(lh, out var name) ? name : null;
             string? space = TchSpaceOwnership.Label(p.EntityMode, p.OwnerBlockHandle, blockNames);
             if (isDim)
@@ -40,10 +41,13 @@ public static class TchOverlayDecoder
             }
             TchTextGeom? geom = isText
                 ? TchTextDecoder.Decode(p.ClassBytes, p.TextBytes)
-                : TchMultiLeaderDecoder.Decode(p.ClassBytes, p.TextBytes);
+                : isMLeader
+                    ? TchMultiLeaderDecoder.Decode(p.ClassBytes, p.TextBytes)
+                    : TchDrawingNameDecoder.Decode(p.ClassBytes, p.TextBytes);
             if (geom is null) continue;
+            string dxfClass = isText ? "TCH_TEXT" : isMLeader ? "TCH_MULTILEADER" : "TCH_DRAWINGNAME";
             texts.Add(new TchTextRecord(
-                p.Handle.ToString("X"), isText ? "TCH_TEXT" : "TCH_MULTILEADER", layer, space,
+                p.Handle.ToString("X"), dxfClass, layer, space,
                 geom.Text, geom.X, geom.Y, geom.Height, geom.RotationRad));
         }
         return new TchOverlay(walls, dims) { Texts = texts };

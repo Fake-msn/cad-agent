@@ -61,8 +61,10 @@ public class TchOverlaySourceRebuildTests
 
             Assert.Equal(48, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_TEXT"));
             Assert.Equal(28, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_MULTILEADER"));
+            Assert.Equal(33, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_DRAWINGNAME"));
             Assert.True(reopened.TchSupport.IsSupported("TCH_TEXT"));
             Assert.True(reopened.TchSupport.IsSupported("TCH_MULTILEADER"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_DRAWINGNAME"));
             Assert.Equal(40, reopened.TchOverlay.Walls.Count);
             Assert.Equal(6, reopened.TchOverlay.DimRecords.Count);
         }
@@ -150,6 +152,35 @@ public class TchOverlaySourceRebuildTests
 
             Assert.Same(noWalls, reopened.TchOverlay);
             Assert.False(reopened.TchSupport.IsSupported("TCH_WALL"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [SkippableFact]
+    public void WorkingBranch_PreviousSidecarWithoutDrawingName_RebuildsOverlayFromSource()
+    {
+        string? specimen = TarchSpecimens.ElecTdbe01();
+        Skip.If(specimen is null, "elec-tdbe-01.dwg 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-dn").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "elec-tdbe-01.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+            // PR #69 旧侧车：walls/dims/TEXT/ML 齐全，但缺 TCH_DRAWINGNAME → 源重建补齐。
+            var prevOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords)
+            {
+                Texts = first.TchOverlay.Texts.Where(t => t.DxfClass != "TCH_DRAWINGNAME").ToList(),
+            };
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, prevOverlay);
+
+            Assert.Equal(33, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_DRAWINGNAME"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_DRAWINGNAME"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_MULTILEADER"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_TEXT"));
         }
         finally
         {
