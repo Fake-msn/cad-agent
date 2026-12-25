@@ -354,6 +354,32 @@ routes:
     }
 
     [Fact]
+    public void Build_InsertBlock_Nested_ComposesTransforms()
+    {
+        var (scene, _) = Build(doc =>
+        {
+            // B2: line (0,0)-(10,0)（块内坐标）
+            var br2 = new BlockRecord("B2");
+            br2.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(10, 0, 0) });
+            // B1: 含 B2 的 INSERT——平移 (100,0) + 缩放 2 → (100,0)-(120,0)
+            var br1 = new BlockRecord("B1");
+            br1.Entities.Add(new Insert(br2) { InsertPoint = new XYZ(100, 0, 0), XScale = 2, YScale = 2 });
+            // 顶层: B1 的 INSERT——旋转 90°(CCW) 后平移 (0,50) → (0,150)-(0,170)
+            var top = new Insert(br1) { InsertPoint = new XYZ(0, 50, 0), Rotation = Math.PI / 2 };
+            doc.BlockRecords.Add(br2);
+            doc.BlockRecords.Add(br1);
+            doc.Entities.Add(top);
+        });
+        var line = Assert.Single(scene.Entities, e => e.EType == "LINE");
+        Assert.Equal(0, line.Points[0].X, 6);
+        Assert.Equal(150, line.Points[0].Y, 6);
+        Assert.Equal(0, line.Points[1].X, 6);
+        Assert.Equal(170, line.Points[1].Y, 6);
+        // Handle 路径：顶层 insert 句柄 : B1 内 insert 序号 : B2 内 line 序号（3 级）
+        Assert.Matches(@"^[0-9A-Fa-f]+:\d+:\d+$", line.HandleHex);
+    }
+
+    [Fact]
     public void Build_TchGeometry_InjectedAsSceneEntities_BlockScopedSkipped()
     {
         var (scene, warnings) = Build(

@@ -11,6 +11,21 @@ public class TchGeomServiceTests
     {
         Assert.Empty(TchGeomService.DecodeFile("not-a-drawing.dxf"));
         Assert.Empty(TchGeomService.DecodeFile(Path.Combine(Path.GetTempPath(), "tch-geom.txt")));
+        // 重载披露跳过数：非 dwg 早退 → skipped 恒 0
+        Assert.Empty(TchGeomService.DecodeFile("not-a-drawing.dxf", out int skipped1));
+        Assert.Equal(0, skipped1);
+        Assert.Empty(TchGeomService.DecodeFile(Path.Combine(Path.GetTempPath(), "tch-geom.txt"), out int skipped2));
+        Assert.Equal(0, skipped2);
+    }
+
+    [SkippableFact]
+    public void DecodeFile_ArchS1_SkippedIsZero()
+    {
+        var path = TarchSpecimens.ArchS1();
+        Skip.If(path is null, "arch-s1 标本不在场");
+        var recs = TchGeomService.DecodeFile(path!, out int skipped);
+        Assert.Equal(305, recs.Count);
+        Assert.Equal(0, skipped);
     }
 
     [SkippableFact]

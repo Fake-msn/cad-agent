@@ -103,7 +103,12 @@ public static partial class CommandRouter
         var name = Path.GetFileName(source);
         // TCH 原生几何入场景（与 ArchInfoDimAudit 同接线；非 dwg / 无载荷 → 空列表）
         IReadOnlyList<TchGeomRecord> tchGeometry;
-        try { tchGeometry = TchGeomService.DecodeFile(workCopy); }
+        int wallSkipped = 0;
+        try
+        {
+            tchGeometry = TchGeomService.DecodeFile(workCopy, out wallSkipped);
+            if (wallSkipped > 0) warnings.Add($"TCH_WALL 解码跳过: {wallSkipped} 条");
+        }
         catch (Exception ex) { tchGeometry = Array.Empty<TchGeomRecord>(); warnings.Add($"TCH 几何解码不可用: {ex.GetType().Name}"); }
         // T7：顶层 "dimAudit" 段（炸开且非 --no-explode → ok；否则 degraded 仅链式闭合）。
         bool isDwg = string.Equals(Path.GetExtension(source), ".dwg", StringComparison.OrdinalIgnoreCase);
@@ -197,7 +202,12 @@ public static partial class CommandRouter
 
         // TCH 原生几何入场景（T4：TCH_WALL 等；非 dwg / 无载荷 → 空列表）
         IReadOnlyList<TchGeomRecord> tchGeometry;
-        try { tchGeometry = TchGeomService.DecodeFile(workCopy); }
+        int wallSkipped = 0;
+        try
+        {
+            tchGeometry = TchGeomService.DecodeFile(workCopy, out wallSkipped);
+            if (wallSkipped > 0) warnings.Add($"TCH_WALL 解码跳过: {wallSkipped} 条");
+        }
         catch (Exception ex) { tchGeometry = Array.Empty<TchGeomRecord>(); warnings.Add($"TCH 几何解码不可用: {ex.GetType().Name}"); }
 
         var view = DimAuditService.Run(exploded, tarchRecords, rules, bbox,

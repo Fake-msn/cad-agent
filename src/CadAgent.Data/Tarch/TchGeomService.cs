@@ -16,7 +16,15 @@ public static class TchGeomService
     /// 非 .dwg 源 → 空列表。文件级读失败（损坏 DWG）抛出，由调用方降级/报错。
     /// </summary>
     public static IReadOnlyList<TchGeomRecord> DecodeFile(string dwgPath)
+        => DecodeFile(dwgPath, out _);
+
+    /// <summary>
+    /// 同 <see cref="DecodeFile(string)"/>，另出 <paramref name="skipped"/>：TCH_WALL payload
+    /// 解码返回 null 或抛异常的条数（spec §3 要求 dim-audit warnings 披露 TCH 解码失败统计）。
+    /// </summary>
+    public static IReadOnlyList<TchGeomRecord> DecodeFile(string dwgPath, out int skipped)
     {
+        skipped = 0;
         if (!string.Equals(Path.GetExtension(dwgPath), ".dwg", StringComparison.OrdinalIgnoreCase))
         {
             return Array.Empty<TchGeomRecord>();
@@ -69,6 +77,10 @@ public static class TchGeomService
             if (rec is not null)
             {
                 outList.Add(rec);
+            }
+            else
+            {
+                skipped++;
             }
         }
         return outList;
