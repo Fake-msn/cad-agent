@@ -79,43 +79,158 @@ public class TchDim2V5DecoderTests
         Assert.Empty(res.TextEntries);
     }
 
+    private static TchTestBitWriter Header(int ver)
+    {
+        var w = new TchTestBitWriter();
+        w.Bits((ulong)ver, 8);
+        if (ver > 1) w.BitDouble(10.0);
+        if (ver > 2) w.BitDouble(0.0);
+        if (ver > 3) w.Bits(0, 8);
+        if (ver > 4) w.BitLongZero();
+        return w;
+    }
+
+    private static void MinimalTail(TchTestBitWriter w)
+    {
+        w.Bits(1, 8);              // ver2 = 1
+        w.BitDouble(1.0);          // origin X
+        w.BitDouble(2.0);          // origin Y
+        w.BitDouble(3.0);          // origin Z
+        w.BitDouble(0.5);          // d140
+        w.BitDouble(2.0);          // d148
+        w.BitShort8(0);            // n = 0
+        w.BitShort8(0);            // flags = 0
+    }
+
+    private static byte[] MinimalLadder(int ver)
+    {
+        var w = Header(ver);
+        MinimalTail(w);
+        return w.ToArray();
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void Decode_VerLadder_1To5_ParsesFields(int ver)
+    {
+        TchDim2V5Result? res = TchDim2V5Decoder.Decode(MinimalLadder(ver));
+
+        Assert.NotNull(res);
+        Assert.Equal(ver, res!.Ver);
+        Assert.Equal((1.0, 2.0, 3.0), res.Origin);
+        Assert.Equal(0.5, res.DirectionRad);
+        Assert.Equal(2.0, res.DimlineOffset);
+        Assert.Empty(res.Segments);
+        Assert.Equal(0, res.Flags);
+        Assert.Empty(res.TextEntries);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(7)]
+    public void Decode_VerOutOfRange_ReturnsNull(int ver)
+    {
+        Assert.Null(TchDim2V5Decoder.Decode(new byte[] { (byte)ver }));
+        Assert.Null(TchDim2V5Decoder.Decode(MinimalLadder(ver)));
+    }
+
     [Fact]
-    public void Decode_Rejects_NonV5AndBrokenInputs()
+    public void Decode_Ver2Zero_Accepted()
+    {
+        var w = Header(5);
+        w.Bits(0, 8); // ver2 = 0（< 2 明文路）
+        w.BitDouble(1.0); w.BitDouble(2.0); w.BitDouble(3.0);
+        w.BitDouble(0.5); w.BitDouble(2.0);
+        w.BitShort8(0);
+        w.BitShort8(0);
+
+        TchDim2V5Result? res = TchDim2V5Decoder.Decode(w.ToArray());
+
+        Assert.NotNull(res);
+        Assert.Equal(0, res!.Ver2);
+        Assert.Equal((1.0, 2.0, 3.0), res.Origin);
+    }
+
+    [Fact]
+    public void Decode_Flags2And4_ParsesPointAndTextTables()
+    {
+        var w = Header(5);
+        w.Bits(1, 8);
+        w.BitDouble(1.0); w.BitDouble(2.0); w.BitDouble(3.0);
+        w.BitDouble(0.5); w.BitDouble(2.0);
+        w.BitShort8(1);
+        w.BitDouble(100.0);
+        w.BitShort8(6); // flags = 2|4
+        w.BitShort8(1); // pn
+        w.BitShort8(7); // point key
+        w.RawDouble(10.5);
+        w.RawDouble(20.5);
+        w.BitShort8(1); // tn
+        w.BitShort8(2); // text key
+        w.InlineStr(Encoding.ASCII.GetBytes("650"));
+
+        TchDim2V5Result? res = TchDim2V5Decoder.Decode(w.ToArray());
+
+        Assert.NotNull(res);
+        Assert.Equal(6, res!.Flags);
+        Assert.Equal(new[] { 100.0 }, res.Segments);
+        Assert.Equal(new[] { (2, "650") }, res.TextEntries);
+    }
+
+    [Fact]
+    public void Decode_Ver6_XDataMapKnownValueTypes_Parsed()
+    {
+        var w = Header(6);
+        w.InlineStr(Encoding.ASCII.GetBytes("TDBXDATAMAP_BLOCK_BEGIN_"));
+        w.InlineStr(Encoding.ASCII.GetBytes("k3"));
+        w.BitLong8(3);
+        w.BitLong8(7);
+        w.InlineStr(Encoding.ASCII.GetBytes("k5"));
+        w.BitLong8(5);
+        w.BitDouble(1.5);
+        w.InlineStr(Encoding.ASCII.GetBytes("k8"));
+        w.BitLong8(8);
+        w.InlineStr(Encoding.ASCII.GetBytes("value"));
+        w.InlineStr(Encoding.ASCII.GetBytes("kp"));
+        w.BitLong32(0x4005);
+        w.BitDouble(1.0); w.BitDouble(2.0); w.BitDouble(3.0);
+        w.InlineStr(Encoding.ASCII.GetBytes("ks"));
+        w.BitLong32(0x4009);
+        w.InlineStr(Encoding.ASCII.GetBytes("str"));
+        w.InlineStr(Encoding.ASCII.GetBytes("TDBXDATAMAP_BLOCK_END_"));
+        MinimalTail(w);
+
+        TchDim2V5Result? res = TchDim2V5Decoder.Decode(w.ToArray());
+
+        Assert.NotNull(res);
+        Assert.Equal(6, res!.Ver);
+        Assert.Equal((1.0, 2.0, 3.0), res.Origin);
+        Assert.Empty(res.Segments);
+    }
+
+    [Fact]
+    public void Decode_EmptyNonV5OrTruncated_ReturnsNull()
     {
         Assert.Null(TchDim2V5Decoder.Decode(Array.Empty<byte>()));
         Assert.Null(TchDim2V5Decoder.Decode(new byte[] { 0x0b, 0x12 })); // ver=11 ≥ 7 → 非 V5
+        Assert.Null(TchDim2V5Decoder.Decode(new byte[] { 0x05 })); // 截断
+    }
 
-        TchTestBitWriter ValidPrefix()
-        {
-            var w = new TchTestBitWriter();
-            w.Bits(5, 8);
-            w.BitDouble(1.0);
-            w.BitDouble(0.0);
-            w.Bits(0, 8);
-            w.BitLongZero();
-            w.Bits(1, 8); // ver2 = 1
-            w.BitDouble(1.0); w.BitDouble(2.0); w.BitDouble(0.0);
-            w.BitDouble(0.0); w.BitDouble(1.0);
-            w.BitShort8(1);
-            w.BitDouble(10.0);
-            return w;
-        }
-        // 基础骨架能解出
-        var ok = ValidPrefix();
-        ok.BitShort8(0); // flags
-        Assert.NotNull(TchDim2V5Decoder.Decode(ok.ToArray()));
-
-        // ver2 >= 2 拒绝
-        var badVer2 = new TchTestBitWriter();
-        badVer2.Bits(5, 8);
-        badVer2.BitDouble(1.0);
-        badVer2.BitDouble(0.0);
-        badVer2.Bits(0, 8);
-        badVer2.BitLongZero();
+    [Fact]
+    public void Decode_Ver2NotLessThanTwo_ReturnsNull()
+    {
+        var badVer2 = Header(5);
         badVer2.Bits(2, 8);
         Assert.Null(TchDim2V5Decoder.Decode(badVer2.ToArray()));
+    }
 
-        // fieldCnt != 0 拒绝
+    [Fact]
+    public void Decode_FieldCountNonZero_ReturnsNull()
+    {
         var badCnt = new TchTestBitWriter();
         badCnt.Bits(5, 8);
         badCnt.BitDouble(1.0);
@@ -123,20 +238,22 @@ public class TchDim2V5DecoderTests
         badCnt.Bits(0, 8);
         badCnt.BitLong8(1);
         Assert.Null(TchDim2V5Decoder.Decode(badCnt.ToArray()));
+    }
 
-        // XDataMap 未知类型码拒绝
-        var badXData = new TchTestBitWriter();
-        badXData.Bits(6, 8);
-        badXData.BitDouble(1.0);
-        badXData.BitDouble(0.0);
-        badXData.Bits(0, 8);
-        badXData.BitLongZero();
-        badXData.InlineStr(Encoding.ASCII.GetBytes("TDBXDATAMAP_BLOCK_BEGIN_"));
-        badXData.InlineStr(Encoding.ASCII.GetBytes("k1"));
-        badXData.BitLong8(99);
-        Assert.Null(TchDim2V5Decoder.Decode(badXData.ToArray()));
+    [Fact]
+    public void Decode_XDataMapUnknownTypeOrMissingEnd_ReturnsNull()
+    {
+        var badType = Header(6);
+        badType.InlineStr(Encoding.ASCII.GetBytes("TDBXDATAMAP_BLOCK_BEGIN_"));
+        badType.InlineStr(Encoding.ASCII.GetBytes("k1"));
+        badType.BitLong8(99);
+        Assert.Null(TchDim2V5Decoder.Decode(badType.ToArray()));
 
-        // 截断（缺少段长）→ null
-        Assert.Null(TchDim2V5Decoder.Decode(new byte[] { 0x05 }));
+        var noEnd = Header(6);
+        noEnd.InlineStr(Encoding.ASCII.GetBytes("TDBXDATAMAP_BLOCK_BEGIN_"));
+        noEnd.InlineStr(Encoding.ASCII.GetBytes("k1"));
+        noEnd.BitLong8(5);
+        noEnd.BitDouble(1.5);
+        Assert.Null(TchDim2V5Decoder.Decode(noEnd.ToArray()));
     }
 }

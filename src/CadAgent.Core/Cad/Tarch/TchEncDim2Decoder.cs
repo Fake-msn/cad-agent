@@ -79,6 +79,10 @@ public static class TchEncDim2Decoder
             return null; // 加密路只在 TEntityBase 新路 ver>=9
         }
         int ver18 = (int)(r.ReadBits(8) ?? 0);
+        if (ver18 != 0x11 && ver18 != 0x12)
+        {
+            return null; // 仅覆盖 V8(0x11) / V10(0x12) 密钥表
+        }
         (int X, int Y) = Keys(ver18, layout);
         int xor = (X >> 8) & 0xff;
         bool v10 = ver18 == 0x12;
@@ -136,6 +140,10 @@ public static class TchEncDim2Decoder
         {
             ti++;
         }
+        if (ti >= nText)
+        {
+            return null;
+        }
         ti++; // this[0x120]
 
         // —— own 层（主数据流）：ver2 / ver18 ——
@@ -154,12 +162,16 @@ public static class TchEncDim2Decoder
         double c = (double)(r.ReadBitDouble() ?? double.NaN);
         double ox = c, oy = a, oz = b;
 
+        if (ti + 3 > nText)
+        {
+            return null; // d168 / d170 / count 文本串不足
+        }
         double d168 = Dec(textStrings[ti++], Y, xor, v10) ?? double.NaN;
         double d170 = Dec(textStrings[ti++], Y, xor, v10) ?? double.NaN;
         int count = (int)(Dec(textStrings[ti++], Y, xor, v10) ?? 0);
-        if (count < 0 || ti + count > nText)
+        if (count < 0 || ti + count + 1 > nText)
         {
-            return null;
+            return null; // 段长 + flags 文本串不足
         }
         var segs = new List<double>(count);
         for (int i = 0; i < count; i++)
@@ -193,7 +205,7 @@ public static class TchEncDim2Decoder
         return new TchEncDim2Result(ver, ver2, layout, (ox, oy, oz), d168, d170, segs, flags, texts);
     }
 
-    private static (int X, int Y) Keys(int ver18, int layout)
+    internal static (int X, int Y) Keys(int ver18, int layout)
     {
         if (ver18 == 0x12)
         {
@@ -213,7 +225,7 @@ public static class TchEncDim2Decoder
         return (X, Y);
     }
 
-    private static double? Dec(string s, int y, int xor, bool v10)
+    internal static double? Dec(string s, int y, int xor, bool v10)
     {
         if (s.Length < 2)
         {

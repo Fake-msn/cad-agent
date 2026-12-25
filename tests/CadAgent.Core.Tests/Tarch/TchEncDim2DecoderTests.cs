@@ -148,14 +148,21 @@ public class TchEncDim2DecoderTests
         Assert.Empty(TchEncDim2Decoder.ReadTextStrings(Array.Empty<byte>()));
     }
 
-    [Fact]
-    public void Decode_Rejects_BadInputs()
+    private static string GuidWithLayout(int layout)
     {
-        const int y = 0x76, xor = 0x00;
-        bool v10 = true;
-        List<string> GoodTexts() => new()
+        var chars = ZeroGuid.ToCharArray();
+        chars[4] = (char)('0' + layout / 100);
+        chars[16] = (char)('0' + layout / 10 % 10);
+        chars[30] = (char)('0' + layout % 10);
+        return new string(chars);
+    }
+
+    private static List<string> GoodTexts(int y = 0x76, int xor = 0x00, bool v10 = true, string? guid = null)
+    {
+        guid ??= ZeroGuid;
+        return new()
         {
-            ZeroGuid,
+            guid,
             Encode("50", y, xor, v10),
             Encode("0", y, xor, v10),
             Encode("0", y, xor, v10),
@@ -164,73 +171,189 @@ public class TchEncDim2DecoderTests
             "TDBXDATAMAP_BLOCK_END_",
             Guid2,
             "L0",
-            Encode("0.5", y, xor, v10),
-            Encode("0", y, xor, v10),
-            Encode("1", y, xor, v10),
-            Encode("100", y, xor, v10),
-            Encode("0", y, xor, v10),
+            Encode("0.5", y, xor, v10), // d168
+            Encode("0", y, xor, v10),   // d170
+            Encode("1", y, xor, v10),   // count
+            Encode("100", y, xor, v10), // segment
+            Encode("0", y, xor, v10),   // flags
         };
-        byte[] GoodMain()
-        {
-            var w = MainWriter(11, 0x12);
-            w.BitLongZero();
-            w.BitLong8(5);
-            w.BitDouble(1.25);
-            w.Bits(2, 8);
-            w.Bits(0x12, 8);
-            w.BitDouble(1.0);
-            w.BitDouble(2.0);
-            w.BitDouble(3.0);
-            return w.ToArray();
-        }
+    }
 
-        Assert.NotNull(TchEncDim2Decoder.Decode(GoodMain(), GoodTexts()));
-        // 文本串不足
+    private static byte[] GoodMain(int ver = 11, int ver18 = 0x12)
+    {
+        var w = MainWriter(ver, ver18);
+        w.BitLongZero();
+        w.BitLong8(5);
+        w.BitDouble(1.25);
+        w.Bits(2, 8);
+        w.Bits((ulong)ver18, 8);
+        w.BitDouble(1.0);
+        w.BitDouble(2.0);
+        w.BitDouble(3.0);
+        return w.ToArray();
+    }
+
+    [Theory]
+    [InlineData(0x12, 0, 114, 118)]
+    [InlineData(0x12, 4, 154, 150)]
+    [InlineData(0x12, 5, 202, 258)]
+    [InlineData(0x12, 9, 246, 290)]
+    [InlineData(0x12, 10, 444, 398)]
+    [InlineData(0x12, 14, 496, 430)]
+    [InlineData(0x12, 15, 382, 538)]
+    [InlineData(0x12, 19, 442, 570)]
+    [InlineData(0x12, 20, 574, 578)]
+    [InlineData(0x12, 99, 1996, 815)]
+    [InlineData(0x11, 0, 2514, 223)]
+    [InlineData(0x11, 99, 2613, 223)]
+    [InlineData(0x11, 100, 2514, 198)]
+    [InlineData(0x11, 150, 2514, 198)]
+    public void Keys_VersionAndLayoutBands_ReturnExpectedKeyPair(
+        int ver18, int layout, int expectedX, int expectedY)
+    {
+        Assert.Equal((expectedX, expectedY), TchEncDim2Decoder.Keys(ver18, layout));
+    }
+
+    [Fact]
+    public void Decode_Ver9And10_Accepted()
+    {
+        Assert.NotNull(TchEncDim2Decoder.Decode(GoodMain(ver: 9), GoodTexts()));
+        Assert.NotNull(TchEncDim2Decoder.Decode(GoodMain(ver: 10), GoodTexts()));
+    }
+
+    [Theory]
+    [InlineData(8)]
+    [InlineData(12)]
+    public void Decode_VerOutOfRange_ReturnsNull(int ver)
+    {
+        Assert.Null(TchEncDim2Decoder.Decode(GoodMain(ver), GoodTexts()));
+    }
+
+    [Fact]
+    public void Decode_V10_NonZeroLayout_DecodesWithGuidPickedLayout()
+    {
+        // layout=12 → Keys(0x12,12)=(470,414)，xor=(470>>8)&0xff=1
+        var texts = GoodTexts(y: 414, xor: 1, v10: true, guid: GuidWithLayout(12));
+
+        TchEncDim2Result? res = TchEncDim2Decoder.Decode(GoodMain(), texts);
+
+        Assert.NotNull(res);
+        Assert.Equal(12, res!.Layout);
+        Assert.Equal(0.5, res.D168);
+        Assert.Equal(new[] { 100.0 }, res.Segments);
+    }
+
+    [Fact]
+    public void Decode_V8_LayoutAtLeast100_UsesFallbackKeySchedule()
+    {
+        // layout=150 → Keys(0x11,150)=(0x9d2,0xc6)，xor=0x09
+        var texts = GoodTexts(y: 0xc6, xor: 0x09, v10: false, guid: GuidWithLayout(150));
+
+        TchEncDim2Result? res = TchEncDim2Decoder.Decode(GoodMain(11, 0x11), texts);
+
+        Assert.NotNull(res);
+        Assert.Equal(150, res!.Layout);
+        Assert.Equal(new[] { 100.0 }, res.Segments);
+    }
+
+    [Fact]
+    public void Decode_MalformedEncryptedNumber_LeavesNaN()
+    {
+        var texts = GoodTexts();
+        texts[9] = Encode("abc", 0x76, 0x00, v10: true); // 解密成功但非数值 → null → NaN
+
+        TchEncDim2Result? res = TchEncDim2Decoder.Decode(GoodMain(), texts);
+
+        Assert.NotNull(res);
+        Assert.True(double.IsNaN(res!.D168));
+        Assert.Equal(0.0, res.D170);
+    }
+
+    [Fact]
+    public void Decode_TextStringsFewerThanEight_ReturnsNull()
+    {
         Assert.Null(TchEncDim2Decoder.Decode(GoodMain(), GoodTexts().Take(7).ToList()));
-        // GUID 非法（第 4 位非数字）
+    }
+
+    [Fact]
+    public void Decode_TextStringsTruncatedAfterEnd_ReturnsNull()
+    {
+        // 恰 8 条（缺 layout 文本）：结构不符 → null（不得越界抛异常）
+        Assert.Null(TchEncDim2Decoder.Decode(GoodMain(), GoodTexts().Take(8).ToList()));
+        // 有 layout/d168/d170/count 但缺段长/flags
+        Assert.Null(TchEncDim2Decoder.Decode(GoodMain(), GoodTexts().Take(12).ToList()));
+    }
+
+    [Fact]
+    public void Decode_SegmentCountConsumesFlagsSlot_ReturnsNull()
+    {
+        var texts = GoodTexts();
+        texts[11] = Encode("2", 0x76, 0x00, v10: true); // 余 2 串（段+flags），段数 2 挤掉 flags
+
+        Assert.Null(TchEncDim2Decoder.Decode(GoodMain(), texts));
+    }
+
+    [Fact]
+    public void Decode_GuidNotStartingWithBraceOrTooShort_ReturnsNull()
+    {
+        var noBrace = GoodTexts();
+        noBrace[0] = new string('0', 40);
+        Assert.Null(TchEncDim2Decoder.Decode(GoodMain(), noBrace));
+
+        var shortGuid = GoodTexts();
+        shortGuid[0] = "{00000000-0000}";
+        Assert.Null(TchEncDim2Decoder.Decode(GoodMain(), shortGuid));
+    }
+
+    [Fact]
+    public void Decode_GuidLayoutDigitsNonNumeric_ReturnsNull()
+    {
         var badGuid = GoodTexts();
         badGuid[0] = "{" + new string('x', 40);
         Assert.Null(TchEncDim2Decoder.Decode(GoodMain(), badGuid));
-        // ver 越界（加密路仅 9<=ver<12）
-        Assert.Null(TchEncDim2Decoder.Decode(MainWriter(8, 0x12).ToArray(), GoodTexts()));
-        // tbf != 0
+    }
+
+    [Theory]
+    [InlineData(0x10)]
+    [InlineData(0x13)]
+    public void Decode_UnsupportedVer18_ReturnsNull(int ver18)
+    {
+        Assert.Null(TchEncDim2Decoder.Decode(GoodMain(11, ver18), GoodTexts()));
+    }
+
+    [Fact]
+    public void Decode_TbfNonZero_ReturnsNull()
+    {
         var badTbf = GoodTexts();
-        badTbf[3] = Encode("1", y, xor, v10);
+        badTbf[3] = Encode("1", 0x76, 0x00, v10: true);
         Assert.Null(TchEncDim2Decoder.Decode(GoodMain(), badTbf));
-        // TEntityFields count != 0
-        Assert.Null(TchEncDim2Decoder.Decode(ReplaceMainCount(), GoodTexts()));
-        // ver2 != 2
-        Assert.Null(TchEncDim2Decoder.Decode(TamperVer2(), GoodTexts()));
-        // XDataMap 未覆盖类型码
-        Assert.Null(TchEncDim2Decoder.Decode(BadXData(), GoodTexts()));
-        // 段数超出文本串余量
-        var tooMany = GoodTexts();
-        tooMany[11] = Encode("99", y, xor, v10);
-        Assert.Null(TchEncDim2Decoder.Decode(GoodMain(), tooMany));
+    }
 
-        byte[] ReplaceMainCount()
-        {
-            var w = MainWriter(11, 0x12);
-            w.BitLong8(1); // fieldCnt != 0
-            return w.ToArray();
-        }
+    [Fact]
+    public void Decode_FieldCountNonZero_ReturnsNull()
+    {
+        var w = MainWriter(11, 0x12);
+        w.BitLong8(1);
+        Assert.Null(TchEncDim2Decoder.Decode(w.ToArray(), GoodTexts()));
+    }
 
-        byte[] TamperVer2()
-        {
-            var w = MainWriter(11, 0x12);
-            w.BitLongZero();
-            w.BitLong8(5);
-            w.BitDouble(1.25);
-            w.Bits(1, 8); // ver2 != 2
-            return w.ToArray();
-        }
+    [Fact]
+    public void Decode_Ver2NotTwo_ReturnsNull()
+    {
+        var w = MainWriter(11, 0x12);
+        w.BitLongZero();
+        w.BitLong8(5);
+        w.BitDouble(1.25);
+        w.Bits(1, 8);
+        Assert.Null(TchEncDim2Decoder.Decode(w.ToArray(), GoodTexts()));
+    }
 
-        byte[] BadXData()
-        {
-            var w = MainWriter(11, 0x12);
-            w.BitLongZero();
-            w.BitLong8(99); // 未覆盖类型码
-            return w.ToArray();
-        }
+    [Fact]
+    public void Decode_UnsupportedXDataMapType_ReturnsNull()
+    {
+        var w = MainWriter(11, 0x12);
+        w.BitLongZero();
+        w.BitLong8(99);
+        Assert.Null(TchEncDim2Decoder.Decode(w.ToArray(), GoodTexts()));
     }
 }

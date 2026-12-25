@@ -6,9 +6,10 @@
 //   "ok", false, [])；样本取排序后前 3 条。
 // - 守恒：dimensionCount == ordinary + tarchDimension2 − deduped（5 标本全成立）。
 // - TCH_DIMENSION2 量测串：结构化解码器已覆盖两代格式——
-//   AC1027 加密路（TchEncDim2Decoder）：arch-s1（V8 ver18=0x11）668 条全解 → 2008 段；
-//   AC1018 旧格式（TchDim2V5Decoder）：arch-s3 136 条 → 1060 段、elec-tdbe-01 6 条 → 25 段；
+//   AC1027 加密路（TchEncDim2Decoder）：arch-s1（V8 ver18=0x11）668 条全解 → 剔除块内后 1746 段；
+//   AC1018 旧格式（TchDim2V5Decoder）：arch-s3 136 条 → 剔除块内后 903 段、elec-tdbe-01 6 条 → 25 段；
 //   arch-s2/elec-tdbe-02 无 TCH_DIMENSION2 → 0。golden 已按新实测重生成
+//   （块内/非模型空间记录由 DimGeomAdapter.AdaptTarch 排除并 warning 披露）；
 //   （Golden_Fixtures_SelfCheck 以 ExpectedTarchDimension2 实测钉，不手改数字）。
 using CadAgent.Core;
 using CadAgent.Core.Cad.DimAudit;
@@ -32,15 +33,16 @@ public class DimAuditGoldenTests
 
     /// <summary>
     /// 实测钉：各标本 tarchDimension2 期望值（golden 同值）。
-    /// arch-s1（AC1027）668 条经加密路解码逐段展开 2008 段；arch-s3（136 条）/elec-tdbe-01（6 条）
-    /// 经 V5 旧格式解码展开 1060 / 25 段；arch-s2/elec-tdbe-02 无 TCH_DIMENSION2。
+    /// arch-s1（AC1027）668 条经加密路解码逐段展开、剔除块内后 1746 段；arch-s3（136 条）/elec-tdbe-01（6 条）
+    /// 经 V5 旧格式解码展开、剔除块内后 903 / 25 段；arch-s2/elec-tdbe-02 无 TCH_DIMENSION2。
+    /// 块内/非模型空间记录排除见 DimGeomAdapter.AdaptTarch（T2c，warning 披露）。
     /// 重生成 golden 时同步更新本表（不手改数字）。
     /// </summary>
     private static readonly Dictionary<string, int> ExpectedTarchDimension2 = new()
     {
-        ["arch-s1"] = 2008,
+        ["arch-s1"] = 1746,
         ["arch-s2"] = 0,
-        ["arch-s3"] = 1060,
+        ["arch-s3"] = 903,
         ["elec-tdbe-01"] = 25,
         ["elec-tdbe-02"] = 0,
     };
@@ -99,7 +101,9 @@ public class DimAuditGoldenTests
         File.Copy(specimen!, copy);
         var exploded = DrawingSession.Load(copy);
         var tarch = TarchDecodeService.DecodeFile(copy);
-        var view = DimAuditService.Run(exploded, tarch, ArchRuleSet.Empty, null, "ok", false, Array.Empty<string>());
+        var tchGeom = TchGeomService.DecodeFile(copy);
+        var view = DimAuditService.Run(exploded, tarch, ArchRuleSet.Empty, null, "ok", false, Array.Empty<string>(),
+            tchGeom);
 
         Assert.Equal("ok", view.Status);
         Assert.Null(view.TarchDecode);
