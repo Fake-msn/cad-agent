@@ -2131,6 +2131,7 @@ public sealed class MainWindow : Window
     /// <summary>T6：抽屉选绘制工具——记上次所选 + 主按钮文字同步 + 激活工具 + 关抽屉。</summary>
     public void PickDrawTool(EditTool tool)
     {
+        if (_editBusy || _diffBusy || ChatBusy) return; // T6 修复轮 1：忙态结构闸（镜像 SetActiveTool；防先改 _lastDrawTool/主按钮文案而 SetActiveTool 被拦 → 文案-工具不一致）
         if (tool is not (EditTool.Line or EditTool.Polyline or EditTool.Rect)) return;
         _lastDrawTool = tool;
         if (DrawToolButton is not null) DrawToolButton.Content = DrawToolLabel(tool);
@@ -3241,6 +3242,7 @@ public sealed class MainWindow : Window
         DiffToggle.IsEnabled = false;
         if (EditToolbar is not null) EditToolbar.IsEnabled = false; // T9：diff 加载期间禁止编辑（互斥）
         if (_toolbarInputs is not null) _toolbarInputs.IsEnabled = false; // T6：输入行同步禁用
+        if (DrawToolDrawer is not null) DrawToolDrawer.IsEnabled = false; // T6 修复轮 1：抽屉不在 _toolbar 内，须单独同步禁用
         try
         {
             DiffResult result = await Audit.LoadDiffAsync(txId);
@@ -3266,6 +3268,7 @@ public sealed class MainWindow : Window
             DiffToggle.IsEnabled = true;
             if (EditToolbar is not null) EditToolbar.IsEnabled = true;
             if (_toolbarInputs is not null) _toolbarInputs.IsEnabled = true;
+            if (DrawToolDrawer is not null) DrawToolDrawer.IsEnabled = true; // T6 修复轮 1：与 _toolbar 同源恢复
         }
     }
 
@@ -4381,6 +4384,10 @@ public sealed class MainWindow : Window
         _editBusy = busy; // T10：结构性硬闸（画布点击/工具栏事件均检查）
         if (EditToolbar is not null) EditToolbar.IsEnabled = !busy;
         if (DiffToggle is not null) DiffToggle.IsEnabled = !busy;
+        // T6 修复轮 1（审查 Important）：输入行与绘制抽屉与 _toolbar 同源开关；
+        // 抽屉在悬浮/经典两布局下均不在 _toolbar 内，EditToolbar 禁用覆盖不到（共用实例，双布局同效）。
+        if (_toolbarInputs is not null) _toolbarInputs.IsEnabled = !busy;
+        if (DrawToolDrawer is not null) DrawToolDrawer.IsEnabled = !busy;
         // I2（fixwave2）：编辑在途时填充按钮同步禁用（镜像 EditToolbar/DiffToggle；
         // 恢复时仍须让位于 diff 在途/计划编排 busy——与 UpdatePlanPanel 口径一致）。
         // chat-dialog T8：发到对话按钮 busy 同步禁用（镜像 ChatSendButton 口径；

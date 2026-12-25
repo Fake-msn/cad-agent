@@ -280,4 +280,50 @@ public class UiShellTests
         Assert.Equal(EditTool.Line, w.Edit.ActiveTool);
         Assert.Equal("直线", w.DrawToolButton.Content);
     }
+
+    /// <summary>
+    /// T6 修复轮 1（审查 Important）：编辑在途时输入行与绘制抽屉须与 _toolbar 同源禁用
+    /// （抽屉在两布局下均不在 _toolbar 内）；且 PickDrawTool 在忙态须被结构闸忽略，
+    /// 不得先改 _lastDrawTool/主按钮文案导致与 ActiveTool 不一致。
+    /// </summary>
+    [AvaloniaFact]
+    public async Task EditBusy_DisablesInputsAndDrawer_AndPickDrawToolIgnored()
+    {
+        using var f = new UiFixture();
+        var w = f.Window;
+        w.DrawToolButton!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(EditTool.Line, w.Edit!.ActiveTool);
+        w.CloseCard(); // 关掉默认浮卡（悬浮布局首击会先收起浮卡并消费）
+        Dispatcher.UIThread.RunJobs();
+        w.Canvas!.ToolClickHandler!(20, 20); // 首击锚点
+        await f.Gate.WaitAsync(); // 持闸：提交后的编辑确定性停在会话闸上
+        var tcs = new TaskCompletionSource();
+        // EditCompleted 先于 RunEditAsync finally 清 busy——Background 优先级续体确保清 busy 先跑。
+        void Handler() => Dispatcher.UIThread.Post(() => tcs.TrySetResult(), DispatcherPriority.Background);
+        w.Edit.EditCompleted += Handler;
+        try
+        {
+            w.Canvas.ToolClickHandler!(80, 30); // 第二击提交 → busy，阻塞在会话闸
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(w.EditToolbar!.IsEnabled); // busy 已确立
+            Assert.False(w.EditTextInput!.IsEffectivelyEnabled); // 输入行同步禁用（经 _toolbarInputs）
+            Assert.False(w.DrawToolDrawer!.IsEnabled); // 抽屉不在 _toolbar 内，须单独禁用
+            // 代码级绕过（RaiseEvent/直接调用）：忙态守卫须拦截，主按钮文案与工具一致。
+            w.PickDrawTool(EditTool.Rect);
+            Assert.Equal("直线", w.DrawToolButton.Content);
+            Assert.Equal(EditTool.Line, w.Edit.ActiveTool);
+            f.Gate.Release();
+            await tcs.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Dispatcher.UIThread.RunJobs();
+        }
+        finally
+        {
+            w.Edit.EditCompleted -= Handler;
+            if (f.Gate.CurrentCount == 0) f.Gate.Release();
+        }
+        Assert.True(w.EditToolbar!.IsEnabled); // busy 清除后恢复
+        Assert.True(w.EditTextInput!.IsEffectivelyEnabled);
+        Assert.True(w.DrawToolDrawer!.IsEnabled);
+    }
 }
