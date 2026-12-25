@@ -2,6 +2,8 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Text.Json;
 using Avalonia;
+using Avalonia.Animation;
+using Avalonia.Animation.Easings;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
@@ -10,6 +12,7 @@ using Avalonia.Interactivity;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Transformation;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CadAgent.Core;
@@ -348,7 +351,6 @@ public sealed class MainWindow : Window
 
     private Control? _floatCardContentHost;
     private TextBlock? _floatCardTitle;
-    private int _openPage = 0; // 悬浮默认打开第 0 页（图层），与经典默认选中第 0 Tab 对齐
 
     /// <summary>当前布局（构造器读 UiLayoutStore.Load 决定；ApplyLayout 更新）。</summary>
     public UiLayout CurrentLayout { get; private set; }
@@ -357,8 +359,23 @@ public sealed class MainWindow : Window
     public IReadOnlyList<string> PanelTitles { get; } =
         new[] { "图层", "纠偏", "裁定", "对话", "天读证据", "房间候选", "设置" };
 
-    /// <summary>悬浮未钉浮卡当前页或 null（T5 完整交互；T4 最小口径）。</summary>
+    /// <summary>T5：悬浮未钉浮卡当前页（null=未开浮卡）；单卡模型——同时仅 1 张卡（浮或钉）。</summary>
     public int? OpenCardPage { get; private set; }
+
+    /// <summary>T5：钉住页（null=未钉住）；钉住时卡贴左 rail 侧固定、画布左让位。</summary>
+    public int? PinnedPage { get; private set; }
+
+    /// <summary>T5：该页卡当前是否打开（浮卡或钉住卡任一）。</summary>
+    public bool IsCardOpen(int page) => OpenCardPage == page || PinnedPage == page;
+
+    // T5：浮卡/钉住卡形态（同一 FloatingCard 控件承载两态）。
+    private static readonly Thickness FloatCardMargin = new(60, 12, 0, 0);
+    private static readonly Thickness PinnedCardMargin = new(52, 8, 0, 8);
+    private const double PinnedCardCanvasReserve = 52 + 360; // rail 52 + 卡宽 340 + 间隙
+    private const double FloatCardMaxHeight = 560;
+    private static readonly TimeSpan CardTransitionDuration = TimeSpan.FromMilliseconds(200);
+    private static readonly TransformOperations CardHiddenTransform = TransformOperations.Parse("translateX(-16px)");
+    private static readonly TransformOperations CardShownTransform = TransformOperations.Identity;
 
     // Task 3：renderOptions 显式注入（headless 测试用）优先；null → vm.RenderOptions
     // （env CADAGENT_RENDER_CONFIG 载入结果）。类型全限定——本文件同时 using
@@ -1736,6 +1753,12 @@ public sealed class MainWindow : Window
         shell.Children.Add(layoutHost);
         Content = shell;
 
+        // T5：Esc 关未钉浮卡（钉住不关）；与 RaiseEscForTest/HandleEsc 同一处理函数。
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape && HandleEsc()) e.Handled = true;
+        };
+
         // Task 4：按界面布局偏好装配双布局之一（缺省悬浮；坏 JSON → 已回退悬浮并披露）。
         ApplyLayout(initialLayout.Layout);
 
@@ -1835,14 +1858,14 @@ public sealed class MainWindow : Window
             root.Children.Add(StateNote);
         }
 
-        ShowCard(_openPage);
+        ShowCard(0); // 默认打开第 0 页（图层），与经典默认选中第 0 Tab 对齐
         return root;
     }
 
-    /// <summary>T4 最小 rail：52px 左轨，上 7 面板 + 下 3（问题/签核/审计）；样式/互斥 T5 完善。</summary>
+    /// <summary>T5 rail：52px 左轨，上 7 面板（0..6）+ 下 3（7=问题清单 8=审计 9=签核），10 项全接线。</summary>
     private Border BuildRail()
     {
-        var railTitles = new List<string>(PanelTitles) { "问题", "签核", "审计" };
+        var railTitles = new List<string>(PanelTitles) { "问题", "审计", "签核" };
         var stack = new StackPanel { Orientation = Orientation.Vertical, Spacing = 4, Margin = new Thickness(4) };
         for (int i = 0; i < railTitles.Count; i++)
         {
@@ -1856,8 +1879,7 @@ public sealed class MainWindow : Window
                 Padding = new Thickness(0, 6),
                 [ToolTip.TipProperty] = railTitles[i],
             };
-            if (page < PanelTitles.Count)
-                b.Click += (_, _) => OpenFromRail(page);
+            b.Click += (_, _) => OpenFromRail(page); // T5：10 项全接线（开/关/换卡/钉住切换）
             stack.Children.Add(b);
         }
         return new Border
@@ -1880,7 +1902,7 @@ public sealed class MainWindow : Window
             FontWeight = FontWeight.Bold,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(8, 6),
-            Text = PanelTitles[_openPage],
+            Text = PageTitle(0),
         };
         var close = new Button
         {
@@ -1911,15 +1933,34 @@ public sealed class MainWindow : Window
         return new Border
         {
             Width = 340,
-            MaxHeight = 560,
+            MaxHeight = FloatCardMaxHeight,
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(60, 12, 0, 0),
+            Margin = FloatCardMargin,
             Background = (IBrush?)this.FindResource("SurfaceBrush") ?? Brushes.Black,
             BorderBrush = (IBrush?)this.FindResource("StrokeBrush") ?? Brushes.DimGray,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12),
             Child = body,
+            // T5：开卡入场过渡（RenderTransform −16→0 + Opacity 0→1，200ms OutCubic）。
+            // ShowCard 直接置目标值（本地值立即可读），过渡由 Transitions 驱动。
+            Opacity = 0,
+            RenderTransform = CardHiddenTransform,
+            Transitions = new Transitions
+            {
+                new DoubleTransition
+                {
+                    Property = Visual.OpacityProperty,
+                    Duration = CardTransitionDuration,
+                    Easing = new CubicEaseOut(),
+                },
+                new TransformOperationsTransition
+                {
+                    Property = Visual.RenderTransformProperty,
+                    Duration = CardTransitionDuration,
+                    Easing = new CubicEaseOut(),
+                },
+            },
         };
     }
 
@@ -1957,7 +1998,7 @@ public sealed class MainWindow : Window
         };
     }
 
-    /// <summary>页号 → 面板控件（0..6；T5 扩展 7..9 问题/审计/签核）。</summary>
+    /// <summary>页号 → 面板控件（0..6 七面板 + 7=问题清单 8=审计 9=签核）。</summary>
     private Control? PanelContent(int page) => page switch
     {
         0 => _layersPanel,
@@ -1967,23 +2008,76 @@ public sealed class MainWindow : Window
         4 => _deepReadPanel,
         5 => _roomCandidatePanel,
         6 => _settingsPanel,
+        7 => _issuesPanel,
+        8 => _auditPanel,
+        9 => _signoffPanel,
         _ => null,
     };
 
-    /// <summary>T4 最小浮卡展示（T5 补开合/互斥/钉住/动画/OpenCardPage 语义）。</summary>
+    /// <summary>页号 → 卡标题（0..6 用 PanelTitles；7..9 问题清单/审计/签核）。</summary>
+    private string PageTitle(int page) =>
+        page >= 0 && page < PanelTitles.Count ? PanelTitles[page] : page switch
+        {
+            7 => "问题清单",
+            8 => "审计",
+            9 => "签核",
+            _ => "",
+        };
+
+    /// <summary>浮卡悬浮形态：左贴 rail 右、顶对齐、限高 560。</summary>
+    private void ApplyFloatCardForm()
+    {
+        if (FloatingCard is null) return;
+        FloatingCard.Margin = FloatCardMargin;
+        FloatingCard.HorizontalAlignment = HorizontalAlignment.Left;
+        FloatingCard.VerticalAlignment = VerticalAlignment.Top;
+        FloatingCard.MaxHeight = FloatCardMaxHeight;
+    }
+
+    /// <summary>钉住形态：贴左 rail 侧固定通栏、画布左让位（52+360）。</summary>
+    private void ApplyPinnedCardForm()
+    {
+        if (FloatingCard is not null)
+        {
+            FloatingCard.Margin = PinnedCardMargin;
+            FloatingCard.HorizontalAlignment = HorizontalAlignment.Left;
+            FloatingCard.VerticalAlignment = VerticalAlignment.Stretch;
+            FloatingCard.MaxHeight = double.PositiveInfinity;
+        }
+        if (_canvasControl is not null)
+            _canvasControl.Margin = new Thickness(PinnedCardCanvasReserve, 0, 0, 0);
+    }
+
+    /// <summary>恢复画布满幅（取消钉住/关闭钉住卡）。</summary>
+    private void RestoreCanvasFullWidth()
+    {
+        if (_canvasControl is not null) _canvasControl.Margin = new Thickness(0);
+    }
+
+    /// <summary>
+    /// T5 浮卡展示（单卡模型）：设 OpenCardPage、切标题/面板内容；若旧卡钉住则自动取消钉住
+    /// （钉住只保留一页；旧钉住页回滚为关闭）；悬浮形态 + 入场动画目标值。
+    /// </summary>
     private void ShowCard(int page)
     {
         Control? content = PanelContent(page);
         if (content is null || FloatingCard is null) return;
-        if (_floatCardTitle is not null) _floatCardTitle.Text = PanelTitles[page];
+        if (PinnedPage is not null)
+        {
+            PinnedPage = null;
+            RestoreCanvasFullWidth();
+        }
+        if (_floatCardTitle is not null) _floatCardTitle.Text = PageTitle(page);
         if (_floatCardContentHost is ContentControl cc)
         {
             cc.Content = null; // 先摘旧页，保证同一时刻仅一页在浮卡内
             cc.Content = content;
         }
         OpenCardPage = page;
+        ApplyFloatCardForm();
         FloatingCard.IsVisible = true;
-        FloatingCard.Opacity = 1;
+        FloatingCard.Opacity = 1; // 目标值（过渡 0→1 由 Transitions 驱动）
+        FloatingCard.RenderTransform = CardShownTransform; // 目标值（过渡 −16→0）
     }
 
     /// <summary>摘旧布局：清旧容器子级与 TabItem.Content，释放共享控件的父级（画布/面板实例保留）。</summary>
@@ -2015,6 +2109,8 @@ public sealed class MainWindow : Window
         if (RailHost is not null) RailHost.Child = null;
         RailHost = null; FloatingCard = null; ToolbarIsland = null; StatusPill = null;
         OpenCardPage = null;
+        PinnedPage = null;
+        RestoreCanvasFullWidth();
         if (_layoutHost is not null) _layoutHost.Content = null;
     }
 
@@ -2026,7 +2122,7 @@ public sealed class MainWindow : Window
         _layoutHost!.Content = layout == UiLayout.Classic ? BuildClassicLayout() : BuildFloatingLayout();
     }
 
-    /// <summary>经典=切 LeftTabs 第 index 项；悬浮=打开第 index 张浮卡（0..6；T5 扩展 7..9）。</summary>
+    /// <summary>经典=切 LeftTabs 第 index 项；悬浮=打开第 index 张卡（0..9 全接线，T5）。</summary>
     public void ActivatePanel(int index)
     {
         if (CurrentLayout == UiLayout.Classic)
@@ -2037,17 +2133,79 @@ public sealed class MainWindow : Window
         ShowCard(index);
     }
 
-    // T4 最小可编译版（T5 完整实现交互/钉住/关闭）：
-    /// <summary>rail 点击入口（T5 补开合/互斥/钉住）。</summary>
-    public void OpenFromRail(int page) => ShowCard(page);
+    // T5 交互（单卡模型：同一时刻仅 1 张卡，浮或钉；rail 开/关/换卡/钉住/Esc/画布点击收起）：
+    /// <summary>
+    /// rail 点击入口：点已钉住页 → 取消钉住回悬浮；点当前未钉页 → 关闭（toggle）；
+    /// 其他页 → 开卡（换卡/自动取消旧钉住）。
+    /// </summary>
+    public void OpenFromRail(int page)
+    {
+        if (PanelContent(page) is null) return;
+        if (PinnedPage == page) { Unpin(); return; }
+        if (OpenCardPage == page) { CloseCard(); return; }
+        ShowCard(page);
+    }
 
-    /// <summary>关闭浮卡（T5 完整实现；T4 最小清内容 + 隐藏）。</summary>
+    /// <summary>关闭卡（浮卡或钉住卡）；清内容 + 隐藏 + 复位入场过渡起点；钉住时恢复画布满幅。</summary>
     public void CloseCard()
     {
+        bool wasPinned = PinnedPage is not null;
         OpenCardPage = null;
-        if (FloatingCard is not null) FloatingCard.IsVisible = false;
+        PinnedPage = null;
         if (_floatCardContentHost is ContentControl cc) cc.Content = null;
+        if (FloatingCard is not null)
+        {
+            FloatingCard.IsVisible = false;
+            FloatingCard.Opacity = 0;
+            FloatingCard.RenderTransform = CardHiddenTransform;
+        }
+        if (wasPinned)
+        {
+            ApplyFloatCardForm();
+            RestoreCanvasFullWidth();
+        }
     }
+
+    /// <summary>
+    /// 钉住切换：浮卡 → 钉住（贴左 rail 侧通栏 + 画布左让位 52+360）；
+    /// 钉住 → 取消钉住（回悬浮态，画布恢复满幅）。无卡时 no-op。
+    /// </summary>
+    public void PinToggle()
+    {
+        if (PinnedPage is not null) { Unpin(); return; }
+        if (OpenCardPage is int p) Pin(p);
+    }
+
+    private void Pin(int page)
+    {
+        PinnedPage = page;
+        OpenCardPage = null;
+        ApplyPinnedCardForm();
+        if (FloatingCard is not null) FloatingCard.IsVisible = true;
+    }
+
+    private void Unpin()
+    {
+        if (PinnedPage is not int p) return;
+        PinnedPage = null;
+        OpenCardPage = p; // 回到悬浮态（同一控件 FloatingCard 承载两态，IsVisible 保持 true）
+        ApplyFloatCardForm();
+        RestoreCanvasFullWidth();
+    }
+
+    /// <summary>Esc 处理：未钉浮卡开 → 关并消费；钉住卡/无卡 → 不处理。KeyDown 与 RaiseEscForTest 共用。</summary>
+    internal bool HandleEsc()
+    {
+        if (OpenCardPage is not null)
+        {
+            CloseCard();
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>headless 测试通道：等价 Esc 按键（调同一 HandleEsc）。</summary>
+    internal void RaiseEscForTest() => HandleEsc();
 
     /// <summary>
     /// 状态文件损坏降级提示（最终审查修复③；audit.db/roles.yaml/signoffs.json）
@@ -3747,6 +3905,12 @@ public sealed class MainWindow : Window
         // T10 重入闸：编辑在途时忽略画布点击（消费事件，不落预览锚点/不改选择）。
         // 视图闭环 T5：_diffBusy 并列硬闸——diff 加载期间同样消费忽略。
         if (_editBusy || _diffBusy || ChatBusy) return true; // + I4 对话轮在途闸（消费事件，不落预览锚点）
+        // T5：未钉浮卡开时点画布任意处先收起卡并消费本次点击（钉住卡不收起，也不拦截工具点击）。
+        if (CurrentLayout == UiLayout.Floating && OpenCardPage is not null && PinnedPage is null)
+        {
+            CloseCard();
+            return true;
+        }
         switch (Edit.ActiveTool)
         {
             case EditTool.Line:

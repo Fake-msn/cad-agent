@@ -148,4 +148,96 @@ public class UiShellTests
         var canvasAfter = w.GetVisualDescendants().OfType<CadAgent.View.Controls.DrawingCanvas>().Single();
         Assert.Same(canvasBefore, canvasAfter); // 画布控件实例复用（不重建）
     }
+
+    /// <summary>T5：rail 点击开浮卡（盖上默认图层卡后点 3=对话），悬浮不挤压画布。</summary>
+    [AvaloniaFact]
+    public void RailClick_OpensCard_DoesNotShrinkCanvas()
+    {
+        using var f = new UiFixture();
+        var w = f.Window;
+        w.CloseCard(); // 先关掉默认图层卡
+        Dispatcher.UIThread.RunJobs();
+        var canvas = w.GetVisualDescendants().OfType<CadAgent.View.Controls.DrawingCanvas>().Single();
+        var before = canvas.Bounds;
+        Assert.False(w.FloatingCard!.IsVisible);
+        w.OpenFromRail(3); // 点 rail「对话」
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(w.FloatingCard.IsVisible);
+        Assert.Equal(3, w.OpenCardPage);
+        Assert.True(w.IsCardOpen(3));
+        Assert.Equal(before.Width, canvas.Bounds.Width, 2); // 不挤压
+        Assert.Equal(before.Height, canvas.Bounds.Height, 2);
+    }
+
+    /// <summary>T5：rail 点同页关、点其他页换卡（同屏一未钉浮卡互斥）。</summary>
+    [AvaloniaFact]
+    public void RailClick_SameTwice_TogglesClosed_OtherReplaces()
+    {
+        using var f = new UiFixture();
+        var w = f.Window;
+        w.OpenFromRail(3); Dispatcher.UIThread.RunJobs();
+        w.OpenFromRail(4); Dispatcher.UIThread.RunJobs();
+        Assert.Equal(4, w.OpenCardPage); // 换卡
+        Assert.False(w.IsCardOpen(3));
+        Assert.True(w.IsCardOpen(4));
+        w.OpenFromRail(4); Dispatcher.UIThread.RunJobs();
+        Assert.Null(w.OpenCardPage);
+        Assert.False(w.FloatingCard!.IsVisible);
+    }
+
+    /// <summary>T5：钉住 → 固定侧栏 + 画布左让位（52+360）；取消钉住 → 恢复悬浮且画布回满宽。</summary>
+    [AvaloniaFact]
+    public void Pin_ShrinksCanvasLeft_AndUnpinRestores()
+    {
+        using var f = new UiFixture();
+        var w = f.Window;
+        w.OpenFromRail(3); Dispatcher.UIThread.RunJobs();
+        var canvas = w.GetVisualDescendants().OfType<CadAgent.View.Controls.DrawingCanvas>().Single();
+        double before = canvas.Bounds.Width;
+        w.PinToggle(); Dispatcher.UIThread.RunJobs();
+        Assert.Equal(3, w.PinnedPage);
+        Assert.Null(w.OpenCardPage);
+        Assert.True(w.IsCardOpen(3));
+        Assert.True(w.FloatingCard!.IsVisible);
+        Assert.True(canvas.Bounds.Width < before - 300); // 左让位 ~52+360
+        w.PinToggle(); Dispatcher.UIThread.RunJobs();
+        Assert.Null(w.PinnedPage);
+        Assert.Equal(3, w.OpenCardPage); // 回悬浮态
+        Assert.Equal(before, canvas.Bounds.Width, 2);
+    }
+
+    /// <summary>T5：Esc 关未钉浮卡；钉住卡 Esc 不关。</summary>
+    [AvaloniaFact]
+    public void Esc_ClosesUnpinnedCard_NotPinned()
+    {
+        using var f = new UiFixture();
+        var w = f.Window;
+        w.OpenFromRail(3); Dispatcher.UIThread.RunJobs();
+        w.RaiseEscForTest(); Dispatcher.UIThread.RunJobs();
+        Assert.Null(w.OpenCardPage);
+        Assert.False(w.FloatingCard!.IsVisible);
+        w.OpenFromRail(3); w.PinToggle(); Dispatcher.UIThread.RunJobs();
+        w.RaiseEscForTest(); Dispatcher.UIThread.RunJobs();
+        Assert.Equal(3, w.PinnedPage); // 钉住卡 Esc 不关
+        Assert.True(w.FloatingCard.IsVisible);
+    }
+
+    /// <summary>T5：未钉浮卡开时点画布空白 → 收起并消费该击；钉住卡点画布不收起。</summary>
+    [AvaloniaFact]
+    public void CanvasClick_ClosesUnpinnedCard_ButNotPinned()
+    {
+        using var f = new UiFixture();
+        var w = f.Window;
+        w.OpenFromRail(3); Dispatcher.UIThread.RunJobs();
+        w.Canvas!.ToolClickHandler!(0, 0); // 等价点画布
+        Dispatcher.UIThread.RunJobs();
+        Assert.Null(w.OpenCardPage);
+        Assert.False(w.FloatingCard!.IsVisible);
+        // 钉住卡：画布点击不收起
+        w.OpenFromRail(3); w.PinToggle(); Dispatcher.UIThread.RunJobs();
+        w.Canvas.ToolClickHandler!(0, 0);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(3, w.PinnedPage);
+        Assert.True(w.FloatingCard.IsVisible);
+    }
 }
