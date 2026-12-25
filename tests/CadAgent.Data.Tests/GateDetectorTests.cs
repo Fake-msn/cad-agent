@@ -233,6 +233,18 @@ public class GateDetectorTests
     }
 
     [Fact]
+    public void Inspect_MultiLeaderUnsupported_IsAnnotationOnly_Advisory()
+    {
+        var summary = new DrawingSummary("test.dxf", "AC1027", new[] { "0" },
+            new[] { new EntityBrief("1", "Line", "0") },
+            Array.Empty<UnknownBrief>(),
+            new[] { UnparsedBrief("TCH_MULTILEADER") });
+        var report = GateDetector.Inspect(summary, new EmptySupportMatrix());
+        Assert.Equal(GateLevel.Advisory, report.Level);
+        Assert.False(GateDetector.BlocksEdits(report));
+    }
+
+    [Fact]
     public void Inspect_MixedAnnotationAndGeometryUnsupported_Yellow_BlocksEdits()
     {
         var summary = new DrawingSummary("test.dxf", "AC1027", new[] { "0" },

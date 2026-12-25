@@ -28,6 +28,8 @@ public class TchOverlayStoreTests
         {
             new TchTextRecord("1551C", "TCH_TEXT", "TEL_TEXT", null,
                 "液位显示仪", 181201.52, 226204.89, 175.0, 0.0),
+            new TchTextRecord("11931", "TCH_MULTILEADER", "TEL_LEAD", null,
+                "第一行\n第二行", 1287.76, 220971.92, 350.0, 0.0),
         },
     };
 
@@ -71,15 +73,19 @@ public class TchOverlayStoreTests
             Assert.Equal(new[] { "100", "200" }, run.MeasurementLabels);
             Assert.Equal(50.0, run.ObjectScale);
 
-            TchTextRecord text = Assert.Single(loaded.Texts);
+            Assert.Equal(2, loaded.Texts.Count);
+            TchTextRecord text = loaded.Texts.Single(t => t.DxfClass == "TCH_TEXT");
             Assert.Equal("1551C", text.Handle);
-            Assert.Equal("TCH_TEXT", text.DxfClass);
             Assert.Equal("TEL_TEXT", text.Layer);
             Assert.Null(text.Space);
             Assert.Equal("液位显示仪", text.Text);
             Assert.Equal(181201.52, text.X, 2);
             Assert.Equal(226204.89, text.Y, 2);
             Assert.Equal(175.0, text.Height, 3);
+            TchTextRecord ml = loaded.Texts.Single(t => t.DxfClass == "TCH_MULTILEADER");
+            Assert.Equal("11931", ml.Handle);
+            Assert.Equal("第一行\n第二行", ml.Text);
+            Assert.Equal(350.0, ml.Height, 3);
         }
         finally { Directory.Delete(projectDir, true); }
     }

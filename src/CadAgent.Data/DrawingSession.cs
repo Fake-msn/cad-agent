@@ -7,6 +7,7 @@ using ACadSharp.Entities;
 using ACadSharp.IO;
 using ACadSharp.Tables;
 using CadAgent.Core;
+using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data.Tarch;
 
 namespace CadAgent.Data;
@@ -192,9 +193,10 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
                     TchOverlay overlay = persistedTch ?? TchOverlay.Empty;
                     // 终审 Important #3：census 称有 TCH 对象但 overlay 侧车缺失/损坏（或旧版无侧车）→
                     // 源存在时从源 DWG 重建 overlay（与 R9 同口径），杜绝「0 图元却持久宣称已解析显示」。
-                    bool missingTexts = overlay.Texts.Count == 0
-                        && persisted.Classes.Any(c => string.Equals(c.CppClassName, "TCH_TEXT", StringComparison.OrdinalIgnoreCase));
-                    if ((overlay.IsEmpty || missingTexts) && File.Exists(path))
+                    TchSessionSupportMatrix persistedMatrix = TchSessionSupportMatrix.For(overlay);
+                    bool missingSupported = persisted.Classes.Any(c =>
+                        TchSupportMatrix.Instance.IsSupported(c.CppClassName) && !persistedMatrix.IsSupported(c.CppClassName));
+                    if ((overlay.IsEmpty || missingSupported) && File.Exists(path))
                     {
                         try
                         {

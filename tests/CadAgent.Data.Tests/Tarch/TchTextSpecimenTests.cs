@@ -25,7 +25,7 @@ public class TchTextSpecimenTests
             if (g.Text.Length == 0) empty++;
         }
         TchOverlay overlay = TchOverlayDecoder.Decode(reader.TchPayloads.Items, doc);
-        return (total, ok, empty, overlay.Texts.ToList());
+        return (total, ok, empty, overlay.Texts.Where(t => t.DxfClass == "TCH_TEXT").ToList());
     }
 
     private static void AssertSample(

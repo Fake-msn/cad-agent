@@ -108,7 +108,7 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
 ### 2.2 后续批次 RE 现状（排期，不在本 PR 实现）
 
 - **TCH_DRAWINGNAME**（arch-s1 32、s2 1、s3 14、elec-01 33、elec-02 1 = 81）：V5 kernel `TDbDrawingName::dwgInFields`（`0x1c233360`）与 V10（`0x1c2a1130`）已反编译：`readShort version`（V8 实测 4）→ V10 `ver>3` 新路（own ver18 → `TDReadItem Point3d` → 两个 `readString` 图名/比例 → 5×双精度 → 2×硬指针 → bool/ushort/ushort → 中心点）；V5 legacy 路为直读。**未决**：arch-s1 V8 样本在 own ver18 后出现 6 位三连压缩零（`10 10 10`）再出现真点 `(Y=125498.67, X=22383.16)`，V8 kernel 的该 6 位字段待定位，定案后再落解码器。
-- **TCH_MULTILEADER**（s1 166、s2 17、s3 340、elec-01 28、elec-02 190 = 741）：V10 `TDbSymbMultiLeader::dwgInFields`（`0x1c3794e0`）/ V5（`0x1c2e25e0`）地址已定位，字段序未反编译；文本流实测多行内容与加密数已可见。
+- **TCH_MULTILEADER**（s1 166、s2 17、s3 340、elec-01 28、elec-02 190 = 741）：**已完成（Batch 2）**，见 `docs/superpowers/specs/2026-12-26-tch-multileader-design.md`（741/741 全解，两行文本/锚点/字高入 overlay 与渲染）。
 - **其余文本/标注类**与**几何类**：按 §0 清单逐类 RE；几何类沿用 `TCH_WALL`/`TCH_DIMENSION2` 的 Ghidra 字段序 + 合成编码单测路径。
 
 ## 3. 实现设计（Batch 1）

@@ -59,10 +59,97 @@ public class TchOverlaySourceRebuildTests
             var oldOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords);
             var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, oldOverlay);
 
-            Assert.Equal(48, reopened.TchOverlay.Texts.Count);
+            Assert.Equal(48, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_TEXT"));
+            Assert.Equal(28, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_MULTILEADER"));
             Assert.True(reopened.TchSupport.IsSupported("TCH_TEXT"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_MULTILEADER"));
             Assert.Equal(40, reopened.TchOverlay.Walls.Count);
             Assert.Equal(6, reopened.TchOverlay.DimRecords.Count);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [SkippableFact]
+    public void WorkingBranch_PreviousSidecarWithoutMultiLeaderTexts_RebuildsOverlayFromSource()
+    {
+        string? specimen = TarchSpecimens.ElecTdbe01();
+        Skip.If(specimen is null, "elec-tdbe-01.dwg 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-ml").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "elec-tdbe-01.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+            // PR #68 旧侧车：含 walls/dims/TCH_TEXT，但无 TCH_MULTILEADER 记录 → 源重建补齐。
+            var prevOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords)
+            {
+                Texts = first.TchOverlay.Texts.Where(t => t.DxfClass == "TCH_TEXT").ToList(),
+            };
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, prevOverlay);
+
+            Assert.Equal(28, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_MULTILEADER"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_MULTILEADER"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_TEXT"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_WALL"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [SkippableFact]
+    public void WorkingBranch_PersistedOverlayMissingWalls_RebuildsFromSource()
+    {
+        string? specimen = TarchSpecimens.ElecTdbe01();
+        Skip.If(specimen is null, "elec-tdbe-01.dwg 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-walls").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "elec-tdbe-01.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+            var noWalls = new TchOverlay(Array.Empty<TchGeomRecord>(), first.TchOverlay.DimRecords)
+            {
+                Texts = first.TchOverlay.Texts.ToList(),
+            };
+            Assert.False(noWalls.Texts.Count == 0);
+
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, noWalls);
+
+            Assert.Equal(40, reopened.TchOverlay.Walls.Count);
+            Assert.True(reopened.TchSupport.IsSupported("TCH_WALL"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [SkippableFact]
+    public void WorkingBranch_SourceUnreadableWhenRebuildNeeded_KeepsPersistedOverlay()
+    {
+        string? specimen = TarchSpecimens.ElecTdbe01();
+        Skip.If(specimen is null, "elec-tdbe-01.dwg 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-corrupt").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "elec-tdbe-01.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+            var noWalls = new TchOverlay(Array.Empty<TchGeomRecord>(), first.TchOverlay.DimRecords)
+            {
+                Texts = first.TchOverlay.Texts.ToList(),
+            };
+            File.WriteAllText(dwgCopy, "corrupted source"); // 源不可读 + working 已物化
+
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, noWalls);
+
+            Assert.Same(noWalls, reopened.TchOverlay);
+            Assert.False(reopened.TchSupport.IsSupported("TCH_WALL"));
         }
         finally
         {

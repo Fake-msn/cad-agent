@@ -286,8 +286,8 @@ public sealed class RenderItemIndex
             {
                 if (item.Points.Count < 1) return false;
                 (double ix, double iy) = item.Points[0];
-                double w = (item.Text?.Length ?? 0) * item.TextHeight * _textWidthPerHeight;
-                double h = item.TextHeight;
+                double w = RenderTextMetrics.Width(item.Text, item.TextHeight, _textWidthPerHeight);
+                double h = RenderTextMetrics.Height(item.Text, item.TextHeight);
                 return x >= ix - tol && x <= ix + w + tol && y >= iy - tol && y <= iy + h + tol;
             }
 
@@ -324,8 +324,8 @@ public sealed class RenderItemIndex
                 if (item.Points.Count < 1) return false;
                 (double ix, double iy) = item.Points[0];
                 if (!IsFinite(ix) || !IsFinite(iy)) return false;
-                double h = item.TextHeight;
-                double w = (item.Text?.Length ?? 0) * h * _textWidthPerHeight;
+                double h = RenderTextMetrics.Height(item.Text, item.TextHeight);
+                double w = RenderTextMetrics.Width(item.Text, item.TextHeight, _textWidthPerHeight);
                 if (!IsFinite(h) || !IsFinite(w)) { box = new Box(ix, iy, ix, iy); return true; }
                 box = new Box(Math.Min(ix, ix + w), Math.Min(iy, iy + h),
                               Math.Max(ix, ix + w), Math.Max(iy, iy + h));

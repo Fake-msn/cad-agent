@@ -5,8 +5,6 @@
 //   - 公共层 TEntityBase：ver<7 旧路（V5/V6）；ver>=9 新路（V8 ver18=0x11 / V10 0x12）
 //   - 坐标序：V5/V6 为 (X,Y,Z)；V8/V10 加密路为 (Y,Z,X)（与 TCH_DIMENSION2 同源）
 
-using System.Text;
-
 namespace CadAgent.Core.Cad.Tarch;
 
 /// <summary>TCH_TEXT 解码几何（纯值；句柄/图层/空间由 Data 层 overlay 补盖）。</summary>
@@ -62,9 +60,9 @@ public static class TchTextDecoder
     // 或文本流（R2010+ 容器 UTF-16）；句柄在句柄流，不占主流。
     private static TchTextGeom? DecodeLegacy(int ver, TchBitReader r, byte[]? textStream)
     {
-        double? d8 = ver > 1 ? ReadBitDouble(r) : null;
+        double? d8 = ver > 1 ? TchPayloadCodec.ReadBitDouble(r) : null;
         if (ver > 1 && d8 is null) return null;
-        if (ver > 2 && ReadBitDouble(r) is null) return null;
+        if (ver > 2 && TchPayloadCodec.ReadBitDouble(r) is null) return null;
         if (ver > 3 && r.ReadBits(8) is null) return null;
         if (ver > 4 && r.ReadBitLong() is not 0) return null; // TEntityFields count 实测恒 0
 
@@ -73,12 +71,12 @@ public static class TchTextDecoder
 
         if (ver > 5)
         {
-            string? begin = hasTextStream ? ReadUtf16String(tr!) : ReadInlineAnsi(r);
+            string? begin = hasTextStream ? TchPayloadCodec.ReadUtf16String(tr!) : TchPayloadCodec.ReadInlineAnsi(r);
             if (begin is null || !begin.StartsWith("TDBXDATAMAP_BLOCK_BEGIN_", StringComparison.Ordinal))
                 return null;
             while (true)
             {
-                string? key = hasTextStream ? ReadUtf16String(tr!) : ReadInlineAnsi(r);
+                string? key = hasTextStream ? TchPayloadCodec.ReadUtf16String(tr!) : TchPayloadCodec.ReadInlineAnsi(r);
                 if (key is null) return null;
                 if (key.StartsWith("TDBXDATAMAP_BLOCK_END_", StringComparison.Ordinal)) break;
                 long? ty = r.ReadBitLong();
@@ -89,20 +87,20 @@ public static class TchTextDecoder
                         if (r.ReadBitLong() is null) return null;
                         break;
                     case 5:
-                        if (ReadBitDouble(r) is null) return null;
+                        if (TchPayloadCodec.ReadBitDouble(r) is null) return null;
                         break;
                     case 8:
-                        if ((hasTextStream ? ReadUtf16String(tr!) : ReadInlineAnsi(r)) is null) return null;
+                        if ((hasTextStream ? TchPayloadCodec.ReadUtf16String(tr!) : TchPayloadCodec.ReadInlineAnsi(r)) is null) return null;
                         break;
                     case 0x4005:
                     case 0x4006:
                     case 0x4007:
                     case 0x4008:
                         for (int i = 0; i < 3; i++)
-                            if (ReadBitDouble(r) is null) return null;
+                            if (TchPayloadCodec.ReadBitDouble(r) is null) return null;
                         break;
                     case 0x4009:
-                        if ((hasTextStream ? ReadUtf16String(tr!) : ReadInlineAnsi(r)) is null) return null;
+                        if ((hasTextStream ? TchPayloadCodec.ReadUtf16String(tr!) : TchPayloadCodec.ReadInlineAnsi(r)) is null) return null;
                         break;
                     default:
                         return null;
@@ -116,20 +114,20 @@ public static class TchTextDecoder
         }
         int ver2 = (int)ver2Raw;
         string? text = hasTextStream
-            ? ReadUtf16String(tr!)?.TrimEnd('\0')
-            : ReadInlineAnsi(r);
+            ? TchPayloadCodec.ReadUtf16String(tr!)?.TrimEnd('\0')
+            : TchPayloadCodec.ReadInlineAnsi(r);
         if (text is null) return null;
 
         double?[] pt = new double?[3];
-        for (int i = 0; i < 3; i++) pt[i] = ReadBitDouble(r);
+        for (int i = 0; i < 3; i++) pt[i] = TchPayloadCodec.ReadBitDouble(r);
         if (pt.Any(p => p is null)) return null;
-        double? paperHeight = ReadBitDouble(r);
-        double? rot = ReadBitDouble(r);
+        double? paperHeight = TchPayloadCodec.ReadBitDouble(r);
+        double? rot = TchPayloadCodec.ReadBitDouble(r);
         if (paperHeight is null || rot is null) return null;
         if (r.ReadBits(8) is null) return null;
         if (ver2 > 1 && r.ReadBits(8) is null) return null;
 
-        double scale = ScaleOf(d8);
+        double scale = TchPayloadCodec.ScaleOf(d8);
         return Build(text, pt[0]!.Value, pt[1]!.Value, paperHeight.Value, rot.Value, scale);
     }
 
@@ -146,12 +144,12 @@ public static class TchTextDecoder
             return null;
         }
         var tr = new TchBitReader(textStream);
-        string? guid1 = ReadUtf16String(tr);
+        string? guid1 = TchPayloadCodec.ReadUtf16String(tr);
         if (guid1 is null || !guid1.StartsWith("{", StringComparison.Ordinal))
         {
             return null;
         }
-        int layout = LayoutOf(guid1);
+        int layout = TchPayloadCodec.LayoutOf(guid1);
         if (layout < 0)
         {
             return null;
@@ -160,9 +158,9 @@ public static class TchTextDecoder
         int xor = (X >> 8) & 0xff;
         bool v10 = ver18 == 0x12;
 
-        string? sD8 = ReadUtf16String(tr);
-        string? sD10 = ReadUtf16String(tr);
-        string? sTbf = ReadUtf16String(tr);
+        string? sD8 = TchPayloadCodec.ReadUtf16String(tr);
+        string? sD10 = TchPayloadCodec.ReadUtf16String(tr);
+        string? sTbf = TchPayloadCodec.ReadUtf16String(tr);
         if (sD8 is null || sD10 is null || sTbf is null) return null;
         double? d8 = TchEncDim2Decoder.Dec(sD8, Y, xor, v10);
         double? d10 = TchEncDim2Decoder.Dec(sD10, Y, xor, v10);
@@ -170,12 +168,12 @@ public static class TchTextDecoder
         if (d8 is null || d10 is null || tbf != 0) return null;
         if (r.ReadBitLong() is not 0) return null;
 
-        string? xbegin = ReadUtf16String(tr);
+        string? xbegin = TchPayloadCodec.ReadUtf16String(tr);
         if (xbegin is null || !xbegin.StartsWith("TDBXDATAMAP_BLOCK_BEGIN_", StringComparison.Ordinal))
             return null;
         while (true)
         {
-            string? key = ReadUtf16String(tr);
+            string? key = TchPayloadCodec.ReadUtf16String(tr);
             if (key is null) return null;
             if (key.StartsWith("TDBXDATAMAP_BLOCK_END_", StringComparison.Ordinal)) break;
             long? ty = r.ReadBitLong();
@@ -186,36 +184,36 @@ public static class TchTextDecoder
                     if (r.ReadBitLong() is null) return null;
                     break;
                 case 5:
-                    if (ReadBitDouble(r) is null) return null;
+                    if (TchPayloadCodec.ReadBitDouble(r) is null) return null;
                     break;
                 case 8:
-                    if (ReadUtf16String(tr) is null) return null;
+                    if (TchPayloadCodec.ReadUtf16String(tr) is null) return null;
                     break;
                 case 0x4005:
                 case 0x4006:
                 case 0x4007:
                 case 0x4008:
                     for (int i = 0; i < 3; i++)
-                        if (ReadBitDouble(r) is null) return null;
+                        if (TchPayloadCodec.ReadBitDouble(r) is null) return null;
                     break;
                 case 0x4009:
-                    if (ReadUtf16String(tr) is null) return null;
+                    if (TchPayloadCodec.ReadUtf16String(tr) is null) return null;
                     break;
                 default:
                     return null;
             }
         }
 
-        string? guid2 = ReadUtf16String(tr);
+        string? guid2 = TchPayloadCodec.ReadUtf16String(tr);
         if (guid2 is null || !guid2.StartsWith("{", StringComparison.Ordinal)) return null;
-        if (ReadUtf16String(tr) is null) return null; // layout 字节串（消费）
+        if (TchPayloadCodec.ReadUtf16String(tr) is null) return null; // layout 字节串（消费）
 
         if (r.ReadBits(8) is not ulong ver2Raw || ver2Raw > 4)
         {
             return null;
         }
         int ver2 = (int)ver2Raw;
-        double scale = ScaleOf(d8);
+        double scale = TchPayloadCodec.ScaleOf(d8);
 
         if (ver2 >= 3)
         {
@@ -228,15 +226,15 @@ public static class TchTextDecoder
             int xor2 = (X2 >> 8) & 0xff;
             bool v10b = own18 == 0x12;
 
-            string? text = ReadUtf16String(tr);
+            string? text = TchPayloadCodec.ReadUtf16String(tr);
             if (text is null) return null;
             double?[] pt = new double?[3];
-            for (int i = 0; i < 3; i++) pt[i] = ReadBitDouble(r);
+            for (int i = 0; i < 3; i++) pt[i] = TchPayloadCodec.ReadBitDouble(r);
             if (pt.Any(p => p is null)) return null;
-            string? s1 = ReadUtf16String(tr);
-            string? s2 = ReadUtf16String(tr);
-            string? s3 = ReadUtf16String(tr);
-            string? s4 = ReadUtf16String(tr);
+            string? s1 = TchPayloadCodec.ReadUtf16String(tr);
+            string? s2 = TchPayloadCodec.ReadUtf16String(tr);
+            string? s3 = TchPayloadCodec.ReadUtf16String(tr);
+            string? s4 = TchPayloadCodec.ReadUtf16String(tr);
             if (s1 is null || s2 is null || s3 is null || s4 is null) return null;
             double? h = TchEncDim2Decoder.Dec(s1, Y2, xor2, v10b);
             double? rot = TchEncDim2Decoder.Dec(s2, Y2, xor2, v10b);
@@ -250,9 +248,6 @@ public static class TchTextDecoder
         return null; // ver2<3 的 V8/V10 legacy own 路未观测：fail-closed 不猜
     }
 
-    private static double ScaleOf(double? d8) =>
-        d8 is double d && double.IsFinite(d) && d > 0 && d < 1.0e6 ? d : 1.0;
-
     private static TchTextGeom? Build(
         string text, double x, double y, double paperHeight, double rotationRad, double scale)
     {
@@ -262,63 +257,5 @@ public static class TchTextDecoder
         double height = paperHeight * scale;
         if (!double.IsFinite(height) || height <= 0) return null;
         return new TchTextGeom(text, x, y, height, rotationRad);
-    }
-
-    private static double? ReadBitDouble(TchBitReader r)
-    {
-        (double Value, byte Selector)? st = r.ReadBitDoubleStrict();
-        return st is null ? null : st.Value.Value;
-    }
-
-    private static string? ReadUtf16String(TchBitReader r)
-    {
-        long? len = r.ReadBitShort();
-        if (len is null || len < 0 || len > 4096) return null;
-        if (len == 0) return "";
-        var buf = new byte[len.Value * 2];
-        for (int i = 0; i < buf.Length; i++)
-        {
-            ulong? b = r.ReadBits(8);
-            if (b is null) return null;
-            buf[i] = (byte)b.Value;
-        }
-        return Encoding.Unicode.GetString(buf);
-    }
-
-    private static string? ReadInlineAnsi(TchBitReader r)
-    {
-        long? len = r.ReadBitShort();
-        if (len is null || len < 0 || len > 4096) return null;
-        if (len == 0) return "";
-        var buf = new byte[len.Value];
-        for (int i = 0; i < buf.Length; i++)
-        {
-            ulong? b = r.ReadBits(8);
-            if (b is null) return null;
-            buf[i] = (byte)b.Value;
-        }
-        int n = buf.Length;
-        while (n > 0 && buf[n - 1] == 0) n--;
-        if (n == 0) return "";
-        byte[] core = buf[..n];
-        bool ascii = true;
-        foreach (byte b in core)
-        {
-            if (b >= 0x80) { ascii = false; break; }
-        }
-        if (ascii)
-        {
-            return new string(core.Select(b => (char)b).ToArray());
-        }
-        return TchTextCodec.DecodeByteString(core);
-    }
-
-    private static int LayoutOf(string guid)
-    {
-        if (guid.Length < 32 || !char.IsDigit(guid[4]) || !char.IsDigit(guid[16]) || !char.IsDigit(guid[30]))
-        {
-            return -1;
-        }
-        return (guid[4] - '0') * 100 + (guid[16] - '0') * 10 + (guid[30] - '0');
     }
 }

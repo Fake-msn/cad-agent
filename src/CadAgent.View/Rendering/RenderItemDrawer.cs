@@ -597,11 +597,18 @@ public sealed class RenderItemDrawer
 
         if (decision == RenderDecision.Simplified)
         {
-            // 简化条：基线处 1px 横线（宽=字符数×世界字高×0.6×缩放），不画字形。
+            // 简化条：每行基线处 1px 横线（宽=该行字数×世界字高×0.6×缩放），不画字形。
             if (item.TextHeight <= 0 || fontPx <= 0) return;
-            double width = item.Text.Length * item.TextHeight * _options.Text.WidthPerHeight * p.Scale;
-            if (width <= 0) return;
-            ctx.DrawLine(pen, new Point(sx, sy), new Point(sx + width, sy));
+            string[] simplifiedLines = item.Text.Split('\n');
+            double lineStep = RenderTextMetrics.Height(item.Text, item.TextHeight) / Math.Max(1, simplifiedLines.Length) * p.Scale;
+            for (int li = 0; li < simplifiedLines.Length; li++)
+            {
+                string line = simplifiedLines[li].Replace("\r", string.Empty);
+                double width = line.Length * item.TextHeight * _options.Text.WidthPerHeight * p.Scale;
+                if (width <= 0) continue;
+                double ly = sy - (simplifiedLines.Length - 1 - li) * lineStep;
+                ctx.DrawLine(pen, new Point(sx, ly), new Point(sx + width, ly));
+            }
             return;
         }
 
@@ -763,8 +770,8 @@ public sealed class RenderItemDrawer
             double h = item.TextHeight;
             if (!double.IsFinite(h) || h <= 0) return false;
             (double sx, double sy) = p.WorldToScreen(item.Points[0].X, item.Points[0].Y);
-            double w = (item.Text?.Length ?? 0) * h * textWidthPerHeight * p.Scale;
-            double sh = h * p.Scale;
+            double w = RenderTextMetrics.Width(item.Text, h, textWidthPerHeight) * p.Scale;
+            double sh = RenderTextMetrics.Height(item.Text, h) * p.Scale;
             if (!double.IsFinite(sx) || !double.IsFinite(sy) || !double.IsFinite(w) || !double.IsFinite(sh)) return false;
             double left = Math.Min(sx, sx + w), right = Math.Max(sx, sx + w);
             box = new ScreenBox(left, sy - sh, right, sy);

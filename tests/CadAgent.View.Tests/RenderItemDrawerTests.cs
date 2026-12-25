@@ -251,6 +251,24 @@ public class RenderItemDrawerTests
     }
 
     [AvaloniaFact]
+    public void Text_Multiline_Simplified_DrawsOneBarPerLine()
+    {
+        // 两行 3px 字高（Refined → 简化条）：第一行条在基线上方 1 个字高，第二行条在基线。
+        var item = Text("AAAA\nBB", 1, 1, 0.15);
+        var drawer = new RenderItemDrawer();
+        PixelBuffer frame = RenderPixels(ctx =>
+            drawer.Draw(ctx, Projection(), new[] { item }, null, RenderQuality.Refined,
+                new PenResolver(), new TextCache(), null, null));
+        (double bx0, double by) = Projection().WorldToScreen(1, 1);
+        Assert.True(frame.RegionMaxBrightness((int)bx0 + 1, (int)by - 4, (int)bx0 + 5, (int)by - 2) > 100,
+            "第一行简化条须可见");
+        Assert.True(frame.RegionMaxBrightness((int)bx0 + 1, (int)by - 1, (int)bx0 + 5, (int)by + 1) > 100,
+            "第二行简化条须可见");
+        Assert.True(frame.RegionMaxBrightness((int)bx0 + 1, (int)by - 2, (int)bx0 + 5, (int)by - 1) < 200,
+            "行间不应整段糊成一片");
+    }
+
+    [AvaloniaFact]
     public void Text_FullGlyph_RegionAboveBaseline_IsBright()
     {
         // 对照：8px 字号（Refined ≥6 → 画字形），同一探针带（基线上方 2–3px）必须亮

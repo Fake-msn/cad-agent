@@ -1,5 +1,6 @@
 using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data;
+using CadAgent.Data.Tarch;
 using CadAgent.View.ViewModels;
 
 namespace CadAgent.View.Tests;
@@ -45,6 +46,16 @@ public class SupportMatrixNotesTests
     }
 
     [Fact]
+    public void Build_MultiLeaderUnlitSessionMatrix_OnlyAnnotationWarning()
+    {
+        var census = new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_MULTILEADER", 5) });
+
+        IReadOnlyList<string> notes = SupportMatrixNotes.Build(census, TchSessionSupportMatrix.Empty);
+
+        Assert.Equal(new[] { "含 5 个未解析天正标注对象（仅警示，不阻断修改）" }, notes);
+    }
+
+    [Fact]
     public void Build_NoSupportedClasses_OnlyUnparsedLine()
     {
         var census = new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_OPACITY_TEST", 3) });
@@ -57,7 +68,7 @@ public class SupportMatrixNotesTests
     [Fact]
     public void Build_AnnotationOnlyUnsupported_OnlyAnnotationWarning()
     {
-        var census = new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_MULTILEADER", 5) });
+        var census = new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_MTEXT", 5) });
 
         IReadOnlyList<string> notes = SupportMatrixNotes.Build(census, TchSupportMatrix.Instance);
 
@@ -70,7 +81,7 @@ public class SupportMatrixNotesTests
         var census = new UnparsedCensus(new[]
         {
             new UnparsedClassBrief("TCH_OPENING", 20),
-            new UnparsedClassBrief("TCH_MULTILEADER", 5),
+            new UnparsedClassBrief("TCH_MTEXT", 5),
             new UnparsedClassBrief("TCH_WALL", 40),
         });
 

@@ -66,9 +66,10 @@ internal sealed class TchBitWriter
         }
     }
 
-    public void InlineStr(string s)
+    public void InlineStr(string s) => InlineStr(Encoding.ASCII.GetBytes(s));
+
+    public void InlineStr(byte[] bytes)
     {
-        byte[] bytes = Encoding.ASCII.GetBytes(s);
         BitShort8(bytes.Length + 1);
         foreach (byte b in bytes)
         {
@@ -182,6 +183,41 @@ internal static class TchSyntheticPayloads
         return new TchRawPayload(handle, "TCH_TEXT", classBytes, layerHandle,
             TextBytes: null, HandleBytes: null, ClassBytes: classBytes,
             EntityMode: entityMode, OwnerBlockHandle: ownerBlockHandle);
+    }
+
+    /// <summary>AC1018 V5 TCH_MULTILEADER 类数据流（两行文本 + 锚点 raw point2d + 引线点）。</summary>
+    public static TchRawPayload MultiLeaderV5(
+        ulong handle, ulong? layerHandle, string line1, string line2,
+        double x, double y, double paperHeight = 3.5, double scale = 100.0)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(scale);
+        w.BitDouble(0.0);
+        w.Bits(0, 8);
+        w.BitLongZero(); // TEntityFields count=0（测试用最小形态）
+        w.Bits(3, 8);    // TDbSymbWithText ver
+        w.BitDouble(paperHeight);
+        w.BitDouble(0.0);
+        w.BitShort8(7);
+        w.Bits(3, 8);    // ML ver2
+        w.Bits(1, 8);
+        w.RawDouble(x);
+        w.RawDouble(y);
+        w.BitDouble(0.5);
+        w.Bits(0, 8);
+        w.InlineStr(line1);
+        w.InlineStr(line2);
+        w.Bits(1, 8);    // leader point count
+        w.RawDouble(x + 1.0);
+        w.RawDouble(y + 1.0);
+        w.BitDouble(3.0);
+        w.BitDouble(-1000.0);
+        w.Bits(3, 8);
+        w.BitDouble(0.0);
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_MULTILEADER", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
     }
 
     /// <summary>AC1027 V10 TCH_DIMENSION2（layout 0：Y=0x76/xor=0；加密串 + 文本流）。</summary>
