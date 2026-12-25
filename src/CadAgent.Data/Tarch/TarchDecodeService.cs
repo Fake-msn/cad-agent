@@ -32,6 +32,11 @@ public static class TarchDecodeService
         foreach (var layer in doc.Layers)
             layerNames[layer.Handle] = layer.Name;
 
+        // 块记录句柄→块名（T2b R-2 空间归属）：块内实体 OwnerBlockHandle→"block:{块名}"。
+        var blockNames = new Dictionary<ulong, string>();
+        foreach (var br in doc.BlockRecords)
+            blockNames[br.Handle] = br.Name;
+
         var records = new List<TarchDecodedRecord>();
         foreach (var payload in reader.TchPayloads.Items)
         {
@@ -39,7 +44,15 @@ public static class TarchDecodeService
             string? layer = payload.LayerHandle is ulong lh && layerNames.TryGetValue(lh, out var name)
                 ? name
                 : null;
-            records.Add(DecodeOne(payload, handle, layer));
+            string? space = payload.EntityMode switch
+            {
+                2 => null,
+                1 => "paper",
+                _ => payload.OwnerBlockHandle is ulong oh && blockNames.TryGetValue(oh, out var bn)
+                    ? "block:" + bn
+                    : "block:" + (payload.OwnerBlockHandle?.ToString("X") ?? "?"),
+            };
+            records.Add(DecodeOne(payload, handle, layer, space));
         }
         return records;
     }
@@ -49,18 +62,21 @@ public static class TarchDecodeService
     /// + 继续，绝不把异常抛给批次（一个坏对象不杀整图解码）。internal 缝供测试直钉兜底形态
     /// （行为与 <see cref="DecodeFile"/> 逐条 try/catch 语义逐字一致）。
     /// </summary>
-    internal static TarchDecodedRecord DecodeOne(TchRawPayload payload, string handle, string? layer)
+    internal static TarchDecodedRecord DecodeOne(TchRawPayload payload, string handle, string? layer, string? space = null)
     {
+        TarchDecodedRecord result;
         try
         {
             var record = TarchAssembler.Decode(handle, payload.DxfClassName, layer, payload.RawBytes);
             record = OverlayDimension2(payload, handle, layer, record);
-            return record ?? FallbackWithDimensionRun(payload, handle, layer, "decode-error: NotDecodable");
+            result = record ?? FallbackWithDimensionRun(payload, handle, layer, "decode-error: NotDecodable");
         }
         catch (Exception ex)
         {
-            return FallbackWithDimensionRun(payload, handle, layer, "decode-error: " + ex.GetType().Name);
+            result = FallbackWithDimensionRun(payload, handle, layer, "decode-error: " + ex.GetType().Name);
         }
+        // T2b 空间归属（R-2）：三条返回路（成功/OverlayDimension2/兜底）统一盖 Space。
+        return space is null ? result : result with { Space = space };
     }
 
     /// <summary>

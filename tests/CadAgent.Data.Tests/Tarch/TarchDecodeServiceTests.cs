@@ -51,4 +51,16 @@ public class TarchDecodeServiceTests
         Assert.Equal("污水", ok.Properties["PIPE_SYSTEM_NAME"]);
         Assert.DoesNotContain(ok.Warnings, w => w.StartsWith("decode-error: ", StringComparison.Ordinal));
     }
+
+    [SkippableFact]
+    public void DecodeFile_AssignsSpace_BlockVsModel()
+    {
+        var path = TarchSpecimens.ArchS1();
+        Skip.If(path is null, "arch-s1 标本不在场");
+        var records = TarchDecodeService.DecodeFile(path!);
+        var inBlock = records.Single(r => r.Handle == "1D4F");
+        Assert.Equal("block:R54QA3H5", inBlock.Space);
+        var model = records.Single(r => r.Handle == "12");
+        Assert.Null(model.Space);
+    }
 }
