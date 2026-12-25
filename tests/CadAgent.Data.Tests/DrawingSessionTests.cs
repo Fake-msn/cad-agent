@@ -193,7 +193,9 @@ public class DrawingSessionTests : IDisposable
     [Fact]
     public void Load_Dwg_WorkingWithPersistedCensus_DoesNotRereadSource()
     {
-        // persisted 非 Empty → 用之，不重读源（性能/行为保持）：源损坏也不影响加载。
+        // persisted census 非 Empty → census 用之，不重读源。Important #3 起：persistedTch 缺失时
+        // 会尝试从源 DWG 重建 overlay，但源损坏（不可读）须优雅回退 persistedTch ?? Empty 不中断载入
+        // （overlay Empty → 会话有效矩阵全 false，TCH_WALL 仍按未解析/只读处理）。
         string dwg = DxfFixture.CreateTempDwg(DxfFixture.AddSampleLine);
         string working = DrawingSession.WorkingPathFor(dwg);
         try
@@ -205,6 +207,8 @@ public class DrawingSessionTests : IDisposable
             Assert.Equal(2, session.Unparsed.TotalCount); // Yellow 证据保持
             Assert.Equal(working, session.SourcePath);
             Assert.Single(session.Summarize().Entities); // working 仍是持久编辑态
+            Assert.True(session.TchOverlay.IsEmpty); // 源不可读 → overlay 回退 Empty（不假称已解析）
+            Assert.False(session.TchSupport.IsSupported("TCH_WALL"));
         }
         finally
         {

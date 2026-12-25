@@ -1,0 +1,108 @@
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text.Json;
+using CadAgent.Core.Cad.Tarch;
+
+namespace CadAgent.Data.Tarch;
+
+/// <summary>
+/// TCH overlay 侧车（&lt;projectDir&gt;/.cadagent/tch-overlay.json）：working copy 丢失 TCH 载荷后
+/// 二次加载仍可渲染已解类。约定镜像 <see cref="UnparsedCensusStore"/> / <see cref="TarchDecodeStore"/>：
+/// SourcePath+SourceHash 失配/损坏一律 fail-closed 空；Save 尽力写 + 原子写；单文件多源互斥限制同前者。
+/// </summary>
+public static class TchOverlayStore
+{
+    private sealed record PointDto(double X, double Y);
+    private sealed record PolylineDto(IReadOnlyList<PointDto> Points, bool Closed);
+    private sealed record WallDto(string Handle, string DxfClass, string? Layer, string? Space,
+        IReadOnlyList<PolylineDto> Polylines);
+    private sealed record Sidecar(string SourcePath, string SourceHash,
+        IReadOnlyList<WallDto> Walls, IReadOnlyList<TarchDecodedRecord> DimRecords, string? Producer = null);
+
+    /// <summary>写入侧车标（"CadAgent/&lt;版本&gt;"）：仅可观测；载入忽略，不参与信任判定。</summary>
+    private static readonly string ProducerId =
+        "CadAgent/" + (typeof(TchOverlayStore).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? typeof(TchOverlayStore).Assembly.GetName().Version?.ToString() ?? "unknown");
+
+    private static string SidecarPath(string projectDir) =>
+        Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+
+    private static string HashOf(string sourcePath)
+    {
+        using var fs = File.OpenRead(sourcePath);
+        return Convert.ToHexString(SHA256.HashData(fs));
+    }
+
+    /// <summary>
+    /// 载入（fail-closed）：SourcePath+SourceHash 全匹配且载荷元素全合法才返回 overlay；
+    /// sidecar 缺失/损坏/源变化/元素非法（null 元素、必填字段缺失、列表字段 null）→ 一律 Empty。
+    /// </summary>
+    public static TchOverlay Load(string projectDir, string sourcePath)
+    {
+        string p = SidecarPath(projectDir);
+        if (!File.Exists(p) || !File.Exists(sourcePath)) return TchOverlay.Empty;
+        try
+        {
+            var sc = JsonSerializer.Deserialize<Sidecar>(File.ReadAllText(p), TarchJson.Opts);
+            if (sc == null || sc.SourcePath != Path.GetFullPath(sourcePath)
+                || sc.SourceHash != HashOf(sourcePath)
+                || sc.Walls == null || sc.DimRecords == null)
+                return TchOverlay.Empty;
+            var walls = sc.Walls.Select(w =>
+            {
+                if (w is null || string.IsNullOrEmpty(w.Handle) || string.IsNullOrEmpty(w.DxfClass)
+                    || w.Polylines is null)
+                    throw new InvalidOperationException("Invalid tch-overlay wall entry");
+                var polylines = w.Polylines.Select(pl =>
+                {
+                    if (pl is null || pl.Points is null)
+                        throw new InvalidOperationException("Invalid tch-overlay polyline entry");
+                    return new TchGeomPolyline(pl.Points.Select(pt =>
+                        pt is null ? throw new InvalidOperationException("Invalid tch-overlay point")
+                        : (pt.X, pt.Y)).ToList(), pl.Closed);
+                }).ToList();
+                return new TchGeomRecord(w.Handle, w.DxfClass, w.Layer, w.Space, polylines);
+            }).ToList();
+            // 镜像 TarchDecodeStore.ValidateRecords：null 元素/必填缺失/列表字段 null → 判损坏降级 Empty，
+            // 绝不把坏记录递给下游（T3/T4 消费 DimRecords 时会直接取字段）。
+            foreach (TarchDecodedRecord r in sc.DimRecords)
+                if (r is null || string.IsNullOrEmpty(r.Handle) || string.IsNullOrEmpty(r.DxfClass)
+                    || r.TextItems is null || r.Properties is null || r.Warnings is null)
+                    throw new InvalidOperationException("Invalid tch-overlay dim record");
+            return new TchOverlay(walls, sc.DimRecords);
+        }
+        catch { return TchOverlay.Empty; }
+    }
+
+    /// <summary>
+    /// 写 sidecar（幂等复写）：camelCase + 枚举字符串 + WhenWritingNull（同 <see cref="TarchJson.Opts"/>）。
+    /// 尽力写：只读项目/占用/路径不支持 → false 不抛；原子写（tmp + Move overwrite）不损既有 sidecar。
+    /// </summary>
+    /// <returns>true=已落盘；false=尽力写失败（权限/占用/不支持），sidecar 保持原状。</returns>
+    public static bool Save(string projectDir, string sourcePath, TchOverlay overlay)
+    {
+        try
+        {
+            string p = SidecarPath(projectDir);
+            Directory.CreateDirectory(Path.GetDirectoryName(p)!);
+            var sc = new Sidecar(
+                Path.GetFullPath(sourcePath),
+                HashOf(sourcePath),
+                overlay.Walls.Select(w => new WallDto(
+                    w.Handle, w.DxfClass, w.Layer, w.Space,
+                    w.Polylines.Select(pl => new PolylineDto(
+                        pl.Points.Select(pt => new PointDto(pt.X, pt.Y)).ToList(), pl.Closed)).ToList())).ToList(),
+                overlay.DimRecords.ToList(),
+                ProducerId);
+            string tmp = p + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(sc, TarchJson.Opts));
+            File.Move(tmp, p, overwrite: true);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+}

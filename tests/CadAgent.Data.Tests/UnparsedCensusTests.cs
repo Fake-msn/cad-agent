@@ -103,6 +103,28 @@ public class UnparsedCensusTests
 
 
     [Fact]
+    public void SplitBy_MatrixSplitsSupportedAndUnsupported()
+    {
+        var census = new UnparsedCensus(new[]
+        {
+            new UnparsedClassBrief("TCH_WALL", 40),
+            new UnparsedClassBrief("TCH_DIMENSION2", 6),
+            new UnparsedClassBrief("TCH_OPENING", 20),
+        });
+
+        UnparsedSplit split = census.SplitBy(CadAgent.Core.Cad.Tarch.TchSupportMatrix.Instance);
+
+        Assert.Equal(46, split.SupportedCount);
+        Assert.Equal(20, split.UnsupportedCount);
+        Assert.Equal(2, split.Supported.Count);
+        Assert.Equal("TCH_OPENING", Assert.Single(split.Unsupported).CppClassName);
+
+        UnparsedSplit none = census.SplitBy(new CadAgent.Core.EmptySupportMatrix());
+        Assert.Equal(0, none.SupportedCount);
+        Assert.Equal(66, none.UnsupportedCount);
+    }
+
+    [Fact]
     public void Summarize_IncludesUnparsedBriefs_SeparateFromGraphUnknowns()
     {
         // 合成 session（ctor census 参）：空 doc + census TCH_WALL×2 → Summarize().Unparsed 2 条 UnknownBrief(Handle="")

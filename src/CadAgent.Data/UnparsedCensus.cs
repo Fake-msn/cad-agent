@@ -2,10 +2,18 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using CadAgent.Core;
 
 namespace CadAgent.Data;
 
 public sealed record UnparsedClassBrief(string CppClassName, int Count);
+
+/// <summary>census 按支持矩阵拆分结果（点亮口径）：已支持类/未支持类各自的类清单与对象计数。</summary>
+public sealed record UnparsedSplit(
+    int SupportedCount,
+    int UnsupportedCount,
+    IReadOnlyList<UnparsedClassBrief> Supported,
+    IReadOnlyList<UnparsedClassBrief> Unsupported);
 
 /// <summary>
 /// 读取器通知 census：ACadSharp 3.8.35 将未列自定义类（天正 TCH_*）读为 UnknownEntity
@@ -44,6 +52,29 @@ public sealed record UnparsedCensus
                     $"Unparsed census count {total} exceeds MaxTotalCount {MaxTotalCount}");
         }
         return checked((int)total);
+    }
+
+    /// <summary>按支持矩阵拆分 census（点亮口径，R-5）：Supported=matrix.IsSupported 的类及对象数。</summary>
+    public UnparsedSplit SplitBy(ISupportMatrix matrix)
+    {
+        ArgumentNullException.ThrowIfNull(matrix);
+        var supported = new List<UnparsedClassBrief>();
+        var unsupported = new List<UnparsedClassBrief>();
+        int supportedCount = 0, unsupportedCount = 0;
+        foreach (UnparsedClassBrief c in Classes)
+        {
+            if (matrix.IsSupported(c.CppClassName))
+            {
+                supported.Add(c);
+                supportedCount = checked(supportedCount + c.Count);
+            }
+            else
+            {
+                unsupported.Add(c);
+                unsupportedCount = checked(unsupportedCount + c.Count);
+            }
+        }
+        return new UnparsedSplit(supportedCount, unsupportedCount, supported, unsupported);
     }
 
     public static readonly UnparsedCensus Empty = new(Array.Empty<UnparsedClassBrief>());

@@ -1,0 +1,17 @@
+using CadAgent.Core.Cad.Tarch;
+
+namespace CadAgent.Data.Tarch;
+
+/// <summary>
+/// DrawingSession 携带的已解 TCH 产物（点亮类）：TCH_WALL 几何 + TCH_DIMENSION2 量测记录。
+/// 只含已点亮类；其余天正类不进 overlay（仍按 census 未解析披露）。不可变。
+/// </summary>
+public sealed record TchOverlay(
+    IReadOnlyList<TchGeomRecord> Walls,
+    IReadOnlyList<TarchDecodedRecord> DimRecords)
+{
+    public static readonly TchOverlay Empty =
+        new(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>());
+
+    public bool IsEmpty => Walls.Count == 0 && DimRecords.Count == 0;
+}

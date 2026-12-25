@@ -122,6 +122,7 @@ public static class RenderModelBuilder
         int skipped = 0;
         foreach (Entity e in session.Doc.Entities)
             Append(e, items, ref skipped, Affine.Identity, rotationDeg: 0, heightScale: 1, byBlockColor: null, depth: 0);
+        items.AddRange(TchRenderItems.Build(session));
         skippedCount = skipped;
         return items;
     }

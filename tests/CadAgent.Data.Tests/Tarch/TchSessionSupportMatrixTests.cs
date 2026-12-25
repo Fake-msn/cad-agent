@@ -1,0 +1,107 @@
+using CadAgent.Core;
+using CadAgent.Core.Cad.Tarch;
+using CadAgent.Data;
+using CadAgent.Data.Tarch;
+
+namespace CadAgent.Data.Tests.Tarch;
+
+/// <summary>
+/// 会话级有效支持矩阵（终审 Critical #1）：静态 TchSupportMatrix 只判「解码器已点亮」，
+/// TchSessionSupportMatrix 进一步要求本次会话 overlay 中该类确有解码产物——overlay 空全 false；
+/// 墙 overlay 只点亮 TCH_WALL；量测 overlay 只点亮 TCH_DIMENSION2；未点亮类永不放行。
+/// </summary>
+public class TchSessionSupportMatrixTests
+{
+    private static TchOverlay WallOverlay() => new(
+        new[]
+        {
+            new TchGeomRecord("A1", "TCH_WALL", "WALL", null,
+                new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false) }),
+        },
+        Array.Empty<TarchDecodedRecord>());
+
+    private static TchOverlay DimOverlay()
+    {
+        var run = new TchDimensionRunView(0, 0, 0, 0, 50.0, null,
+            new[] { 100.0 }, new[] { "100" }, null);
+        var rec = new TarchDecodedRecord("D1", "TCH_DIMENSION2", TarchEntityKind.Dimension, "DIM", null,
+            Array.Empty<string>(), new Dictionary<string, string?>(), Array.Empty<TchPointTriple>(),
+            "none", 10, Array.Empty<string>(), run);
+        return new TchOverlay(Array.Empty<TchGeomRecord>(), new[] { rec });
+    }
+
+    [Fact]
+    public void For_EmptyOverlay_SupportsNothing()
+    {
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(TchOverlay.Empty);
+
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+        Assert.False(matrix.IsSupported("TCH_DIMENSION2"));
+        Assert.False(matrix.IsSupported("TCH_OPENING"));
+        Assert.False(matrix.IsSupported(null!));
+    }
+
+    [Fact]
+    public void For_WallOverlay_OnlyDimensionFalse()
+    {
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(WallOverlay());
+
+        Assert.True(matrix.IsSupported("TCH_WALL"));
+        Assert.False(matrix.IsSupported("TCH_DIMENSION2"));
+        Assert.False(matrix.IsSupported("TCH_OPENING"));
+    }
+
+    [Fact]
+    public void For_DimOverlay_OnlyDimensionTrue()
+    {
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(DimOverlay());
+
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+        Assert.True(matrix.IsSupported("TCH_DIMENSION2"));
+        Assert.False(matrix.IsSupported("TCH_OPENING"));
+    }
+
+    [Fact]
+    public void For_OverlayWithUnlitClass_StillNotSupported()
+    {
+        // 未点亮类即使出现在 overlay 载荷里也不得被有效矩阵放行（静态矩阵合取门禁）。
+        var overlay = new TchOverlay(
+            new[]
+            {
+                new TchGeomRecord("A1", "TCH_OPENING", "WALL", null,
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false) }),
+            },
+            Array.Empty<TarchDecodedRecord>());
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.False(matrix.IsSupported("TCH_OPENING"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+    }
+
+    [Fact]
+    public void For_WallAndDimOverlay_BothClassesSupported()
+    {
+        var overlay = new TchOverlay(WallOverlay().Walls, DimOverlay().DimRecords);
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_WALL"));
+        Assert.True(matrix.IsSupported("TCH_DIMENSION2"));
+        Assert.False(matrix.IsSupported("TCH_OPENING"));
+    }
+
+    [Fact]
+    public void DxfSourceWithRealTchEntity_NoOverlay_SessionMatrixDoesNotLightWall()
+    {
+        string dxf = DxfFixture.CreateTempTchDxf(withClass: true);
+        try
+        {
+            DrawingSession session = DrawingSession.Load(dxf);
+
+            Assert.False(session.TchSupport.IsSupported("TCH_WALL"));
+            Assert.Equal(GateLevel.Yellow, GateDetector.Inspect(session.Summarize(), session.TchSupport).Level);
+        }
+        finally { File.Delete(dxf); }
+    }
+}

@@ -648,16 +648,17 @@ git commit -m "feat(drawing): DrawingSession 单读捕获 TCH overlay（墙几�
 
 ---
 
-### Task 4: View 渲染注入（`TchRenderItems` + `RenderModelBuilder` + Locked 文案）
+### Task 4: View 渲染注入（`TchRenderItems` + `RenderModelBuilder` + Locked 文案 + MainViewModel overlay 接线）
 
 **Files:**
 - Create: `src/CadAgent.View/Rendering/TchRenderItems.cs`
 - Modify: `src/CadAgent.View/Rendering/RenderModel.cs:119-127`（`Build(session, out skipped)` 末尾追加 `items.AddRange(TchRenderItems.Build(session));`）
 - Modify: `src/CadAgent.View/Editing/EditRouting.cs:40-43`（Locked 分支按 `tch:` 前缀区分文案）
+- Modify: `src/CadAgent.View/ViewModels/MainViewModel.cs:42-55`（载入 persistedTch → 传入 `DrawingSession.Load` → 非空时保存 overlay 侧车；补 `using CadAgent.View.ViewModels` 已有、追加 `using CadAgent.Data.Tarch;`）
 - Test: `tests/CadAgent.View.Tests/TchRenderItemsTests.cs`
 
 **Interfaces:**
-- Consumes: `TchOverlay`、`TchGeomRecord`、`TarchDecodedRecord`、`DimGeomAdapter.AdaptTarch(records) → (Dims, Warnings)`、`RenderModelBuilder.LayerColorRgb(Layer?)`、`RenderItem` record
+- Consumes: `TchOverlay`、`TchGeomRecord`、`TarchDecodedRecord`、`DimGeomAdapter.AdaptTarch(records) → (Dims, Warnings)`、`RenderModelBuilder.LayerColorRgb(Layer?)`、`RenderItem` record、`TchOverlayStore.Load/Save`、`DrawingSession.Load(..., TchOverlay? persistedTch = null)`
 - Produces: `TchRenderItems.HandlePrefix = "tch:"`；`TchRenderItems.Build(DrawingSession session)`；`TchRenderItems.Build(TchOverlay overlay, CadDocument doc) → IReadOnlyList<RenderItem>`
 
 - [ ] **Step 1: Write the failing test**
@@ -758,6 +759,35 @@ public class TchRenderItemsTests
 
         Assert.Equal(EditSpaceIntent.Locked, route.Intent);
         Assert.Equal("天正对象只读（已解析显示，不参与编辑）", route.Reason);
+    }
+
+    [Fact]
+    public void MainViewModel_LoadsPersistedTchOverlay_AndPassesToSession()
+    {
+        string dxf = DxfFixture.CreateTempDxf(DxfFixture.AddSampleLine);
+        string projectDir = Directory.CreateTempSubdirectory("view-tch-overlay").FullName;
+        try
+        {
+            var overlay = new TchOverlay(
+                new[]
+                {
+                    new TchGeomRecord("A1", "TCH_WALL", "WALL", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 0.0) }, false) }),
+                },
+                Array.Empty<TarchDecodedRecord>());
+            Assert.True(TchOverlayStore.Save(projectDir, dxf, overlay));
+
+            var vm = new CadAgent.View.ViewModels.MainViewModel(dxf, projectDir);
+
+            Assert.Null(vm.ErrorMessage);
+            Assert.False(vm.Session.TchOverlay.IsEmpty);
+            Assert.Contains(vm.Items, i => i.Handle == "tch:A1:0" && i.Kind == RenderKind.Polyline && i.Locked);
+        }
+        finally
+        {
+            File.Delete(dxf);
+            try { Directory.Delete(projectDir, true); } catch { }
+        }
     }
 }
 ```
@@ -892,6 +922,20 @@ public static class TchRenderItems
                 hit.Handle.StartsWith(TchRenderItems.HandlePrefix, StringComparison.Ordinal)
                     ? "天正对象只读（已解析显示，不参与编辑）"
                     : "视口边框只读");
+```
+
+`src/CadAgent.View/ViewModels/MainViewModel.cs` 修改（顶部 usings 追加 `using CadAgent.Data.Tarch;`；try 块约 :43-49）：
+
+```csharp
+            var persisted = UnparsedCensusStore.LoadTrusted(projectDir, drawingPath, out bool verifiedEmpty);
+            var persistedTch = TchOverlayStore.Load(projectDir, drawingPath);
+            _session = DrawingSession.Load(drawingPath, persisted, verifiedEmpty, persistedTch);
+            if (!verifiedEmpty && File.Exists(drawingPath))
+            {
+                _ = UnparsedCensusStore.Save(projectDir, drawingPath, _session.Unparsed);
+                if (!_session.TchOverlay.IsEmpty)
+                    _ = TchOverlayStore.Save(projectDir, drawingPath, _session.TchOverlay);
+            }
 ```
 
 - [ ] **Step 4: Run test to verify it passes**
@@ -1205,8 +1249,7 @@ public class TchSupportMatrixLightUpTests
 
             IReadOnlyList<string> notes = SupportMatrixNotes.Build(census, TchSupportMatrix.Instance);
             Assert.Contains(notes, n => n == "含 159 个未解析天正对象，显示不完整（只读审查）");
-            Assert.Contains(notes, n => n == "另 46 个已支持天正对象已解析显示（TCH_DIMENSION2 6、TCH_WALL 40）"
-                || n == "另 46 个已支持天正对象已解析显示（TCH_WALL 40、TCH_DIMENSION2 6）");
+            Assert.Contains(notes, n => n == "另 46 个已支持天正对象已解析显示（TCH_WALL 40、TCH_DIMENSION2 6）");
 
             // 渲染注入：40 墙折线 + 25 尺寸段线（#65 golden tarchDimension2=25），全部 Locked
             List<RenderItem> tchItems = vm.Items.Where(i => i.Handle.StartsWith(TchRenderItems.HandlePrefix)).ToList();
@@ -1230,7 +1273,7 @@ public class TchSupportMatrixLightUpTests
 }
 ```
 
-> 注：`SupportMatrixNotes` 的类清单顺序由 `SplitBy` 遍历 `census.Classes` 顺序决定（`UnparsedCensus` 按计数降序：TCH_TEXT 48、TCH_WALL 40、…、TCH_DIMENSION2 6）→ 实际输出应为 `TCH_WALL 40、TCH_DIMENSION2 6`。实现后按实测把断言收紧为唯一精确串。
+> 注：`SupportMatrixNotes` 的类清单顺序由 `SplitBy` 遍历 `census.Classes` 顺序决定（`FromNotifications` 按计数降序：TCH_TEXT 48、TCH_WALL 40、…、TCH_DIMENSION2 6）→ 唯一精确串为 `TCH_WALL 40、TCH_DIMENSION2 6`（断言已钉）。
 
 - [ ] **Step 2: Run test to verify it fails**
 
@@ -1263,3 +1306,31 @@ git commit -m "test(view): elec-tdbe-01 支持矩阵点亮端到端验收（205�
 - **Spec 覆盖**：§11 解析支持矩阵渐进点亮 → Task 1/5/6；§4.2 闸口 → Task 5（R-6）；§7.6 停损披露 → R-2/R-7 Deferred；`UnparsedCensus` 防假 Green → Task 5 拆分不改变未点亮类拦截语义。
 - **接口一致**：`TchOverlay(Walls, DimRecords)` / `IsEmpty`（Task 2）被 Task 3/4 使用；`TchRenderItems.HandlePrefix`（Task 4）被 Task 4 测试与 Task 6 使用；`UnparsedSplit`/`SplitBy`（Task 5）被 `SupportMatrixNotes` 与 Task 6 使用；`TchSupportMatrix.Instance`（Task 1）被 Task 5 闸口、`SupportMatrixNotes` 调用、Task 6 测试使用。
 - **已知需实现时核对**：`LayoutViewportContext` 构造签名（Task 4 测试）、`DimGeomAdapter.AdaptTarch` 对 `TCH_DIMENSION2` 的 `MeasurementLabels` 配对行为（影响 Task 4 文本项与 Task 6 文本项计数，以实测为准）、`doc.Layers`/`doc.BlockRecords` 在 `new CadDocument()` 上的可枚举性（Task 3 测试）。
+
+---
+
+## 验收记录（2026-12-26，Task 6 收口）
+
+**端到端验收测试**：`tests/CadAgent.View.Tests/TchSupportMatrixLightUpTests.cs`
+（`ElecTdbe01_LitClasses_RenderedAndCensusSplit_SidecarRestoredOnReopen`，SkippableFact；标本 `elec-tdbe-01.dwg` 先 `File.Copy` 到临时目录再打开，标本目录不落 sidecar）。
+
+命令：`dotnet test tests/CadAgent.View.Tests/CadAgent.View.Tests.csproj --filter "FullyQualifiedName~TchSupportMatrixLightUp"`
+结果：通过 1，失败 0，跳过 0（耗时 5 s）。说明：Task 1-5 已在 HEAD 5dc3b2d 落地，本测试写时即全链 GREEN（计划 Step 2 的「先红」为计划编写时点预期）。
+
+**实测数字（elec-tdbe-01，只信实测）**：
+
+- census：`TotalCount = 205`；`SplitBy(TchSupportMatrix.Instance)` → 已支持 46（`TCH_WALL 40`、`TCH_DIMENSION2 6`）+ 未解析 159。类分布（census 顺序）：`TCH_TEXT 48、TCH_WALL 40、TCH_DRAWINGNAME 33、TCH_MULTILEADER 28、TCH_OPENING 20、TCH_COLUMN 18、TCH_CABLETRY 7、TCH_DIMENSION2 6、TCH_EFITTING 3、TCH_RECT 1、TCH_MTEXT 1`。
+- 警示文案（`SupportMatrixNotes.Build`，两条精确串均命中）：
+  - `含 159 个未解析天正对象，显示不完整（只读审查）`
+  - `另 46 个已支持天正对象已解析显示（TCH_WALL 40、TCH_DIMENSION2 6）`
+- 渲染注入（`tch:` 句柄）：共 65 项 = 墙折线 40（`RenderKind.Polyline`）+ 尺寸段线 25（`RenderKind.Line`）+ 标注文本 **0**（`RenderKind.Text`）；65/65 `Locked=true`。
+  - 文本项实测为 0：6 条 `TCH_DIMENSION2` 记录的 `DimensionRun.ObjectScale` 均为空（V5 旧格式路未给比例），按 R-4「无比例则不出文字，不造假字高」不产 `Text`；另 `MeasurementLabels` 仅 1 条（`101BA9C`，labels=1 与 meas=1 配对），其余 5 条 labels=0。与期望不冲突，按实测记录。
+- sidecar：首次打开写出 `.cadagent/tch-overlay.json`；二次 `new MainViewModel(work, projectDir)` 经侧车恢复 overlay，`Unparsed.TotalCount = 205`、墙折线 40、尺寸段线 25（与首次一致）。
+
+**全量门禁**：`dotnet test CadAgent.sln`（worktree 根目录，EXIT=0）
+11 个测试程序集全部通过：通过 4292，失败 0，跳过 47，总计 4339
+（`Core 687/0/0`、`Data 1608/0/6`、`View 748/0/3`、`Cli 593/0/14`、`Acceptance 194/0/0`、`Acad 201/0/24`、`Zwcad 16/0/0`、`Llm 40/0/0`、`Report 31/0/0`、`PerfBaseline 98/0/0`、`TArchBridge 76/0/0`；Skip 为环境/标本门控）。
+
+**人工 UI 复验**：本验收在无 GUI 环境执行，未启动桌面窗口。状态栏文案由本 e2e 断言（`SupportMatrixNotes` 精确串）+ `UnparsedStateNoteHeadlessTests` 合成窗口测试覆盖；画布 40 墙 + 25 段线及只读路由文案「天正对象只读（已解析显示，不参与编辑）」由 e2e 渲染断言 + `TchRenderItemsTests.EditRouting_LockedTchHandle_ReasonIsTchReadOnly` 覆盖。产品窗口内的人工目视复验留待人工步骤。
+
+**残余限制（Deferred，沿用计划 R 节）**：① 未点亮 9 类（`TCH_TEXT 48` 等共 159 个）的解码需逐类 census+RE，后续切片；② CLI 闸口矩阵接线；③ 布局幅面视口内模型不含 TCH（仅模型幅面全图注入）；④ TCH 编辑写回不做（只读图元）；⑤ `TchOverlayStore` 沿用单文件多源互斥限制（同 `UnparsedCensusStore`）；⑥ View `EditViewModel` 审计字段 `unparsedCount` 仍记 census 总数；⑦ TCH_DIMENSION2 标注文本在无 `ObjectScale` 时不显示（如实测 elec-tdbe-01 文本项为 0）。
