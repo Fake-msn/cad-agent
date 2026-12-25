@@ -9,8 +9,9 @@ using CadAgent.View.Services;
 namespace CadAgent.View.ViewModels;
 
 /// <summary>手动编辑工具（计划4 T9）。Select 为默认选择工具，不产生编辑。
-/// SetText=「改文字」入口（项2 T4 只加枚举/kind，UI 接线在 T5）；追加在末尾不改既有序值。</summary>
-public enum EditTool { Select, Line, Text, Move, Delete, ChangeLayer, InsertBlock, SetText }
+/// SetText=「改文字」入口（项2 T4 只加枚举/kind，UI 接线在 T5）；追加在末尾不改既有序值。
+/// Rect/Polyline=manual-room 切片 Task 5 GUI 绘图工具（两工具 kind 均为 add-polyline）。</summary>
+public enum EditTool { Select, Line, Text, Move, Delete, ChangeLayer, InsertBlock, SetText, Rect, Polyline }
 
 /// <summary>编辑结果：Ok/TxId/Error（请求被拒于执行之前时 TxId 为空）；Warning 为编辑后回归警告
 /// （视图闭环 T7，镜像 CLI run-regression，观察性非阻塞）。Yellow 闸口警示通道自防假 Green T3
@@ -95,6 +96,35 @@ public sealed class EditViewModel
         var args = new Dictionary<string, object?> { ["x1"] = x1, ["y1"] = y1, ["x2"] = x2, ["y2"] = y2, ["layer"] = layer };
         AddSpace(args, space, layout);
         return ApplyAsync(EditTool.Line, JsonSerializer.SerializeToElement(args));
+    }
+
+    /// <summary>矩形（manual-room T5）：两对角点 → 4 顶点闭合 LwPolyline（kind add-polyline）。
+    /// 宽或高为 0（含负向对角）→ 执行前拒绝，不留审计、无 tx。</summary>
+    public Task<EditResult> DrawRectAsync(double x1, double y1, double x2, double y2,
+        string? layer = null, string? space = null, string? layout = null)
+    {
+        if (x1 == x2 || y1 == y2)
+            return Task.FromResult(new EditResult(false, "", "矩形宽高不能为 0"));
+        var args = new Dictionary<string, object?>
+        {
+            ["points"] = new[] { x1, y1, x2, y1, x2, y2, x1, y2 },
+            ["closed"] = true,
+            ["layer"] = layer,
+        };
+        AddSpace(args, space, layout);
+        return ApplyAsync(EditTool.Rect, JsonSerializer.SerializeToElement(args));
+    }
+
+    /// <summary>闭合多段线（manual-room T5）：points 为偶数个坐标（≥3 点）→ 闭合 LwPolyline
+    /// （kind add-polyline）。点不足/奇数个 → 执行前拒绝，不留审计、无 tx。</summary>
+    public Task<EditResult> DrawPolylineAsync(IReadOnlyList<double> points,
+        string? layer = null, string? space = null, string? layout = null)
+    {
+        if (points.Count < 6 || points.Count % 2 != 0)
+            return Task.FromResult(new EditResult(false, "", "多段线至少 3 个点且坐标为偶数个"));
+        var args = new Dictionary<string, object?> { ["points"] = points, ["closed"] = true, ["layer"] = layer };
+        AddSpace(args, space, layout);
+        return ApplyAsync(EditTool.Polyline, JsonSerializer.SerializeToElement(args));
     }
 
     public Task<EditResult> AddTextAsync(double x, double y, string text, double height,
@@ -439,6 +469,8 @@ public sealed class EditViewModel
         EditTool.ChangeLayer => "change-layer",
         EditTool.InsertBlock => "insert-block",
         EditTool.SetText => "set-text",
+        EditTool.Rect => "add-polyline",
+        EditTool.Polyline => "add-polyline",
         _ => throw new ArgumentOutOfRangeException(nameof(tool), tool, "未知编辑工具")
     };
 }

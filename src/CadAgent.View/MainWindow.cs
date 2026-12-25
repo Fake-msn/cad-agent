@@ -183,6 +183,12 @@ public sealed class MainWindow : Window
     /// <summary>T9 Move 工具：选中图元的首点（dx/dy 基准）；目标点击后清除。</summary>
     private (double X, double Y)? _moveBase;
 
+    /// <summary>manual-room T5 多段线工具：已点顶点的模型坐标缓冲（点回首点闭环收尾；
+    /// 切换工具/切换幅面清空，防跨工具/跨幅面坐标混用；<see cref="_polyFirstClick"/> 为
+    /// 首击原始画布坐标，闭合容差判定用）。</summary>
+    private readonly List<(double X, double Y)> _polyPoints = new();
+    private (double X, double Y)? _polyFirstClick;
+
     /// <summary>最终审查顺手修（T10 deferred）：预览确认/拒绝按钮的轮次闸。
     /// PreviewReady 处理时置位（启用按钮）；确认/拒绝点击后立即复位（禁用）——
     /// 防纠正循环二次 confirmPlan 时，用户在下一轮 PreviewReady 的 Post 处理前
@@ -706,6 +712,10 @@ public sealed class MainWindow : Window
         // 项2 Plan-2 T5：改文字——点击文字/属性图元（或先用其他工具选中），按 Text content 框内容改写
         // （空=清空；实例级，无块定义确认）。目标须文字类实体或 Insert 属性（AttributeTag）。
         Tool("改文字", EditTool.SetText, "改文字：点击文字/属性图元，用 Text content 框内容改写（空=清空）");
+        // manual-room T5：矩形（两击对角点 → 闭合多段线）/ 多段线（逐点点击，点回首点成环收尾）。
+        // 两者 kind 均为 add-polyline，经既有编辑管道（view-edit 审计 + 准入闸，Yellow 拦）。
+        Tool("矩形", EditTool.Rect, "画矩形：两击对角点 → 闭合多段线（经审计管线，Yellow 图拦）");
+        Tool("多段线", EditTool.Polyline, "画闭合多段线：逐点点击，点回首点成环收尾（模型空间）");
         var undo = new Button
         {
             Content = "Undo",
@@ -2928,6 +2938,8 @@ public sealed class MainWindow : Window
         // 项2 A：布局幅面不再整体禁用（空间守卫下沉到按图元/按点的 EditRouting 判定）。
         Edit.ActiveTool = tool;
         Canvas.SetPendingPoint(null);
+        _polyPoints.Clear(); // manual-room T5：切工具清多段线缓冲（防旧顶点混入新图形）
+        _polyFirstClick = null;
         _moveBase = null;
         SetEditError(null);
         SetEditWarning(""); // T7：切换工具清掉上一次编辑的警示（与错误通道同口径）
@@ -3257,6 +3269,56 @@ public sealed class MainWindow : Window
                 }
                 return true;
 
+            case EditTool.Rect:
+                // manual-room T5：与 Line 同形两击（对角点），两端须同空间；产闭合 4 顶点多段线。
+                if (Canvas.PendingPoint is (double rx1, double ry1))
+                {
+                    if (!TryPointTarget(rx1, ry1, out PointTarget rt1) || !TryPointTarget(wx, wy, out PointTarget rt2))
+                    {
+                        Canvas.SetPendingPoint(null);
+                        return true;
+                    }
+                    Canvas.SetPendingPoint(null);
+                    if (rt1.Intent != rt2.Intent)
+                    {
+                        SetEditError(CrossSpaceMessage); // 跨空间不得混成矩形
+                        return true;
+                    }
+                    _ = RunEditAsync(() => rt1.Intent == EditSpaceIntent.Paper
+                        ? Edit.DrawRectAsync(rt1.X, rt1.Y, rt2.X, rt2.Y, space: PaperSpace, layout: _currentLayoutName)
+                        : Edit.DrawRectAsync(rt1.X, rt1.Y, rt2.X, rt2.Y));
+                }
+                else if (TryPointTarget(wx, wy, out _))
+                {
+                    Canvas.SetPendingPoint((wx, wy)); // 预览锚点存纸坐标（模型幅面=模型坐标）
+                }
+                return true;
+
+            case EditTool.Polyline:
+                // manual-room T5：v1 仅模型空间（纸面点击明文拒绝）；逐点点击，点回首点（容差内）闭环收尾。
+                if (!TryPointTarget(wx, wy, out PointTarget ptp)) return true;
+                if (ptp.Intent != EditSpaceIntent.Model)
+                {
+                    SetEditError("多段线工具仅支持模型空间");
+                    return true;
+                }
+                double closeTol = Canvas.Options.Interaction.PickTolerancePx / Math.Max(Canvas.Scale, 1e-9);
+                if (_polyPoints.Count >= 3 && _polyFirstClick is (double fx, double fy)
+                    && Math.Sqrt((wx - fx) * (wx - fx) + (wy - fy) * (wy - fy)) <= closeTol)
+                {
+                    var flat = new List<double>(_polyPoints.Count * 2);
+                    foreach (var (px, py) in _polyPoints) { flat.Add(px); flat.Add(py); }
+                    _polyPoints.Clear();
+                    _polyFirstClick = null;
+                    Canvas.SetPendingPoint(null);
+                    _ = RunEditAsync(() => Edit.DrawPolylineAsync(flat));
+                    return true;
+                }
+                if (_polyPoints.Count == 0) _polyFirstClick = (wx, wy);
+                _polyPoints.Add((ptp.X, ptp.Y)); // 目标坐标（布局视口内=逆映射模型坐标；模型幅面=原值）
+                Canvas.SetPendingPoint((wx, wy)); // 预览锚点贴画布当前幅面坐标
+                return true;
+
             case EditTool.Text:
                 string text = EditTextInput?.Text ?? "";
                 if (text.Length == 0)
@@ -3439,6 +3501,10 @@ public sealed class MainWindow : Window
             SetEditWarning("");
             EditResult result = await apply();
             SetEditWarning(result.Warning);
+            // 执行前拒绝（矩形零宽高/多段线点数不足等 VM 前置校验）不经 ApplyAsync，
+            // 无 EditCompleted→RefreshAfterEdit 通道；在此把失败原因落到错误行（成功清错仍走
+            // EditCompleted 的 SetEditError(Edit.ErrorMessage)，此处不重复成功路径）。
+            if (!result.Ok && result.Error.Length > 0) SetEditError(result.Error);
         }
         finally { SetEditBusy(false); }
     }
@@ -3515,7 +3581,10 @@ public sealed class MainWindow : Window
         _currentSheetId = sheet.SheetId;
         _currentSheetName = sheet.Name;
         // 切换幅面清除跨空间残留预览锚点/Move 基准（纸面/模型坐标不得混用）。
+        // manual-room T5：多段线未收尾缓冲同步清空（幅面坐标系不同，不得续接）。
         Canvas.SetPendingPoint(null);
+        _polyPoints.Clear();
+        _polyFirstClick = null;
         _moveBase = null;
         _baseStatus = $"{_title} — {items.Count} render items" + _renderConfigNote + DanglingNote;
         if (refit && _canvasControl is { Bounds.Width: > 0, Bounds.Height: > 0 })
