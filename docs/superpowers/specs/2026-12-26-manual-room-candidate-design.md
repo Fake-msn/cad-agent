@@ -43,6 +43,19 @@ semantic make-room --drawing <路径> --handles <h1[,h2,…]> [--name <名>] [--
   - 成功后刷新候选列表（候选 Tab 既有渲染 + 确认/驳回按钮即用）。
 - 按钮走与 CLI 同一服务（`ManualRoomService`，无第二套逻辑）。
 
+### 2.3 GUI 绘图工具（矩形 / 封闭多段线，新）
+
+画布工具条新增两个工具（与既有 Line/Text 同一条链：`EditTool` 枚举 → `OnCanvasToolClick`
+→ `EditViewModel.ApplyAsync` → step kind → tx + 审计；**受既有 Yellow 只读审查闸**）：
+
+- **「矩形」**：点两下（两个对角点）→ 生成闭合 4 点多段线（零宽/零高拒收+提示）。
+- **「多段线」**：逐点点击（≥3 点）→ 双击/右键收尾 → **自动闭合**（IsClosed）多段线；
+  <3 点收尾 → 丢弃+提示，不写图。
+- 新 step kind **`add-polyline`**（Data 处理器 `AddPolylineHandler`，注册进 HandlerRegistry）：
+  params `{points:[x1,y1,x2,y2,…], closed:true, layer?, space?, layout?}`（layer/space/layout
+  口径同 `add-line`：`HandlerHelpers.ResolveLayer` 等）；建 `LwPolyline`（IsClosed=closed）。
+- 画出的封闭多段线即 §2.2 设为房间的直接输入（一键闭环：画→选→设为房间）。
+
 ## 3. 几何判定（Core 纯函数，夹具可测）
 
 输入：文档实体集 + 句柄集 + 容差。规则按序：
@@ -120,6 +133,9 @@ EvidenceHandles，强制 Reset 为待确认）→ 不出现同几何双胞胎；
 - **服务**（`ManualRoomService`）：建候选全字段断言；幂等重设（同哈希=同 Id 更新）；
   同哈希扫描候选去重；名字空→(未命名)；落盘失败不写审计；审计行参数形状。
 - **CLI**：make-room 成功收据+exit 0；各拒收 exit 1+明文（子集覆盖）；R11 句柄双探。
+- **绘图工具**（§2.3）：`add-polyline` 处理器——闭合/开放、layer/space 口径、点序列往返；
+  headless：矩形两击落图（4 点闭合）、多段线 ≥3 点双击收尾、<3 点丢弃、零尺寸拒收；
+  Yellow 图工具被 EditViewModel 准入闸拦（既有闸钉测）。
 - **View**（headless）：设为房间按钮→候选 Tab 出行（含名/面积/待确认）→确认→`/rooms`
   可见+布灯预览过闸；链分歧提示。
 - **真机复验**：16#1116_t3 上 GUI 画 4 线矩形→点选一边→设为房间→确认→布灯真写
@@ -127,5 +143,7 @@ EvidenceHandles，强制 Reset 为待确认）→ 不出现同几何双胞胎；
 
 ## 9. 非目标
 
+- 语义回写图纸本体（房间/标注写进 DWG 文件——语义只进覆盖层，交付走导出通道）
 - 任意 N 线容差闭环图搜索、框选多选、对话 /make-room 命令、旋转矩形自动校正、
-  跨幅面房间、图纸编辑（本切片全为覆盖层操作）。
+  跨幅面房间
+- （已收入范围：GUI 矩形/封闭多段线绘图工具 §2.3——经同一写图闸落工作副本）
