@@ -172,6 +172,7 @@ golden 终态见 `tests/fixtures/dim-audit-golden/*.json`（`ExpectedTarchDimens
 
 - 排除走 `warnings` 披露（`块内/非模型空间 TCH_DIMENSION2 已排除: n 条`，n>0 才发），不改 `dimensionSources` 5 字段、不新增 JSON 键。
 - arch-s3 也有块内记录（−157），非仅 arch-s1（实测修正 plan 预期）。
+- **记录条数口径（2026-12-26 复验实测）**：被排除的块内 `TCH_DIMENSION2` 记录为 arch-s1 **32 条**、arch-s3 **37 条**（运行时 warning 计数即此记录数）；上表「排除条数」是逐段展开后的 `dimensionCount` 差值（262 / 157 段）。T1 报告里「8 handles」仅指截断 200 条孤立锚点样本内的块内 handle，不是全量块内记录数。
 
 ### 7.3 TCH_WALL 几何解码与注入（T4，Task 7b 解码器 + 7c CLI/golden 接线）
 
@@ -221,3 +222,17 @@ golden 终态见 `tests/fixtures/dim-audit-golden/*.json`（`ExpectedTarchDimens
 | Core `CadAgent.Core.Tests.Tarch` | 129/129 通过 |
 | CLI `DimAudit\|ArchInfo` | 27/27 通过 |
 | Data Tests 全量 | 失败 0 / 通过 1586 / 跳过 6 / 总计 1592（6 条跳过为既有语料缺席类，非本次引入） |
+
+### 7.8 复验（2026-12-26，Task 7 之前实现的独立复核）
+
+在最终树 `57a231d` 上对 Task 1–6 实现做独立复验（不依赖此前测试结论）：
+
+- 计划验收测试重跑：`DwgReader_Captures_SpaceOwnership`、`DecodeFile_AssignsSpace_BlockVsModel`、`AdaptTarch_SkipsBlockScopedRecord_WithWarning`、`DecodeFile_SpaceNeverModelOrPaperSpaceBlock` 4/4 通过；`SceneBuilderTests + DimGeomAdapterTarchTests + DimAuditGolden` 30/30 通过。
+- 独立探针（临时测试，跑完删除）对真实标本实测：
+  - `arch-s1` 2287 条记录（模型 2177 / 非模型 110）；`TCH_DIMENSION2` 668 = 模型 636 + 块内 32，模型侧段和 **1746**（== golden `tarchDimension2`）；`TCH_WALL` 305 = 模型 303 + 块内 2。
+  - `arch-s3` `TCH_DIMENSION2` 136 = 模型 99 + 块内 37，模型侧段和 **903**（== golden）；`TCH_WALL` 696 = 模型 681 + 块内 15。
+  - `elec-tdbe-01` `TCH_DIMENSION2` 6 全模型（段和 25 == golden）；`TCH_WALL` 40 全模型。
+  - `arch-s1` dim-audit 视图：`dimensionCount=1758`、`sources=(12,1746,0)`、`anchorTotal=0`、`chainTotal=128`、`TchGeomService` `skipped=0`；warnings 含 `TCH 几何注入: 303 条` 与 `块内/非模型空间 TCH_DIMENSION2 已排除: 32 条`。
+  - `arch-s1` identity 场景 `SceneBuilder.Build`：实体 46928 = 顶层 3311 + INSERT 块展开 43617（块展开真实生效）。
+- golden 自洽：5 个 golden 守恒式 `dimensionCount == ordinary + tarchDimension2 − deduped` 全成立；`ExpectedTarchDimension2` 表（1746/0/903/25/0）与 golden 逐一相等；T1 census（36+0+164=200）守恒（主检出归档副本一致）。
+- 结论：Task 1–6 的实现在最终树上复核通过；本次复验仅新增文档口径澄清（§7.2 记录条数口径）与本节记录，无代码/测试改动。
