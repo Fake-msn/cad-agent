@@ -729,7 +729,7 @@ public sealed class MainWindow : Window
         reject.Click += (_, _) => _ = SignCoreAsync(approved: false);
         RejectButton = reject;
 
-        var signoffStatus = new TextBlock { Margin = new Thickness(6, 2) };
+        var signoffStatus = new TextBlock { Margin = new Thickness(6, 2), TextWrapping = TextWrapping.Wrap };
         SignoffStatus = signoffStatus;
         var signoffError = new TextBlock
         {
@@ -740,7 +740,9 @@ public sealed class MainWindow : Window
         };
         SignoffError = signoffError;
 
-        var signoffTopRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        // UI 重设计修复：悬浮浮卡宽 340，签核行总宽约 700+ 会被排到卡外（Approve/Reject
+        // 不可点）。WrapPanel 按可用宽度换行：340 浮卡内逐行堆叠、经典底栏宽屏保持单行。
+        var signoffTopRow = new WrapPanel { Orientation = Orientation.Horizontal };
         signoffTopRow.Children.Add(signoffHeader);
         signoffTopRow.Children.Add(txSelector);
         signoffTopRow.Children.Add(comment);
