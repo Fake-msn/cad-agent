@@ -335,6 +335,8 @@ public sealed class MainWindow : Window
     private DockPanel? _auditPanel;
     private DockPanel? _signoffPanel;
     private StackPanel? _toolbar;
+    private StackPanel? _toolbarInputs; // T6：工具岛/经典顶栏第二行（文本/块名/字高/缩放/旋转/目标层/错误）
+    private StackPanel? _islandBody;    // T6：工具岛主体（两行），折叠把手切换其显隐
     private TextBlock? _statusText;
 
     /// <summary>悬浮左轨（52px，T4 最小按钮版；T5 完整交互）。</summary>
@@ -343,8 +345,33 @@ public sealed class MainWindow : Window
     /// <summary>悬浮浮卡（标题 + 面板内容宿主；T5 扩展开合/钉住）。</summary>
     public Border? FloatingCard { get; private set; }
 
-    /// <summary>悬浮工具岛（包 _toolbar 的 Border；T6 完整形态）。</summary>
+    /// <summary>悬浮工具岛（T6：圆角 12 + Surface 底 + 投影；内两行工具/输入 + 折叠把手）。</summary>
     public Border? ToolbarIsland { get; private set; }
+
+    // ---- T6：绘制工具 split 下拉（直线/多段线/矩形 收进抽屉）----
+    private EditTool _lastDrawTool = EditTool.Line;
+    private bool _drawDrawerOpen;
+
+    /// <summary>T6：绘制工具主按钮（显示上一次所选绘制工具，默认「直线」；点击即激活上次所选）。</summary>
+    public Button? DrawToolButton { get; private set; }
+
+    /// <summary>T6：绘制工具下拉 ▾ 钮（开合 DrawToolDrawer）。</summary>
+    public Button? DrawToolChevronButton { get; private set; }
+
+    /// <summary>T6：绘制工具抽屉（直线/多段线/矩形 三选项；IsVisible 开合，控件常驻树内）。</summary>
+    public Border? DrawToolDrawer { get; private set; }
+
+    /// <summary>T6：抽屉「直线」选项钮。</summary>
+    public Button? DrawLineOption { get; private set; }
+
+    /// <summary>T6：抽屉「多段线」选项钮。</summary>
+    public Button? DrawPolylineOption { get; private set; }
+
+    /// <summary>T6：抽屉「矩形」选项钮。</summary>
+    public Button? DrawRectOption { get; private set; }
+
+    /// <summary>T6：工具岛折叠把手（切换 _islandBody 显隐；仅悬浮布局存在）。</summary>
+    public Button? FoldIslandButton { get; private set; }
 
     /// <summary>悬浮状态浮签（包 _statusText 的 Border）。</summary>
     public Border? StatusPill { get; private set; }
@@ -760,6 +787,9 @@ public sealed class MainWindow : Window
 
         _toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(4, 2) };
         EditToolbar = _toolbar;
+        // T6：输入控件（文字内容/块名/字高/缩放/旋转°/目标层/错误）拆到第二行，
+        // 工具岛与经典顶栏共用（两行上下叠放）。
+        _toolbarInputs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(4, 2) };
         // T5：幅面选择下拉（入工具栏顶栏，不动主 DockPanel 子序——LastChildFill 教训）。
         // items=幅面名+SheetId；默认首幅面（初始 items 已按首幅面构建，SelectedIndex 先于事件接线）。
         var sheetSelector = new ComboBox
@@ -784,31 +814,53 @@ public sealed class MainWindow : Window
             _toolbar.Children.Add(b);
             return b;
         }
-        Tool("Select", EditTool.Select, "选择：点击选中实体（默认工具）");
-        Tool("Line", EditTool.Line, "画线：第一击设起点，第二击提交（经审计管线）");
-        Tool("Text", EditTool.Text, "文字：先在工具栏输入内容，再点击放置（字高取输入框，默认 3.5）");
-        Tool("Move", EditTool.Move, "移动：点击实体选中，再点击目标点（相对首点位移）");
+        // T6：全中文工具标签。
+        Tool("选择", EditTool.Select, "选择：点击选中实体（默认工具）");
+        // T6：绘制工具（直线/多段线/矩形）收进 split 下拉抽屉——主按钮显示上一次所选绘制工具，
+        // 点击即激活；▾ 开合抽屉选工具（经审计管线，见抽屉选项 tooltip）。
+        var drawBtn = new Button
+        {
+            Content = DrawToolLabel(_lastDrawTool),
+            Margin = new Thickness(2, 0),
+            [ToolTip.TipProperty] = "绘制工具（上一次所选）：点击即激活；▾ 展开选直线/多段线/矩形"
+        };
+        drawBtn.Click += (_, _) => SetActiveTool(_lastDrawTool);
+        DrawToolButton = drawBtn;
+        var drawChevron = new Button
+        {
+            Content = "▾",
+            Margin = new Thickness(0, 0, 2, 0),
+            Padding = new Thickness(6, 0),
+            [ToolTip.TipProperty] = "展开绘制工具：直线 / 多段线 / 矩形"
+        };
+        drawChevron.Click += (_, _) => ShowDrawToolDrawer(!_drawDrawerOpen);
+        DrawToolChevronButton = drawChevron;
+        var drawGroup = new StackPanel { Orientation = Orientation.Horizontal };
+        drawGroup.Children.Add(drawBtn);
+        drawGroup.Children.Add(drawChevron);
+        _toolbar.Children.Add(drawGroup);
+        Tool("文字", EditTool.Text, "文字：先在工具栏输入内容，再点击放置（字高取输入框，默认 3.5）");
+        Tool("移动", EditTool.Move, "移动：点击实体选中，再点击目标点（相对首点位移）");
         // Delete 两段式：首按激活工具 → 画布点击选中 → 再按本按钮确认删除。
         var delete = new Button
         {
-            Content = "Delete",
+            Content = "删除",
             Margin = new Thickness(2, 0),
             [ToolTip.TipProperty] = "选中实体后再次点击确认删除"
         };
         delete.Click += (_, _) => _ = OnDeleteClickAsync();
         _toolbar.Children.Add(delete);
-        Tool("ChangeLayer", EditTool.ChangeLayer, "改层：点击实体选中，再从层下拉选择目标层");
-        Tool("InsertBlock", EditTool.InsertBlock, "插块：先在工具栏输入块名，再点击放置");
-        // 项2 Plan-2 T5：改文字——点击文字/属性图元（或先用其他工具选中），按 Text content 框内容改写
+        Tool("改图层", EditTool.ChangeLayer, "改层：点击实体选中，再从层下拉选择目标层");
+        Tool("插入块", EditTool.InsertBlock, "插块：先在工具栏输入块名，再点击放置");
+        // 项2 Plan-2 T5：改文字——点击文字/属性图元（或先用其他工具选中），按文字内容框内容改写
         // （空=清空；实例级，无块定义确认）。目标须文字类实体或 Insert 属性（AttributeTag）。
-        Tool("改文字", EditTool.SetText, "改文字：点击文字/属性图元，用 Text content 框内容改写（空=清空）");
-        // manual-room T5：矩形（两击对角点 → 闭合多段线）/ 多段线（逐点点击，点回首点成环收尾）。
-        // 两者 kind 均为 add-polyline，经既有编辑管道（view-edit 审计 + 准入闸，Yellow 拦）。
-        Tool("矩形", EditTool.Rect, "画矩形：两击对角点 → 闭合多段线（经审计管线，Yellow 图拦）");
-        Tool("多段线", EditTool.Polyline, "画闭合多段线：逐点点击，点回首点成环收尾（模型空间）");
+        Tool("改文字", EditTool.SetText, "改文字：点击文字/属性图元，用文字内容框内容改写（空=清空）");
+        // manual-room T5：矩形/多段线 与 直线 收进绘制抽屉（见 DrawToolDrawer/PickDrawTool）：
+        // 矩形两击对角点 → 闭合多段线；多段线逐点点击、点回首点成环收尾（kind 均 add-polyline，
+        // 经既有编辑管道：view-edit 审计 + 准入闸，Yellow 拦）。
         var undo = new Button
         {
-            Content = "Undo",
+            Content = "撤销",
             Margin = new Thickness(2, 0),
             IsEnabled = false,
             [ToolTip.TipProperty] = "撤销最近一次编辑事务（StepEngine.Rollback，审计留痕）"
@@ -830,22 +882,23 @@ public sealed class MainWindow : Window
         SubEntityToggle = subEntityToggle;
         _toolbar.Children.Add(subEntityToggle);
 
-        var textInput = new TextBox { Watermark = "Text content", Width = 140, Margin = new Thickness(2, 0) };
+        // T6：中文 watermark（文字内容/块名；字高/缩放/旋转° 原已中文）。
+        var textInput = new TextBox { Watermark = "文字内容", Width = 140, Margin = new Thickness(2, 0) };
         EditTextInput = textInput;
-        _toolbar.Children.Add(textInput);
-        var blockInput = new TextBox { Watermark = "Block name", Width = 120, Margin = new Thickness(2, 0) };
+        _toolbarInputs.Children.Add(textInput);
+        var blockInput = new TextBox { Watermark = "块名", Width = 120, Margin = new Thickness(2, 0) };
         EditBlockInput = blockInput;
-        _toolbar.Children.Add(blockInput);
+        _toolbarInputs.Children.Add(blockInput);
         // 视图闭环 T9：字高/缩放/旋转°输入（镜像 textInput/blockInput 装配模式）。
         var heightInput = new TextBox { Watermark = "字高", Width = 60, Margin = new Thickness(2, 0), Text = "3.5" };
         TextHeightInput = heightInput;
-        _toolbar.Children.Add(heightInput);
+        _toolbarInputs.Children.Add(heightInput);
         var scaleInput = new TextBox { Watermark = "缩放", Width = 60, Margin = new Thickness(2, 0), Text = "1" };
         BlockScaleInput = scaleInput;
-        _toolbar.Children.Add(scaleInput);
+        _toolbarInputs.Children.Add(scaleInput);
         var rotationInput = new TextBox { Watermark = "旋转°", Width = 60, Margin = new Thickness(2, 0), Text = "0" };
         BlockRotationInput = rotationInput;
-        _toolbar.Children.Add(rotationInput);
+        _toolbarInputs.Children.Add(rotationInput);
         var layerSelector = new ComboBox
         {
             ItemsSource = layers.Layers.Select(l => l.Name).ToList(),
@@ -855,7 +908,7 @@ public sealed class MainWindow : Window
         };
         layerSelector.SelectionChanged += OnEditLayerSelected;
         EditLayerSelector = layerSelector;
-        _toolbar.Children.Add(layerSelector);
+        _toolbarInputs.Children.Add(layerSelector);
         var editError = new TextBlock
         {
             Margin = new Thickness(6, 2),
@@ -864,7 +917,10 @@ public sealed class MainWindow : Window
             VerticalAlignment = VerticalAlignment.Center
         };
         EditError = editError;
-        _toolbar.Children.Add(editError);
+        _toolbarInputs.Children.Add(editError);
+
+        // T6：绘制工具抽屉（直线/多段线/矩形）——控件常驻树内，IsVisible 开合。
+        DrawToolDrawer = BuildDrawToolDrawer();
 
         Canvas.ToolClickHandler = OnCanvasToolClick;
 
@@ -1808,7 +1864,12 @@ public sealed class MainWindow : Window
         DockPanel.SetDock(_statusText!, Dock.Bottom); dock.Children.Add(_statusText);
         DockPanel.SetDock(_auditPanel, Dock.Bottom); dock.Children.Add(_auditPanel);
         DockPanel.SetDock(_signoffPanel, Dock.Bottom); dock.Children.Add(_signoffPanel);
-        DockPanel.SetDock(_toolbar!, Dock.Top); dock.Children.Add(_toolbar);
+        // T6：经典顶栏 = 工具行 + 输入行 上下两行（+ 绘制抽屉默认隐藏的一行）。
+        var toolbarRow = new StackPanel { Orientation = Orientation.Vertical };
+        toolbarRow.Children.Add(_toolbar!);
+        if (_toolbarInputs is not null) toolbarRow.Children.Add(_toolbarInputs);
+        if (DrawToolDrawer is Border classicDrawer) toolbarRow.Children.Add(classicDrawer);
+        DockPanel.SetDock(toolbarRow, Dock.Top); dock.Children.Add(toolbarRow);
         DockPanel.SetDock(tabs, Dock.Left); dock.Children.Add(tabs);
         DockPanel.SetDock(_issuesPanel, Dock.Right); dock.Children.Add(_issuesPanel);
         if (StateNote is not null)
@@ -1846,6 +1907,12 @@ public sealed class MainWindow : Window
 
         ToolbarIsland = BuildIsland();
         root.Children.Add(ToolbarIsland);
+        if (DrawToolDrawer is Border drawer)
+        {
+            // T6：绘制抽屉叠在岛上（root 子序在岛之后 → z 更高；常驻树内，IsVisible 开合）。
+            drawer.IsVisible = _drawDrawerOpen;
+            root.Children.Add(drawer);
+        }
         StatusPill = BuildStatusPill();
         root.Children.Add(StatusPill);
 
@@ -1964,21 +2031,122 @@ public sealed class MainWindow : Window
         };
     }
 
-    /// <summary>T4 最小工具岛：包 _toolbar 的 Border（T6 重做两行/抽屉/折叠）。</summary>
+    /// <summary>T6 工具岛：圆角 12 + Surface 底 + 投影；主体两行（工具行 + 输入行），
+    /// 折叠把手（FoldIslandButton）切换 _islandBody 显隐。</summary>
     private Border BuildIsland()
     {
+        _islandBody = new StackPanel { Orientation = Orientation.Vertical };
+        _islandBody.Children.Add(_toolbar!);
+        if (_toolbarInputs is not null) _islandBody.Children.Add(_toolbarInputs);
+
+        var fold = new Button
+        {
+            Content = "收起",
+            Margin = new Thickness(2),
+            Padding = new Thickness(6, 0),
+            MinHeight = 0,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            [ToolTip.TipProperty] = "折叠/展开工具岛",
+        };
+        fold.Click += (_, _) => ToggleIslandFold();
+        FoldIslandButton = fold;
+
+        var outer = new StackPanel { Orientation = Orientation.Vertical };
+        outer.Children.Add(fold);
+        outer.Children.Add(_islandBody);
+
         return new Border
         {
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(0, 8, 0, 0),
-            Padding = new Thickness(4, 2),
+            Padding = new Thickness(4, 2, 4, 4),
             Background = (IBrush?)this.FindResource("SurfaceBrush") ?? Brushes.Black,
             BorderBrush = (IBrush?)this.FindResource("StrokeBrush") ?? Brushes.DimGray,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12),
-            Child = _toolbar,
+            BoxShadow = new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 8, Blur = 24, Spread = 0, Color = Color.FromArgb(0x73, 0, 0, 0) }),
+            Child = outer,
         };
+    }
+
+    /// <summary>T6 绘制工具抽屉（默认收起，控件常驻树内）：直线/多段线/矩形 三选项。</summary>
+    private Border BuildDrawToolDrawer()
+    {
+        Button Option(string label, EditTool tool, string tip)
+        {
+            var b = new Button
+            {
+                Content = label,
+                Margin = new Thickness(2),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                [ToolTip.TipProperty] = tip,
+            };
+            b.Click += (_, _) => PickDrawTool(tool);
+            return b;
+        }
+        var line = Option("直线", EditTool.Line, "画线：第一击设起点，第二击提交（经审计管线）");
+        var polyline = Option("多段线", EditTool.Polyline, "画闭合多段线：逐点点击，点回首点成环收尾（模型空间）");
+        var rect = Option("矩形", EditTool.Rect, "画矩形：两击对角点 → 闭合多段线（经审计管线，Yellow 图拦）");
+        DrawLineOption = line;
+        DrawPolylineOption = polyline;
+        DrawRectOption = rect;
+        var stack = new StackPanel { Orientation = Orientation.Vertical };
+        stack.Children.Add(line);
+        stack.Children.Add(polyline);
+        stack.Children.Add(rect);
+        return new Border
+        {
+            MinWidth = 96,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 96, 0, 0), // 近似落在岛上工具行下方（抽屉浮层）
+            Padding = new Thickness(2),
+            Background = (IBrush?)this.FindResource("SurfaceBrush") ?? Brushes.Black,
+            BorderBrush = (IBrush?)this.FindResource("StrokeBrush") ?? Brushes.DimGray,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            BoxShadow = new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 8, Blur = 24, Spread = 0, Color = Color.FromArgb(0x73, 0, 0, 0) }),
+            Child = stack,
+            IsVisible = false,
+        };
+    }
+
+    /// <summary>T6：绘制工具显示名（主按钮/抽屉统一口径）。</summary>
+    private static string DrawToolLabel(EditTool tool) => tool switch
+    {
+        EditTool.Polyline => "多段线",
+        EditTool.Rect => "矩形",
+        _ => "直线",
+    };
+
+    /// <summary>T6：开合绘制抽屉（IsVisible 切换；控件常驻树内）。</summary>
+    public void ShowDrawToolDrawer(bool open)
+    {
+        _drawDrawerOpen = open;
+        if (DrawToolDrawer is not null) DrawToolDrawer.IsVisible = open;
+    }
+
+    /// <summary>T6：抽屉选绘制工具——记上次所选 + 主按钮文字同步 + 激活工具 + 关抽屉。</summary>
+    public void PickDrawTool(EditTool tool)
+    {
+        if (tool is not (EditTool.Line or EditTool.Polyline or EditTool.Rect)) return;
+        _lastDrawTool = tool;
+        if (DrawToolButton is not null) DrawToolButton.Content = DrawToolLabel(tool);
+        SetActiveTool(tool);
+        ShowDrawToolDrawer(false);
+    }
+
+    /// <summary>T6：工具岛主体当前是否展开（悬浮布局）。</summary>
+    public bool IslandBodyVisible => _islandBody?.IsVisible ?? false;
+
+    /// <summary>T6：折叠把手——切换工具岛主体显隐并同步把手文案。</summary>
+    public void ToggleIslandFold()
+    {
+        if (_islandBody is null) return;
+        _islandBody.IsVisible = !_islandBody.IsVisible;
+        if (FoldIslandButton is not null) FoldIslandButton.Content = _islandBody.IsVisible ? "收起" : "展开";
     }
 
     /// <summary>T4 最小状态浮签：包 _statusText 的 Border。</summary>
@@ -2105,13 +2273,34 @@ public sealed class MainWindow : Window
         _floatCardContentHost = null;
         if (FloatingCard is not null) { FloatingCard.Child = null; FloatingCard.IsVisible = false; }
         if (ToolbarIsland is not null) ToolbarIsland.Child = null;
+        // T6：工具行/输入行/绘制抽屉可能仍挂在旧包装 StackPanel（岛主体或经典顶栏行）内——
+        // 必须先摘离父级，否则换布局重挂同一实例会因“已有父级”失败。
+        DetachFromParent(_toolbar);
+        DetachFromParent(_toolbarInputs);
+        DetachFromParent(DrawToolDrawer);
         if (StatusPill is not null) StatusPill.Child = null;
         if (RailHost is not null) RailHost.Child = null;
         RailHost = null; FloatingCard = null; ToolbarIsland = null; StatusPill = null;
+        _islandBody = null;
+        FoldIslandButton = null;
+        _drawDrawerOpen = false;
+        if (DrawToolDrawer is not null) DrawToolDrawer.IsVisible = false;
         OpenCardPage = null;
         PinnedPage = null;
         RestoreCanvasFullWidth();
         if (_layoutHost is not null) _layoutHost.Content = null;
+    }
+
+    /// <summary>T6：把控件从其父容器摘离（Panel/Border/ContentControl 三种包装）。</summary>
+    private static void DetachFromParent(Control? c)
+    {
+        if (c is null) return;
+        switch (c.Parent)
+        {
+            case Panel p: p.Children.Remove(c); break;
+            case Border b when ReferenceEquals(b.Child, c): b.Child = null; break;
+            case ContentControl cc when ReferenceEquals(cc.Content, c): cc.Content = null; break;
+        }
     }
 
     /// <summary>切换布局：摘旧 → 重建 → 挂 _layoutHost.Content；CurrentLayout 更新，LeftTabs 仅经典非 null。</summary>
@@ -3051,6 +3240,7 @@ public sealed class MainWindow : Window
         _diffBusy = true;
         DiffToggle.IsEnabled = false;
         if (EditToolbar is not null) EditToolbar.IsEnabled = false; // T9：diff 加载期间禁止编辑（互斥）
+        if (_toolbarInputs is not null) _toolbarInputs.IsEnabled = false; // T6：输入行同步禁用
         try
         {
             DiffResult result = await Audit.LoadDiffAsync(txId);
@@ -3075,6 +3265,7 @@ public sealed class MainWindow : Window
             _diffBusy = false;
             DiffToggle.IsEnabled = true;
             if (EditToolbar is not null) EditToolbar.IsEnabled = true;
+            if (_toolbarInputs is not null) _toolbarInputs.IsEnabled = true;
         }
     }
 
@@ -3992,7 +4183,7 @@ public sealed class MainWindow : Window
                 string text = EditTextInput?.Text ?? "";
                 if (text.Length == 0)
                 {
-                    SetEditError("请先输入文本内容（工具栏 Text content 框）");
+                    SetEditError("请先输入文本内容（工具栏文字内容框）");
                     return true;
                 }
                 if (!TryPointTarget(wx, wy, out PointTarget tp)) return true;
@@ -4009,7 +4200,7 @@ public sealed class MainWindow : Window
                 string block = EditBlockInput?.Text ?? "";
                 if (block.Length == 0)
                 {
-                    SetEditError("请先输入块名（工具栏 Block name 框）");
+                    SetEditError("请先输入块名（工具栏块名框）");
                     return true;
                 }
                 if (!TryPointTarget(wx, wy, out PointTarget bp)) return true;

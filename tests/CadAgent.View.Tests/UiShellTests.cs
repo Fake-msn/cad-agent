@@ -240,4 +240,44 @@ public class UiShellTests
         Assert.Equal(3, w.PinnedPage);
         Assert.True(w.FloatingCard.IsVisible);
     }
+
+    /// <summary>T6：工具按钮全中文、旧英文/独立绘制按钮消失、绘制抽屉含 直线/多段线/矩形 三选项。</summary>
+    [AvaloniaFact]
+    public void Toolbar_AllChinese_Labels_AndDrawerContainsThreeDrawTools()
+    {
+        using var f = new UiFixture();
+        var w = f.Window;
+        var texts = w.GetVisualDescendants().OfType<Button>().Select(b => b.Content as string).Where(t => t is not null).ToList();
+        foreach (var zh in new[] { "选择", "文字", "移动", "删除", "改图层", "插入块", "改文字", "撤销", "子图元" })
+            Assert.Contains(zh, texts);
+        // 旧英文与独立绘制按钮不再出现
+        foreach (var en in new[] { "Select", "Line", "ChangeLayer", "InsertBlock", "Undo" })
+            Assert.DoesNotContain(en, texts);
+        Assert.Equal("直线", w.DrawToolButton!.Content);
+        Assert.NotNull(w.DrawToolDrawer);
+        var opts = w.DrawToolDrawer!.GetVisualDescendants().OfType<Button>().Select(b => b.Content as string).ToList();
+        Assert.Contains("直线", opts);
+        Assert.Contains("多段线", opts);
+        Assert.Contains("矩形", opts);
+    }
+
+    /// <summary>T6：抽屉选绘制工具 → 激活该工具 + 主按钮显示上次所选 + 抽屉收起；三选项轮转。</summary>
+    [AvaloniaFact]
+    public void Drawer_PickPolyline_ActivatesTool_AndSplitShowsLastTool()
+    {
+        using var f = new UiFixture();
+        var w = f.Window;
+        w.ShowDrawToolDrawer(true);
+        w.PickDrawTool(EditTool.Polyline); Dispatcher.UIThread.RunJobs();
+        Assert.Equal(EditTool.Polyline, w.Edit!.ActiveTool);
+        Assert.Equal("多段线", w.DrawToolButton!.Content);
+        w.ShowDrawToolDrawer(true);
+        w.PickDrawTool(EditTool.Rect); Dispatcher.UIThread.RunJobs();
+        Assert.Equal(EditTool.Rect, w.Edit.ActiveTool);
+        Assert.Equal("矩形", w.DrawToolButton.Content);
+        w.ShowDrawToolDrawer(true);
+        w.PickDrawTool(EditTool.Line); Dispatcher.UIThread.RunJobs();
+        Assert.Equal(EditTool.Line, w.Edit.ActiveTool);
+        Assert.Equal("直线", w.DrawToolButton.Content);
+    }
 }
