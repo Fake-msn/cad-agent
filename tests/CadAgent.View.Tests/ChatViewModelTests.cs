@@ -123,6 +123,31 @@ public class ChatViewModelTests
         Assert.Contains("已执行", vm.Messages[^1].Text);
         Assert.Equal(planVm.LastTxId, vm.Messages[^1].TxId);
         Assert.Equal("draw:plan", vm.Messages[^1].Route);
+
+        // I-3（spec §2.4/§6.1）：tx_id 三处同 id 对账——内存行已有断言，此处补
+        // ①会话 jsonl 落盘 assistant 记录 TxId；②chat-turn 审计 payload txId。
+        var (records, _) = new ChatSessionStore(f.AgentDir, vm.SessionId).Load();
+        ChatRecord assistantRec = records.Single(r => r.Kind == ChatRecordKinds.AssistantMessage);
+        Assert.Equal(planVm.LastTxId, assistantRec.TxId);
+        Assert.Equal("draw:plan", assistantRec.Route);
+        var turnDocs = f.Audit.ReadAll()
+            .Where(r => r.Entry.Kind == "chat-turn")
+            .Select(r => System.Text.Json.JsonDocument.Parse(r.Entry.ParamsJson))
+            .ToList();
+        try
+        {
+            var assistantTurn = Assert.Single(turnDocs,
+                d => d.RootElement.GetProperty("kind").GetString() == ChatRecordKinds.AssistantMessage);
+            Assert.Equal(planVm.LastTxId, assistantTurn.RootElement.GetProperty("txId").GetString());
+        }
+        finally
+        {
+            foreach (var d in turnDocs) d.Dispose();
+        }
+        // 审计侧 tx-start 快照目录名即 tx_id（StepEngine GUID 事务号）——同一 tx_id 可对账
+        Assert.Contains(f.Audit.ReadAll(),
+            r => r.Entry.Kind == "tx-start"
+                && Path.GetFileName(Path.GetDirectoryName(r.Entry.SnapshotRef)) == planVm.LastTxId);
     }
 
     [Fact]
@@ -132,6 +157,55 @@ public class ChatViewModelTests
         var vm = f.MakeVm(client: new ScriptedLlm("""{"route":"ask","question":"哪几间房？"}"""), profile: LocalProfile);
         await vm.SendAsync("帮我布灯");
         Assert.Equal("哪几间房？", vm.Messages[^1].Text);
+    }
+
+    [Fact]
+    public async Task RouteRequest_SecondTurn_IncludesPriorUserAndAssistant_WithSystemFirst()
+    {
+        // I-1（spec §3/§6.1“指代补全带历史”）：第二轮路由请求必须带上一轮 user+assistant
+        // 历史（system prompt 在首）。判别力：删 ChatViewModel.RouteAsync 的
+        // `msgs.AddRange(history)` 后第二轮请求只剩 system → 本测试必红。
+        using var f = new Fixture();
+        var capture = new CapturingLlm();
+        var vm = f.MakeVm(client: capture, profile: LocalProfile);
+        await vm.SendAsync("第一问");
+        await vm.SendAsync("第二问");
+
+        Assert.Equal(2, capture.Requests.Count);
+        List<ChatMessage> second = capture.Requests[1].ToList();
+        Assert.Equal("system", second[0].Role); // system prompt 恒在首
+        int iPriorUser = second.FindIndex(m => m.Role == "user" && m.Content == "第一问");
+        int iPriorAssistant = second.FindIndex(m => m.Role == "assistant" && m.Content == "继续");
+        int iCurrent = second.FindIndex(m => m.Role == "user" && m.Content == "第二问");
+        Assert.True(iPriorUser > 0, "第二轮路由请求缺上一轮 user 消息");
+        Assert.True(iPriorAssistant > iPriorUser, "第二轮路由请求缺上一轮 assistant 消息或顺序错");
+        Assert.True(iCurrent > iPriorAssistant, "本轮 user 消息须在历史之后");
+    }
+
+    [Fact]
+    public async Task RouteRequest_AfterLoadSession_IncludesLoadedHistory()
+    {
+        // I-1 续聊路径：LoadSession 读回的旧历史也必须喂给路由模型（指代补全不带历史则
+        // “东边那几间也布”接不上）。判别力：删 `msgs.AddRange(history)` 或 LoadSession 的
+        // `_records.AddRange(records)` → 请求缺旧历史 → 红。
+        using var f = new Fixture();
+        var store = new ChatSessionStore(f.AgentDir, "20261224-100000-aaaaaa");
+        store.Append(new ChatRecord("t", ChatRecordKinds.UserMessage, "旧问题", "r-old", f.Session.ComputeHash()));
+        store.Append(new ChatRecord("t", ChatRecordKinds.AssistantMessage, "旧回答", "r-old", f.Session.ComputeHash()));
+        var capture = new CapturingLlm();
+        var vm = f.MakeVm(client: capture, profile: LocalProfile);
+        vm.LoadSession("20261224-100000-aaaaaa");
+        await vm.SendAsync("接着问");
+
+        Assert.Equal(2, vm.Messages.Count(m => m.Role == "user")); // 旧 user + 新 user 行都在
+        List<ChatMessage> req = Assert.Single(capture.Requests).ToList();
+        Assert.Equal("system", req[0].Role);
+        int iOldUser = req.FindIndex(m => m.Role == "user" && m.Content == "旧问题");
+        int iOldAssistant = req.FindIndex(m => m.Role == "assistant" && m.Content == "旧回答");
+        int iNew = req.FindIndex(m => m.Role == "user" && m.Content == "接着问");
+        Assert.True(iOldUser > 0, "续聊路由请求缺载入的旧 user 历史");
+        Assert.True(iOldAssistant > iOldUser, "续聊路由请求缺载入的旧 assistant 历史");
+        Assert.True(iNew > iOldAssistant, "新 user 消息须在载入历史之后");
     }
 
     [Fact]
@@ -172,6 +246,83 @@ public class ChatViewModelTests
         Assert.Equal(ChatRouter.FailClosedText, vm.Messages[^1].Text);
         Assert.Contains("route-retry", File.ReadAllText(ChatFaultLog.PathFor(f.AgentDir)));
         Assert.Equal(2, llm.Calls); // T7 补强：同轮最多 2 次——fail-closed 后不得再打 LLM
+    }
+
+    [Fact]
+    public async Task Route_LlmException_NotRetried_RepliesUnavailable_AndFaultLogged()
+    {
+        // I-2（spec §5.1/§7.1）：归类 LLM 超时/报错（LlmException）→ 不重试（Calls==1）、
+        // 助手行“助手暂不可用：{msg}”、故障日志 component=llm/op=route、无 route-retry。
+        // 判别力：删 catch(LlmException) → 异常抛出无助手行；改成同样重试 → Calls==2；
+        // 漏记故障日志 → faults 断言红。
+        using var f = new Fixture();
+        var llm = new ThrowingLlm("timeout");
+        var vm = f.MakeVm(client: llm, profile: LocalProfile);
+        await vm.SendAsync("帮我布灯");
+
+        Assert.Equal(1, llm.Calls); // LlmException 不可重试：恰好 1 次
+        Assert.Equal(2, vm.Messages.Count);
+        Assert.Equal("assistant", vm.Messages[^1].Role);
+        Assert.Contains("助手暂不可用", vm.Messages[^1].Text);
+        Assert.Contains("timeout", vm.Messages[^1].Text);
+
+        string faults = File.ReadAllText(ChatFaultLog.PathFor(f.AgentDir));
+        Assert.DoesNotContain("route-retry", faults);
+        var lines = faults.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var faultDocs = lines.Select(l => System.Text.Json.JsonDocument.Parse(l)).ToList();
+        try
+        {
+            var llmFault = Assert.Single(faultDocs,
+                d => d.RootElement.GetProperty("component").GetString() == "llm");
+            Assert.Equal("route", llmFault.RootElement.GetProperty("op").GetString());
+            Assert.Equal(nameof(LlmException), llmFault.RootElement.GetProperty("error").GetString());
+            Assert.Equal("timeout", llmFault.RootElement.GetProperty("detail").GetString());
+            // reqId 对账：落盘 user 行与故障日志同 reqId
+            var (records, _) = new ChatSessionStore(f.AgentDir, vm.SessionId).Load();
+            string rowReqId = records.Single(r => r.Kind == ChatRecordKinds.UserMessage).ReqId;
+            Assert.Equal(rowReqId, llmFault.RootElement.GetProperty("reqId").GetString());
+        }
+        finally
+        {
+            foreach (var d in faultDocs) d.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task PersistFailure_ShowsRows_FlagsNotPersisted_AndLogsStoreFault()
+    {
+        // I-4（spec §5.1/§5.2）：对话落盘失败 → 本轮结果照常呈现在界面但标注“未留存”；
+        // 重试一次仍败则提示，不吞对话。故障日志记 component=store, op=append。
+        // 注入：把本轮会话 jsonl 目标预建为**目录**（File.AppendAllText 对目录必抛；
+        // chat/ 目录本身可写 → faults.jsonl 照常落）。AppendRecord 循环 attempt 0/1：
+        // 仅最后一次（attempt==1）写故障+ErrorMessage——若删重试循环或吞异常 → 红。
+        using var f = new Fixture();
+        var vm = f.MakeVm();
+        string sessionPath = Path.Combine(f.AgentDir, "chat", vm.SessionId + ".jsonl");
+        Directory.CreateDirectory(sessionPath); // 目标路径被目录占据 → 追加必失败
+
+        await vm.SendAsync("/help");
+
+        // UI 行照常呈现（user + assistant 都进 _rows，不吞对话）
+        Assert.Equal(2, vm.Messages.Count);
+        Assert.Equal("user", vm.Messages[0].Role);
+        Assert.Equal("/help", vm.Messages[0].Text);
+        Assert.Equal("assistant", vm.Messages[1].Role);
+        Assert.Equal(ChatRouter.HelpText, vm.Messages[1].Text);
+        Assert.Contains("未留存", vm.ErrorMessage ?? "");
+
+        // 故障日志：user + assistant 各一条 store/append（每记录有界重试后仅记一次）
+        string faultsPath = ChatFaultLog.PathFor(f.AgentDir);
+        Assert.True(File.Exists(faultsPath), "落盘失败须写 faults.jsonl（store/append）");
+        var faultLines = File.ReadAllLines(faultsPath).Where(l => !string.IsNullOrWhiteSpace(l)).ToList();
+        Assert.Equal(2, faultLines.Count);
+        foreach (string line in faultLines)
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(line);
+            Assert.Equal("store", doc.RootElement.GetProperty("component").GetString());
+            Assert.Equal("append", doc.RootElement.GetProperty("op").GetString());
+        }
+        Assert.True(Directory.Exists(sessionPath)); // 无部分会话文件落盘
     }
 
     [Fact]
@@ -444,15 +595,33 @@ public class ChatViewModelTests
             => Task.FromResult<IReadOnlyList<string>>(new[] { "fake" });
     }
 
-    /// <summary>捕获全部入站消息（I3 判别式②：LLM 历史镜像不得含明文）；路由一律回 ask。</summary>
+    /// <summary>捕获全部入站消息（I3 判别式②：LLM 历史镜像不得含明文）；路由一律回 ask。
+    /// Requests 按次保存（I-1：逐轮路由请求含历史断言）。</summary>
     private sealed class CapturingLlm : ILlmClient
     {
         public List<ChatMessage> SeenMessages { get; } = new();
+        public List<IReadOnlyList<ChatMessage>> Requests { get; } = new();
         public Task<ChatResponse> ChatAsync(ChatRequest request, CancellationToken ct = default)
         {
+            Requests.Add(request.Messages.ToList());
             SeenMessages.AddRange(request.Messages);
             return Task.FromResult(new ChatResponse(
                 """{"route":"ask","question":"继续"}""", new TokenUsage(1, 1), "fake"));
+        }
+        public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<string>>(new[] { "fake" });
+    }
+
+    /// <summary>路由调用即抛 LlmException（I-2：不重试/助手暂不可用/faults llm/route）。</summary>
+    private sealed class ThrowingLlm : ILlmClient
+    {
+        private readonly string _message;
+        public ThrowingLlm(string message) => _message = message;
+        public int Calls { get; private set; }
+        public Task<ChatResponse> ChatAsync(ChatRequest request, CancellationToken ct = default)
+        {
+            Calls++;
+            return Task.FromException<ChatResponse>(new LlmException(_message));
         }
         public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<string>>(new[] { "fake" });

@@ -299,6 +299,40 @@ public class PlanPreviewViewModelTests
         Assert.DoesNotContain(f.Audit.ReadAll(), r => r.Entry.Kind == "tx-start");
     }
 
+    [Fact]
+    public async Task PreviewInFlight_HoldsSessionGate_OtherAcquirerBlocked()
+    {
+        // I-8④（Ruling 2026-12-26）：spec §3 原“旧预览确认按钮禁用+提示图纸已变，重新生成”
+        // 的显式 stale 确认 UI 方案，由「PlanPreview 预览在途持 _sessionGate（结构性防止确认前
+        // 图纸变化）」替代实现（不另做显式 stale 确认闸）。本测试钉住该结构性保证：
+        // 预览就绪（等待人工确认）期间，另一取闸者短超时取不到闸——图纸不可能在确认前被编辑。
+        // 判别力：若 GenerateAsync 去掉 `await _sessionGate.WaitAsync()` 或不持闸到确认完成，
+        // PreviewReady 时闸可取得 → 本测试必红。若将来解除预览持闸，须重审该替代保证。
+        using var f = new Fixture();
+        var gate = new SemaphoreSlim(1, 1);
+        var vm = new PlanPreviewViewModel(f.Session, f.ProjectDir, f.Audit,
+            new FixedIdentity(new OperatorIdentity("tester", Role.Draw)),
+            new RoleChecker(), gate, new FakeLlmClient(PlanJson), LocalProfile);
+        TaskCompletionSource ready = ReadySignal(vm, out Action handler);
+        try
+        {
+            Task run = vm.GenerateAsync();
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.True(vm.IsPreviewVisible);
+            Assert.True(vm.IsBusy);
+
+            // 另一取闸者（编辑/后台读）短超时取不到——预览在途会话闸被持
+            bool acquired = await gate.WaitAsync(TimeSpan.FromMilliseconds(100));
+            if (acquired) gate.Release(); // 若意外取到，归还避免确认收尾死锁（断言仍会红）
+            Assert.False(acquired, "预览在途期间 _sessionGate 必须被持（结构性防确认前图纸变化）");
+
+            vm.ConfirmPlan(false); // 收尾：拒绝使编排结束并释闸
+            await run.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.Equal(1, gate.CurrentCount); // 闸完整归还
+        }
+        finally { vm.PreviewReady -= handler; }
+    }
+
     // ---- 最终审查 Imp#4：PlanExecuted 释闸后触发（刷新不再绕闸竞态） ----
 
     [Fact]

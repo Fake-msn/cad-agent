@@ -11,6 +11,7 @@ using CadAgent.Data.Chat;
 using CadAgent.Data.Tests;
 using CadAgent.View.Controls;
 using CadAgent.View.ViewModels;
+using System.Reflection;
 using Point = Avalonia.Point;
 
 namespace CadAgent.View.Tests;
@@ -85,9 +86,121 @@ public class ChatPanelHeadlessTests
             Assert.NotNull(window.ChatMessagesList);
             Assert.NotNull(window.SendToChatButton);
             Assert.NotNull(window.ChatCancelButton); // T8 修复轮 1：取消入口控件就位
+            Assert.NotNull(window.ChatStaleBanner);
+            Assert.NotNull(window.ChatSessionSelector);
         }
         finally { Cleanup(window, path, projectDir); }
     }
+
+    [AvaloniaFact]
+    public void LegacyPlanTabAndEntries_Removed()
+    {
+        // I-8③（spec §6.1“对话 Tab 吸收计划页后旧入口归零”）：Tab 头里没有“计划”，
+        // 原计划页控件字段 PlanIntentInput/GeneratePlanButton/FillIntentButton 已删，
+        // 视觉树里也没有旧入口按钮文案（“生成计划”/“从问题填充”）。
+        (MainWindow window, string path, string projectDir) = ShowWindow();
+        try
+        {
+            var headers = window.LeftTabs!.Items.OfType<TabItem>()
+                .Select(t => t.Header as string).ToList();
+            Assert.Contains("对话", headers);
+            Assert.DoesNotContain("计划", headers); // 旧「计划」页已下线
+            var flags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            foreach (string name in new[] { "PlanIntentInput", "GeneratePlanButton", "FillIntentButton" })
+            {
+                Assert.Null(typeof(MainWindow).GetProperty(name, flags));
+                Assert.Null(typeof(MainWindow).GetField(name, flags));
+                Assert.Null(typeof(MainWindow).GetField($"<{name}>k__BackingField", flags));
+            }
+            window.LeftTabs.SelectedIndex = 3;
+            Dispatcher.UIThread.RunJobs();
+            var buttonLabels = window.GetVisualDescendants().OfType<Button>()
+                .Select(b => b.Content as string).ToList();
+            Assert.DoesNotContain("生成计划", buttonLabels);
+            Assert.DoesNotContain("从问题填充", buttonLabels);
+        }
+        finally { Cleanup(window, path, projectDir); }
+    }
+
+    /// <summary>I-8①：预置旧会话文件 → 下拉选中 → 消息行按历史铺进视觉树（续聊铺历史）。</summary>
+    [AvaloniaFact]
+    public void ChatSessionSelector_SelectExisting_RendersHistoryRows()
+    {
+        string path = DxfFixture.CreateTempDxf(_ => { });
+        string projectDir = Path.Combine(Path.GetTempPath(), "cadagent-chatui-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(projectDir);
+        const string oldId = "20261224-100000-aaaaaa";
+        var store = new ChatSessionStore(Path.Combine(projectDir, ".cadagent"), oldId);
+        store.Append(new ChatRecord("t", ChatRecordKinds.UserMessage, "旧需求", "r-old", "old-hash"));
+        store.Append(new ChatRecord("t", ChatRecordKinds.AssistantMessage, "旧回复", "r-old", "old-hash"));
+        var vm = new MainViewModel(path, projectDir);
+        Assert.Null(vm.ErrorMessage);
+        var window = new MainWindow(vm);
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+        try
+        {
+            window.LeftTabs!.SelectedIndex = 3;
+            Dispatcher.UIThread.RunJobs();
+            // 构造尾 RefreshChatSessionList 已列出历史会话（新→旧）。
+            var listed = window.ChatSessionSelector!.ItemsSource!.Cast<string>().ToList();
+            Assert.Contains(oldId, listed);
+
+            window.ChatSessionSelector.SelectedItem = oldId; // 选中即 OnChatSessionSelected → LoadSession
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(oldId, window.Chat!.SessionId);
+            Assert.Equal(2, window.Chat.Messages.Count);
+            // 视觉树真实渲染历史行（ItemTemplate “你：/助手：” 前缀）
+            var texts = window.GetVisualDescendants().OfType<TextBlock>()
+                .Select(t => t.Text ?? "").ToList();
+            Assert.Contains(texts, t => t == "你：旧需求");
+            Assert.Contains(texts, t => t == "助手：旧回复");
+        }
+        finally { Cleanup(window, path, projectDir); }
+    }
+
+    /// <summary>I-8②：ChatStaleBanner.IsVisible 接线——哈希不一致夹具可见，一致夹具隐藏。</summary>
+    [AvaloniaFact]
+    public void ChatStaleBanner_VisibleOnlyWhenHashMismatch()
+    {
+        string path = DxfFixture.CreateTempDxf(_ => { });
+        string projectDir = Path.Combine(Path.GetTempPath(), "cadagent-chatui-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(projectDir);
+        var vm = new MainViewModel(path, projectDir);
+        Assert.Null(vm.ErrorMessage);
+        string currentHash = vm.Session.ComputeHash();
+        string agentDir = Path.Combine(projectDir, ".cadagent");
+        const string staleId = "20261224-100000-aaaaaa";
+        const string freshId = "20261224-100001-bbbbbb";
+        var staleStore = new ChatSessionStore(agentDir, staleId);
+        staleStore.Append(new ChatRecord("t", ChatRecordKinds.UserMessage, "旧需求", "r-old", "old-hash"));
+        staleStore.Append(new ChatRecord("t", ChatRecordKinds.AssistantMessage, "旧回复", "r-old", "old-hash"));
+        var freshStore = new ChatSessionStore(agentDir, freshId);
+        freshStore.Append(new ChatRecord("t", ChatRecordKinds.UserMessage, "新需求", "r-new", currentHash));
+        freshStore.Append(new ChatRecord("t", ChatRecordKinds.AssistantMessage, "新回复", "r-new", currentHash));
+        var window = new MainWindow(vm);
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+        try
+        {
+            window.LeftTabs!.SelectedIndex = 3;
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(window.ChatStaleBanner!.IsVisible); // 初始无会话：隐藏
+
+            window.ChatSessionSelector!.SelectedItem = staleId; // 哈希不一致 → stale
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(window.Chat!.IsStale);
+            Assert.True(window.ChatStaleBanner.IsVisible);
+
+            window.ChatSessionSelector.SelectedItem = freshId; // 哈希一致 → 正常续聊
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(window.Chat.IsStale);
+            Assert.False(window.ChatStaleBanner.IsVisible);
+        }
+        finally { Cleanup(window, path, projectDir); }
+    }
+
 
     [AvaloniaFact]
     public async Task SendSlashRooms_AppendsAssistantMessage()

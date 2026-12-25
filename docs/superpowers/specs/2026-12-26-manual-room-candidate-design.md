@@ -49,8 +49,8 @@ semantic make-room --drawing <路径> --handles <h1[,h2,…]> [--name <名>] [--
 → `EditViewModel.ApplyAsync` → step kind → tx + 审计；**受既有 Yellow 只读审查闸**）：
 
 - **「矩形」**：点两下（两个对角点）→ 生成闭合 4 点多段线（零宽/零高拒收+提示）。
-- **「多段线」**：逐点点击（≥3 点）→ 双击/右键收尾 → **自动闭合**（IsClosed）多段线；
-  <3 点收尾 → 丢弃+提示，不写图。
+- **「多段线」**：逐点点击（≥3 点）→ **点回首点（拾取容差内）成环收尾，自动闭合**；
+  <3 点无收尾动作，切工具/换幅面时清缓冲丢弃（不写图不落审计；已由 EditToolPolylineTests 钉）。
 - 新 step kind **`add-polyline`**（Data 处理器 `AddPolylineHandler`，注册进 HandlerRegistry）：
   params `{points:[x1,y1,x2,y2,…], closed:true, layer?, space?, layout?}`（layer/space/layout
   口径同 `add-line`：`HandlerHelpers.ResolveLayer` 等）；建 `LwPolyline`（IsClosed=closed）。
@@ -134,7 +134,7 @@ EvidenceHandles，强制 Reset 为待确认）→ 不出现同几何双胞胎；
   同哈希扫描候选去重；名字空→(未命名)；落盘失败不写审计；审计行参数形状。
 - **CLI**：make-room 成功收据+exit 0；各拒收 exit 1+明文（子集覆盖）；R11 句柄双探。
 - **绘图工具**（§2.3）：`add-polyline` 处理器——闭合/开放、layer/space 口径、点序列往返；
-  headless：矩形两击落图（4 点闭合）、多段线 ≥3 点双击收尾、<3 点丢弃、零尺寸拒收；
+  headless：矩形两击落图（4 点闭合）、多段线 ≥3 点点回首点收尾闭合、<3 点切工具清缓冲丢弃、零尺寸拒收；
   Yellow 图工具被 EditViewModel 准入闸拦（既有闸钉测）。
 - **View**（headless）：设为房间按钮→候选 Tab 出行（含名/面积/待确认）→确认→`/rooms`
   可见+布灯预览过闸；链分歧提示。
