@@ -41,6 +41,11 @@ public class UnparsedGateCliTests : IDisposable
         UnparsedCensusStore.Save(_project, _drawing,
             new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_WALL", 2) }));
 
+    /// <summary>纯标注 census（TCH_TEXT×2）→ Advisory（仅警示，不阻断修改）。</summary>
+    private void InjectAnnotationCensus() =>
+        UnparsedCensusStore.Save(_project, _drawing,
+            new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_TEXT", 2) }));
+
     private (int code, string stdout, string stderr) Run(params string[] args)
     {
         var outW = new StringWriter(); var errW = new StringWriter();
@@ -141,6 +146,38 @@ public class UnparsedGateCliTests : IDisposable
         var wall = Assert.Single(unparsed.EnumerateArray());
         Assert.Equal("TCH_WALL", wall.GetProperty("CppClassName").GetString());
         Assert.Equal(2, wall.GetProperty("Count").GetInt32());
+    }
+
+    [Fact]
+    public void Intake_AnnotationOnlyUnparsed_AdvisoryExit0()
+    {
+        InjectAnnotationCensus();
+        var (code, stdout, _) = Run("intake", _drawing);
+        Assert.Equal(0, code); // Advisory：仅警示，intake 放行
+        using var doc = JsonDocument.Parse(stdout);
+        Assert.Equal("Advisory", doc.RootElement.GetProperty("level").GetString());
+        string guidance = doc.RootElement.GetProperty("guidance").GetString()!;
+        Assert.Contains("仅警示", guidance);
+        Assert.Contains("不阻断修改", guidance);
+        var unparsed = doc.RootElement.GetProperty("unparsed");
+        var item = Assert.Single(unparsed.EnumerateArray());
+        Assert.Equal("TCH_TEXT", item.GetProperty("CppClassName").GetString());
+    }
+
+    [Fact]
+    public void Run_AnnotationOnlyUnparsed_Advisory_ExecutesNoReject()
+    {
+        InjectAnnotationCensus();
+        string planPath = WritePlan();
+
+        var (code, stdout, stderr) = Run("run", planPath, "--drawing", _drawing);
+
+        Assert.Equal(0, code);
+        Assert.DoesNotContain("只读审查", stderr);
+        Assert.Contains("ok", stdout);
+        var records = AuditRecords();
+        Assert.DoesNotContain(records, r => r.Entry.Kind == "run-rejected");
+        Assert.Contains(records, r => r.Entry.Kind == "tx-commit");
     }
 
     [Fact]

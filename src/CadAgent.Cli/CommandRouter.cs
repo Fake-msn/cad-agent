@@ -105,7 +105,7 @@ public static partial class CommandRouter
     /// Gate-at-run policy (spec hard-req 6; 防假 Green T3 收紧): Yellow/Red 一律拒绝修改——
     /// 未解析对象无句柄/几何，禁触区无法定位，全图级拦截（只读审查）。仅 Green 放行。
     /// </summary>
-    internal static bool GateRefusesRun(GateReport report) => report.Level != GateLevel.Green;
+    internal static bool GateRefusesRun(GateReport report) => GateDetector.BlocksEdits(report);
 
     /// <summary>
     /// 统一读图 + census sidecar 接线（防假 Green T3）：intake/run/skill run/agent/repl/export
@@ -192,7 +192,7 @@ public static partial class CommandRouter
             // 空 census → null → WhenWritingNull 省略（legacy stdout 逐字不变）。
             unparsed = drawing.Unparsed.TotalCount > 0 ? drawing.Unparsed.Classes : null
         }, IntakeJsonOpts));
-        return report.Level switch { GateLevel.Green => 0, GateLevel.Yellow => 2, _ => 3 };
+        return report.Level switch { GateLevel.Green or GateLevel.Advisory => 0, GateLevel.Yellow => 2, _ => 3 };
     }
 
     private static StepEngine Engine(string agentDir, IAuditStore audit, ISemanticGate? semanticGate = null,

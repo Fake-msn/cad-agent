@@ -23,22 +23,30 @@ public class TchSupportMatrixLightUpTests
             var vm = new MainViewModel(work, projectDir);
             Assert.Null(vm.ErrorMessage);
 
-            // census 拆分：205 = 46 已支持（TCH_WALL 40 + TCH_DIMENSION2 6）+ 159 未解析
+            // census 拆分：205 = 94 已支持（TCH_WALL 40 + TCH_DIMENSION2 6 + TCH_TEXT 48）
+            // + 111 未解析（几何类 49 + 纯标注类 62）
             // 会话级有效矩阵：真实 DWG overlay 解出产物 → 已点亮类生效（静态矩阵不单独作为证据）。
             UnparsedCensus census = vm.Session.Unparsed;
             Assert.Equal(205, census.TotalCount);
             UnparsedSplit split = census.SplitBy(vm.Session.TchSupport);
-            Assert.Equal(46, split.SupportedCount);
-            Assert.Equal(159, split.UnsupportedCount);
+            Assert.Equal(94, split.SupportedCount);
+            Assert.Equal(111, split.UnsupportedCount);
 
             IReadOnlyList<string> notes = SupportMatrixNotes.Build(census, vm.Session.TchSupport);
-            Assert.Contains(notes, n => n == "含 159 个未解析天正对象，显示不完整（只读审查）");
-            Assert.Contains(notes, n => n == "另 46 个已支持天正对象已解析显示（TCH_WALL 40、TCH_DIMENSION2 6）");
+            Assert.Contains(notes, n => n == "含 49 个未解析天正几何对象，显示不完整（只读审查）");
+            Assert.Contains(notes, n => n == "含 62 个未解析天正标注对象（仅警示，不阻断修改）");
+            Assert.Contains(notes, n => n == "另 94 个已支持天正对象已解析显示（TCH_TEXT 48、TCH_WALL 40、TCH_DIMENSION2 6）");
 
-            // 渲染注入：40 墙折线 + 25 尺寸段线（#65 golden tarchDimension2=25），全部 Locked
+            // 渲染注入：40 墙折线 + 25 尺寸段线（#65 golden tarchDimension2=25）+ TCH_TEXT 文本，全部 Locked
             List<RenderItem> tchItems = vm.Items.Where(i => i.Handle.StartsWith(TchRenderItems.HandlePrefix)).ToList();
             Assert.Equal(40, tchItems.Count(i => i.Kind == RenderKind.Polyline));
             Assert.Equal(25, tchItems.Count(i => i.Kind == RenderKind.Line));
+            RenderItem sampleText = tchItems.Single(i => i.Handle == "tch:1551C:t");
+            Assert.Equal(RenderKind.Text, sampleText.Kind);
+            Assert.Equal("液位显示仪", sampleText.Text);
+            Assert.Equal(175.0, sampleText.TextHeight, 1);
+            Assert.Equal("TEL_TEXT", sampleText.Layer);
+            Assert.True(sampleText.Locked);
             Assert.All(tchItems, i => Assert.True(i.Locked));
 
             // 侧车已写；二次打开走 working 分支经侧车恢复 overlay（渲染与拆分一致）
@@ -48,6 +56,9 @@ public class TchSupportMatrixLightUpTests
             Assert.Equal(205, second.Session.Unparsed.TotalCount);
             Assert.Equal(40, second.Items.Count(i => i.Handle.StartsWith(TchRenderItems.HandlePrefix) && i.Kind == RenderKind.Polyline));
             Assert.Equal(25, second.Items.Count(i => i.Handle.StartsWith(TchRenderItems.HandlePrefix) && i.Kind == RenderKind.Line));
+            RenderItem secondText = second.Items.Single(i => i.Handle == "tch:1551C:t");
+            Assert.Equal("液位显示仪", secondText.Text);
+            Assert.True(secondText.Locked);
         }
         finally
         {

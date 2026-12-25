@@ -214,4 +214,58 @@ public class GateDetectorTests
         Assert.Equal("TCH_WALL", report.Unsupported[0].CppClassName);
         Assert.Contains("只读审查", report.Guidance);
     }
+
+    // ---- 闸口细化：纯标注未解析仅警示（Advisory），占几何未解析仍阻断 ----
+
+    [Fact]
+    public void Inspect_AnnotationOnlyUnsupported_WithNativeEntity_Advisory_AllowsEdits()
+    {
+        var summary = new DrawingSummary("test.dxf", "AC1027", new[] { "0" },
+            new[] { new EntityBrief("1", "Line", "0") },
+            Array.Empty<UnknownBrief>(),
+            new[] { UnparsedBrief("TCH_TEXT"), UnparsedBrief("TCH_TEXT") });
+        var report = GateDetector.Inspect(summary, new EmptySupportMatrix());
+        Assert.Equal(GateLevel.Advisory, report.Level);
+        Assert.Equal(2, report.Unsupported.Count);
+        Assert.Contains("仅警示", report.Guidance);
+        Assert.Contains("不阻断修改", report.Guidance);
+        Assert.False(GateDetector.BlocksEdits(report));
+    }
+
+    [Fact]
+    public void Inspect_MixedAnnotationAndGeometryUnsupported_Yellow_BlocksEdits()
+    {
+        var summary = new DrawingSummary("test.dxf", "AC1027", new[] { "0" },
+            new[] { new EntityBrief("1", "Line", "0") },
+            Array.Empty<UnknownBrief>(),
+            new[] { UnparsedBrief("TCH_TEXT"), UnparsedBrief("TCH_OPENING") });
+        var report = GateDetector.Inspect(summary, new EmptySupportMatrix());
+        Assert.Equal(GateLevel.Yellow, report.Level);
+        Assert.Equal(2, report.Unsupported.Count);
+        Assert.Contains("只读审查", report.Guidance);
+        Assert.True(GateDetector.BlocksEdits(report));
+    }
+
+    [Fact]
+    public void Inspect_AnnotationOnlyUnsupported_NoNativeEntities_Red()
+    {
+        var summary = new DrawingSummary("test.dxf", "AC1027", new[] { "0" },
+            Array.Empty<EntityBrief>(),
+            Array.Empty<UnknownBrief>(),
+            new[] { UnparsedBrief("TCH_TEXT") });
+        var report = GateDetector.Inspect(summary, new EmptySupportMatrix());
+        Assert.Equal(GateLevel.Red, report.Level);
+        Assert.True(GateDetector.BlocksEdits(report));
+    }
+
+    [Fact]
+    public void Inspect_UnknownNonTchClass_NotAdvisory_FailSafeBlocks()
+    {
+        var summary = new DrawingSummary("test.dxf", "AC1027", new[] { "0" },
+            new[] { new EntityBrief("1", "Line", "0") },
+            new[] { new UnknownBrief("2", "ACME_PROXY", "ACME_PROXY", "Acme") });
+        var report = GateDetector.Inspect(summary, new EmptySupportMatrix());
+        Assert.Equal(GateLevel.Yellow, report.Level);
+        Assert.True(GateDetector.BlocksEdits(report));
+    }
 }

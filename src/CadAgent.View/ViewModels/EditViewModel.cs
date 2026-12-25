@@ -288,11 +288,12 @@ public sealed class EditViewModel
 
         // 准入闸口（最终审查修复①，镜像 CLI RunPlan，spec §4.2）：每次 ApplyAsync 都检
         // （session 已加载，Summarize+Inspect 开销小）。T3 收紧：Red/Yellow 一律拒绝——
-        // 未解析对象无句柄/几何，禁触区无法定位，全图级拦截（Yellow=只读审查）。
+        // 未解析对象无句柄/几何，禁触区无法定位，全图级拦截（Yellow=只读审查）；
+        // 闸口细化：Advisory（纯标注未解析）放行，tx 成功后于 Warning 附警示文案。
         // run-rejected 留痕（Source="view"，params{level,unsupportedCount,unparsedCount,guidance}
         // 镜像 CLI 字段，前后哈希一致——拒绝本身不改图）后拒绝执行，绝不开始 tx。
         GateReport gate = GateDetector.Inspect(_session.Summarize(), _session.TchSupport);
-        if (gate.Level != GateLevel.Green)
+        if (GateDetector.BlocksEdits(gate))
         {
             _audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(),
                 _sessionId, "view", "run-rejected", _session.SourcePath,
@@ -328,6 +329,8 @@ public sealed class EditViewModel
         {
             string regressionWarning = RunRegressionCheck();
             if (regressionWarning.Length > 0) warning = regressionWarning;
+            if (gate.Level == GateLevel.Advisory)
+                warning = warning.Length > 0 ? gate.Guidance + "；" + warning : gate.Guidance;
         }
         return tx.Ok ? new EditResult(true, tx.TxId, "", warning) : new EditResult(false, tx.TxId, tx.Error);
     }
