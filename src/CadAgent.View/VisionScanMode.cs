@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CadAgent.Core;
+using CadAgent.Core.Cad.Tarch;
 using CadAgent.Core.Llm;
 using CadAgent.Data;
 using CadAgent.Data.Semantic;
@@ -142,7 +143,7 @@ internal static class VisionScanMode
         // 3. 准入闸：视觉扫描只读不改图——仅 Red 拒绝（零原生实体，读图无意义）；
         // Yellow 继续（只读审查）。注意与 Cli GateRefusesRun（Level!=Green，修改闸）口径不同：
         // 此处等价判定=Level==Red，Yellow 视觉读图属只读审查放行（绑定约束：Red 拒，Yellow/Green 继续）。
-        var gate = GateDetector.Inspect(doc.Summarize(), new EmptySupportMatrix());
+        var gate = GateDetector.Inspect(doc.Summarize(), TchSupportMatrix.Instance);
         if (gate.Level == GateLevel.Red)
         {
             string gateHash = doc.ComputeHash();

@@ -66,10 +66,10 @@ public class VisionScanModeTests : IDisposable
         File.Delete(_drawing);
     }
 
-    /// <summary>sidecar 注入 census（TCH_WALL×2，源哈希匹配）→ Yellow（有原生+未解析）。</summary>
+    /// <summary>sidecar 注入 census（TCH_OPENING×2，源哈希匹配）→ Yellow（有原生+未解析）。</summary>
     private void InjectCensus(string? drawing = null) =>
         UnparsedCensusStore.Save(_project, drawing ?? _drawing,
-            new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_WALL", 2) }));
+            new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_OPENING", 2) }));
 
     private static ProviderProfile FakeProfile() =>
         new("fake-vl", "https://api.test/v1", "fake-vl", VisionCapable: true, DataPolicy.CloudAllowed, new ProfileLimits());

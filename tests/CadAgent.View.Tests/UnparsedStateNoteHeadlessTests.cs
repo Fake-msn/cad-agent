@@ -40,10 +40,10 @@ public class UnparsedStateNoteHeadlessTests
             });
         }
 
-        /// <summary>sidecar 注入 census（TCH_WALL×2，源哈希匹配）→ 有原生+未解析=Yellow 口径。</summary>
+        /// <summary>sidecar 注入 census（TCH_OPENING×2，源哈希匹配）→ 有原生+未解析=Yellow 口径。</summary>
         public void InjectCensus() =>
             UnparsedCensusStore.Save(ProjectDir, DxfPath,
-                new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_WALL", 2) }));
+                new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_OPENING", 2) }));
 
         public void Dispose()
         {
@@ -92,6 +92,28 @@ public class UnparsedStateNoteHeadlessTests
         finally { window.Close(); }
     }
 
+    [AvaloniaFact]
+    public void LitAndUnlitCensus_StateNoteSplitsCounts()
+    {
+        using var f = new Fixture();
+        UnparsedCensusStore.Save(f.ProjectDir, f.DxfPath, new UnparsedCensus(new[]
+        {
+            new UnparsedClassBrief("TCH_WALL", 2),
+            new UnparsedClassBrief("TCH_OPENING", 1),
+        }));
+        var vm = new MainViewModel(f.DxfPath, f.ProjectDir);
+        var window = new MainWindow(vm, new FixedIdentity(new OperatorIdentity("tester", Role.Draw)));
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+        try
+        {
+            Assert.NotNull(window.StateNote);
+            Assert.Contains("含 1 个未解析天正对象，显示不完整（只读审查）", window.StateNote!.Text);
+            Assert.Contains("另 2 个已支持天正对象已解析显示（TCH_WALL 2）", window.StateNote.Text);
+        }
+        finally { window.Close(); }
+    }
+
     /// <summary>
     /// T5 顺手修①（R10 Minor#4 视图降级钉住）：.dwg working 降级路径——working DXF
     /// 丢失 TCH 对象后，MainViewModel 经 sidecar persisted census 恢复（Load working
@@ -107,7 +129,7 @@ public class UnparsedStateNoteHeadlessTests
         Assert.True(File.Exists(f.WorkingPath));
         Assert.Equal(0, first.Session.Unparsed.TotalCount);
         UnparsedCensusStore.Save(f.ProjectDir, f.DwgPath,
-            new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_WALL", 2) }));
+            new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_OPENING", 2) }));
 
         var vm = new MainViewModel(f.DwgPath, f.ProjectDir); // working 分支 + persisted census 恢复
 

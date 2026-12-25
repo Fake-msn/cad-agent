@@ -662,6 +662,8 @@ public class EditViewModelTests
     /// yields Red (all unknowns unsupported AND nativeCount==Entities.Count==0).
     /// A native Line was removed in the R6 fix round: with a Line present the drawing is
     /// mixed (nativeCount>0) and correctly classifies Yellow, not Red.
+    /// 支持矩阵点亮后 EditViewModel 闸口接 TchSupportMatrix（TCH_WALL lit→Green），
+    /// Red 夹具改用未点亮类 TCH_OPENING。
     /// </summary>
     private static string RedDxf() => DxfFixture.CreateTempDxf(doc =>
     {
@@ -669,8 +671,8 @@ public class EditViewModelTests
         {
             DxfClass = new DxfClass
             {
-                DxfName = "TCH_WALL",
-                CppClassName = "TCH_WALL",
+                DxfName = "TCH_OPENING",
+                CppClassName = "TCH_OPENING",
                 ApplicationName = "Tangent",
                 ClassNumber = 500,
                 IsAnEntity = true,
@@ -858,9 +860,10 @@ public class EditViewModelTests
     // ---- 防假 Green 切片 T3：Yellow（有原生+未解析 census）修改拒绝（只读审查） ----
 
     /// <summary>
-    /// Yellow fixture：原生 Line（nativeCount&gt;0）+ census TCH_WALL×2（Load persisted 参注入，
+    /// Yellow fixture：原生 Line（nativeCount&gt;0）+ census TCH_OPENING×2（Load persisted 参注入，
     /// 等价 sidecar 恢复路径）→ GateDetector 三分判 Yellow。T3 前 Yellow 放行+警示；
     /// T3 起与 Red 同样拒绝：run-rejected 留痕（params 含 level/unparsedCount/guidance）、无 tx。
+    /// 支持矩阵点亮后 TCH_WALL 已支持（lit），故用未点亮类 TCH_OPENING。
     /// </summary>
     [Fact]
     public async Task Edit_YellowUnparsed_RefusedNoTx_RunRejectedAudit()
@@ -868,7 +871,7 @@ public class EditViewModelTests
         string dxf = DxfFixture.CreateTempDxf(DxfFixture.AddSampleLine);
         string projectDir = Path.Combine(Path.GetTempPath(), "cadagent-edit-yellow-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(projectDir, ".cadagent"));
-        var census = new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_WALL", 2) });
+        var census = new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_OPENING", 2) });
         try
         {
             DrawingSession session = DrawingSession.Load(dxf, census);
@@ -908,6 +911,34 @@ public class EditViewModelTests
             Assert.DoesNotContain(records, x => x.Entry.Kind == "step");
             Assert.DoesNotContain(records, x => x.Entry.Kind == "tx-commit");
             Assert.True(audit.VerifyChain(out string error), error);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            File.Delete(dxf);
+            if (Directory.Exists(projectDir)) Directory.Delete(projectDir, true);
+        }
+    }
+
+    [Fact]
+    public async Task Edit_LitOnlyCensus_GateGreen_EditAllowed()
+    {
+        string dxf = DxfFixture.CreateTempDxf(DxfFixture.AddSampleLine);
+        string projectDir = Path.Combine(Path.GetTempPath(), "cadagent-edit-lit-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(projectDir, ".cadagent"));
+        var census = new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_WALL", 2) });
+        try
+        {
+            DrawingSession session = DrawingSession.Load(dxf, census);
+            using var audit = new SqliteAuditStore(Path.Combine(projectDir, ".cadagent", "audit.db"));
+            var vm = new EditViewModel(session, audit, new SnapshotStore(Path.Combine(projectDir, ".cadagent", "snapshots")),
+                new FixedIdentity(new OperatorIdentity("tester", Role.Draw)),
+                new RoleChecker(), projectDir);
+
+            EditResult r = await vm.DrawLineAsync(0, 0, 50, 50);
+
+            Assert.True(r.Ok, r.Error); // 点亮类不再触发只读拦截
+            Assert.NotEqual("", r.TxId);
         }
         finally
         {

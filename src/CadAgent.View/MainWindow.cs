@@ -13,6 +13,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CadAgent.Core;
+using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data.Blocks;
 using CadAgent.Data.Handlers;
 using CadAgent.Data.Rules;
@@ -425,10 +426,9 @@ public sealed class MainWindow : Window
         string agentDir = Path.Combine(vm.ProjectDir, ".cadagent");
         string auditDbPath = Path.Combine(agentDir, "audit.db");
         var stateNotes = new List<string>();
-        // 防假 Green 切片 T3：census 警示——未解析天正对象不进入渲染模型（无句柄/几何），
-        // 显示不完整；修改操作已由 EditViewModel 准入闸全图级拦截（只读审查）。
-        if (vm.Session.Unparsed.TotalCount > 0)
-            stateNotes.Add($"含 {vm.Session.Unparsed.TotalCount} 个未解析天正对象，显示不完整（只读审查）");
+        // 防假 Green 切片 T3 + 支持矩阵点亮：census 警示按矩阵拆分——未点亮类计入「未解析」，
+        // 已点亮类（TCH_WALL/TCH_DIMENSION2）已解析显示（文案单点来源 SupportMatrixNotes）。
+        stateNotes.AddRange(SupportMatrixNotes.Build(vm.Session.Unparsed, TchSupportMatrix.Instance));
         IAuditStore auditStore;
         if (!File.Exists(auditDbPath))
         {
