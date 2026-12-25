@@ -108,4 +108,47 @@ public class DimAuditSpecimenCliTests : IDisposable
             CommandRouter.TryExplodeOverrideForTests = null;
         }
     }
+
+    // extract 接线钉：archinfo extract 的 dimAudit 段必须接 TCH 几何（与 dimaudit 同链）；
+    // 去掉 extract 处 tchGeometry 实参后 elec-tdbe-01 的 anchorTotal 回到 1、本测即红。
+    [SkippableFact]
+    public void Cli_Extract_ElecTdbe01_DimAuditIncludesTchGeometry()
+    {
+        var elec = TarchSpecimens.ElecTdbe01();
+        Skip.If(elec is null, "elec-tdbe-01 标本不在场");
+        var golden = DimAuditGolden.Load("elec-tdbe-01");
+
+        var sw = new StringWriter();
+        var ew = new StringWriter();
+        CommandRouter.TryExplodeOverrideForTests = (workCopy, explodedPath) =>
+        {
+            File.Copy(workCopy, explodedPath, overwrite: true);
+            return new ExplodeResult(true, true, Array.Empty<string>(), Array.Empty<string>(), 0.0, null);
+        };
+        try
+        {
+            var rc = CommandRouter.Run(new[] { "archinfo", "extract", elec!, "--project", _dir }, sw, ew);
+            Assert.Equal(0, rc);
+
+            var json = sw.ToString();
+            using var doc = JsonDocument.Parse(json);
+            var dimAudit = doc.RootElement.GetProperty("dimAudit");
+
+            Assert.Equal("ok", dimAudit.GetProperty("status").GetString());
+            Assert.Equal(golden.DimensionCount, dimAudit.GetProperty("dimensionCount").GetInt32());
+            Assert.Equal(golden.AnchorTotal, dimAudit.GetProperty("anchorTotal").GetInt32());
+            Assert.Equal(golden.ChainTotal, dimAudit.GetProperty("chainTotal").GetInt32());
+            var sources = dimAudit.GetProperty("dimensionSources");
+            Assert.Equal(golden.DimensionSources.TarchDimension2, sources.GetProperty("tarchDimension2").GetInt32());
+            var warnings = dimAudit.GetProperty("warnings").EnumerateArray()
+                .Select(w => w.GetString() ?? string.Empty).ToList();
+            Assert.Contains(warnings, w => w.Contains("TCH 几何注入") && w.Contains("40"));
+
+            Assert.DoesNotMatch(@"[A-Za-z]:[\\/]", json);
+        }
+        finally
+        {
+            CommandRouter.TryExplodeOverrideForTests = null;
+        }
+    }
 }

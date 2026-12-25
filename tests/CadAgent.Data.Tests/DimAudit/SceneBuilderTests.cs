@@ -350,7 +350,10 @@ routes:
             br.Entities.Add(new Insert(br) { InsertPoint = new XYZ(1, 0, 0) }); // 自指（入块即成环）
             doc.Entities.Add(top);
         });
-        Assert.Contains(scene.Entities, e => e.EType == "LINE");
+        // 环守卫短路：自引用子 INSERT 不再展开 → 仅一条 LINE（来自块内 0 号实体）。
+        var line = Assert.Single(scene.Entities);
+        Assert.Equal("LINE", line.EType);
+        Assert.Matches(@"^[0-9A-Fa-f]+:0$", line.HandleHex);
     }
 
     [Fact]
@@ -380,6 +383,66 @@ routes:
     }
 
     [Fact]
+    public void Build_InsertBlock_RotatedScaledArc_TransformsCenterAndBasis()
+    {
+        var (scene, _) = Build(doc =>
+        {
+            var br = new BlockRecord("BA");
+            doc.BlockRecords.Add(br);
+            br.Entities.Add(new Arc
+            {
+                Center = new XYZ(10, 0, 0), Radius = 5, StartAngle = 0, EndAngle = Math.PI / 2,
+            });
+            doc.Entities.Add(new Insert(br)
+            {
+                InsertPoint = new XYZ(100, 0, 0), Rotation = Math.PI / 2, XScale = 2, YScale = 2,
+            });
+        });
+        var arc = Assert.Single(scene.Entities, e => e.EType == "ARC");
+        var pa = arc.ProjectedArc!.Value;
+        // 块内中心 (10,0) → 缩放 2 (20,0) → 旋转 90° (0,20) → 平移 (100,0) = (100,20)
+        Assert.Equal(100, pa.Center.X, 9);
+        Assert.Equal(20, pa.Center.Y, 9);
+        // U=(R,0) 缩放→(10,0) 旋转→(0,10)；V=(0,R) 缩放→(0,10) 旋转→(-10,0)
+        Assert.Equal(0, pa.U.X, 9);
+        Assert.Equal(10, pa.U.Y, 9);
+        Assert.Equal(-10, pa.V.X, 9);
+        Assert.Equal(0, pa.V.Y, 9);
+        Assert.Equal(0, pa.Start, 9);
+        Assert.Equal(Math.PI / 2, pa.Sweep, 9);
+    }
+
+    [Fact]
+    public void Build_InsertBlock_DepthLimit_StopsAt32Levels()
+    {
+        // 33 块链：blocks[31] 内 LINE 在深度 32 展开；blocks[31] 内 INSERT(blocks[32]) 位于深度 32 不再展开
+        // → blocks[32] 内 LINE 不得入场景（上界边界钉）。
+        var (scene, _) = Build(doc =>
+        {
+            const int Count = 33;
+            var blocks = new BlockRecord[Count];
+            for (int i = 0; i < Count; i++)
+            {
+                blocks[i] = new BlockRecord($"DP{i}");
+            }
+            for (int i = 0; i < Count - 1; i++)
+            {
+                blocks[i].Entities.Add(new Insert(blocks[i + 1]) { InsertPoint = new XYZ(0, 0, 0) });
+            }
+            blocks[31].Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) });
+            blocks[32].Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(2, 0, 0) });
+            var top = new Insert(blocks[0]) { InsertPoint = new XYZ(0, 0, 0) };
+            // ACadSharp Insert.AssignDocument 会沿块引用链把后续块自动登记进 doc.BlockRecords，
+            // 故只加 blocks[0]（逐个 Add 会报 DP1 重复）。
+            doc.BlockRecords.Add(blocks[0]);
+            doc.Entities.Add(top);
+        });
+
+        var line = Assert.Single(scene.Entities, e => e.EType == "LINE");
+        Assert.Equal(1.0, line.Points[1].X, 9);
+    }
+
+    [Fact]
     public void Build_TchGeometry_InjectedAsSceneEntities_BlockScopedSkipped()
     {
         var (scene, warnings) = Build(
@@ -396,6 +459,31 @@ routes:
         Assert.StartsWith("tch:", wall.HandleHex);
         Assert.Equal(3, wall.Points.Count);
         AssertAabbNear(new Aabb(0, 0, 100, 50), wall.Bbox);
+        Assert.Contains(warnings, w => w.Contains("TCH 几何注入") && w.Contains("1"));
+    }
+
+    [Fact]
+    public void Build_TchGeometry_SkipsPaperScopedDegenerateAndNonFinite()
+    {
+        var (scene, warnings) = Build(
+            doc => doc.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1, 0, 0) }),
+            tchGeometry: new[]
+            {
+                new TchGeomRecord("P1", "TCH_WALL", "WALL", "paper",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 0.0) }, false) }),
+                new TchGeomRecord("D1", "TCH_WALL", "WALL", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (0.0, 0.0) }, false), // 点数 < 2 → 跳过
+                        new TchGeomPolyline(new[] { (double.NaN, 0.0), (1.0, 0.0) }, false), // 非有限 → 跳过
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (1.0, 0.0) }, true), // 保留
+                    }),
+            });
+
+        var wall = Assert.Single(scene.Entities, e => e.EType == "TCH_WALL");
+        Assert.Equal("tch:D1:0", wall.HandleHex);
+        Assert.True(wall.Closed);
+        Assert.Equal(2, wall.Points.Count);
         Assert.Contains(warnings, w => w.Contains("TCH 几何注入") && w.Contains("1"));
     }
 }

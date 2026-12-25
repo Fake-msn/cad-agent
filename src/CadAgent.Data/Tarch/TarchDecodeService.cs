@@ -44,14 +44,7 @@ public static class TarchDecodeService
             string? layer = payload.LayerHandle is ulong lh && layerNames.TryGetValue(lh, out var name)
                 ? name
                 : null;
-            string? space = payload.EntityMode switch
-            {
-                2 => null,
-                1 => "paper",
-                _ => payload.OwnerBlockHandle is ulong oh && blockNames.TryGetValue(oh, out var bn)
-                    ? "block:" + bn
-                    : "block:" + (payload.OwnerBlockHandle?.ToString("X") ?? "?"),
-            };
+            string? space = TchSpaceOwnership.Label(payload.EntityMode, payload.OwnerBlockHandle, blockNames);
             records.Add(DecodeOne(payload, handle, layer, space));
         }
         return records;

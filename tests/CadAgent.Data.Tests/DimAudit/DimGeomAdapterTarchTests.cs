@@ -135,15 +135,26 @@ public class DimGeomAdapterTarchTests
     // ---------- T2c：块内/非模型空间记录排除 ----------
 
     [Fact]
-    public void AdaptTarch_SkipsBlockScopedRecord_WithWarning()
+    public void AdaptTarch_SkipsBlockScopedRecords_AggregatedWarningCountsAll()
     {
         var run = new TchDimensionRunView(0, 0, 0, 0, null, null, new[] { 100.0 }, Array.Empty<string>(), null);
-        var rec = new TarchDecodedRecord("AB", "TCH_DIMENSION2", TarchEntityKind.Dimension, "PUB_DIM", null,
-            Array.Empty<string>(), new Dictionary<string, string?>(), Array.Empty<TchPointTriple>(),
-            "stream", 10, Array.Empty<string>(), run, "block:B1");
-        var (dims, warnings) = DimGeomAdapter.AdaptTarch(new[] { rec });
+        TarchDecodedRecord Rec(string h, TchDimensionRunView? r, string space) =>
+            new(h, "TCH_DIMENSION2", TarchEntityKind.Dimension, "PUB_DIM", null,
+                Array.Empty<string>(), new Dictionary<string, string?>(), Array.Empty<TchPointTriple>(),
+                "stream", 10, Array.Empty<string>(), r, space);
+        var recs = new[]
+        {
+            Rec("AB", run, "block:B1"),
+            Rec("AC", null, "block:B1"), // 未解出 run 的块内记录同样计入排除（先于 run 检查）
+            Rec("AD", run, "paper"),
+        };
+
+        var (dims, warnings) = DimGeomAdapter.AdaptTarch(recs);
+
         Assert.Empty(dims);
-        Assert.Contains(warnings, w => w.Contains("已排除") && w.Contains("1"));
+        string w = Assert.Single(warnings);
+        Assert.Contains("已排除", w);
+        Assert.Contains("3 条", w);
     }
 
     [Fact]

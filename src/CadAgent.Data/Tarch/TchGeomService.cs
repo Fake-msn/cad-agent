@@ -45,8 +45,19 @@ public static class TchGeomService
             layerNames[layer.Handle] = layer.Name;
         }
 
+        return DecodePayloads(reader.TchPayloads.Items, layerNames, blockNames, out skipped);
+    }
+
+    /// <summary>payload 批解码核心（internal 测试缝）：仅 TCH_WALL；单条异常/结构不符 → skipped++ 并继续。</summary>
+    internal static IReadOnlyList<TchGeomRecord> DecodePayloads(
+        IEnumerable<TchRawPayload> payloads,
+        IReadOnlyDictionary<ulong, string> layerNames,
+        IReadOnlyDictionary<ulong, string> blockNames,
+        out int skipped)
+    {
+        skipped = 0;
         var outList = new List<TchGeomRecord>();
-        foreach (var p in reader.TchPayloads.Items)
+        foreach (var p in payloads)
         {
             if (!string.Equals(p.DxfClassName, "TCH_WALL", StringComparison.OrdinalIgnoreCase))
             {
@@ -55,14 +66,7 @@ public static class TchGeomService
             string? layer = p.LayerHandle is ulong lh && layerNames.TryGetValue(lh, out var ln)
                 ? ln
                 : null;
-            string? space = p.EntityMode switch
-            {
-                2 => null,
-                1 => "paper",
-                _ => p.OwnerBlockHandle is ulong oh && blockNames.TryGetValue(oh, out var bn)
-                    ? "block:" + bn
-                    : "block:" + (p.OwnerBlockHandle?.ToString("X") ?? "?"),
-            };
+            string? space = TchSpaceOwnership.Label(p.EntityMode, p.OwnerBlockHandle, blockNames);
             TchGeomRecord? rec;
             try
             {

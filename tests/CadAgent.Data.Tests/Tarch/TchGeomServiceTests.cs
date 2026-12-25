@@ -1,4 +1,5 @@
 // TchGeomService 单测：真实标本 TCH_WALL 解码计数与样本坐标（SkippableFact 门控标本在场）。
+using ACadSharp.IO;
 using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data.Tarch;
 
@@ -116,5 +117,45 @@ public class TchGeomServiceTests
         Assert.Equal(254468.546, poly.Points[0].Y, 2);
         Assert.Equal(-145370.128, poly.Points[1].X, 2);
         Assert.Equal(254468.546, poly.Points[1].Y, 2);
+    }
+
+    [Fact]
+    public void DecodePayloads_MixedBatch_DecodesWallsFiltersOthersCountsSkipped()
+    {
+        var layerNames = new Dictionary<ulong, string> { [0x10] = "WALL" };
+        var blockNames = new Dictionary<ulong, string> { [0x20] = "B1" };
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.WallV5(0xA1, 0x10, 0, 0, 10, 0),
+            TchSyntheticPayloads.WallV5(0xA2, 0x10, 0, 0, 5, 0, entityMode: 0, ownerBlockHandle: 0x20),
+            new TchRawPayload(0xA3, "TCH_WALL", new byte[] { 1 }, 0x10, ClassBytes: new byte[] { 1 }),
+            TchSyntheticPayloads.Dim2V5(0xA4, 0x10, 0, 0, new[] { 1.0 }), // 非 TCH_WALL 静默忽略
+            TchSyntheticPayloads.WallV5(0xA5, 0x10, 0, 0, 7, 0, entityMode: 0, ownerBlockHandle: 0x99),
+            TchSyntheticPayloads.WallV5(0xA6, 0x99, 0, 0, 8, 0, entityMode: 1),
+        };
+
+        var recs = TchGeomService.DecodePayloads(payloads, layerNames, blockNames, out int skipped);
+
+        Assert.Equal(4, recs.Count);
+        Assert.Equal(1, skipped);
+        Assert.Equal(new[] { "A1", "A2", "A5", "A6" }, recs.Select(r => r.Handle));
+        Assert.Equal("WALL", recs[0].Layer);
+        Assert.Null(recs[0].Space);
+        Assert.Equal("block:B1", recs[1].Space);
+        Assert.Equal("block:99", recs[2].Space);
+        Assert.Equal("paper", recs[3].Space);
+        Assert.Null(recs[3].Layer); // 图层句柄 0x99 未知 → null
+    }
+
+    [Fact]
+    public void TchSpaceOwnership_Label_AllModes()
+    {
+        var blocks = new Dictionary<ulong, string> { [0x20] = "B1" };
+        Assert.Null(TchSpaceOwnership.Label(2, 0x20, blocks));
+        Assert.Equal("paper", TchSpaceOwnership.Label(1, 0x20, blocks));
+        Assert.Equal("block:B1", TchSpaceOwnership.Label(0, 0x20, blocks));
+        Assert.Equal("block:99", TchSpaceOwnership.Label(0, 0x99, blocks));
+        Assert.Equal("block:?", TchSpaceOwnership.Label(0, null, blocks));
+        Assert.Equal("block:?", TchSpaceOwnership.Label(3, null, blocks));
     }
 }

@@ -42,11 +42,8 @@ public class TchWallGeomDecoderTests
         }
     }
 
-    /// <summary>
-    /// 合成 AC1018 V5 TCH_WALL 主数据流：ver=5 → d8/d10 → tbf=3（2 个计数 0）→ fieldCnt=0
-    /// → own 闸 7 → 0x55 字节混淆 blob（plain 位反序 + XOR key）。
-    /// </summary>
-    private static byte[] BuildV5Main(double[] p1, double[] p2, double bulge, byte head = 0x0A)
+    private static void WriteBlobSection(
+        TchTestBitWriter w, double[] p1, double[] p2, double bulge, byte gate, byte head)
     {
         var plain = new byte[0x55];
         WriteDouble(plain, 0x01, p1[0]);
@@ -57,27 +54,40 @@ public class TchWallGeomDecoderTests
         WriteDouble(plain, 0x29, p2[2]);
         WriteDouble(plain, 0x31, bulge);
 
+        bool xorOnly = gate != 7;
         var enc = new byte[0x55];
         byte key = head;
         enc[0] = key;
         for (int i = 1; i < enc.Length; i++)
         {
-            enc[i] = (byte)(((plain[i] ^ key) >> 4) | ((plain[i] ^ key) << 4));
+            byte d = (byte)(plain[i] ^ key);
+            enc[i] = xorOnly ? d : (byte)((d >> 4) | (d << 4));
         }
 
-        var w = new TchTestBitWriter();
-        w.Bits(5, 8);          // ver = 5
-        w.BitDouble(50.0);     // d8
-        w.BitDouble(10.0);     // d10
-        w.Bits(3, 8);          // tbf = 3
-        w.Bits(0, 8);          // tbf&1 计数 = 0
-        w.Bits(0, 8);          // tbf&2 计数 = 0
-        w.BitLongZero();       // fieldCnt = 0
-        w.Bits(7, 8);          // own 闸 v = 7
+        w.Bits((ulong)gate, 8);
         foreach (byte b in enc)
         {
             w.Bits(b, 8);
         }
+    }
+
+    /// <summary>
+    /// 合成 AC1018 TCH_WALL 主数据流：ver=5 → d8/d10 → tbf → 计数 → fieldCnt=0
+    /// → own 闸 7（或 8/9）→ 0x55 字节混淆 blob（闸 7：plain 位反序 + XOR key；闸 !=7：仅 XOR）。
+    /// </summary>
+    private static byte[] BuildV5Main(
+        double[] p1, double[] p2, double bulge, byte head = 0x0A,
+        byte tbf = 3, byte count1 = 0, byte count2 = 0, byte gate = 7)
+    {
+        var w = new TchTestBitWriter();
+        w.Bits(5, 8);          // ver = 5
+        w.BitDouble(50.0);     // d8
+        w.BitDouble(10.0);     // d10
+        w.Bits(tbf, 8);        // tbf
+        if ((tbf & 1) != 0) w.Bits(count1, 8);
+        if ((tbf & 2) != 0) w.Bits(count2, 8);
+        w.BitLongZero();       // fieldCnt = 0
+        WriteBlobSection(w, p1, p2, bulge, gate, head);
         return w.ToArray();
     }
 
@@ -88,23 +98,6 @@ public class TchWallGeomDecoderTests
     /// </summary>
     private static byte[] BuildV6V9Main(double[] p1, double[] p2, double bulge, byte head = 0x0B)
     {
-        var plain = new byte[0x55];
-        WriteDouble(plain, 0x01, p1[0]);
-        WriteDouble(plain, 0x09, p1[1]);
-        WriteDouble(plain, 0x11, p1[2]);
-        WriteDouble(plain, 0x19, p2[0]);
-        WriteDouble(plain, 0x21, p2[1]);
-        WriteDouble(plain, 0x29, p2[2]);
-        WriteDouble(plain, 0x31, bulge);
-
-        var enc = new byte[0x55];
-        byte key = head;
-        enc[0] = key;
-        for (int i = 1; i < enc.Length; i++)
-        {
-            enc[i] = (byte)(plain[i] ^ key);
-        }
-
         var w = new TchTestBitWriter();
         w.Bits(6, 8);          // ver = 6（含 XDataMap 内联串）
         w.BitDouble(100.0);    // d8
@@ -115,11 +108,20 @@ public class TchWallGeomDecoderTests
         w.BitLongZero();       // fieldCnt = 0
         w.InlineStr(System.Text.Encoding.ASCII.GetBytes("TDBXDATAMAP_BLOCK_BEGIN_"));
         w.InlineStr(System.Text.Encoding.ASCII.GetBytes("TDBXDATAMAP_BLOCK_END_"));
-        w.Bits(9, 8);          // own 闸 v = 9
-        foreach (byte b in enc)
-        {
-            w.Bits(b, 8);
-        }
+        WriteBlobSection(w, p1, p2, bulge, gate: 9, head);
+        return w.ToArray();
+    }
+
+    private static byte[] BuildV5LowVerMain(
+        int ver, double[] p1, double[] p2, byte gate = 7, byte head = 0x0A)
+    {
+        var w = new TchTestBitWriter();
+        w.Bits((ulong)ver, 8);
+        if (ver > 1) w.BitDouble(50.0);
+        if (ver > 2) w.BitDouble(10.0);
+        if (ver > 3) w.Bits(0, 8);
+        if (ver > 4) w.BitLongZero();
+        WriteBlobSection(w, p1, p2, 0.0, gate, head);
         return w.ToArray();
     }
 
@@ -360,19 +362,24 @@ public class TchWallGeomDecoderTests
     }
 
     [Fact]
-    public void Decode_Rejects_BadV5Inputs()
+    public void Decode_Ac1018_EmptyOrTruncated_ReturnsNull()
     {
-        // 空负载 / 截断
         Assert.Null(TchWallGeomDecoder.Decode("X", null, null, Array.Empty<byte>(), null));
         Assert.Null(TchWallGeomDecoder.Decode("X", null, null, new byte[] { 0x05, 0x00 }, null));
         byte[] full = BuildV5Main(new[] { 0.0, 0.0, 0.0 }, new[] { 1.0, 0.0, 0.0 }, 0.0);
         Assert.Null(TchWallGeomDecoder.Decode("X", null, null, full.Take(full.Length - 4).ToArray(), null));
+    }
 
-        // blob 头 nibble != 0xA
+    [Fact]
+    public void Decode_Ac1018_Gate7BlobHeadNibbleB_IsRejected()
+    {
         byte[] badNibble = BuildV5Main(new[] { 0.0, 0.0, 0.0 }, new[] { 1.0, 0.0, 0.0 }, 0.0, head: 0x0B);
         Assert.Null(TchWallGeomDecoder.Decode("X", null, null, badNibble, null));
+    }
 
-        // own 闸不支持（v=10）→ null（不猜）
+    [Fact]
+    public void Decode_Ac1018_UnsupportedGate10_ReturnsNull()
+    {
         var w10 = new TchTestBitWriter();
         w10.Bits(5, 8);
         w10.BitDouble(50.0);
@@ -387,8 +394,11 @@ public class TchWallGeomDecoderTests
             w10.Bits(0, 8);
         }
         Assert.Null(TchWallGeomDecoder.Decode("X", null, null, w10.ToArray(), null));
+    }
 
-        // V6 XDataMap 首串非 BEGIN → null
+    [Fact]
+    public void Decode_Ac1018_V6_XDataMapFirstStringNotBegin_ReturnsNull()
+    {
         var badX = new TchTestBitWriter();
         badX.Bits(6, 8);
         badX.BitDouble(50.0);
@@ -399,44 +409,294 @@ public class TchWallGeomDecoderTests
         badX.BitLongZero();
         badX.InlineStr(System.Text.Encoding.ASCII.GetBytes("NOT_A_MAP"));
         Assert.Null(TchWallGeomDecoder.Decode("X", null, null, badX.ToArray(), null));
+    }
 
-        // 非有限坐标（p1.X = NaN）
+    [Fact]
+    public void Decode_Ac1018_NonFiniteCoordinate_ReturnsNull()
+    {
         byte[] nanMain = BuildV5Main(new[] { double.NaN, 0.0, 0.0 }, new[] { 1.0, 0.0, 0.0 }, 0.0);
         Assert.Null(TchWallGeomDecoder.Decode("X", null, null, nanMain, null));
     }
 
     [Fact]
-    public void Decode_Rejects_BadAc1027Inputs()
+    public void Decode_Ac1027_OwnGateNot12_ReturnsNull()
     {
         const int y = 0xdf, xor = 0x09;
-        bool v10 = false;
-        byte[] goodMain = Ac1027Main(10, 17, 12, 17, 1000.5, 0.0, 200.25, 1000.5, 0.0, 400.25);
-        byte[] goodText = WriteTextStream(Ac1027Texts(y, xor, v10, tbf: "3", bulge: "0", extraCounts: new[] { "5", "3" }));
+        byte[] text = WriteTextStream(Ac1027Texts(y, xor, v10: false, tbf: "0", bulge: "0"));
+        Assert.Null(TchWallGeomDecoder.Decode("X", null, null,
+            Ac1027Main(10, 17, 11, 17, 1000.5, 0.0, 200.25, 1000.5, 0.0, 400.25), text));
+    }
 
-        Assert.NotNull(TchWallGeomDecoder.Decode("OK", null, null, goodMain, goodText));
+    [Theory]
+    [InlineData(9)]
+    [InlineData(12)]
+    public void Decode_Ac1027_VerOutOfRange_ReturnsNull(int ver)
+    {
+        const int y = 0xdf, xor = 0x09;
+        byte[] text = WriteTextStream(Ac1027Texts(y, xor, v10: false, tbf: "0", bulge: "0"));
+        Assert.Null(TchWallGeomDecoder.Decode("X", null, null,
+            Ac1027Main(ver, 17, 12, 17, 1000.5, 0.0, 200.25, 1000.5, 0.0, 400.25), text));
+    }
 
-        // own 闸 v != 12
+    [Theory]
+    [InlineData(16)]
+    [InlineData(19)]
+    public void Decode_Ac1027_PrologueVer18Invalid_ReturnsNull(int ver18)
+    {
+        const int y = 0xdf, xor = 0x09;
+        byte[] text = WriteTextStream(Ac1027Texts(y, xor, v10: false, tbf: "0", bulge: "0"));
         Assert.Null(TchWallGeomDecoder.Decode("X", null, null,
-            Ac1027Main(10, 17, 11, 17, 1000.5, 0.0, 200.25, 1000.5, 0.0, 400.25), goodText));
-        // ver 越界（须 10/11）
+            Ac1027Main(10, ver18, 12, 17, 1000.5, 0.0, 200.25, 1000.5, 0.0, 400.25), text));
+    }
+
+    [Theory]
+    [InlineData(16)]
+    [InlineData(19)]
+    public void Decode_Ac1027_OwnVer18Invalid_ReturnsNull(int ver18own)
+    {
+        const int y = 0xdf, xor = 0x09;
+        byte[] text = WriteTextStream(Ac1027Texts(y, xor, v10: false, tbf: "0", bulge: "0"));
         Assert.Null(TchWallGeomDecoder.Decode("X", null, null,
-            Ac1027Main(9, 17, 12, 17, 1000.5, 0.0, 200.25, 1000.5, 0.0, 400.25), goodText));
-        // prologue ver18 非法（须 17/18）
+            Ac1027Main(10, 17, 12, ver18own, 1000.5, 0.0, 200.25, 1000.5, 0.0, 400.25), text));
+    }
+
+    [Fact]
+    public void Decode_Ac1027_FieldCountNonZero_ReturnsNull()
+    {
+        const int y = 0xdf, xor = 0x09;
+        byte[] text = WriteTextStream(Ac1027Texts(y, xor, v10: false, tbf: "0", bulge: "0"));
         Assert.Null(TchWallGeomDecoder.Decode("X", null, null,
-            Ac1027Main(10, 16, 12, 17, 1000.5, 0.0, 200.25, 1000.5, 0.0, 400.25), goodText));
-        // ver18own 非法（须 17/18）
-        Assert.Null(TchWallGeomDecoder.Decode("X", null, null,
-            Ac1027Main(10, 17, 12, 16, 1000.5, 0.0, 200.25, 1000.5, 0.0, 400.25), goodText));
-        // fieldCnt != 0
-        Assert.Null(TchWallGeomDecoder.Decode("X", null, null,
-            Ac1027Main(10, 17, 12, 17, 1000.5, 0.0, 200.25, 1000.5, 0.0, 400.25, fieldCnt: 1), goodText));
-        // 文本缺 END
-        var noEnd = Ac1027Texts(y, xor, v10, tbf: "3", bulge: "0", extraCounts: new[] { "5", "3" });
+            Ac1027Main(10, 17, 12, 17, 1000.5, 0.0, 200.25, 1000.5, 0.0, 400.25, fieldCnt: 1), text));
+    }
+
+    [Fact]
+    public void Decode_Ac1027_TextMissingEnd_ReturnsNull()
+    {
+        const int y = 0xdf, xor = 0x09;
+        byte[] main = Ac1027Main(10, 17, 12, 17, 1000.5, 0.0, 200.25, 1000.5, 0.0, 400.25);
+        var noEnd = Ac1027Texts(y, xor, v10: false, tbf: "3", bulge: "0", extraCounts: new[] { "5", "3" });
         noEnd.Remove("TDBXDATAMAP_BLOCK_END_");
-        Assert.Null(TchWallGeomDecoder.Decode("X", null, null, goodMain, WriteTextStream(noEnd)));
-        // 文本垃圾（无 GUID / 无 BEGIN）
-        Assert.Null(TchWallGeomDecoder.Decode("X", null, null, goodMain, WriteTextStream(new[] { "garbage" })));
-        // 主数据流截断
-        Assert.Null(TchWallGeomDecoder.Decode("X", null, null, goodMain.Take(4).ToArray(), goodText));
+        Assert.Null(TchWallGeomDecoder.Decode("X", null, null, main, WriteTextStream(noEnd)));
+    }
+
+    [Fact]
+    public void Decode_Ac1027_TextGarbage_ReturnsNull()
+    {
+        byte[] main = Ac1027Main(10, 17, 12, 17, 1000.5, 0.0, 200.25, 1000.5, 0.0, 400.25);
+        Assert.Null(TchWallGeomDecoder.Decode("X", null, null, main, WriteTextStream(new[] { "garbage" })));
+    }
+
+    [Fact]
+    public void Decode_Ac1027_MainTruncated_ReturnsNull()
+    {
+        const int y = 0xdf, xor = 0x09;
+        byte[] main = Ac1027Main(10, 17, 12, 17, 1000.5, 0.0, 200.25, 1000.5, 0.0, 400.25);
+        byte[] text = WriteTextStream(Ac1027Texts(y, xor, v10: false, tbf: "0", bulge: "0"));
+        Assert.Null(TchWallGeomDecoder.Decode("X", null, null, main.Take(4).ToArray(), text));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void Decode_Ac1018_VerLadder1To4_ParsesGate7Blob(int ver)
+    {
+        byte[] main = BuildV5LowVerMain(ver, new[] { 10.0, 20.0, 0.0 }, new[] { 30.0, 20.0, 0.0 });
+
+        TchGeomRecord? rec = TchWallGeomDecoder.Decode("L", null, null, main, null);
+
+        Assert.NotNull(rec);
+        TchGeomPolyline poly = Assert.Single(rec!.Polylines);
+        Assert.Equal(10.0, poly.Points[0].X, 9);
+        Assert.Equal(20.0, poly.Points[0].Y, 9);
+        Assert.Equal(30.0, poly.Points[1].X, 9);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(7)]
+    public void Decode_Ac1018_VerOutOfRange_ReturnsNull(int ver)
+    {
+        Assert.Null(TchWallGeomDecoder.Decode("X", null, null, new byte[] { (byte)ver }, null));
+        Assert.Null(TchWallGeomDecoder.Decode("X", null, null,
+            BuildV5LowVerMain(ver, new[] { 1.0, 2.0, 0.0 }, new[] { 3.0, 2.0, 0.0 }), null));
+    }
+
+    [Theory]
+    [InlineData((byte)0)]
+    [InlineData((byte)1)]
+    [InlineData((byte)2)]
+    [InlineData((byte)3)]
+    public void Decode_Ac1018_ZeroTbfCounts_Accepted(byte tbf)
+    {
+        byte[] main = BuildV5Main(new[] { 1.0, 2.0, 0.0 }, new[] { 3.0, 2.0, 0.0 }, 0.0,
+            tbf: tbf, count1: 0, count2: 0, gate: 7);
+
+        Assert.NotNull(TchWallGeomDecoder.Decode("X", null, null, main, null));
+    }
+
+    [Theory]
+    [InlineData((byte)1)]
+    [InlineData((byte)2)]
+    [InlineData((byte)3)]
+    public void Decode_Ac1018_NonZeroTbfCount_ReturnsNull(byte tbf)
+    {
+        byte[] main = BuildV5Main(new[] { 1.0, 2.0, 0.0 }, new[] { 3.0, 2.0, 0.0 }, 0.0,
+            tbf: tbf, count1: 1, count2: 1, gate: 7);
+
+        Assert.Null(TchWallGeomDecoder.Decode("X", null, null, main, null));
+    }
+
+    [Fact]
+    public void Decode_Ac1018_Gate8Blob_XorOnly_Accepted()
+    {
+        byte[] main = BuildV5LowVerMain(5, new[] { 1.0, 2.0, 0.0 }, new[] { 3.0, 2.0, 0.0 },
+            gate: 8, head: 0x0B);
+
+        TchGeomRecord? rec = TchWallGeomDecoder.Decode("G8", null, null, main, null);
+
+        Assert.NotNull(rec);
+        TchGeomPolyline poly = Assert.Single(rec!.Polylines);
+        Assert.Equal(1.0, poly.Points[0].X, 9);
+        Assert.Equal(3.0, poly.Points[1].X, 9);
+    }
+
+    [Fact]
+    public void Decode_Ac1018_V5_ZeroChordWithBulge_StaysTwoPoints()
+    {
+        byte[] main = BuildV5Main(new[] { 5.0, 5.0, 0.0 }, new[] { 5.0, 5.0, 0.0 }, 1.0);
+
+        TchGeomRecord? rec = TchWallGeomDecoder.Decode("Z", null, null, main, null);
+
+        Assert.NotNull(rec);
+        TchGeomPolyline poly = Assert.Single(rec!.Polylines);
+        Assert.Equal(2, poly.Points.Count);
+    }
+
+    [Fact]
+    public void Decode_Ac1018_V6_XDataMapKnownTypes_Parsed()
+    {
+        var w = new TchTestBitWriter();
+        w.Bits(6, 8);
+        w.BitDouble(100.0);
+        w.BitDouble(0.0);
+        w.Bits(3, 8);
+        w.Bits(0, 8);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.InlineStr(System.Text.Encoding.ASCII.GetBytes("TDBXDATAMAP_BLOCK_BEGIN_"));
+        w.InlineStr(System.Text.Encoding.ASCII.GetBytes("k3"));
+        w.BitLong8(3);
+        w.BitLong8(7);
+        w.InlineStr(System.Text.Encoding.ASCII.GetBytes("k5"));
+        w.BitLong8(5);
+        w.BitDouble(1.5);
+        w.InlineStr(System.Text.Encoding.ASCII.GetBytes("k8"));
+        w.BitLong8(8);
+        w.InlineStr(System.Text.Encoding.ASCII.GetBytes("v"));
+        w.InlineStr(System.Text.Encoding.ASCII.GetBytes("kp"));
+        w.BitLong32(0x4005);
+        w.BitDouble(1.0); w.BitDouble(2.0); w.BitDouble(3.0);
+        w.InlineStr(System.Text.Encoding.ASCII.GetBytes("ks"));
+        w.BitLong32(0x4009);
+        w.InlineStr(System.Text.Encoding.ASCII.GetBytes("s"));
+        w.InlineStr(System.Text.Encoding.ASCII.GetBytes("TDBXDATAMAP_BLOCK_END_"));
+        WriteBlobSection(w, new[] { 1.0, 2.0, 0.0 }, new[] { 3.0, 2.0, 0.0 }, 0.0, gate: 9, head: 0x0B);
+
+        TchGeomRecord? rec = TchWallGeomDecoder.Decode("X6", null, null, w.ToArray(), null);
+
+        Assert.NotNull(rec);
+        TchGeomPolyline poly = Assert.Single(rec!.Polylines);
+        Assert.Equal(1.0, poly.Points[0].X, 9);
+        Assert.Equal(3.0, poly.Points[1].X, 9);
+    }
+
+    [Fact]
+    public void Decode_Ac1018_V6_XDataMapUnknownType_ReturnsNull()
+    {
+        var w = new TchTestBitWriter();
+        w.Bits(6, 8);
+        w.BitDouble(100.0);
+        w.BitDouble(0.0);
+        w.Bits(3, 8);
+        w.Bits(0, 8);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.InlineStr(System.Text.Encoding.ASCII.GetBytes("TDBXDATAMAP_BLOCK_BEGIN_"));
+        w.InlineStr(System.Text.Encoding.ASCII.GetBytes("k"));
+        w.BitLong8(99);
+
+        Assert.Null(TchWallGeomDecoder.Decode("X", null, null, w.ToArray(), null));
+    }
+
+    [Fact]
+    public void Decode_Ac1027_BulgeNonFinite_FallsBackToStraightLine()
+    {
+        const int y = 0xdf, xor = 0x09;
+        var texts = Ac1027Texts(y, xor, v10: false, tbf: "0", bulge: "NaN");
+        byte[] main = Ac1027Main(10, 17, 12, 17, 1000.5, 0.0, 200.25, 1000.5, 0.0, 400.25);
+
+        TchGeomRecord? rec = TchWallGeomDecoder.Decode("N", null, null, main, WriteTextStream(texts));
+
+        Assert.NotNull(rec);
+        TchGeomPolyline poly = Assert.Single(rec!.Polylines);
+        Assert.Equal(2, poly.Points.Count);
+    }
+
+    [Fact]
+    public void Decode_Ac1027_V10_XDataMapKnownTypes_Parsed()
+    {
+        const int y = 0x76, xor = 0x00;
+        string E(string s) => Encode(s, y, xor, v10: true);
+        var texts = new List<string>
+        {
+            ZeroGuid, E("50"), E("0"), E("0"),
+            "TDBXDATAMAP_BLOCK_BEGIN_",
+            "k3", "k8", "v8", "kp", "ks", "sv",
+            "TDBXDATAMAP_BLOCK_END_",
+            Guid2, "L0", E("0"),
+        };
+        var w = new TchTestBitWriter();
+        w.Bits(11, 8);
+        w.Bits(18, 8);
+        w.BitLongZero();
+        w.BitLong8(3);
+        w.BitLong8(7);
+        w.BitLong8(8);
+        w.BitLong32(0x4005);
+        w.BitDouble(1.0); w.BitDouble(2.0); w.BitDouble(3.0);
+        w.BitLong32(0x4009);
+        w.Bits(12, 8);
+        w.Bits(18, 8);
+        w.BitDouble(0.0); w.BitDouble(0.0); w.BitDouble(0.0);
+        w.BitDouble(0.0); w.BitDouble(0.0); w.BitDouble(5.0);
+
+        TchGeomRecord? rec = TchWallGeomDecoder.Decode("V10X", null, null, w.ToArray(), WriteTextStream(texts));
+
+        Assert.NotNull(rec);
+        TchGeomPolyline poly = Assert.Single(rec!.Polylines);
+        Assert.Equal(0.0, poly.Points[0].X, 9);
+        Assert.Equal(5.0, poly.Points[1].X, 9);
+    }
+
+    [Fact]
+    public void Decode_Ac1027_UnsupportedXDataMapType_ReturnsNull()
+    {
+        const int y = 0x76, xor = 0x00;
+        string E(string s) => Encode(s, y, xor, v10: true);
+        var texts = new List<string>
+        {
+            ZeroGuid, E("50"), E("0"), E("0"),
+            "TDBXDATAMAP_BLOCK_BEGIN_", "k1", "TDBXDATAMAP_BLOCK_END_",
+            Guid2, "L0", E("0"),
+        };
+        var w = new TchTestBitWriter();
+        w.Bits(11, 8);
+        w.Bits(18, 8);
+        w.BitLongZero();
+        w.BitLong8(99);
+
+        Assert.Null(TchWallGeomDecoder.Decode("X", null, null, w.ToArray(), WriteTextStream(texts)));
     }
 }
