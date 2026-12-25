@@ -109,6 +109,29 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_MultiLeaderTextRecord_InjectedLocked_MultilinePreserved()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("11931", "TCH_MULTILEADER", "TEL_LEAD", null,
+                    "第一行\n第二行", 1287.76, 220971.92, 350.0, 0.0),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        RenderItem item = Assert.Single(items);
+        Assert.Equal(RenderKind.Text, item.Kind);
+        Assert.Equal("tch:11931:t", item.Handle);
+        Assert.Equal("第一行\n第二行", item.Text);
+        Assert.Equal(350.0, item.TextHeight, 3);
+        Assert.Equal("TEL_LEAD", item.Layer);
+        Assert.True(item.Locked);
+    }
+
+    [Fact]
     public void EditRouting_LockedTchTextHandle_ReasonIsTchReadOnly()
     {
         var vp = new LayoutViewportContext("Q1", (0, 0), 100, 100, 100, (0, 0), 0);

@@ -53,6 +53,26 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_MultiLeaderV5_ReturnsMultilineTextRecord()
+    {
+        var doc = new CadDocument();
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.MultiLeaderV5(0xF1, null, "Line1", "Line2", 1287.5, 220971.5, 3.5, 100.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, doc);
+
+        TchTextRecord rec = Assert.Single(overlay.Texts);
+        Assert.Equal("F1", rec.Handle);
+        Assert.Equal("TCH_MULTILEADER", rec.DxfClass);
+        Assert.Equal("Line1\nLine2", rec.Text);
+        Assert.Equal(1287.5, rec.X, 3);
+        Assert.Equal(220971.5, rec.Y, 3);
+        Assert.Equal(350.0, rec.Height, 3);
+    }
+
+    [Fact]
     public void Decode_NoPayloads_ReturnsEmpty()
     {
         Assert.True(TchOverlayDecoder.Decode(Array.Empty<TchRawPayload>(), new CadDocument()).IsEmpty);
