@@ -7,7 +7,10 @@ namespace ACadSharp.IO;
 /// <param name="DxfClassName">DXF 类名原文（如 TCH_DRAWINGNAME）。</param>
 /// <param name="RawBytes">对象数据区原始字节（口径由金标 rawBytesLen 校准）。</param>
 /// <param name="LayerHandle">图层句柄（图元才有；非图元为 null）。</param>
-public sealed record TchRawPayload(ulong Handle, string DxfClassName, byte[] RawBytes, ulong? LayerHandle, byte[]? TextBytes = null, byte[]? HandleBytes = null, byte[]? ClassBytes = null);
+/// <param name="ClassBytes">类数据区原始字节（R2010+ 三流分离时捕获）。</param>
+/// <param name="EntityMode">实体空间归属模式（0=块内实体（OwnerBlockHandle 非空）/ 1=图纸空间 / 2=模型空间，取自实体模板）。</param>
+/// <param name="OwnerBlockHandle">归属块记录句柄（块内实体非空；模型/图纸空间实体为 null）。</param>
+public sealed record TchRawPayload(ulong Handle, string DxfClassName, byte[] RawBytes, ulong? LayerHandle, byte[]? TextBytes = null, byte[]? HandleBytes = null, byte[]? ClassBytes = null, byte EntityMode = 0, ulong? OwnerBlockHandle = null);
 
 /// <summary>天正原始负载捕获容器（读取期收集，随 <see cref="DwgReader.TchPayloads"/> 暴露）。</summary>
 public sealed class TchRawPayloadCapture

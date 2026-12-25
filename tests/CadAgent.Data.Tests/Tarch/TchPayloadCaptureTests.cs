@@ -39,4 +39,20 @@ public class TchPayloadCaptureTests
             Assert.NotNull(rec.LayerHandle);
         }
     }
+
+    [SkippableFact]
+    public void DwgReader_Captures_SpaceOwnership()
+    {
+        var path = TarchSpecimens.ArchS1();
+        Skip.If(path is null, "arch-s1 标本不在场");
+        using var reader = new DwgReader(path);
+        var doc = reader.Read();
+        var blk = doc.BlockRecords.First(b => b.Name == "R54QA3H5");
+        var inBlock = reader.TchPayloads.Items.Single(x => x.Handle == 0x1D4F);
+        Assert.Equal(0, inBlock.EntityMode);
+        Assert.Equal(blk.Handle, inBlock.OwnerBlockHandle);
+        var model = reader.TchPayloads.Items.Single(x => x.Handle == 0x12);
+        Assert.Equal(2, model.EntityMode);
+        Assert.Null(model.OwnerBlockHandle);
+    }
 }

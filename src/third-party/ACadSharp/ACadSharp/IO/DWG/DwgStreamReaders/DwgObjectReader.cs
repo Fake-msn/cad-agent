@@ -6177,7 +6177,9 @@ namespace ACadSharp.IO.DWG
 				}
 				catch { }
 
-				this.TchCapture.Add(new TchRawPayload(this._currentHandle, c.DxfName, raw, entityTemplate.LayerHandle, textRaw, handleRaw, classRaw));
+				this.TchCapture.Add(new TchRawPayload(
+					this._currentHandle, c.DxfName, raw, entityTemplate.LayerHandle, textRaw, handleRaw, classRaw,
+					entityTemplate.EntityMode, entityTemplate.OwnerHandle));
 			}
 			catch
 			{
