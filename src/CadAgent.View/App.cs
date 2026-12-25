@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Layout;
+using Avalonia.Markup.Xaml.Styling;
 using Avalonia.Media;
 using Avalonia.Themes.Fluent;
 using Avalonia.Threading;
@@ -28,7 +29,15 @@ public sealed class App : Application
         _skillDirs = skillDirs ?? Array.Empty<string>();
     }
 
-    public override void Initialize() => Styles.Add(new FluentTheme());
+    public override void Initialize()
+    {
+        RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Dark; // 显式深色，不跟系统
+        Styles.Add(new FluentTheme());
+        Styles.Add(new StyleInclude(new Uri("avares://CadAgent.View/"))
+        {
+            Source = new Uri("avares://CadAgent.View/Themes/DesignSystem.axaml")
+        });
+    }
 
     /// <summary>
     /// 生命周期回调（async void 因其为框架回调）：占位窗先上屏；LoadAsync 的续体不保证
