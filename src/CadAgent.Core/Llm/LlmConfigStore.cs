@@ -79,6 +79,16 @@ public sealed class LlmConfigStore
         ActiveEmbeddingProfileName = p.Name;
     }
 
+    /// <summary>按名删除嵌入档案（OrdinalIgnoreCase）；删除的若是活动档案则清空活动名。不存在时静默。</summary>
+    public void RemoveEmbedding(string name)
+    {
+        int i = _embeddingProfiles.FindIndex(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (i < 0) return;
+        if (string.Equals(_embeddingProfiles[i].Name, ActiveEmbeddingProfileName, StringComparison.OrdinalIgnoreCase))
+            ActiveEmbeddingProfileName = null;
+        _embeddingProfiles.RemoveAt(i);
+    }
+
     /// <summary>原子写：先完整写同目录 tmp 再 Move 覆盖——中途崩溃磁盘旧文件完整。</summary>
     public void Save()
     {

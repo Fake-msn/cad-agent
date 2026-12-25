@@ -79,6 +79,27 @@ public sealed class PlanPreviewViewModel
         bool executed = false; // Imp#4：内层记录执行成功，释闸后才触发 PlanExecuted
         try
         {
+            // 准入闸口（真机验收回归 2026-12-26，镜像 CLI RunPlan/EditViewModel，spec hard-req 6）：
+            // Yellow/Red 一律先于 LLM 调用拒绝——未解析对象无句柄/几何，禁触区无法定位，
+            // 全图级拦截（Yellow=只读审查）。run-rejected 留痕（前后哈希一致，拒绝不改图）。
+            GateReport admission = GateDetector.Inspect(_session.Summarize(), new EmptySupportMatrix());
+            if (admission.Level != GateLevel.Green)
+            {
+                string hash = _session.ComputeHash();
+                var op = _identity.Current;
+                _audit.Append(new AuditEntry(DateTimeOffset.UtcNow, op.Account, op.Role.ToString(),
+                    "view-plan", "view-plan", "run-rejected", _session.SourcePath,
+                    System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        level = admission.Level.ToString(),
+                        unsupportedCount = admission.Unsupported.Count,
+                        unparsedCount = _session.Unparsed.TotalCount,
+                        guidance = admission.Guidance
+                    }),
+                    hash, hash, "", ""));
+                ErrorMessage = admission.Guidance;
+                return;
+            }
             // ---- 前奏（Imp#2：整体纳入 try/catch）----
             // LlmConfigStore.Load / DpapiKeyProtector.ResolveKey / SemanticOverlay.Load
             // 损坏的 llm-profiles.json/semantic.json 会抛 JsonException——此前在 try/catch

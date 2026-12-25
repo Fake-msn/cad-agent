@@ -610,7 +610,7 @@ public static partial class CommandRouter
     {
         if (positional.Length < 2)
         {
-            stderr.WriteLine("semantic 需要子命令: scan|show|map|map-block|promote|rooms|confirm-room|storeys|confirm-storey");
+            stderr.WriteLine("semantic 需要子命令: scan|show|map|map-block|promote|rooms|confirm-room|make-room|storeys|confirm-storey");
             return 1;
         }
         return positional[1] switch
@@ -624,6 +624,8 @@ public static partial class CommandRouter
             // 切片#2 T8（spec §9/§11）：房间候选列表与人工确认——同一入口 RoomConfirmationService。
             "rooms" => SemanticRooms(args, agentDir, session, stdout, stderr),
             "confirm-room" => SemanticConfirmRoom(args, RequireOption(args, "--drawing"), agentDir, session, stdout, stderr),
+            // manual-room 切片 T4（spec §2.1）：选中封闭图形 → 人工房间候选（待确认）。
+            "make-room" => SemanticMakeRoom(args, agentDir, session, stdout, stderr),
             // 切片#6 T5（spec §8/§9）：楼层列表与人工确认——confirm-storey 是本切片唯一楼层写入口；
             // R2：缺 --drawing 由 SemanticConfirmStorey 显式 precheck（不走 RequireOption 泛化文案）。
             "storeys" => SemanticStoreys(args, agentDir, session, stdout, stderr),
@@ -634,7 +636,7 @@ public static partial class CommandRouter
 
     private static int UnknownSemanticSubcommand(string sub, TextWriter stderr)
     {
-        stderr.WriteLine($"未知 semantic 子命令: {sub}（可用: scan|show|map|map-block|promote|rooms|confirm-room|storeys|confirm-storey）");
+        stderr.WriteLine($"未知 semantic 子命令: {sub}（可用: scan|show|map|map-block|promote|rooms|confirm-room|make-room|storeys|confirm-storey）");
         return 1;
     }
 

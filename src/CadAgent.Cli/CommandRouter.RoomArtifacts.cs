@@ -55,17 +55,36 @@ public static partial class CommandRouter
             anchors.Add(RoomReconstructor.AnchorFromWalked(w, name));
         }
 
-        // 旧行以 Id 建索引（重复 Id 只认首行：Upsert 保证唯一，但手工编辑的 overlay 可能不唯一）。
+        // spec §6 重扫继承（人工候选保活）：人工设房候选（Provenance=HumanConfirmed）不是扫描产物，
+        // 重扫不得抹除或降格。与扫描清单按 PolygonHash 对账：
+        // - 同几何扫描候选与人工候选共存 → 按 §4 去重口径收敛为一条，保留人工原行
+        //   （人工资格/Id/Name/确认态不动，扫描行不得覆盖 Provenance）；
+        // - 未被扫描到的既有候选：人工候选原样保留；既有扫描候选按 R27 口径由新扫描清单整表重算。
+        var oldRows = overlay.RoomCandidates.ToList();
         var previous = new Dictionary<string, RoomCandidate>(StringComparer.OrdinalIgnoreCase);
-        foreach (var old in overlay.RoomCandidates) previous.TryAdd(old.Id, old);
+        foreach (var old in oldRows) previous.TryAdd(old.Id, old);
 
         var candidates = RoomReconstructor.Reconstruct(walls, anchors);
         overlay.RoomCandidates.Clear();
+
+        // 人工候选全量原样保活（Upsert 保证同 Id 单行）。
+        var manualHashes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var old in oldRows)
+        {
+            if (old.Provenance != Provenance.HumanConfirmed) continue;
+            manualHashes.Add(old.PolygonHash);
+            overlay.UpsertRoomCandidate(old);
+        }
+
         foreach (var c in candidates)
         {
+            // 同 PolygonHash 命中人工候选 → 收敛到人工行（已在表中），跳过扫描行（spec §6/§4）。
+            if (manualHashes.Contains(c.PolygonHash)) continue;
             // 继承条件：同 Id + 同 PolygonHash（形状没变，人工判定仍然成立）。形状变了即新行——
             // 旧确认/驳回不得跨形状沿用（否则改了图还沿用旧结论）。
+            // 既有行若是人工候选（Provenance=HumanConfirmed）不得被同 Id 扫描行覆盖（保人工资格）。
             if (previous.TryGetValue(c.Id, out var old)
+                && old.Provenance != Provenance.HumanConfirmed
                 && string.Equals(old.PolygonHash, c.PolygonHash, StringComparison.Ordinal))
             {
                 // 驳回一律继承：驳回是“这个房间不该自动处理”的人工结论，重扫不得复活

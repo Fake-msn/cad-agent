@@ -167,10 +167,14 @@ public sealed partial class AcadRuntime : ICadRuntime
         };
 
     // 安装路径解析纯逻辑（单测注入候选表；仅 File.Exists 探测，无进程/无 COM 副作用）。
+    // preferredLocations=天正档案宿主（多版本机钉版：profile 宿主优先于版本降序——2026-12-25
+    // 真机实证：装 AutoCAD 2017 后版本降序选中 2017、无天正组件；档案宿主=R19.1 的 AutoCAD 2014）。
     internal static string? ResolveAcadExecutable(
-        IReadOnlyList<string> registryLocations, IReadOnlyList<string> installDirs)
+        IReadOnlyList<string> preferredLocations,
+        IReadOnlyList<string> registryLocations,
+        IReadOnlyList<string> installDirs)
     {
-        foreach (var loc in registryLocations)
+        foreach (var loc in preferredLocations.Concat(registryLocations))
         {
             if (string.IsNullOrWhiteSpace(loc)) continue;
             string exe = Path.Combine(loc, DefaultAcadExecutableName);
@@ -185,8 +189,68 @@ public sealed partial class AcadRuntime : ICadRuntime
         return null;
     }
 
+    // 天正档案宿主行筛选（纯函数）：只保留含 TArch profile 的产品键的非空 AcadLocation，保序。
+    internal static IReadOnlyList<string> SelectProfileHostLocations(
+        IReadOnlyList<(bool HasProfile, string? AcadLocation)> rows) =>
+        rows.Where(r => r.HasProfile && !string.IsNullOrWhiteSpace(r.AcadLocation))
+            .Select(r => r.AcadLocation!)
+            .ToList();
+
+    // 同名产品键跨根合并（纯函数）：AcadLocation 在 HKLM、Profiles 在 HKCU 同名产品键
+    // （2026-12-25 真机实证），按产品名合并——宿主=任一行有 profile，loc=首个非空白。
+    internal static IReadOnlyList<(bool HasProfile, string? AcadLocation)> MergeProfileHostRows(
+        IReadOnlyList<(string Product, bool HasProfile, string? AcadLocation)> rows)
+    {
+        var order = new List<string>();
+        var map = new Dictionary<string, (bool HasProfile, string? AcadLocation)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in rows)
+        {
+            if (!map.TryGetValue(r.Product, out var cur))
+            {
+                order.Add(r.Product);
+                cur = (false, null);
+            }
+            map[r.Product] = (
+                cur.HasProfile || r.HasProfile,
+                cur.AcadLocation ?? (string.IsNullOrWhiteSpace(r.AcadLocation) ? null : r.AcadLocation));
+        }
+        return order.Select(p => map[p]).ToList();
+    }
+
     private static string? DefaultResolveAcadExecutable() =>
-        ResolveAcadExecutable(DefaultAcadRegistryLocations(), DefaultAcadInstallDirs());
+        ResolveAcadExecutable(DefaultAcadProfileLocations(), DefaultAcadRegistryLocations(), DefaultAcadInstallDirs());
+
+    // 档案宿主产品键的 AcadLocation（只读）：只看产品版本根 RegistryProductRoot（R19.1）下的
+    // ACAD-* 产品键——TArch 档案（TElec20V5）随天正装入该根；**不跨 R* 扫描**：profile 存在性
+    // 跨版本不可信（/p 启动会把同名档案复制进其他版本，2026-12-25 真机污染实证）。
+    // AcadLocation（HKLM）与 Profiles（HKCU）同名产品键跨根分居 → MergeProfileHostRows 合并。
+    // 每根独立 try/catch（同 DefaultAcadRegistryLocations 纪律：某根不可读不连带跳过另一根）。
+    private static IReadOnlyList<string> DefaultAcadProfileLocations()
+    {
+        var raw = new List<(string Product, bool HasProfile, string? AcadLocation)>();
+        foreach (var root in new[] { Microsoft.Win32.Registry.LocalMachine, Microsoft.Win32.Registry.CurrentUser })
+        {
+            try
+            {
+                using var acadRoot = root.OpenSubKey(RegistryProductRoot);
+                if (acadRoot == null) continue;
+                foreach (string product in acadRoot.GetSubKeyNames().OrderBy(n => n, StringComparer.Ordinal))
+                {
+                    using var pk = acadRoot.OpenSubKey(product);
+                    if (pk == null) continue;
+                    bool hasProfile;
+                    using (var profiles = pk.OpenSubKey(@"Profiles\" + TArchProfileName))
+                        hasProfile = profiles != null;
+                    raw.Add((product, hasProfile, pk.GetValue("AcadLocation") as string));
+                }
+            }
+            catch
+            {
+                // 该根不可读 → 继续下一根，不静默当「未安装」。
+            }
+        }
+        return SelectProfileHostLocations(MergeProfileHostRows(raw));
+    }
 
     // 注册表候选位置（只读）：本机实证布局 HKLM\SOFTWARE\Autodesk\AutoCAD\R19.1\ACAD-D001:804
     // → AcadLocation=C:\Program Files\Autodesk\AutoCAD 2014。

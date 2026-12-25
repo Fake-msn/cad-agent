@@ -22,6 +22,8 @@ internal sealed class FakeLlmClient : ILlmClient
 
     public FakeLlmClient(string content) => _content = content;
 
+    public int Calls => Volatile.Read(ref _calls);
+
     public Task<ChatResponse> ChatAsync(ChatRequest request, CancellationToken ct = default)
     {
         string body = Interlocked.Increment(ref _calls) == 1 ? _content : """{"verdict":"ok"}""";
@@ -99,6 +101,29 @@ public class PlanPreviewViewModelTests
         handler = () => tcs.TrySetResult();
         vm.PreviewReady += handler;
         return tcs;
+    }
+
+    /// <summary>真机验收回归（2026-12-26 实测缺陷）：Yellow 图（未解析对象>0）计划链必须
+    /// 先于 LLM 调用拒绝（spec hard-req 6，镜像 CLI RunPlan/EditViewModel 准入闸）——
+    /// 此前 PlanPreview 生成/执行链无此闸，对话把只读审查图写穿（真机 tx 46f8d0d0 实证）。</summary>
+    [Fact]
+    public async Task Generate_YellowCensus_RefusesBeforeLlmCall()
+    {
+        using var f = new Fixture();
+        var yellow = DrawingSession.Load(f.DxfPath,
+            persisted: new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_SPACE", 5) }));
+        Assert.True(yellow.Unparsed.TotalCount > 0); // 夹具前提：Yellow
+        var client = new FakeLlmClient(PlanJson);
+        PlanPreviewViewModel vm = new(yellow, f.ProjectDir, f.Audit,
+            new FixedIdentity(new OperatorIdentity("tester", Role.Draw)),
+            new RoleChecker(), new SemaphoreSlim(1, 1), client, LocalProfile);
+        // 有闸：生成前即拒绝，GenerateAsync 迅速收尾；无闸（当前缺陷）：进编排挂起等确认 → 超时红。
+        Task run = vm.GenerateAsync();
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.NotNull(vm.ErrorMessage);
+        Assert.Contains("只读审查", vm.ErrorMessage);   // 拒绝文案=gate.Guidance
+        Assert.False(vm.IsPreviewVisible);             // 不出预览
+        Assert.Equal(0, client.Calls);                 // 先于 LLM 调用拒绝
     }
 
     [Fact]
@@ -272,6 +297,40 @@ public class PlanPreviewViewModelTests
         Assert.False(vm.IsBusy);
         Assert.Equal(countBefore, f.Session.Doc.Entities.Count);
         Assert.DoesNotContain(f.Audit.ReadAll(), r => r.Entry.Kind == "tx-start");
+    }
+
+    [Fact]
+    public async Task PreviewInFlight_HoldsSessionGate_OtherAcquirerBlocked()
+    {
+        // I-8④（Ruling 2026-12-26）：spec §3 原“旧预览确认按钮禁用+提示图纸已变，重新生成”
+        // 的显式 stale 确认 UI 方案，由「PlanPreview 预览在途持 _sessionGate（结构性防止确认前
+        // 图纸变化）」替代实现（不另做显式 stale 确认闸）。本测试钉住该结构性保证：
+        // 预览就绪（等待人工确认）期间，另一取闸者短超时取不到闸——图纸不可能在确认前被编辑。
+        // 判别力：若 GenerateAsync 去掉 `await _sessionGate.WaitAsync()` 或不持闸到确认完成，
+        // PreviewReady 时闸可取得 → 本测试必红。若将来解除预览持闸，须重审该替代保证。
+        using var f = new Fixture();
+        var gate = new SemaphoreSlim(1, 1);
+        var vm = new PlanPreviewViewModel(f.Session, f.ProjectDir, f.Audit,
+            new FixedIdentity(new OperatorIdentity("tester", Role.Draw)),
+            new RoleChecker(), gate, new FakeLlmClient(PlanJson), LocalProfile);
+        TaskCompletionSource ready = ReadySignal(vm, out Action handler);
+        try
+        {
+            Task run = vm.GenerateAsync();
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.True(vm.IsPreviewVisible);
+            Assert.True(vm.IsBusy);
+
+            // 另一取闸者（编辑/后台读）短超时取不到——预览在途会话闸被持
+            bool acquired = await gate.WaitAsync(TimeSpan.FromMilliseconds(100));
+            if (acquired) gate.Release(); // 若意外取到，归还避免确认收尾死锁（断言仍会红）
+            Assert.False(acquired, "预览在途期间 _sessionGate 必须被持（结构性防确认前图纸变化）");
+
+            vm.ConfirmPlan(false); // 收尾：拒绝使编排结束并释闸
+            await run.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.Equal(1, gate.CurrentCount); // 闸完整归还
+        }
+        finally { vm.PreviewReady -= handler; }
     }
 
     // ---- 最终审查 Imp#4：PlanExecuted 释闸后触发（刷新不再绕闸竞态） ----
