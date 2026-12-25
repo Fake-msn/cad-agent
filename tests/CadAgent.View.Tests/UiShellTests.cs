@@ -186,7 +186,7 @@ public class UiShellTests
         Assert.False(w.FloatingCard!.IsVisible);
     }
 
-    /// <summary>T5：钉住 → 固定侧栏 + 画布左让位（52+360）；取消钉住 → 恢复悬浮且画布回满宽。</summary>
+    /// <summary>T5：钉住 → 固定侧栏 + 画布左让位（页 3 对话卡宽 360 → 52+360=412）；取消钉住 → 恢复悬浮且画布回满宽。</summary>
     [AvaloniaFact]
     public void Pin_ShrinksCanvasLeft_AndUnpinRestores()
     {
@@ -200,6 +200,7 @@ public class UiShellTests
         Assert.Null(w.OpenCardPage);
         Assert.True(w.IsCardOpen(3));
         Assert.True(w.FloatingCard!.IsVisible);
+        Assert.Equal(52 + 360, canvas.Margin.Left); // 对话卡宽 360
         Assert.True(canvas.Bounds.Width < before - 300); // 左让位 ~52+360
         w.PinToggle(); Dispatcher.UIThread.RunJobs();
         Assert.Null(w.PinnedPage);
@@ -266,7 +267,7 @@ public class UiShellTests
         Dispatcher.UIThread.RunJobs();
         Assert.Equal(3, w.PinnedPage);
         Assert.Null(w.OpenCardPage);
-        Assert.Equal(52 + 360, canvas.Margin.Left);
+        Assert.Equal(52 + 360, canvas.Margin.Left); // 页 3 对话卡宽 360
         Assert.Equal("取消钉住", w.PinButton.Content);
 
         // 再点 → 恢复悬浮
@@ -298,8 +299,9 @@ public class UiShellTests
     }
 
     /// <summary>
-    /// 真机验收修复 3：rail 10 项标签完整可读——4 字标题改为换行 TextBlock（2+2 断行），
-    /// 去空白后与标题一致（「天读证据」「房间候选」不再被 52px 轨截断）；Tag/Click 接线不变。
+    /// 真机验收修复 3 + 终审补丁：rail 10 项标签完整可读（4 字标题 2+2 换行）；
+    /// 视觉顺序 = 上组 7 面板 + 分隔线 + 下组 问题/签核/审计，页号语义不变（问题=7 签核=9 审计=8）；
+    /// 下组点击按映射后的页号开卡（视觉第 8 项「签核」→ OpenCardPage=9）。
     /// </summary>
     [AvaloniaFact]
     public void RailLabels_AllTenTitlesComplete_WithWrapping()
@@ -307,31 +309,128 @@ public class UiShellTests
         using var f = new UiFixture();
         var w = f.Window;
         Assert.NotNull(w.RailHost);
-        var expected = w.PanelTitles.Concat(new[] { "问题", "审计", "签核" }).ToList();
+        // 视觉顺序期望（与页号解耦：下组 问题(7) → 签核(9) → 审计(8)）。
+        var expectedTitles = w.PanelTitles.Concat(new[] { "问题", "签核", "审计" }).ToList();
+        var expectedPages = new[] { 0, 1, 2, 3, 4, 5, 6, 7, 9, 8 };
         var buttons = w.RailHost!.GetVisualDescendants().OfType<Button>()
-            .Where(b => b.Tag is int).OrderBy(b => (int)b.Tag!).ToList();
-        Assert.Equal(expected.Count, buttons.Count);
-        for (int i = 0; i < expected.Count; i++)
+            .Where(b => b.Tag is int).ToList(); // 视觉树顺序（StackPanel 子序）
+        Assert.Equal(expectedTitles.Count, buttons.Count);
+        Assert.Equal(10, buttons.Count);
+        for (int i = 0; i < expectedTitles.Count; i++)
         {
             var b = buttons[i];
-            Assert.Equal(i, (int)b.Tag!);
+            Assert.Equal(expectedPages[i], (int)b.Tag!);
             var tb = Assert.IsType<TextBlock>(b.Content);
             Assert.Equal(TextWrapping.Wrap, tb.TextWrapping);
             Assert.Equal(TextAlignment.Center, tb.TextAlignment);
             string visible = string.Concat(tb.Text!.Where(c => !char.IsWhiteSpace(c)));
-            Assert.Equal(expected[i], visible);
+            Assert.Equal(expectedTitles[i], visible);
         }
+        // 分隔线位于上组 7 项之后、下组 3 项之前（视觉树顺序）。
+        var visualSeq = w.RailHost!.GetVisualDescendants()
+            .Where(c => c is Button || (c is Border b && b.Name == "RailSeparator"))
+            .ToList();
+        int sepIdx = visualSeq.FindIndex(c => c is Border b && b.Name == "RailSeparator");
+        Assert.True(sepIdx >= 0, "rail 须有分组分隔线");
+        Assert.Equal(7, sepIdx); // 前 7 个为按钮，之后分隔线，再 3 个按钮
+        Assert.Equal(11, visualSeq.Count);
+        var sep = Assert.IsType<Border>(visualSeq[sepIdx]);
+        Assert.Equal(1, sep.Height);
+        Assert.InRange(sep.Width, 20, 32);
+        Assert.NotNull(sep.Background);
+
         var visibleTexts = buttons
             .Select(b => string.Concat(((TextBlock)b.Content!).Text!.Where(c => !char.IsWhiteSpace(c))))
             .ToList();
         Assert.Contains("天读证据", visibleTexts);
         Assert.Contains("房间候选", visibleTexts);
-        // Click 接线不变：点 rail「天读证据」(page 4) 打开对应卡。
+        // Click 接线：点 rail「天读证据」(page 4) 打开对应卡。
         var b4 = buttons.Single(b => (int)b.Tag! == 4);
         b4.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
         Assert.Equal(4, w.OpenCardPage);
         Assert.True(w.FloatingCard!.IsVisible);
+        // 下组视觉顺序 问题(7) → 签核(9) → 审计(8)：视觉第 9 个按钮（0-based 8）「签核」→ 页 9（不是 8）。
+        var signoff = buttons[8];
+        Assert.Equal(9, (int)signoff.Tag!);
+        Assert.Equal("签核", string.Concat(((TextBlock)signoff.Content!).Text!.Where(c => !char.IsWhiteSpace(c))));
+        signoff.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(9, w.OpenCardPage);
+        Assert.Equal("签核", w.PinButton!.Parent is Grid header
+            ? header.Children.OfType<TextBlock>().First().Text
+            : null);
+    }
+
+    /// <summary>
+    /// 终审补丁（spec §4「浮卡宽：对话/问题清单 360，其余 340」）：
+    /// 逐页 ActivatePanel 后 FloatingCard.Width 按页 360/340。
+    /// </summary>
+    [AvaloniaFact]
+    public void FloatingCard_Width_PerPage_360ForChatAndIssues_Else340()
+    {
+        using var f = new UiFixture();
+        var w = f.Window;
+        Assert.NotNull(w.FloatingCard);
+        for (int page = 0; page <= 9; page++)
+        {
+            w.ActivatePanel(page);
+            Dispatcher.UIThread.RunJobs();
+            double expected = page is 3 or 7 ? 360 : 340;
+            Assert.Equal(expected, w.FloatingCard!.Width);
+        }
+        // 显式点名关键页（重述 spec 断言，便于失败定位）。
+        w.ActivatePanel(3); Dispatcher.UIThread.RunJobs();
+        Assert.Equal(360, w.FloatingCard!.Width); // 对话
+        w.ActivatePanel(7); Dispatcher.UIThread.RunJobs();
+        Assert.Equal(360, w.FloatingCard!.Width); // 问题清单
+        w.ActivatePanel(0); Dispatcher.UIThread.RunJobs();
+        Assert.Equal(340, w.FloatingCard!.Width); // 图层
+    }
+
+    /// <summary>
+    /// 终审补丁（spec §4「Canvas.Margin.Left = 52 + 卡宽」）：钉住 340 页（图层 0）
+    /// 让位 392、钉问题清单 7 让位 412；取消钉住恢复 0；钉住页的互斥切换（切浮卡）宽度与让位同步复位。
+    /// </summary>
+    [AvaloniaFact]
+    public void Pin_CanvasReserve_UsesCurrentCardWidth()
+    {
+        using var f = new UiFixture();
+        var w = f.Window;
+        var canvas = w.GetVisualDescendants().OfType<CadAgent.View.Controls.DrawingCanvas>().Single();
+
+        // 页 0（图层，340）：默认已打开 → 钉住让位 52+340=392。
+        w.ActivatePanel(0); Dispatcher.UIThread.RunJobs();
+        Assert.Equal(340, w.FloatingCard!.Width);
+        w.PinToggle(); Dispatcher.UIThread.RunJobs();
+        Assert.Equal(0, w.PinnedPage);
+        Assert.Equal(52 + 340, canvas.Margin.Left);
+        // 取消钉住 → 回满幅。
+        w.PinToggle(); Dispatcher.UIThread.RunJobs();
+        Assert.Null(w.PinnedPage);
+        Assert.Equal(0, w.OpenCardPage);
+        Assert.Equal(0, canvas.Margin.Left);
+
+        // 钉住页 0 时切到页 3（对话，360）：钉住取消、宽度 360、画布回满幅。
+        w.PinToggle(); Dispatcher.UIThread.RunJobs();
+        Assert.Equal(0, w.PinnedPage);
+        Assert.Equal(52 + 340, canvas.Margin.Left);
+        w.OpenFromRail(3); Dispatcher.UIThread.RunJobs();
+        Assert.Null(w.PinnedPage);
+        Assert.Equal(3, w.OpenCardPage);
+        Assert.Equal(360, w.FloatingCard.Width);
+        Assert.Equal(0, canvas.Margin.Left);
+
+        // 页 7（问题清单，360）：钉住让位 52+360=412。
+        w.OpenFromRail(7); Dispatcher.UIThread.RunJobs();
+        Assert.Equal(360, w.FloatingCard.Width);
+        w.PinToggle(); Dispatcher.UIThread.RunJobs();
+        Assert.Equal(7, w.PinnedPage);
+        Assert.Equal(52 + 360, canvas.Margin.Left);
+        // 关闭钉住卡 → 画布恢复满幅。
+        w.CloseCard(); Dispatcher.UIThread.RunJobs();
+        Assert.Null(w.PinnedPage);
+        Assert.Equal(0, canvas.Margin.Left);
     }
 
     /// <summary>T5：未钉浮卡开时点画布空白 → 收起并消费该击；钉住卡点画布不收起。</summary>

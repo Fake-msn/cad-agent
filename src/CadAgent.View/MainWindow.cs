@@ -413,8 +413,15 @@ public sealed class MainWindow : Window
 
     // T5：浮卡/钉住卡形态（同一 FloatingCard 控件承载两态）。
     private static readonly Thickness FloatCardMargin = new(60, 12, 0, 0);
-    private static readonly Thickness PinnedCardMargin = new(52, 8, 0, 8);
-    private const double PinnedCardCanvasReserve = 52 + 360; // rail 52 + 卡宽 340 + 间隙
+    private static readonly Thickness PinnedCardMargin = new(RailWidth, 8, 0, 8);
+    /// <summary>左 rail 宽（spec §4：52px 常驻）。</summary>
+    private const double RailWidth = 52;
+    /// <summary>浮卡宽（spec §4：对话(3)/问题清单(7) 360，其余 340）。</summary>
+    private const double FloatCardWidthWide = 360;
+    private const double FloatCardWidthDefault = 340;
+
+    /// <summary>页号 → 浮卡/钉住卡宽度（3=对话、7=问题清单 360；其余 340）。</summary>
+    private static double CardWidthFor(int page) => page is 3 or 7 ? FloatCardWidthWide : FloatCardWidthDefault;
     private const double FloatCardMaxHeight = 560;
     private static readonly TimeSpan CardTransitionDuration = TimeSpan.FromMilliseconds(200);
     private static readonly TransformOperations CardHiddenTransform = TransformOperations.Parse("translateX(-16px)");
@@ -2004,45 +2011,29 @@ public sealed class MainWindow : Window
         return root;
     }
 
-    /// <summary>T5 rail：52px 左轨，上 7 面板（0..6）+ 下 3（7=问题清单 8=审计 9=签核），10 项全接线。</summary>
+    /// <summary>T5 rail：52px 左轨，视觉顺序=上组 7 面板（0..6）+ 分隔线 + 下组 问题(7)/签核(9)/审计(8)；
+    /// 页号语义不变（7=问题清单 8=审计 9=签核），10 项全接线。</summary>
     private Border BuildRail()
     {
-        var railTitles = new List<string>(PanelTitles) { "问题", "审计", "签核" };
+        // 下组视觉顺序 问题 → 签核 → 审计，但页号仍为 7/9/8（PanelContent/PageTitle/OpenFromRail 按页号）。
+        var upper = PanelTitles.Select((t, i) => (Title: t, Page: i)).ToList();
+        var lower = new List<(string Title, int Page)> { ("问题", 7), ("签核", 9), ("审计", 8) };
         var stack = new StackPanel { Orientation = Orientation.Vertical, Spacing = 4, Margin = new Thickness(4) };
-        for (int i = 0; i < railTitles.Count; i++)
+        foreach (var (title, page) in upper) stack.Children.Add(BuildRailButton(title, page));
+        // 分组分隔线（1px 水平线，宽约 26 居中，StrokeBrush）。
+        stack.Children.Add(new Border
         {
-            int page = i;
-            // 真机验收修复：52px 轨内单行 4 字标签被截断（「天读证据」→「天读证」）——
-            // 改用可换行 TextBlock（4 字按 2+2 断行），10 项完整可读；Tag/Click/ToolTip 不变。
-            var label = new TextBlock
-            {
-                Text = WrapRailTitle(railTitles[i]),
-                TextWrapping = TextWrapping.Wrap,
-                TextAlignment = TextAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                FontSize = this.TryFindResource("Font11", out var railFontObj) && railFontObj is double railFontSize
-                    ? railFontSize
-                    : 11,
-                LineHeight = 14,
-                Foreground = this.TryFindResource("TextBrush", out var railFgObj) && railFgObj is IBrush railFg
-                    ? railFg
-                    : Brushes.White,
-            };
-            var b = new Button
-            {
-                Content = label,
-                Tag = page,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Center,
-                Padding = new Thickness(0, 6),
-                [ToolTip.TipProperty] = railTitles[i],
-            };
-            b.Click += (_, _) => OpenFromRail(page); // T5：10 项全接线（开/关/换卡/钉住切换）
-            stack.Children.Add(b);
-        }
+            Name = "RailSeparator",
+            Width = 26,
+            Height = 1,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 4),
+            Background = (IBrush?)this.FindResource("StrokeBrush") ?? Brushes.DimGray,
+        });
+        foreach (var (title, page) in lower) stack.Children.Add(BuildRailButton(title, page));
         return new Border
         {
-            Width = 52,
+            Width = RailWidth,
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Stretch,
             Background = (IBrush?)this.FindResource("SurfaceBrush") ?? Brushes.Black,
@@ -2050,6 +2041,38 @@ public sealed class MainWindow : Window
             BorderThickness = new Thickness(0, 0, 1, 0),
             Child = new ScrollViewer { Content = stack },
         };
+    }
+
+    /// <summary>rail 单项按钮（Tag=page、Click→OpenFromRail(page)、ToolTip=标题；标签按 2 字换行）。</summary>
+    private Button BuildRailButton(string title, int page)
+    {
+        // 真机验收修复：52px 轨内单行 4 字标签被截断（「天读证据」→「天读证」）——
+        // 改用可换行 TextBlock（4 字按 2+2 断行），10 项完整可读；Tag/Click/ToolTip 不变。
+        var label = new TextBlock
+        {
+            Text = WrapRailTitle(title),
+            TextWrapping = TextWrapping.Wrap,
+            TextAlignment = TextAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            FontSize = this.TryFindResource("Font11", out var railFontObj) && railFontObj is double railFontSize
+                ? railFontSize
+                : 11,
+            LineHeight = 14,
+            Foreground = this.TryFindResource("TextBrush", out var railFgObj) && railFgObj is IBrush railFg
+                ? railFg
+                : Brushes.White,
+        };
+        var b = new Button
+        {
+            Content = label,
+            Tag = page,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            Padding = new Thickness(0, 6),
+            [ToolTip.TipProperty] = title,
+        };
+        b.Click += (_, _) => OpenFromRail(page); // T5：10 项全接线（开/关/换卡/钉住切换）
+        return b;
     }
 
     /// <summary>rail 标签断行：≤2 字单行；更长按每 2 字一行（4 字 → 「天读\n证据」「房间\n候选」）。</summary>
@@ -2117,7 +2140,7 @@ public sealed class MainWindow : Window
 
         return new Border
         {
-            Width = 340,
+            Width = FloatCardWidthDefault, // 初始 340；ShowCard 按页改 360/340（对话/问题清单 360）
             MaxHeight = FloatCardMaxHeight,
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Top,
@@ -2321,7 +2344,7 @@ public sealed class MainWindow : Window
         FloatingCard.MaxHeight = FloatCardMaxHeight;
     }
 
-    /// <summary>钉住形态：贴左 rail 侧固定通栏、画布左让位（52+360）。</summary>
+    /// <summary>钉住形态：贴左 rail 侧固定通栏、画布左让位（52 + 当前卡宽：对话/问题清单 412，其余 392）。</summary>
     private void ApplyPinnedCardForm()
     {
         if (FloatingCard is not null)
@@ -2332,7 +2355,12 @@ public sealed class MainWindow : Window
             FloatingCard.MaxHeight = double.PositiveInfinity;
         }
         if (_canvasControl is not null)
-            _canvasControl.Margin = new Thickness(PinnedCardCanvasReserve, 0, 0, 0);
+        {
+            double cardWidth = FloatingCard is not null && !double.IsNaN(FloatingCard.Width)
+                ? FloatingCard.Width
+                : FloatCardWidthDefault;
+            _canvasControl.Margin = new Thickness(RailWidth + cardWidth, 0, 0, 0);
+        }
     }
 
     /// <summary>卡头钉住 chip 文案/ToolTip 同步（未钉=「钉住」；已钉=「取消钉住」）。</summary>
@@ -2364,6 +2392,7 @@ public sealed class MainWindow : Window
             RestoreCanvasFullWidth();
         }
         UpdatePinButton(); // 新卡/切页恒为悬浮态 → chip 回「钉住」
+        FloatingCard.Width = CardWidthFor(page); // 宽度先设：后续钉住让位按当前卡宽计算
         if (_floatCardTitle is not null) _floatCardTitle.Text = PageTitle(page);
         if (_floatCardContentHost is ContentControl cc)
         {
@@ -2531,6 +2560,7 @@ public sealed class MainWindow : Window
     {
         PinnedPage = page;
         OpenCardPage = null;
+        if (FloatingCard is not null) FloatingCard.Width = CardWidthFor(page); // 宽度先设再算让位
         ApplyPinnedCardForm();
         if (FloatingCard is not null) FloatingCard.IsVisible = true;
         UpdatePinButton();
