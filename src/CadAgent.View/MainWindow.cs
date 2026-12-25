@@ -298,6 +298,25 @@ public sealed class MainWindow : Window
     // 否则 vm.RenderOptions=env CADAGENT_RENDER_CONFIG 载入结果）。null → provider 自带默认。
     private CadAgent.View.Rendering.RenderOptions? _thumbnailRenderOptions;
 
+    // Task 3：无边框壳——Row0 自绘标题栏(36) + Row1 布局宿主（Task 4 起由 ApplyLayout 装双布局）。
+    /// <summary>自绘标题栏（Grid：左标题文本 + 右三窗控钮 min/max/close）。</summary>
+    public Control? TitleBar { get; private set; }
+
+    /// <summary>标题栏左侧标题文本（CadAgent — 图纸名）。</summary>
+    public TextBlock? TitleText { get; private set; }
+
+    /// <summary>标题栏最小化钮（WindowState.Minimized）。</summary>
+    public Button? WindowMinimizeButton { get; private set; }
+
+    /// <summary>标题栏最大化/还原切换钮（Maximized ↔ Normal，双击标题栏同）。</summary>
+    public Button? WindowMaximizeButton { get; private set; }
+
+    /// <summary>标题栏关闭钮（Close）。</summary>
+    public Button? WindowCloseButton { get; private set; }
+
+    /// <summary>Row1 布局宿主（ContentControl）：本任务暂装既有 dock，Task 4 起装双布局。</summary>
+    private ContentControl? _layoutHost;
+
     // Task 3：renderOptions 显式注入（headless 测试用）优先；null → vm.RenderOptions
     // （env CADAGENT_RENDER_CONFIG 载入结果）。类型全限定——本文件同时 using
     // Avalonia.Media（同名 RenderOptions）与 CadAgent.View.Rendering。
@@ -311,6 +330,8 @@ public sealed class MainWindow : Window
         Title = $"CadAgent — {vm.Title}"; // T10：窗口标题含应用名 + 图纸名
         Width = 1200;
         Height = 800;
+        ExtendClientAreaToDecorationsHint = true;
+        ExtendClientAreaChromeHints = Avalonia.Platform.ExtendClientAreaChromeHints.NoChrome;
 
         if (vm.ErrorMessage is not null)
         {
@@ -1617,7 +1638,82 @@ public sealed class MainWindow : Window
         }
         _canvasControl = new DrawingCanvas(Canvas, canvasOptions);
         dock.Children.Add(_canvasControl); // LastChildFill：画布必须是最后一个子控件，占满其余区域
-        Content = dock;
+
+        // ---- 无边框壳：Row0 自绘标题栏(36) + Row1 布局宿主（Task 4 起由 ApplyLayout 装双布局）----
+        var titleText = new TextBlock
+        {
+            Text = $"CadAgent — {vm.Title}",
+            FontSize = 13,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0),
+            Foreground = (IBrush?)this.FindResource("TextBrush") ?? Brushes.White,
+        };
+        TitleText = titleText;
+        Button WinBtn(string glyph, string tip, Action onClick, string? cls = null)
+        {
+            var b = new Button
+            {
+                Content = glyph,
+                [ToolTip.TipProperty] = tip,
+                Width = 44,
+                Height = 36,
+                Padding = new Thickness(0),
+                MinHeight = 0,
+                CornerRadius = new CornerRadius(0),
+                BorderThickness = new Thickness(0),
+                Background = Brushes.Transparent,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center,
+            };
+            if (cls is not null) b.Classes.Add(cls);
+            b.Click += (_, _) => onClick();
+            return b;
+        }
+        WindowMinimizeButton = WinBtn("─", "最小化", () => WindowState = WindowState.Minimized);
+        WindowMaximizeButton = WinBtn("▢", "最大化/还原", () => WindowState =
+            WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized);
+        WindowCloseButton = WinBtn("✕", "关闭", Close, "danger");
+        var titleSpacer = new Border { HorizontalAlignment = HorizontalAlignment.Stretch };
+        var titleBtns = new StackPanel { Orientation = Orientation.Horizontal };
+        titleBtns.Children.Add(WindowMinimizeButton);
+        titleBtns.Children.Add(WindowMaximizeButton);
+        titleBtns.Children.Add(WindowCloseButton);
+        var titleGrid = new Grid();
+        titleGrid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
+        titleGrid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+        Grid.SetColumn(titleSpacer, 0);
+        titleGrid.Children.Add(titleSpacer);
+        Grid.SetColumn(titleText, 0);
+        titleGrid.Children.Add(titleText); // 标题叠在 star 列左侧（spacer 占满 star 列作拖动热区）
+        Grid.SetColumn(titleBtns, 1);
+        titleGrid.Children.Add(titleBtns);
+        var titleBar = new Border
+        {
+            Height = 36,
+            Background = (IBrush?)this.FindResource("SurfaceBrush") ?? Brushes.Black,
+            BorderBrush = (IBrush?)this.FindResource("StrokeBrush") ?? Brushes.DimGray,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Child = titleGrid,
+        };
+        TitleBar = titleBar;
+        titleBar.PointerPressed += (_, e) =>
+        {
+            if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) { try { BeginMoveDrag(e); } catch { } }
+        };
+        titleBar.DoubleTapped += (_, _) => WindowState =
+            WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+
+        var layoutHost = new ContentControl { Content = dock };
+        _layoutHost = layoutHost;
+        var shell = new Grid();
+        shell.RowDefinitions.Add(new RowDefinition(new GridLength(36)));
+        shell.RowDefinitions.Add(new RowDefinition(new GridLength(1, GridUnitType.Star)));
+        Grid.SetRow(titleBar, 0);
+        shell.Children.Add(titleBar);
+        Grid.SetRow(layoutHost, 1);
+        shell.Children.Add(layoutHost);
+        Content = shell;
 
         Canvas.RenderInvalidated += OnCanvasInvalidated;
         // 项3 T5：画布注记在 Render 末尾才产出（RenderInvalidated 早于渲染）——改由注记事件驱动
