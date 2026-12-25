@@ -63,4 +63,19 @@ public class TarchDecodeServiceTests
         var model = records.Single(r => r.Handle == "12");
         Assert.Null(model.Space);
     }
+
+    // Task 3 review ruling 闭合：ACadSharp readEntityMode 契约 —— entmode=0 不适用于
+    // *MODEL_SPACE/*PAPER_SPACE 块定义内实体，模型/图纸空间实体不会被误标成 "block:*Model_Space"。
+    // 语料断言：arch-s1 解码记录中不得出现 Space 含 *Model_Space / *Paper_Space 的记录。
+    [SkippableFact]
+    public void DecodeFile_SpaceNeverModelOrPaperSpaceBlock()
+    {
+        var path = TarchSpecimens.ArchS1();
+        Skip.If(path is null, "arch-s1 标本不在场");
+        var records = TarchDecodeService.DecodeFile(path!);
+        Assert.NotEmpty(records);
+        Assert.DoesNotContain(records, r => r.Space is not null
+            && (r.Space.Contains("*Model_Space", StringComparison.OrdinalIgnoreCase)
+                || r.Space.Contains("*Paper_Space", StringComparison.OrdinalIgnoreCase)));
+    }
 }

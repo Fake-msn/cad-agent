@@ -1,6 +1,6 @@
 # TCH 几何入场景（tch_geometry_in_scene）切片·设计 spec
 
-**日期**：2026-12-25　**状态**：设计定稿待评审　**前置**：PR #65（TCH_DIMENSION2 两代结构化解码，待合）；dim-audit 切片（PR #63 已合）
+**日期**：2026-12-25　**状态**：已收口（见 §7 closure）　**前置**：PR #65（TCH_DIMENSION2 两代结构化解码，待合）；dim-audit 切片（PR #63 已合）
 
 ## 0. 目标与范围
 
@@ -144,3 +144,80 @@
 - **单测**：T2 归属（合成 payload/record）；T3 块展开（合成 INSERT + 嵌套 + 非均匀弧）；T4 各类解码（合成 + 真实标本解出率）；T5 注入后适配/排除口径。
 - **e2e/golden**：5 标本 `DimAuditGolden` 重生成后逐值断言；`archinfo dimaudit` CLI 标本测同链对拍。
 - **口径对比表（最终 spec closure 必填）**：每标本 identity / 真炸开件 / identity+TCH 注入 三种场景的 `anchorTotal / chainTotal / warnings` 与块内排除数。
+
+## 7. closure 实测表（2026-12-25）
+
+收口口径：Tasks 1–7 完成、Task 8 停损、Task 9（T5）收口。全部数字来自 `[GEN]` / 实测运行（未手改 golden）；
+golden 终态见 `tests/fixtures/dim-audit-golden/*.json`（`ExpectedTarchDimension2` = 1746 / 0 / 903 / 25 / 0）。
+
+### 7.1 逐标本演进（anchorTotal / chainTotal，identity-override golden 口径）
+
+| 标本 | 基线（T2/T3 前 `1651c24`） | T2c 块内 dim 排除（Task 4 `5575c3c`） | T3 INSERT 块展开（Task 5 `49d1b1a`） | T4 TCH_WALL 注入（Task 7c `54579ae`） | 终态 golden |
+|---|---|---|---|---|---|
+| arch-s1 | 835 / 926 | 311 / 926 | 0 / 128 | 0 / 128 | **0 / 128** |
+| arch-s2 | 10 / 2 | 10 / 2 | 0 / 1 | 0 / 1 | **0 / 1** |
+| arch-s3 | 653 / 99 | 556 / 45 | 0 / 0 | 0 / 0 | **0 / 0** |
+| elec-tdbe-01 | 4 / 0 | 4 / 0 | 1 / 0 | **0 / 0** | **0 / 0** |
+| elec-tdbe-02 | 16 / 30 | 16 / 30 | 1 / 30 | 1 / 30 | **1 / 30** |
+
+### 7.2 块内 TCH_DIMENSION2 排除（T2/T2c，`DimGeomAdapter.AdaptTarch`）
+
+排除条数按 `dimensionCount` / `dimensionSources.tarchDimension2` 实测差计（`deduped`/`skippedNonLinear`/`skippedAnnotationText` 未变）：
+
+| 标本 | dimensionCount | tarchDimension2 | 排除条数 | anchor 变化 |
+|---|---|---|---|---|
+| arch-s1 | 2020 → 1758 | 2008 → 1746 | 262 | 835 → 311 |
+| arch-s3 | 1060 → 903 | 1060 → 903 | 157 | 653 → 556 |
+| arch-s2 / elec-tdbe-01 / elec-tdbe-02 | 不变 | 不变 | 0 | 不变 |
+
+- 排除走 `warnings` 披露（`块内/非模型空间 TCH_DIMENSION2 已排除: n 条`，n>0 才发），不改 `dimensionSources` 5 字段、不新增 JSON 键。
+- arch-s3 也有块内记录（−157），非仅 arch-s1（实测修正 plan 预期）。
+
+### 7.3 TCH_WALL 几何解码与注入（T4，Task 7b 解码器 + 7c CLI/golden 接线）
+
+| 标本 | 解码 TCH_WALL | 入场景 SceneEntity | 跳过（非模型空间/退化） | anchor 前→后 | chain 前→后 | warnings（注入前→后） |
+|---|---|---|---|---|---|---|
+| arch-s1 | 305 | 303 | 2 | 0 → 0 | 128 → 128 | 23 → 24（+ `TCH 几何注入: 303 条`） |
+| arch-s2 | 0 | 0 | 0 | 0 → 0 | 1 → 1 | 1 → 1 |
+| arch-s3 | 696 | 681 | 15 | 0 → 0 | 0 → 0 | 3 → 4（+ `TCH 几何注入: 681 条`） |
+| elec-tdbe-01 | 40 | 40 | 0 | **1 → 0** | 0 → 0 | 1 → 2（+ `TCH 几何注入: 40 条`） |
+| elec-tdbe-02 | 0 | 0 | 0 | 1 → 1 | 30 → 30 | 1 → 1 |
+
+- 解出率：AC1027 arch-s1 305/305；AC1018 arch-s3 696/696；AC1018 elec-tdbe-01 40/40。
+- golden 变化仅 `elec-tdbe-01.json`：`anchorTotal 1 → 0`、`anchorSamples` 移除 1 条 `AnchorSnapDrift`（handle `101BAA4`，defpoint1，drift=999.999999999，注入墙线后的假阳性消除）；其余 4 份 golden 字节不变；`ExpectedTarchDimension2` 全标本未变（注入不改尺寸集）。
+- arch-s1/s3 注入数百墙线后 anchor/chain 计数不变（arch-s1 chainTotal 128 保持）。
+
+### 7.4 T5 帧 / 锚点语义核对结论（按 T1 归因）
+
+- T1 归因（arch-s1，`anchorTotal=835`，截断分类 200 条）：block-local 36 行 / 8 handles（全在块 `R54QA3H5`·层 `AXIS`：1D4F,1D50..1D52,1D54..1D57）、near-scene 0、far-from-scene 164 行 / 9 handles（全在层 `PUB_DIM`：318D,318E,318F,3190,3191,3193,3194,3195,31BD）。
+- 318D 人工核对：20 个锚点全在 y≈20512.1001127 水平行；该行是块 `A$Cfbc11b3a`（位于块定义 `G43QAH5`）的一排 INSERT，即 T1 的 far-from-scene 锚点位于 INSERT 块内容沿线（块内容不入场景 → 判 far 与口径自洽）；最左锚点 −431434.95 在爆炸图中无对应实体（记录为待人工核对，不在本切片处理）。
+- **T5 结论**：经 Task 5 块展开后 arch-s1 `anchorTotal=0`，T1 的 far-from-scene 孤儿锚点（318D 等）被块展开吸收；**无需解码器坐标帧修正，无需 `DimGeomAdapter.AdaptTarch` 锚点语义调整**（未改 `TchEncDim2Decoder` / `TchDim2V5Decoder` / `TarchDecodeService` / `DimGeomAdapter`）。
+- Task 3 审查裁定闭合（语料断言）：`TarchDecodeServiceTests.DecodeFile_SpaceNeverModelOrPaperSpaceBlock` — arch-s1 解码记录 `Space` 不得含 `*Model_Space` / `*Paper_Space`（ACadSharp `readEntityMode` 契约：EntityMode 0 不适用于模型/图纸空间块定义实体）→ PASS。
+
+### 7.5 三口径对比（spec §6 必填）
+
+| 标本 | identity 基线 | 真炸开件 | identity + 块展开 + TCH 注入（终态） |
+|---|---|---|---|
+| arch-s1 | 835 / 926（§1.1） | 646 / 945（§1.1 基线实测；本工作树无 exploded 产物，closure 未复测） | **0 / 128** |
+| arch-s2 | 10 / 2 | 无产物 | **0 / 1** |
+| arch-s3 | 653 / 99 | 无产物 | **0 / 0** |
+| elec-tdbe-01 | 4 / 0 | 无产物 | **0 / 0** |
+| elec-tdbe-02 | 16 / 30 | 无产物 | **1 / 30** |
+
+说明：真炸开件口径仅有 §1.1 的 arch-s1 基线实测（Task 1 后未再复测）；closure 终态为 identity + 块展开 + TCH 注入口径。
+
+### 7.6 停损披露（Task 8，spec §2.4 / R-6）
+
+- `TCH_COLUMN` / `TCH_CURTAIN_WALL` / `TCH_OPENING` / `TCH_AXIS_LABEL` 四类**未解码、不入场景**，留待后续独立切片。
+- 已取证：`TCH_COLUMN` V5 kernel `TDbColumn::dwgInFields` @0x1c0cc5f0 = `readPoint3d(this+0x1b0)` + `TchExport2::ReadPoly2D(this+0x1d8)`（新 polyline 序列化格式，需额外逆向；AC1027 路径未反编译）；其余三类未开始取证。详见 `outputs/tch-geom-scene/14-column-geometry.md`。
+- 理由：切片主指标（arch-s1 锚点 835→0）已由 T2（块内归属排除）+ T3（INSERT 块展开）达成，`TCH_WALL` 已端到端闭环；当前 arch-s1 / arch-s3 / elec-tdbe-01 anchor 已为 0/0/0，影响面小。
+
+### 7.7 收口验证（Task 9 实测）
+
+| 门禁 | 结果 |
+|---|---|
+| `DecodeFile_SpaceNeverModelOrPaperSpaceBlock`（语料断言） | 1/1 通过 |
+| Data `DimAuditGolden` | 6/6 通过（golden 未改动） |
+| Core `CadAgent.Core.Tests.Tarch` | 129/129 通过 |
+| CLI `DimAudit\|ArchInfo` | 27/27 通过 |
+| Data Tests 全量 | 失败 0 / 通过 1586 / 跳过 6 / 总计 1592（6 条跳过为既有语料缺席类，非本次引入） |
