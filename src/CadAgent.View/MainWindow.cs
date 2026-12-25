@@ -330,11 +330,11 @@ public sealed class MainWindow : Window
         Title = $"CadAgent — {vm.Title}"; // T10：窗口标题含应用名 + 图纸名
         Width = 1200;
         Height = 800;
-        ExtendClientAreaToDecorationsHint = true;
-        ExtendClientAreaChromeHints = Avalonia.Platform.ExtendClientAreaChromeHints.NoChrome;
 
         if (vm.ErrorMessage is not null)
         {
+            // 审查 Finding 1：错误窗保留原生装饰（不设无边框壳，否则无原生装饰又无
+            // 自绘标题栏 → 无法拖动/关闭）。chrome 设置必须在短路分支之后。
             Content = new TextBlock
             {
                 Margin = new Thickness(16),
@@ -343,6 +343,10 @@ public sealed class MainWindow : Window
             };
             return;
         }
+
+        // 无边框壳：正常路径才去掉原生装饰，由自绘标题栏接管拖动/窗控。
+        ExtendClientAreaToDecorationsHint = true;
+        ExtendClientAreaChromeHints = Avalonia.Platform.ExtendClientAreaChromeHints.NoChrome;
 
         // T5：全模型渲染 + 幅面登记簿；默认首幅面（R4 sanctioned：模型幅面按框内锚点裁剪，
         // 布局幅面经 BuildViewport 纸面映射）。单幅面/无布局图纸 bounds=ModelBounds → 全保留（legacy 无感）。
@@ -1662,7 +1666,8 @@ public sealed class MainWindow : Window
                 MinHeight = 0,
                 CornerRadius = new CornerRadius(0),
                 BorderThickness = new Thickness(0),
-                Background = Brushes.Transparent,
+                // 审查 Finding 2：不设局部 Background（否则压过 .danger 样式）——
+                // 普通钮走 Button ControlTheme 默认底，关闭钮由 class "danger" 给红底。
                 HorizontalContentAlignment = HorizontalAlignment.Center,
                 VerticalContentAlignment = VerticalAlignment.Center,
             };
