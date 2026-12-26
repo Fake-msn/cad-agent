@@ -264,6 +264,28 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_RadiusDimTextRecord_InjectedLocked_RotationMapped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("1651", "TCH_RADIUSDIM", "A-ANNO-DIMS", null,
+                    "R9000", 79962.41, 4010.59, 450.0, 5.4369),
+            },
+        };
+
+        RenderItem item = Assert.Single(TchRenderItems.Build(overlay, new CadDocument()));
+
+        Assert.Equal(RenderKind.Text, item.Kind);
+        Assert.Equal("tch:1651:t", item.Handle);
+        Assert.Equal("R9000", item.Text);
+        Assert.Equal(450.0, item.TextHeight, 1);
+        Assert.Equal("A-ANNO-DIMS", item.Layer);
+        Assert.True(item.Locked);
+    }
+
+    [Fact]
     public void EditRouting_LockedTchTextHandle_ReasonIsTchReadOnly()
     {
         var vp = new LayoutViewportContext("Q1", (0, 0), 100, 100, 100, (0, 0), 0);

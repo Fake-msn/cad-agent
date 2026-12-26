@@ -283,7 +283,7 @@ public class TchOverlaySourceRebuildTests
     }
 
     [SkippableFact]
-    public void WorkingBranch_PreviousSidecarWithoutSection_RebuildsOverlayFromSource()
+    public void WorkingBranch_PreviousSidecarWithoutSectionAndRadiusDim_RebuildsOverlayFromSource()
     {
         string? specimen = TarchSpecimens.ArchS3();
         Skip.If(specimen is null, "arch-s3 标本不在场");
@@ -294,15 +294,19 @@ public class TchOverlaySourceRebuildTests
             File.Copy(specimen!, dwgCopy);
             var first = DrawingSession.Load(dwgCopy);
             Assert.Equal(2, first.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_SYMB_SECTION"));
+            Assert.Equal(85, first.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_RADIUSDIM"));
 
             var prevOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords)
             {
-                Texts = first.TchOverlay.Texts.Where(t => t.DxfClass != "TCH_SYMB_SECTION").ToList(),
+                Texts = first.TchOverlay.Texts.Where(t =>
+                    t.DxfClass != "TCH_SYMB_SECTION" && t.DxfClass != "TCH_RADIUSDIM").ToList(),
             };
             var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, prevOverlay);
 
             Assert.Equal(2, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_SYMB_SECTION"));
+            Assert.Equal(85, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_RADIUSDIM"));
             Assert.True(reopened.TchSupport.IsSupported("TCH_SYMB_SECTION"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_RADIUSDIM"));
         }
         finally
         {

@@ -113,6 +113,7 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
 - **TCH_MTEXT**（s1 3、s3 33、elec-01 1，其余 0 = 37）：**已完成（Batch 5）**，见 `docs/superpowers/specs/2026-12-26-tch-mtext-design.md`（37/37 全解，继承 TDbText 基础层 + MText own 校验；多行说明文本入 overlay 与渲染）。
 - **TCH_ARROW**（s1 142、s2 13、s3 322 = 477，另 s2 text2 13）：**已完成（Batch 6）**，见 `docs/superpowers/specs/2026-12-26-tch-arrow-design.md`（477/477 全解，text1/text2、存储点位/V8 零哨兵默认点位、GetTextBaseDir 旋转入 overlay 与渲染）。
 - **TCH_SYMB_SECTION**（s1 3、s3 1 = 4）：**已完成（Batch 7）**，见 `docs/superpowers/specs/2026-12-26-tch-section-design.md`（4/4 全解，text1 双端记录、V8 默认点位公式入 overlay 与渲染；索引 text2 标本空未点亮）。
+- **TCH_RADIUSDIM**（s3 85 = 85）：**已完成（Batch 8）**，见 `docs/superpowers/specs/2026-12-26-tch-radiusdim-design.md`（85/85 全解，legacy own=1、flags=0 默认文本 `R<半径>` 重建入 overlay 与渲染）。
 - **其余文本/标注类**与**几何类**：按 §0 清单逐类 RE；几何类沿用 `TCH_WALL`/`TCH_DIMENSION2` 的 Ghidra 字段序 + 合成编码单测路径。
 
 ## 3. 实现设计（Batch 1）

@@ -11,7 +11,7 @@ namespace CadAgent.View.Rendering;
 /// <summary>
 /// 解析支持矩阵点亮（渲染侧）：已解 TCH 几何 → 只读 RenderItem（R-4）。
 /// TCH_WALL 折线（仅模型空间）+ TCH_DIMENSION2 量测段线/标注文本（经 DimGeomAdapter.AdaptTarch，
-/// dim-audit 同口径；块内/纸面由 AdaptTarch 排除）+ TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER / TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION 文本标注
+/// dim-audit 同口径；块内/纸面由 AdaptTarch 排除）+ TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER / TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM 文本标注
 /// （仅模型空间、非空文本；MULTILEADER 两行以 \n 保留）。
 /// 句柄命名空间 tch:{handle}:{i} / tch:{handle}:{i}:t / tch:{handle}:t；全部 Locked=true。
 /// </summary>

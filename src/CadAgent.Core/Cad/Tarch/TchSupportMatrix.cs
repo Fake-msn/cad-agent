@@ -32,6 +32,8 @@ public sealed class TchSupportMatrix : ISupportMatrix
             "3 有样标本 477/477（arch-s1 142、arch-s2 13（另 text2 13）、arch-s3 322；elec-tdbe-01/02 0）"),
         new("TCH_SYMB_SECTION", "TchSectionDecoder",
             "2 有样标本 4/4（arch-s1 3、arch-s3 1；其余 0；每条双端 2 记录）"),
+        new("TCH_RADIUSDIM", "TchRadiusDimDecoder",
+            "1 有样标本 arch-s3 85/85（其余 0；legacy own=1 flags=0 默认文本 R9000）"),
     };
 
     public static readonly TchSupportMatrix Instance = new();

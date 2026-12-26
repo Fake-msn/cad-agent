@@ -8,10 +8,11 @@ namespace CadAgent.Data.Tarch;
 /// DrawingSession DWG 读取顺带解码（零额外读盘，R-3）：从 DwgReader.TchPayloads 解已点亮类产物——
 /// TCH_WALL 几何（TchGeomService.DecodePayloads）+ TCH_DIMENSION2 量测记录（TarchDecodeService.DecodeOne，
 /// 仅留 DimensionRun 有量测者；供 DimGeomAdapter 渲染）+ TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER /
-/// TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION 文本标注（TchTextDecoder /
-/// TchMTextDecoder / TchMultiLeaderDecoder / TchDrawingNameDecoder / TchElevationDecoder /
-/// TchArrowDecoder / TchSectionDecoder）。TCH_ARROW 可含 text1/text2 两条记录、TCH_SYMB_SECTION
-/// 双端两条记录，次记录句柄加 `#2` 后缀。其余类不产物。
+/// TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM 文本标注
+/// （TchTextDecoder / TchMTextDecoder / TchMultiLeaderDecoder / TchDrawingNameDecoder /
+/// TchElevationDecoder / TchArrowDecoder / TchSectionDecoder / TchRadiusDimDecoder）。
+/// TCH_ARROW 可含 text1/text2 两条记录、TCH_SYMB_SECTION 双端两条记录，次记录句柄加 `#2` 后缀。
+/// 其余类不产物。
 /// </summary>
 public static class TchOverlayDecoder
 {
@@ -37,7 +38,8 @@ public static class TchOverlayDecoder
             bool isMText = string.Equals(p.DxfClassName, "TCH_MTEXT", StringComparison.OrdinalIgnoreCase);
             bool isArrow = string.Equals(p.DxfClassName, "TCH_ARROW", StringComparison.OrdinalIgnoreCase);
             bool isSection = string.Equals(p.DxfClassName, "TCH_SYMB_SECTION", StringComparison.OrdinalIgnoreCase);
-            if (!isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow && !isSection) continue;
+            bool isRadiusDim = string.Equals(p.DxfClassName, "TCH_RADIUSDIM", StringComparison.OrdinalIgnoreCase);
+            if (!isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow && !isSection && !isRadiusDim) continue;
             string? layer = p.LayerHandle is ulong lh && layerNames.TryGetValue(lh, out var name) ? name : null;
             string? space = TchSpaceOwnership.Label(p.EntityMode, p.OwnerBlockHandle, blockNames);
             if (isDim)
@@ -80,12 +82,15 @@ public static class TchOverlayDecoder
                         ? TchMultiLeaderDecoder.Decode(p.ClassBytes, p.TextBytes)
                         : isDrawingName
                             ? TchDrawingNameDecoder.Decode(p.ClassBytes, p.TextBytes)
-                            : TchElevationDecoder.Decode(p.ClassBytes, p.TextBytes);
+                            : isRadiusDim
+                                ? TchRadiusDimDecoder.Decode(p.ClassBytes, p.TextBytes)
+                                : TchElevationDecoder.Decode(p.ClassBytes, p.TextBytes);
             if (geom is null) continue;
             string dxfClass = isText ? "TCH_TEXT"
                 : isMText ? "TCH_MTEXT"
                 : isMLeader ? "TCH_MULTILEADER"
                 : isDrawingName ? "TCH_DRAWINGNAME"
+                : isRadiusDim ? "TCH_RADIUSDIM"
                 : "TCH_ELEVATION";
             texts.Add(new TchTextRecord(
                 p.Handle.ToString("X"), dxfClass, layer, space,

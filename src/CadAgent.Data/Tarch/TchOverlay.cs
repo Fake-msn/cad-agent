@@ -4,7 +4,7 @@ namespace CadAgent.Data.Tarch;
 
 /// <summary>
 /// DrawingSession 携带的已解 TCH 产物（点亮类）：TCH_WALL 几何 + TCH_DIMENSION2 量测记录
-/// + TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER / TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION 文本标注记录。只含已点亮类；其余天正类不进 overlay
+/// + TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER / TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM 文本标注记录。只含已点亮类；其余天正类不进 overlay
 /// （仍按 census 未解析披露）。不可变。
 /// </summary>
 public sealed record TchOverlay(

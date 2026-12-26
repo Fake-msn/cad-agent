@@ -377,6 +377,30 @@ internal static class TchSyntheticPayloads
             TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
     }
 
+    /// <summary>AC1018 V5 TCH_RADIUSDIM 类数据流（legacy own=1 + 默认文本 R&lt;半径&gt;）。</summary>
+    public static TchRawPayload RadiusDimV5(
+        ulong handle, ulong? layerHandle,
+        double cx, double cy, double px, double py,
+        double scale = 150.0, double d188 = 10.0, int flags = 0,
+        string? customText = null, double layoutRotation = 0.0)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(scale);
+        w.BitDouble(layoutRotation);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(1, 8); // own=1
+        w.BitShort8(flags);
+        w.BitDouble(d188);
+        w.BitDouble(cx); w.BitDouble(cy); w.BitDouble(0.0);
+        w.RawDouble(px); w.RawDouble(py);
+        if ((flags & 4) != 0) w.InlineStr(Encoding.ASCII.GetBytes(customText ?? ""));
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_RADIUSDIM", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
+    }
+
     /// <summary>AC1027 V10 TCH_DIMENSION2（layout 0：Y=0x76/xor=0；加密串 + 文本流）。</summary>
     public static TchRawPayload Dim2EncV10(
         ulong handle, ulong? layerHandle, double x, double y,

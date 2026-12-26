@@ -201,6 +201,26 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_RadiusDimV5_ReturnsGeneratedRadiusTextRecord()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.RadiusDimV5(0xE5, null, 0.0, 0.0, 100.0, 0.0, 150.0, 10.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        TchTextRecord rec = Assert.Single(overlay.Texts);
+        Assert.Equal("E5", rec.Handle);
+        Assert.Equal("TCH_RADIUSDIM", rec.DxfClass);
+        Assert.Equal("R100", rec.Text);
+        Assert.Equal(-1400.0, rec.X, 3);
+        Assert.Equal(225.0, rec.Y, 3);
+        Assert.Equal(450.0, rec.Height, 3);
+        Assert.Equal(0.0, rec.RotationRad, 6);
+    }
+
+    [Fact]
     public void Decode_NoPayloads_ReturnsEmpty()
     {
         Assert.True(TchOverlayDecoder.Decode(Array.Empty<TchRawPayload>(), new CadDocument()).IsEmpty);

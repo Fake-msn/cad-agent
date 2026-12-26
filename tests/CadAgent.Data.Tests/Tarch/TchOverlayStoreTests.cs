@@ -42,6 +42,8 @@ public class TchOverlayStoreTests
                 "185.21", 990.0, 1990.0, 350.0, 0.25),
             new TchTextRecord("4D24", "TCH_SYMB_SECTION", "DIM_SYMB", null,
                 "1", -5762.09, 33524.69, 525.0, 0.0),
+            new TchTextRecord("1651", "TCH_RADIUSDIM", "A-ANNO-DIMS", null,
+                "R9000", 79962.41, 4010.59, 450.0, 5.4369),
         },
     };
 
@@ -85,7 +87,7 @@ public class TchOverlayStoreTests
             Assert.Equal(new[] { "100", "200" }, run.MeasurementLabels);
             Assert.Equal(50.0, run.ObjectScale);
 
-            Assert.Equal(8, loaded.Texts.Count);
+            Assert.Equal(9, loaded.Texts.Count);
             TchTextRecord text = loaded.Texts.Single(t => t.DxfClass == "TCH_TEXT");
             Assert.Equal("1551C", text.Handle);
             Assert.Equal("TEL_TEXT", text.Layer);
@@ -129,6 +131,10 @@ public class TchOverlayStoreTests
             TchTextRecord sec = loaded.Texts.Single(t => t.DxfClass == "TCH_SYMB_SECTION");
             Assert.Equal("1", sec.Text);
             Assert.Equal(525.0, sec.Height, 3);
+            TchTextRecord rd = loaded.Texts.Single(t => t.DxfClass == "TCH_RADIUSDIM");
+            Assert.Equal("R9000", rd.Text);
+            Assert.Equal(450.0, rd.Height, 3);
+            Assert.Equal(5.4369, rd.RotationRad, 4);
         }
         finally { Directory.Delete(projectDir, true); }
     }

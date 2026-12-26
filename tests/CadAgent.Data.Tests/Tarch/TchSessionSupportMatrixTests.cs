@@ -44,6 +44,7 @@ public class TchSessionSupportMatrixTests
         Assert.False(matrix.IsSupported("TCH_MTEXT"));
         Assert.False(matrix.IsSupported("TCH_ARROW"));
         Assert.False(matrix.IsSupported("TCH_SYMB_SECTION"));
+        Assert.False(matrix.IsSupported("TCH_RADIUSDIM"));
         Assert.False(matrix.IsSupported("TCH_OPENING"));
         Assert.False(matrix.IsSupported(null!));
     }
@@ -102,7 +103,28 @@ public class TchSessionSupportMatrixTests
         Assert.False(matrix.IsSupported("TCH_MTEXT"));
         Assert.False(matrix.IsSupported("TCH_ARROW"));
         Assert.False(matrix.IsSupported("TCH_SYMB_SECTION"));
+        Assert.False(matrix.IsSupported("TCH_RADIUSDIM"));
         Assert.False(matrix.IsSupported("TCH_OPENING"));
+    }
+
+    [Fact]
+    public void For_RadiusDimOverlay_LightsOnlyRadiusDim()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("1651", "TCH_RADIUSDIM", "A-ANNO-DIMS", null,
+                    "R9000", 79962.41, 4010.59, 450.0, 5.4369),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_RADIUSDIM"));
+        Assert.False(matrix.IsSupported("TCH_SYMB_SECTION"));
+        Assert.False(matrix.IsSupported("TCH_TEXT"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
     }
 
     [Fact]
