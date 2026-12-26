@@ -34,6 +34,17 @@ internal sealed class UiFixture : IDisposable
         string auditDbPath = Path.Combine(ProjectDir, ".cadagent", "audit.db");
         using (var seed = new SqliteAuditStore(auditDbPath)) { }
         Vm = new MainViewModel(DxfPath, ProjectDir);
+        try
+        {
+            // M-6：夹具 DXF 加载必须健康；否则后续断言只会以 NRE/错路径暴露，诊断差。
+            Assert.Null(Vm.ErrorMessage);
+        }
+        catch
+        {
+            try { File.Delete(DxfPath); } catch { }
+            try { Directory.Delete(ProjectDir, true); } catch { }
+            throw;
+        }
         _audit = new SqliteAuditStore(auditDbPath);
         Gate = new SemaphoreSlim(1, 1);
         var identity = new UiFixedIdentity(new OperatorIdentity("tester", Role.Draw));

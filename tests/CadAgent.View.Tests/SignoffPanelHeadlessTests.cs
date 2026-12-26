@@ -307,6 +307,22 @@ public class SignoffPanelHeadlessTests
             window.SignoffTxSelector!.SelectedIndex = 0;
             Dispatcher.UIThread.RunJobs();
             Assert.True(window.ApproveButton!.Bounds.Width > 0 && window.ApproveButton.Bounds.Height > 0);
+            // M-7：经典宽屏保持单行——Approve/Reject 窗口坐标 Y 近似相等且都在签核面板内
+            // （若经典也纵排，96 高底栏会裁切，此处必红）。
+            Rect approve = BoundsInWindow(window.ApproveButton, window);
+            Rect reject = BoundsInWindow(window.RejectButton!, window);
+            double approveCy = (approve.Top + approve.Bottom) / 2;
+            double rejectCy = (reject.Top + reject.Bottom) / 2;
+            Assert.InRange(Math.Abs(approveCy - rejectCy), 0, 2);
+            Assert.True(approve.Left < reject.Left, $"经典签核应横向排列：approve={approve}, reject={reject}");
+            DockPanel signoffPanel = window.ApproveButton.GetVisualAncestors().OfType<DockPanel>().First();
+            Rect panel = BoundsInWindow(signoffPanel, window);
+            foreach (Rect r in new[] { approve, reject })
+            {
+                Assert.True(r.Left >= panel.Left - 0.5 && r.Right <= panel.Right + 0.5
+                    && r.Top >= panel.Top - 0.5 && r.Bottom <= panel.Bottom + 0.5,
+                    $"签核按钮越出签核面板：button={r}, panel={panel}");
+            }
             Click(window, window.ApproveButton);
 
             Assert.False(window.SignoffError!.IsVisible);

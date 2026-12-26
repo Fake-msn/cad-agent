@@ -2587,8 +2587,8 @@ public sealed class MainWindow : Window
         return false;
     }
 
-    /// <summary>headless 测试通道：等价 Esc 按键（调同一 HandleEsc）。</summary>
-    internal void RaiseEscForTest() => HandleEsc();
+    /// <summary>headless 测试通道：等价 Esc 按键（调同一 HandleEsc；返回是否已消费 = 是否置 e.Handled）。</summary>
+    internal bool RaiseEscForTest() => HandleEsc();
 
     /// <summary>
     /// 状态文件损坏降级提示（最终审查修复③；audit.db/roles.yaml/signoffs.json）
