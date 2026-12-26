@@ -2,6 +2,8 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Text.Json;
 using Avalonia;
+using Avalonia.Animation;
+using Avalonia.Animation.Easings;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
@@ -10,6 +12,7 @@ using Avalonia.Interactivity;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Transformation;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CadAgent.Core;
@@ -298,6 +301,132 @@ public sealed class MainWindow : Window
     // 否则 vm.RenderOptions=env CADAGENT_RENDER_CONFIG 载入结果）。null → provider 自带默认。
     private CadAgent.View.Rendering.RenderOptions? _thumbnailRenderOptions;
 
+    // Task 3：无边框壳——Row0 自绘标题栏(36) + Row1 布局宿主（Task 4 起由 ApplyLayout 装双布局）。
+    /// <summary>自绘标题栏（Grid：左标题文本 + 右三窗控钮 min/max/close）。</summary>
+    public Control? TitleBar { get; private set; }
+
+    /// <summary>标题栏左侧标题文本（CadAgent — 图纸名）。</summary>
+    public TextBlock? TitleText { get; private set; }
+
+    /// <summary>标题栏最小化钮（WindowState.Minimized）。</summary>
+    public Button? WindowMinimizeButton { get; private set; }
+
+    /// <summary>标题栏最大化/还原切换钮（Maximized ↔ Normal，双击标题栏同）。</summary>
+    public Button? WindowMaximizeButton { get; private set; }
+
+    /// <summary>标题栏关闭钮（Close）。</summary>
+    public Button? WindowCloseButton { get; private set; }
+
+    /// <summary>Row1 布局宿主（ContentControl）：由 ApplyLayout 装双布局（经典/悬浮）。</summary>
+    private ContentControl? _layoutHost;
+
+    // ---- Task 4：双布局构建器——面板/工具栏/状态栏提升为字段 ----
+    // 经典（DockPanel）与悬浮（overlay Grid）共用同一批控件实例：ApplyLayout 摘旧挂新，
+    // 画布/面板实例不重建。面板尺寸不再硬编码在控件上，由布局构建器设置
+    // （经典 220/320/160/96；悬浮卡内重置为 NaN 由卡片宽度自适应）。
+    private DockPanel? _layersPanel;
+    private DockPanel? _semanticPanel;
+    private DockPanel? _adjudicationPanel;
+    private DockPanel? _chatPanel;
+    private DockPanel? _deepReadPanel;
+    private DockPanel? _roomCandidatePanel;
+    private DockPanel? _settingsPanel;
+    private DockPanel? _issuesPanel;
+    private DockPanel? _auditPanel;
+    private DockPanel? _signoffPanel;
+    private StackPanel? _toolbar;
+    private StackPanel? _toolbarInputs; // T6：工具岛/经典顶栏第二行（文本/块名/字高/缩放/旋转/目标层/错误）
+    private StackPanel? _islandBody;    // T6：工具岛主体（两行），折叠把手切换其显隐
+    private TextBlock? _statusText;
+
+    /// <summary>悬浮左轨（52px，T4 最小按钮版；T5 完整交互）。</summary>
+    public Border? RailHost { get; private set; }
+
+    /// <summary>悬浮浮卡（标题 + 面板内容宿主；T5 扩展开合/钉住）。</summary>
+    public Border? FloatingCard { get; private set; }
+
+    /// <summary>浮卡卡头「钉住」chip 按钮（真机验收修复：PinToggle 的 UI 入口）。
+    /// 未钉文案「钉住」、已钉「取消钉住」；点击调 PinToggle。</summary>
+    public Button? PinButton { get; private set; }
+
+    private const string PinLabel = "钉住";
+    private const string UnpinLabel = "取消钉住";
+    private const string PinTooltip = "钉住为固定左侧栏（画布让位）";
+    private const string UnpinTooltip = "取消钉住，恢复悬浮";
+
+    /// <summary>悬浮工具岛（T6：圆角 12 + Surface 底 + 投影；内两行工具/输入 + 折叠把手）。</summary>
+    public Border? ToolbarIsland { get; private set; }
+
+    // ---- T6：绘制工具 split 下拉（直线/多段线/矩形 收进抽屉）----
+    private EditTool _lastDrawTool = EditTool.Line;
+    private bool _drawDrawerOpen;
+
+    /// <summary>T6：绘制工具主按钮（显示上一次所选绘制工具，默认「直线」；点击即激活上次所选）。</summary>
+    public Button? DrawToolButton { get; private set; }
+
+    /// <summary>T6：绘制工具下拉 ▾ 钮（开合 DrawToolDrawer）。</summary>
+    public Button? DrawToolChevronButton { get; private set; }
+
+    /// <summary>T6：绘制工具抽屉（直线/多段线/矩形 三选项；IsVisible 开合，控件常驻树内）。</summary>
+    public Border? DrawToolDrawer { get; private set; }
+
+    /// <summary>T6：抽屉「直线」选项钮。</summary>
+    public Button? DrawLineOption { get; private set; }
+
+    /// <summary>T6：抽屉「多段线」选项钮。</summary>
+    public Button? DrawPolylineOption { get; private set; }
+
+    /// <summary>T6：抽屉「矩形」选项钮。</summary>
+    public Button? DrawRectOption { get; private set; }
+
+    /// <summary>T6：工具岛折叠把手（切换 _islandBody 显隐；仅悬浮布局存在）。</summary>
+    public Button? FoldIslandButton { get; private set; }
+
+    /// <summary>悬浮状态浮签（包 _statusText 的 Border）。</summary>
+    public Border? StatusPill { get; private set; }
+
+    private Control? _floatCardContentHost;
+    private TextBlock? _floatCardTitle;
+
+    /// <summary>当前布局（构造器读 UiLayoutStore.Load 决定；ApplyLayout 更新）。</summary>
+    public UiLayout CurrentLayout { get; private set; }
+
+    /// <summary>T7：设置面板「界面布局」下拉（0=悬浮布局（默认），1=经典布局（回滚））；
+    /// 初始选中=启动读到的布局；用户改选 → 保存 + ApplyLayout 即时切换。</summary>
+    public ComboBox? LayoutCombo { get; private set; }
+
+    /// <summary>T7：布局下拉选中回写重入护栏（初始赋值/失败回滚不应再触发保存）。</summary>
+    private bool _syncingLayoutCombo;
+
+    /// <summary>七类面板标题（顺序与经典 LeftTabs / 悬浮 rail 0..6 一致）。</summary>
+    public IReadOnlyList<string> PanelTitles { get; } =
+        new[] { "图层", "纠偏", "裁定", "对话", "天读证据", "房间候选", "设置" };
+
+    /// <summary>T5：悬浮未钉浮卡当前页（null=未开浮卡）；单卡模型——同时仅 1 张卡（浮或钉）。</summary>
+    public int? OpenCardPage { get; private set; }
+
+    /// <summary>T5：钉住页（null=未钉住）；钉住时卡贴左 rail 侧固定、画布左让位。</summary>
+    public int? PinnedPage { get; private set; }
+
+    /// <summary>T5：该页卡当前是否打开（浮卡或钉住卡任一）。</summary>
+    public bool IsCardOpen(int page) => OpenCardPage == page || PinnedPage == page;
+
+    // T5：浮卡/钉住卡形态（同一 FloatingCard 控件承载两态）。
+    private static readonly Thickness FloatCardMargin = new(60, 12, 0, 0);
+    private static readonly Thickness PinnedCardMargin = new(RailWidth, 8, 0, 8);
+    /// <summary>左 rail 宽（spec §4：52px 常驻）。</summary>
+    private const double RailWidth = 52;
+    /// <summary>浮卡宽（spec §4：对话(3)/问题清单(7) 360，其余 340）。</summary>
+    private const double FloatCardWidthWide = 360;
+    private const double FloatCardWidthDefault = 340;
+
+    /// <summary>页号 → 浮卡/钉住卡宽度（3=对话、7=问题清单 360；其余 340）。</summary>
+    private static double CardWidthFor(int page) => page is 3 or 7 ? FloatCardWidthWide : FloatCardWidthDefault;
+    private const double FloatCardMaxHeight = 560;
+    private static readonly TimeSpan CardTransitionDuration = TimeSpan.FromMilliseconds(200);
+    private static readonly TransformOperations CardHiddenTransform = TransformOperations.Parse("translateX(-16px)");
+    private static readonly TransformOperations CardShownTransform = TransformOperations.Identity;
+
     // Task 3：renderOptions 显式注入（headless 测试用）优先；null → vm.RenderOptions
     // （env CADAGENT_RENDER_CONFIG 载入结果）。类型全限定——本文件同时 using
     // Avalonia.Media（同名 RenderOptions）与 CadAgent.View.Rendering。
@@ -308,12 +437,16 @@ public sealed class MainWindow : Window
         DataContext = vm;
         _skillDirs = vm.SkillDirs;
         _projectDir = vm.ProjectDir;
+        // Task 4：界面布局偏好（坏 JSON 回退悬浮 + 披露，不崩窗口）。
+        var initialLayout = UiLayoutStore.Load(_projectDir);
         Title = $"CadAgent — {vm.Title}"; // T10：窗口标题含应用名 + 图纸名
         Width = 1200;
         Height = 800;
 
         if (vm.ErrorMessage is not null)
         {
+            // 审查 Finding 1：错误窗保留原生装饰（不设无边框壳，否则无原生装饰又无
+            // 自绘标题栏 → 无法拖动/关闭）。chrome 设置必须在短路分支之后。
             Content = new TextBlock
             {
                 Margin = new Thickness(16),
@@ -322,6 +455,10 @@ public sealed class MainWindow : Window
             };
             return;
         }
+
+        // 无边框壳：正常路径才去掉原生装饰，由自绘标题栏接管拖动/窗控。
+        ExtendClientAreaToDecorationsHint = true;
+        ExtendClientAreaChromeHints = Avalonia.Platform.ExtendClientAreaChromeHints.NoChrome;
 
         // T5：全模型渲染 + 幅面登记簿；默认首幅面（R4 sanctioned：模型幅面按框内锚点裁剪，
         // 布局幅面经 BuildViewport 纸面映射）。单幅面/无布局图纸 bounds=ModelBounds → 全保留（legacy 无感）。
@@ -356,8 +493,8 @@ public sealed class MainWindow : Window
         _sessionGate = sessionGate;
 
         _baseStatus = $"{vm.Title} — {items.Count} render items" + _renderConfigNote + DanglingNote;
-        var status = new TextBlock { Margin = new Thickness(8, 4), Text = $"{_baseStatus} | Zoom {Canvas.Zoom:0.##}x | 幅面 {_currentSheetName}" };
-        Status = status;
+        _statusText = new TextBlock { Margin = new Thickness(8, 4), Text = $"{_baseStatus} | Zoom {Canvas.Zoom:0.##}x | 幅面 {_currentSheetName}" };
+        Status = _statusText;
 
         var showAll = new Button { Content = "Show all", Margin = new Thickness(4, 2) };
         showAll.Click += (_, _) => layers.ShowAll();
@@ -377,12 +514,12 @@ public sealed class MainWindow : Window
             FontWeight = FontWeight.Bold,
             Margin = new Thickness(6, 4)
         };
-        var panel = new DockPanel { Width = 220 };
+        _layersPanel = new DockPanel();
         DockPanel.SetDock(header, Dock.Top);
-        panel.Children.Add(header);
+        _layersPanel.Children.Add(header);
         DockPanel.SetDock(showAll, Dock.Top);
-        panel.Children.Add(showAll);
-        panel.Children.Add(layerList); // LastChildFill：列表占满面板其余区域
+        _layersPanel.Children.Add(showAll);
+        _layersPanel.Children.Add(layerList); // LastChildFill：列表占满面板其余区域
 
         // T5：右栏问题清单 UI（VM 构造移至 writeAudit/signoffIdentity 声明之后——
         // 视图闭环 T6：Issues 刷新留 check-run 审计需要两者）。
@@ -430,31 +567,33 @@ public sealed class MainWindow : Window
         };
         ReportStatus = reportStatus;
 
-        var issuesPanel = new DockPanel { Width = 320 };
+        _issuesPanel = new DockPanel();
         DockPanel.SetDock(issuesHeader, Dock.Top);
-        issuesPanel.Children.Add(issuesHeader);
+        _issuesPanel.Children.Add(issuesHeader);
         DockPanel.SetDock(refresh, Dock.Top);
-        issuesPanel.Children.Add(refresh);
+        _issuesPanel.Children.Add(refresh);
         // chat-dialog T8：问题清单「发到对话」——原「从问题填充」入口迁移到对话输入
         // （勾选优先 + rule-adopted 审计照旧，写入 ChatInput）。
         var sendToChat = new Button { Content = "发到对话", Margin = new Thickness(4, 2) };
         sendToChat.Click += OnSendIssuesToChatClick;
         SendToChatButton = sendToChat;
         DockPanel.SetDock(sendToChat, Dock.Top);
-        issuesPanel.Children.Add(sendToChat);
+        _issuesPanel.Children.Add(sendToChat);
         DockPanel.SetDock(exportReport, Dock.Top);
-        issuesPanel.Children.Add(exportReport);
+        _issuesPanel.Children.Add(exportReport);
         DockPanel.SetDock(reportStatus, Dock.Top);
-        issuesPanel.Children.Add(reportStatus);
+        _issuesPanel.Children.Add(reportStatus);
         DockPanel.SetDock(issuesError, Dock.Top);
-        issuesPanel.Children.Add(issuesError);
-        issuesPanel.Children.Add(issueList); // LastChildFill
+        _issuesPanel.Children.Add(issuesError);
+        _issuesPanel.Children.Add(issueList); // LastChildFill
 
         // T6：底部审计时间线（只读回放）。audit.db 不存在 → 空存储占位，不创建库文件。
         // 最终审查修复③：损坏 audit.db → 降级空时间线 + 提示（窗口仍打开，图纸仍渲染）。
         string agentDir = Path.Combine(vm.ProjectDir, ".cadagent");
         string auditDbPath = Path.Combine(agentDir, "audit.db");
         var stateNotes = new List<string>();
+        // Task 4：界面布局偏好损坏 → 已回退悬浮（构造器尾部 ApplyLayout 走 UiLayoutStore 结果）。
+        if (initialLayout.Corrupt) stateNotes.Add("界面布局配置文件损坏，已回退为悬浮布局（ui-layout.json）");
         // 防假 Green 切片 T3 + 支持矩阵点亮：census 警示按**会话级有效矩阵**拆分——未点亮类/
         // 本会话未解出几何的类计入「未解析」，仅本次会话实际解出几何的已点亮类显示「已解析显示」
         // （文案单点来源 SupportMatrixNotes）。
@@ -528,12 +667,12 @@ public sealed class MainWindow : Window
             auditError.IsVisible = true;
         }
 
-        var auditPanel = new DockPanel { Height = 160 };
+        _auditPanel = new DockPanel();
         DockPanel.SetDock(auditTopRow, Dock.Top);
-        auditPanel.Children.Add(auditTopRow);
+        _auditPanel.Children.Add(auditTopRow);
         DockPanel.SetDock(auditError, Dock.Top);
-        auditPanel.Children.Add(auditError);
-        auditPanel.Children.Add(auditList); // LastChildFill
+        _auditPanel.Children.Add(auditError);
+        _auditPanel.Children.Add(auditList); // LastChildFill
 
         // T7：审查签认面板（审计面板上方）。身份默认 Windows 账号 + roles.yaml；
         // 测试可注入 FixedIdentity。Draw 角色 → 按钮禁用；自审 → 行内拒绝信息。
@@ -606,7 +745,7 @@ public sealed class MainWindow : Window
         reject.Click += (_, _) => _ = SignCoreAsync(approved: false);
         RejectButton = reject;
 
-        var signoffStatus = new TextBlock { Margin = new Thickness(6, 2) };
+        var signoffStatus = new TextBlock { Margin = new Thickness(6, 2), TextWrapping = TextWrapping.Wrap };
         SignoffStatus = signoffStatus;
         var signoffError = new TextBlock
         {
@@ -617,19 +756,21 @@ public sealed class MainWindow : Window
         };
         SignoffError = signoffError;
 
-        var signoffTopRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        // UI 重设计修复：悬浮浮卡宽 340，签核行总宽约 700+ 会被排到卡外（Approve/Reject
+        // 不可点）。WrapPanel 按可用宽度换行：340 浮卡内逐行堆叠、经典底栏宽屏保持单行。
+        var signoffTopRow = new WrapPanel { Orientation = Orientation.Horizontal };
         signoffTopRow.Children.Add(signoffHeader);
         signoffTopRow.Children.Add(txSelector);
         signoffTopRow.Children.Add(comment);
         signoffTopRow.Children.Add(approve);
         signoffTopRow.Children.Add(reject);
 
-        var signoffPanel = new DockPanel { Height = 96 };
+        _signoffPanel = new DockPanel();
         DockPanel.SetDock(signoffTopRow, Dock.Top);
-        signoffPanel.Children.Add(signoffTopRow);
+        _signoffPanel.Children.Add(signoffTopRow);
         DockPanel.SetDock(signoffError, Dock.Top);
-        signoffPanel.Children.Add(signoffError);
-        signoffPanel.Children.Add(signoffStatus); // LastChildFill
+        _signoffPanel.Children.Add(signoffError);
+        _signoffPanel.Children.Add(signoffStatus); // LastChildFill
 
         // T8：写审计存储——audit.db 存在 → 复用 T6 存储；缺失 → 惰性建库占位
         // （首次 Append 才创建 .cadagent/audit.db；打开窗口不建库，沿用 T6 约定）。
@@ -669,8 +810,11 @@ public sealed class MainWindow : Window
                 throw new InvalidOperationException(edit.ErrorMessage);
         };
 
-        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(4, 2) };
-        EditToolbar = toolbar;
+        _toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(4, 2) };
+        EditToolbar = _toolbar;
+        // T6：输入控件（文字内容/块名/字高/缩放/旋转°/目标层/错误）拆到第二行，
+        // 工具岛与经典顶栏共用（两行上下叠放）。
+        _toolbarInputs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(4, 2) };
         // T5：幅面选择下拉（入工具栏顶栏，不动主 DockPanel 子序——LastChildFill 教训）。
         // items=幅面名+SheetId；默认首幅面（初始 items 已按首幅面构建，SelectedIndex 先于事件接线）。
         var sheetSelector = new ComboBox
@@ -687,45 +831,67 @@ public sealed class MainWindow : Window
         sheetSelector.SelectedIndex = 0;
         sheetSelector.SelectionChanged += OnSheetSelected;
         SheetSelector = sheetSelector;
-        toolbar.Children.Add(sheetSelector);
+        _toolbar.Children.Add(sheetSelector);
         Button Tool(string label, EditTool tool, string tip)
         {
             var b = new Button { Content = label, Margin = new Thickness(2, 0), [ToolTip.TipProperty] = tip };
             b.Click += (_, _) => SetActiveTool(tool);
-            toolbar.Children.Add(b);
+            _toolbar.Children.Add(b);
             return b;
         }
-        Tool("Select", EditTool.Select, "选择：点击选中实体（默认工具）");
-        Tool("Line", EditTool.Line, "画线：第一击设起点，第二击提交（经审计管线）");
-        Tool("Text", EditTool.Text, "文字：先在工具栏输入内容，再点击放置（字高取输入框，默认 3.5）");
-        Tool("Move", EditTool.Move, "移动：点击实体选中，再点击目标点（相对首点位移）");
+        // T6：全中文工具标签。
+        Tool("选择", EditTool.Select, "选择：点击选中实体（默认工具）");
+        // T6：绘制工具（直线/多段线/矩形）收进 split 下拉抽屉——主按钮显示上一次所选绘制工具，
+        // 点击即激活；▾ 开合抽屉选工具（经审计管线，见抽屉选项 tooltip）。
+        var drawBtn = new Button
+        {
+            Content = DrawToolLabel(_lastDrawTool),
+            Margin = new Thickness(2, 0),
+            [ToolTip.TipProperty] = "绘制工具（上一次所选）：点击即激活；▾ 展开选直线/多段线/矩形"
+        };
+        drawBtn.Click += (_, _) => SetActiveTool(_lastDrawTool);
+        DrawToolButton = drawBtn;
+        var drawChevron = new Button
+        {
+            Content = "▾",
+            Margin = new Thickness(0, 0, 2, 0),
+            Padding = new Thickness(6, 0),
+            [ToolTip.TipProperty] = "展开绘制工具：直线 / 多段线 / 矩形"
+        };
+        drawChevron.Click += (_, _) => ShowDrawToolDrawer(!_drawDrawerOpen);
+        DrawToolChevronButton = drawChevron;
+        var drawGroup = new StackPanel { Orientation = Orientation.Horizontal };
+        drawGroup.Children.Add(drawBtn);
+        drawGroup.Children.Add(drawChevron);
+        _toolbar.Children.Add(drawGroup);
+        Tool("文字", EditTool.Text, "文字：先在工具栏输入内容，再点击放置（字高取输入框，默认 3.5）");
+        Tool("移动", EditTool.Move, "移动：点击实体选中，再点击目标点（相对首点位移）");
         // Delete 两段式：首按激活工具 → 画布点击选中 → 再按本按钮确认删除。
         var delete = new Button
         {
-            Content = "Delete",
+            Content = "删除",
             Margin = new Thickness(2, 0),
             [ToolTip.TipProperty] = "选中实体后再次点击确认删除"
         };
         delete.Click += (_, _) => _ = OnDeleteClickAsync();
-        toolbar.Children.Add(delete);
-        Tool("ChangeLayer", EditTool.ChangeLayer, "改层：点击实体选中，再从层下拉选择目标层");
-        Tool("InsertBlock", EditTool.InsertBlock, "插块：先在工具栏输入块名，再点击放置");
-        // 项2 Plan-2 T5：改文字——点击文字/属性图元（或先用其他工具选中），按 Text content 框内容改写
+        _toolbar.Children.Add(delete);
+        Tool("改图层", EditTool.ChangeLayer, "改层：点击实体选中，再从层下拉选择目标层");
+        Tool("插入块", EditTool.InsertBlock, "插块：先在工具栏输入块名，再点击放置");
+        // 项2 Plan-2 T5：改文字——点击文字/属性图元（或先用其他工具选中），按文字内容框内容改写
         // （空=清空；实例级，无块定义确认）。目标须文字类实体或 Insert 属性（AttributeTag）。
-        Tool("改文字", EditTool.SetText, "改文字：点击文字/属性图元，用 Text content 框内容改写（空=清空）");
-        // manual-room T5：矩形（两击对角点 → 闭合多段线）/ 多段线（逐点点击，点回首点成环收尾）。
-        // 两者 kind 均为 add-polyline，经既有编辑管道（view-edit 审计 + 准入闸，Yellow 拦）。
-        Tool("矩形", EditTool.Rect, "画矩形：两击对角点 → 闭合多段线（经审计管线，Yellow 图拦）");
-        Tool("多段线", EditTool.Polyline, "画闭合多段线：逐点点击，点回首点成环收尾（模型空间）");
+        Tool("改文字", EditTool.SetText, "改文字：点击文字/属性图元，用文字内容框内容改写（空=清空）");
+        // manual-room T5：矩形/多段线 与 直线 收进绘制抽屉（见 DrawToolDrawer/PickDrawTool）：
+        // 矩形两击对角点 → 闭合多段线；多段线逐点点击、点回首点成环收尾（kind 均 add-polyline，
+        // 经既有编辑管道：view-edit 审计 + 准入闸，Yellow 拦）。
         var undo = new Button
         {
-            Content = "Undo",
+            Content = "撤销",
             Margin = new Thickness(2, 0),
             IsEnabled = false,
             [ToolTip.TipProperty] = "撤销最近一次编辑事务（StepEngine.Rollback，审计留痕）"
         };
         undo.Click += OnUndoClick;
-        toolbar.Children.Add(undo);
+        _toolbar.Children.Add(undo);
         UndoButton = undo;
 
         // 项2 Plan-3 T6：子图元模式 Toggle（默认关）。开=块子图元按块定义编辑（全实例生效，
@@ -739,24 +905,25 @@ public sealed class MainWindow : Window
         };
         subEntityToggle.IsCheckedChanged += (_, _) => Canvas?.Invalidate(); // 状态栏提示同步
         SubEntityToggle = subEntityToggle;
-        toolbar.Children.Add(subEntityToggle);
+        _toolbar.Children.Add(subEntityToggle);
 
-        var textInput = new TextBox { Watermark = "Text content", Width = 140, Margin = new Thickness(2, 0) };
+        // T6：中文 watermark（文字内容/块名；字高/缩放/旋转° 原已中文）。
+        var textInput = new TextBox { Watermark = "文字内容", Width = 140, Margin = new Thickness(2, 0) };
         EditTextInput = textInput;
-        toolbar.Children.Add(textInput);
-        var blockInput = new TextBox { Watermark = "Block name", Width = 120, Margin = new Thickness(2, 0) };
+        _toolbarInputs.Children.Add(textInput);
+        var blockInput = new TextBox { Watermark = "块名", Width = 120, Margin = new Thickness(2, 0) };
         EditBlockInput = blockInput;
-        toolbar.Children.Add(blockInput);
+        _toolbarInputs.Children.Add(blockInput);
         // 视图闭环 T9：字高/缩放/旋转°输入（镜像 textInput/blockInput 装配模式）。
         var heightInput = new TextBox { Watermark = "字高", Width = 60, Margin = new Thickness(2, 0), Text = "3.5" };
         TextHeightInput = heightInput;
-        toolbar.Children.Add(heightInput);
+        _toolbarInputs.Children.Add(heightInput);
         var scaleInput = new TextBox { Watermark = "缩放", Width = 60, Margin = new Thickness(2, 0), Text = "1" };
         BlockScaleInput = scaleInput;
-        toolbar.Children.Add(scaleInput);
+        _toolbarInputs.Children.Add(scaleInput);
         var rotationInput = new TextBox { Watermark = "旋转°", Width = 60, Margin = new Thickness(2, 0), Text = "0" };
         BlockRotationInput = rotationInput;
-        toolbar.Children.Add(rotationInput);
+        _toolbarInputs.Children.Add(rotationInput);
         var layerSelector = new ComboBox
         {
             ItemsSource = layers.Layers.Select(l => l.Name).ToList(),
@@ -766,7 +933,7 @@ public sealed class MainWindow : Window
         };
         layerSelector.SelectionChanged += OnEditLayerSelected;
         EditLayerSelector = layerSelector;
-        toolbar.Children.Add(layerSelector);
+        _toolbarInputs.Children.Add(layerSelector);
         var editError = new TextBlock
         {
             Margin = new Thickness(6, 2),
@@ -775,7 +942,10 @@ public sealed class MainWindow : Window
             VerticalAlignment = VerticalAlignment.Center
         };
         EditError = editError;
-        toolbar.Children.Add(editError);
+        _toolbarInputs.Children.Add(editError);
+
+        // T6：绘制工具抽屉（直线/多段线/矩形）——控件常驻树内，IsVisible 开合。
+        DrawToolDrawer = BuildDrawToolDrawer();
 
         Canvas.ToolClickHandler = OnCanvasToolClick;
 
@@ -816,14 +986,14 @@ public sealed class MainWindow : Window
         };
         AmbiguousList = ambiguousList;
 
-        var semanticPanel = new DockPanel();
+        _semanticPanel = new DockPanel();
         DockPanel.SetDock(semanticHeader, Dock.Top);
-        semanticPanel.Children.Add(semanticHeader);
+        _semanticPanel.Children.Add(semanticHeader);
         DockPanel.SetDock(scan, Dock.Top);
-        semanticPanel.Children.Add(scan);
+        _semanticPanel.Children.Add(scan);
         DockPanel.SetDock(semanticError, Dock.Top);
-        semanticPanel.Children.Add(semanticError);
-        semanticPanel.Children.Add(ambiguousList); // LastChildFill
+        _semanticPanel.Children.Add(semanticError);
+        _semanticPanel.Children.Add(ambiguousList); // LastChildFill
 
         // T8 裁定 tab：规则列表 + 强制力覆盖/豁免 + 理由/解读 + Apply；
         // 裁定成功 → 问题清单自动刷新（事件联动，无需手动 Refresh）。
@@ -905,16 +1075,16 @@ public sealed class MainWindow : Window
         adjudicationControls.Children.Add(interpretation);
         adjudicationControls.Children.Add(apply);
 
-        var adjudicationPanel = new DockPanel();
+        _adjudicationPanel = new DockPanel();
         DockPanel.SetDock(adjudicationHeader, Dock.Top);
-        adjudicationPanel.Children.Add(adjudicationHeader);
+        _adjudicationPanel.Children.Add(adjudicationHeader);
         DockPanel.SetDock(ruleList, Dock.Top);
-        adjudicationPanel.Children.Add(ruleList);
+        _adjudicationPanel.Children.Add(ruleList);
         DockPanel.SetDock(adjudicationControls, Dock.Top);
-        adjudicationPanel.Children.Add(adjudicationControls);
+        _adjudicationPanel.Children.Add(adjudicationControls);
         DockPanel.SetDock(adjudicationError, Dock.Top);
-        adjudicationPanel.Children.Add(adjudicationError);
-        adjudicationPanel.Children.Add(adjudicationList); // LastChildFill：当前裁定列表
+        _adjudicationPanel.Children.Add(adjudicationError);
+        _adjudicationPanel.Children.Add(adjudicationList); // LastChildFill：当前裁定列表
 
         // 视图闭环 T10：④纠偏计划预览面板（spec §4.1④）。生产装配复用
         // writeAudit/signoffIdentity/sessionGate（与编辑/签认同源，无审计旁路）；
@@ -1030,18 +1200,18 @@ public sealed class MainWindow : Window
 
         // 对话面板（chat-dialog T8）：吸收原计划页——预览/出境/状态/错误控件原样搬入，
         // 输入与发送=对话链路（Draw 路由复用 PlanPreview 编排，无审计旁路）。
-        var chatPanel = new DockPanel();
-        DockPanel.SetDock(chatHeader, Dock.Top); chatPanel.Children.Add(chatHeader);
-        DockPanel.SetDock(chatSession, Dock.Top); chatPanel.Children.Add(chatSession);
-        DockPanel.SetDock(chatStale, Dock.Top); chatPanel.Children.Add(chatStale);
-        DockPanel.SetDock(chatSendRow, Dock.Top); chatPanel.Children.Add(chatSendRow);
+        _chatPanel = new DockPanel();
+        DockPanel.SetDock(chatHeader, Dock.Top); _chatPanel.Children.Add(chatHeader);
+        DockPanel.SetDock(chatSession, Dock.Top); _chatPanel.Children.Add(chatSession);
+        DockPanel.SetDock(chatStale, Dock.Top); _chatPanel.Children.Add(chatStale);
+        DockPanel.SetDock(chatSendRow, Dock.Top); _chatPanel.Children.Add(chatSendRow);
         var chatScroll = new ScrollViewer { Content = chatMessages, MinHeight = 120 };
-        DockPanel.SetDock(chatScroll, Dock.Top); chatPanel.Children.Add(chatScroll);
-        DockPanel.SetDock(planError, Dock.Top); chatPanel.Children.Add(planError);
-        DockPanel.SetDock(egressSection, Dock.Top); chatPanel.Children.Add(egressSection);
-        DockPanel.SetDock(planStatus, Dock.Top); chatPanel.Children.Add(planStatus);
-        DockPanel.SetDock(previewSection, Dock.Top); chatPanel.Children.Add(previewSection);
-        DockPanel.SetDock(chatInput, Dock.Bottom); chatPanel.Children.Add(chatInput);
+        DockPanel.SetDock(chatScroll, Dock.Top); _chatPanel.Children.Add(chatScroll);
+        DockPanel.SetDock(planError, Dock.Top); _chatPanel.Children.Add(planError);
+        DockPanel.SetDock(egressSection, Dock.Top); _chatPanel.Children.Add(egressSection);
+        DockPanel.SetDock(planStatus, Dock.Top); _chatPanel.Children.Add(planStatus);
+        DockPanel.SetDock(previewSection, Dock.Top); _chatPanel.Children.Add(previewSection);
+        DockPanel.SetDock(chatInput, Dock.Bottom); _chatPanel.Children.Add(chatInput);
 
         // 事件 marshal：VM 事件在编排线程触发（Task.Run）→ Dispatcher.Post 回 UI 线程。
         // PreviewReady 处理时置位轮次闸（启用确认/拒绝按钮）——新一轮计划已显示方可应答。
@@ -1143,14 +1313,14 @@ public sealed class MainWindow : Window
             deepReadSections.Children.Add(deepReadLists[i]);
         }
 
-        var deepReadPanel = new DockPanel();
+        _deepReadPanel = new DockPanel();
         DockPanel.SetDock(deepReadHeader, Dock.Top);
-        deepReadPanel.Children.Add(deepReadHeader);
+        _deepReadPanel.Children.Add(deepReadHeader);
         DockPanel.SetDock(showCenterlines, Dock.Top);
-        deepReadPanel.Children.Add(showCenterlines);
+        _deepReadPanel.Children.Add(showCenterlines);
         DockPanel.SetDock(deepReadError, Dock.Top);
-        deepReadPanel.Children.Add(deepReadError);
-        deepReadPanel.Children.Add(new ScrollViewer { Content = deepReadSections }); // LastChildFill
+        _deepReadPanel.Children.Add(deepReadError);
+        _deepReadPanel.Children.Add(new ScrollViewer { Content = deepReadSections }); // LastChildFill
 
         // 切片#2 T9：房间候选确认 tab（列表 + 确认/驳回 + 房间/障碍只读叠加开关）。
         // 确认/驳回一律走 RoomConfirmationService（与 CLI 同一入口，不变量 10）；View 不触发 COM
@@ -1263,20 +1433,20 @@ public sealed class MainWindow : Window
         var roomStatus = new TextBlock { Margin = new Thickness(6, 2), TextWrapping = TextWrapping.Wrap };
         RoomCandidateStatus = roomStatus;
 
-        var roomCandidatePanel = new DockPanel();
+        _roomCandidatePanel = new DockPanel();
         DockPanel.SetDock(roomHeader, Dock.Top);
-        roomCandidatePanel.Children.Add(roomHeader);
+        _roomCandidatePanel.Children.Add(roomHeader);
         DockPanel.SetDock(roomError, Dock.Top);
-        roomCandidatePanel.Children.Add(roomError);
+        _roomCandidatePanel.Children.Add(roomError);
         DockPanel.SetDock(roomOverlayToggles, Dock.Top);
-        roomCandidatePanel.Children.Add(roomOverlayToggles);
+        _roomCandidatePanel.Children.Add(roomOverlayToggles);
         DockPanel.SetDock(makeRoomRow, Dock.Top);
-        roomCandidatePanel.Children.Add(makeRoomRow);
+        _roomCandidatePanel.Children.Add(makeRoomRow);
         DockPanel.SetDock(roomButtons, Dock.Top);
-        roomCandidatePanel.Children.Add(roomButtons);
+        _roomCandidatePanel.Children.Add(roomButtons);
         DockPanel.SetDock(roomStatus, Dock.Top);
-        roomCandidatePanel.Children.Add(roomStatus);
-        roomCandidatePanel.Children.Add(roomList); // LastChildFill：列表占满其余区域
+        _roomCandidatePanel.Children.Add(roomStatus);
+        _roomCandidatePanel.Children.Add(roomList); // LastChildFill：列表占满其余区域
 
         // 刷新时机：初始加载（构造内已 Refresh）/ 语义扫描·映射完成（SemanticChanged）/ 画布下拉“刷新”。
         semantic.SemanticChanged += ReloadRoomCandidates;
@@ -1537,6 +1707,55 @@ public sealed class MainWindow : Window
         };
         SettingsMineruSaveButton = mineruSave;
 
+        // ---- 界面布局区块（T7）：悬浮（默认）/ 经典（回滚）即时切换 + 持久化 ----
+        var layoutHeader = new TextBlock
+        {
+            Text = "界面布局",
+            FontWeight = FontWeight.Bold,
+            Margin = new Thickness(0, 8, 0, 2)
+        };
+        var layoutCombo = new ComboBox
+        {
+            ItemsSource = new[] { "悬浮布局（默认）", "经典布局（回滚）" },
+            Width = 220,
+            Margin = new Thickness(4, 2),
+            // 初始选中=启动读到的布局（此处 CurrentLayout 尚未由 ApplyLayout 赋值，取 initialLayout）；
+            // 先设 SelectedIndex 再挂 SelectionChanged → 初始赋值不触发保存。
+            SelectedIndex = initialLayout.Layout == UiLayout.Classic ? 1 : 0
+        };
+        var layoutStatus = new TextBlock
+        {
+            Margin = new Thickness(6, 2),
+            TextWrapping = TextWrapping.Wrap,
+            // 错误行用设计令牌 DangerBrush（不用硬编码色；未命中时回退内置红）
+            Foreground = this.TryFindResource("DangerBrush", out var dangerObj) && dangerObj is IBrush dangerBrush
+                ? dangerBrush
+                : Brushes.IndianRed
+        };
+        SettingsLayoutStatus = layoutStatus;
+        // Spec §5：说明文案「切换即时生效」——令牌暗色小字（TextDimBrush / Font11）。
+        var layoutHint = new TextBlock
+        {
+            Text = "切换即时生效",
+            Margin = new Thickness(6, 2),
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = this.TryFindResource("Font11", out var hintFontObj) && hintFontObj is double hintFontSize
+                ? hintFontSize
+                : 11d,
+            Foreground = this.TryFindResource("TextDimBrush", out var dimObj) && dimObj is IBrush dimBrush
+                ? dimBrush
+                : Brushes.Gray
+        };
+        layoutCombo.SelectionChanged += (_, _) =>
+        {
+            if (_syncingLayoutCombo) return;
+            if (layoutCombo.SelectedIndex is not (0 or 1)) { SyncLayoutCombo(); return; }
+            var target = layoutCombo.SelectedIndex == 1 ? UiLayout.Classic : UiLayout.Floating;
+            if (target == CurrentLayout) return; // 选已是当前布局：no-op（不重建、不保存）
+            SetLayoutForTest(target); // 保存失败在内部入状态行并回滚选中，不抛
+        };
+        LayoutCombo = layoutCombo;
+
         var settingsSections = new StackPanel { Spacing = 2 };
         settingsSections.Children.Add(llmHeader);
         settingsSections.Children.Add(llmList);
@@ -1562,45 +1781,20 @@ public sealed class MainWindow : Window
         settingsSections.Children.Add(mineruToken);
         settingsSections.Children.Add(mineruSave);
         settingsSections.Children.Add(mineruStatus);
+        settingsSections.Children.Add(layoutHeader);
+        settingsSections.Children.Add(layoutCombo);
+        settingsSections.Children.Add(layoutHint);
+        settingsSections.Children.Add(layoutStatus);
 
-        var settingsPanel = new DockPanel();
+        _settingsPanel = new DockPanel();
         DockPanel.SetDock(settingsHeader, Dock.Top);
-        settingsPanel.Children.Add(settingsHeader);
-        settingsPanel.Children.Add(new ScrollViewer { Content = settingsSections }); // LastChildFill
+        _settingsPanel.Children.Add(settingsHeader);
+        _settingsPanel.Children.Add(new ScrollViewer { Content = settingsSections }); // LastChildFill
         RefreshSettingsLists(); // 初始装配：列表/状态行就位
 
-        // T8：左栏三 tab（图层默认选中，T4 行为不变；未选中 tab 内容不进入视觉树）。
-        // 视图闭环 T10：计划面板加入既有 TabControl（第四 tab）——不动主 DockPanel
-        // 子序（LastChildFill 教训：画布必须保持最后一个子控件）。
-        // 天读证据：只读 overlay 深读面板追加为第五 tab；切片#2 T9 房间候选=第六 tab。
-        // chat-dialog T8：第四 tab 重构为「对话」（吸收计划页），第七 tab=「设置」。
-        var tabs = new TabControl { Width = 220 };
-        tabs.Items.Add(new TabItem { Header = "图层", Content = panel });
-        tabs.Items.Add(new TabItem { Header = "纠偏", Content = semanticPanel });
-        tabs.Items.Add(new TabItem { Header = "裁定", Content = adjudicationPanel });
-        tabs.Items.Add(new TabItem { Header = "对话", Content = chatPanel });
-        tabs.Items.Add(new TabItem { Header = "天读证据", Content = deepReadPanel });
-        tabs.Items.Add(new TabItem { Header = "房间候选", Content = roomCandidatePanel });
-        tabs.Items.Add(new TabItem { Header = "设置", Content = settingsPanel });
-        LeftTabs = tabs;
-
-        var dock = new DockPanel();
-        DockPanel.SetDock(status, Dock.Bottom);
-        dock.Children.Add(status);
-        DockPanel.SetDock(auditPanel, Dock.Bottom);
-        dock.Children.Add(auditPanel);
-        DockPanel.SetDock(signoffPanel, Dock.Bottom);
-        dock.Children.Add(signoffPanel);
-        DockPanel.SetDock(toolbar, Dock.Top);
-        dock.Children.Add(toolbar);
-        DockPanel.SetDock(tabs, Dock.Left);
-        dock.Children.Add(tabs);
-        DockPanel.SetDock(issuesPanel, Dock.Right);
-        dock.Children.Add(issuesPanel);
-
+        // Task 4：面板装配移至 BuildClassicLayout / BuildFloatingLayout（双布局共用同一批控件实例）。
         // 最终审查修复③：状态文件损坏降级提示汇总（窗口照常构造、图纸照常渲染）。
-        // 必须先于 DrawingCanvas 加入：DockPanel LastChildFill 只填充最后一个子控件，
-        // 若注记后加会抢走填充位，画布（无 MeasureOverride，期望 0×0）被排成 0 宽。
+        // 必须先于 DrawingCanvas 加入经典 dock：DockPanel LastChildFill 只填充最后一个子控件。
         if (stateNotes.Count > 0)
         {
             ErrorMessage = string.Join("；", stateNotes);
@@ -1612,12 +1806,95 @@ public sealed class MainWindow : Window
                 Text = ErrorMessage
             };
             StateNote = note;
-            DockPanel.SetDock(note, Dock.Bottom);
-            dock.Children.Add(note);
         }
         _canvasControl = new DrawingCanvas(Canvas, canvasOptions);
-        dock.Children.Add(_canvasControl); // LastChildFill：画布必须是最后一个子控件，占满其余区域
-        Content = dock;
+
+        // ---- 无边框壳：Row0 自绘标题栏(36) + Row1 布局宿主（Task 4 起由 ApplyLayout 装双布局）----
+        var titleText = new TextBlock
+        {
+            Text = $"CadAgent — {vm.Title}",
+            FontSize = 13,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0),
+            Foreground = (IBrush?)this.FindResource("TextBrush") ?? Brushes.White,
+        };
+        TitleText = titleText;
+        Button WinBtn(string glyph, string tip, Action onClick, string? cls = null)
+        {
+            var b = new Button
+            {
+                Content = glyph,
+                [ToolTip.TipProperty] = tip,
+                Width = 44,
+                Height = 36,
+                Padding = new Thickness(0),
+                MinHeight = 0,
+                CornerRadius = new CornerRadius(0),
+                BorderThickness = new Thickness(0),
+                // 审查 Finding 2：不设局部 Background（否则压过 .danger 样式）——
+                // 普通钮走 Button ControlTheme 默认底，关闭钮由 class "danger" 给红底。
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center,
+            };
+            if (cls is not null) b.Classes.Add(cls);
+            b.Click += (_, _) => onClick();
+            return b;
+        }
+        WindowMinimizeButton = WinBtn("─", "最小化", () => WindowState = WindowState.Minimized);
+        WindowMaximizeButton = WinBtn("▢", "最大化/还原", () => WindowState =
+            WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized);
+        WindowCloseButton = WinBtn("✕", "关闭", Close, "danger");
+        var titleSpacer = new Border { HorizontalAlignment = HorizontalAlignment.Stretch };
+        var titleBtns = new StackPanel { Orientation = Orientation.Horizontal };
+        titleBtns.Children.Add(WindowMinimizeButton);
+        titleBtns.Children.Add(WindowMaximizeButton);
+        titleBtns.Children.Add(WindowCloseButton);
+        var titleGrid = new Grid();
+        titleGrid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
+        titleGrid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+        Grid.SetColumn(titleSpacer, 0);
+        titleGrid.Children.Add(titleSpacer);
+        Grid.SetColumn(titleText, 0);
+        titleGrid.Children.Add(titleText); // 标题叠在 star 列左侧（spacer 占满 star 列作拖动热区）
+        Grid.SetColumn(titleBtns, 1);
+        titleGrid.Children.Add(titleBtns);
+        var titleBar = new Border
+        {
+            Height = 36,
+            Background = (IBrush?)this.FindResource("SurfaceBrush") ?? Brushes.Black,
+            BorderBrush = (IBrush?)this.FindResource("StrokeBrush") ?? Brushes.DimGray,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Child = titleGrid,
+        };
+        TitleBar = titleBar;
+        titleBar.PointerPressed += (_, e) =>
+        {
+            if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) { try { BeginMoveDrag(e); } catch { } }
+        };
+        titleBar.DoubleTapped += (_, _) => WindowState =
+            WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+
+        _layoutHost = new ContentControl();
+        var layoutHost = _layoutHost;
+        _layoutHost = layoutHost;
+        var shell = new Grid();
+        shell.RowDefinitions.Add(new RowDefinition(new GridLength(36)));
+        shell.RowDefinitions.Add(new RowDefinition(new GridLength(1, GridUnitType.Star)));
+        Grid.SetRow(titleBar, 0);
+        shell.Children.Add(titleBar);
+        Grid.SetRow(layoutHost, 1);
+        shell.Children.Add(layoutHost);
+        Content = shell;
+
+        // T5：Esc 关未钉浮卡（钉住不关）；与 RaiseEscForTest/HandleEsc 同一处理函数。
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape && HandleEsc()) e.Handled = true;
+        };
+
+        // Task 4：按界面布局偏好装配双布局之一（缺省悬浮；坏 JSON → 已回退悬浮并披露）。
+        ApplyLayout(initialLayout.Layout);
 
         Canvas.RenderInvalidated += OnCanvasInvalidated;
         // 项3 T5：画布注记在 Render 末尾才产出（RenderInvalidated 早于渲染）——改由注记事件驱动
@@ -1631,7 +1908,687 @@ public sealed class MainWindow : Window
         UpdateChatPanel(); // 对话面板初始装配（消息列表/发送按钮态/会话下拉）
         UpdateDeepReadPanel(); // 天读证据：初始加载已在 VM 构造完成，此处发布行/计数/开关态
         if (adjudication.ErrorMessage is not null) SetAdjudicationError(adjudication.ErrorMessage);
+        // 坏 ui-layout.json → 回退悬浮 + 走既有错误披露通道（置于 UpdatePlanPanel 之后，防被清空）。
+        if (initialLayout.Corrupt)
+            SetPlanError("界面布局配置文件损坏，已回退为悬浮布局（ui-layout.json）");
     }
+
+    // ===== Task 4：双布局构建器 + ApplyLayout + ActivatePanel =====
+
+    /// <summary>
+    /// 经典布局（原 dock 装配原样）：左 TabControl(220) + 顶工具栏 + 右问题清单(320)
+    /// + 底审计(160)/签核(96)/状态栏 + 画布填充（LastChildFill 必须在最后）。
+    /// </summary>
+    private DockPanel BuildClassicLayout()
+    {
+        // 面板尺寸由布局构建器设置（控件本身不再硬编码；悬浮卡内重置为 NaN 自适应）。
+        _layersPanel!.Width = 220;
+        _issuesPanel!.Width = 320;
+        _auditPanel!.Height = 160;
+        _signoffPanel!.Height = 96;
+        _canvasControl!.Margin = new Thickness(0);
+
+        var tabs = new TabControl { Width = 220 };
+        tabs.Items.Add(new TabItem { Header = "图层", Content = _layersPanel });
+        tabs.Items.Add(new TabItem { Header = "纠偏", Content = _semanticPanel });
+        tabs.Items.Add(new TabItem { Header = "裁定", Content = _adjudicationPanel });
+        tabs.Items.Add(new TabItem { Header = "对话", Content = _chatPanel });
+        tabs.Items.Add(new TabItem { Header = "天读证据", Content = _deepReadPanel });
+        tabs.Items.Add(new TabItem { Header = "房间候选", Content = _roomCandidatePanel });
+        tabs.Items.Add(new TabItem { Header = "设置", Content = _settingsPanel });
+        LeftTabs = tabs;
+
+        var dock = new DockPanel();
+        DockPanel.SetDock(_statusText!, Dock.Bottom); dock.Children.Add(_statusText);
+        DockPanel.SetDock(_auditPanel, Dock.Bottom); dock.Children.Add(_auditPanel);
+        DockPanel.SetDock(_signoffPanel, Dock.Bottom); dock.Children.Add(_signoffPanel);
+        // T6：经典顶栏 = 工具行 + 输入行 上下两行（+ 绘制抽屉默认隐藏的一行）。
+        var toolbarRow = new StackPanel { Orientation = Orientation.Vertical };
+        toolbarRow.Children.Add(_toolbar!);
+        if (_toolbarInputs is not null) toolbarRow.Children.Add(_toolbarInputs);
+        if (DrawToolDrawer is Border classicDrawer) toolbarRow.Children.Add(classicDrawer);
+        DockPanel.SetDock(toolbarRow, Dock.Top); dock.Children.Add(toolbarRow);
+        DockPanel.SetDock(tabs, Dock.Left); dock.Children.Add(tabs);
+        DockPanel.SetDock(_issuesPanel, Dock.Right); dock.Children.Add(_issuesPanel);
+        if (StateNote is not null)
+        {
+            StateNote.HorizontalAlignment = HorizontalAlignment.Stretch;
+            StateNote.VerticalAlignment = VerticalAlignment.Stretch;
+            StateNote.Margin = new Thickness(8, 2);
+            DockPanel.SetDock(StateNote, Dock.Bottom); dock.Children.Add(StateNote);
+        }
+        dock.Children.Add(_canvasControl); // LastChildFill
+        return dock;
+    }
+
+    /// <summary>
+    /// 悬浮布局（T4 最小骨架，交互 T5/T6 完善）：画布铺满 + 52px 左轨 + 浮卡 + 工具岛 + 状态浮签。
+    /// 所有 overlay 叠在画布之上（Grid 子序：画布最底）。
+    /// </summary>
+    private Grid BuildFloatingLayout()
+    {
+        var root = new Grid(); // 画布铺满，overlay 全部叠在其上
+        _canvasControl!.Margin = new Thickness(0);
+        root.Children.Add(_canvasControl);
+
+        // 悬浮卡内面板不继承经典固定尺寸（由卡片宽度自适应）。
+        _layersPanel!.Width = double.NaN;
+        _issuesPanel!.Width = double.NaN;
+        _auditPanel!.Height = double.NaN;
+        _signoffPanel!.Height = double.NaN;
+
+        RailHost = BuildRail();
+        root.Children.Add(RailHost);
+
+        // 真机验收修复：浮卡 z 须高于工具岛（spec §4「浮卡 z 高于工具岛（叠压可接受，稿同）」）——
+        // 先加工具岛、后加浮卡，使宽窗口下工具岛不再盖住卡头（✕/钉住 chip 可达）。
+        ToolbarIsland = BuildIsland();
+        root.Children.Add(ToolbarIsland);
+
+        FloatingCard = BuildFloatCard(out _floatCardTitle, out _floatCardContentHost);
+        root.Children.Add(FloatingCard);
+
+        if (DrawToolDrawer is Border drawer)
+        {
+            // T6：绘制抽屉叠在岛上（root 子序在岛之后 → z 更高；常驻树内，IsVisible 开合）。
+            // 子序仍在浮卡之后：临时下拉菜单可显示在卡上。
+            drawer.IsVisible = _drawDrawerOpen;
+            root.Children.Add(drawer);
+        }
+        StatusPill = BuildStatusPill();
+        root.Children.Add(StatusPill);
+
+        if (StateNote is not null)
+        {
+            // 悬浮下状态注记仍可见（底左，避开状态浮签）。
+            StateNote.HorizontalAlignment = HorizontalAlignment.Left;
+            StateNote.VerticalAlignment = VerticalAlignment.Bottom;
+            StateNote.Margin = new Thickness(60, 0, 12, 48);
+            root.Children.Add(StateNote);
+        }
+
+        ShowCard(0); // 默认打开第 0 页（图层），与经典默认选中第 0 Tab 对齐
+        return root;
+    }
+
+    /// <summary>T5 rail：52px 左轨，视觉顺序=上组 7 面板（0..6）+ 分隔线 + 下组 问题(7)/签核(9)/审计(8)；
+    /// 页号语义不变（7=问题清单 8=审计 9=签核），10 项全接线。</summary>
+    private Border BuildRail()
+    {
+        // 下组视觉顺序 问题 → 签核 → 审计，但页号仍为 7/9/8（PanelContent/PageTitle/OpenFromRail 按页号）。
+        var upper = PanelTitles.Select((t, i) => (Title: t, Page: i)).ToList();
+        var lower = new List<(string Title, int Page)> { ("问题", 7), ("签核", 9), ("审计", 8) };
+        var stack = new StackPanel { Orientation = Orientation.Vertical, Spacing = 4, Margin = new Thickness(4) };
+        foreach (var (title, page) in upper) stack.Children.Add(BuildRailButton(title, page));
+        // 分组分隔线（1px 水平线，宽约 26 居中，StrokeBrush）。
+        stack.Children.Add(new Border
+        {
+            Name = "RailSeparator",
+            Width = 26,
+            Height = 1,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 4),
+            Background = (IBrush?)this.FindResource("StrokeBrush") ?? Brushes.DimGray,
+        });
+        foreach (var (title, page) in lower) stack.Children.Add(BuildRailButton(title, page));
+        return new Border
+        {
+            Width = RailWidth,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            Background = (IBrush?)this.FindResource("SurfaceBrush") ?? Brushes.Black,
+            BorderBrush = (IBrush?)this.FindResource("StrokeBrush") ?? Brushes.DimGray,
+            BorderThickness = new Thickness(0, 0, 1, 0),
+            Child = new ScrollViewer { Content = stack },
+        };
+    }
+
+    /// <summary>rail 单项按钮（Tag=page、Click→OpenFromRail(page)、ToolTip=标题；标签按 2 字换行）。</summary>
+    private Button BuildRailButton(string title, int page)
+    {
+        // 真机验收修复：52px 轨内单行 4 字标签被截断（「天读证据」→「天读证」）——
+        // 改用可换行 TextBlock（4 字按 2+2 断行），10 项完整可读；Tag/Click/ToolTip 不变。
+        var label = new TextBlock
+        {
+            Text = WrapRailTitle(title),
+            TextWrapping = TextWrapping.Wrap,
+            TextAlignment = TextAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            FontSize = this.TryFindResource("Font11", out var railFontObj) && railFontObj is double railFontSize
+                ? railFontSize
+                : 11,
+            LineHeight = 14,
+            Foreground = this.TryFindResource("TextBrush", out var railFgObj) && railFgObj is IBrush railFg
+                ? railFg
+                : Brushes.White,
+        };
+        var b = new Button
+        {
+            Content = label,
+            Tag = page,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            Padding = new Thickness(0, 6),
+            [ToolTip.TipProperty] = title,
+        };
+        b.Click += (_, _) => OpenFromRail(page); // T5：10 项全接线（开/关/换卡/钉住切换）
+        return b;
+    }
+
+    /// <summary>rail 标签断行：≤2 字单行；更长按每 2 字一行（4 字 → 「天读\n证据」「房间\n候选」）。</summary>
+    private static string WrapRailTitle(string title)
+    {
+        if (title.Length <= 2) return title;
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < title.Length; i++)
+        {
+            if (i > 0 && i % 2 == 0) sb.Append('\n');
+            sb.Append(title[i]);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>T4 最小浮卡：标题行（含钉住 chip + 关闭）+ 面板内容宿主；T5 扩展开合/钉住/动画。</summary>
+    private Border BuildFloatCard(out TextBlock title, out Control contentHost)
+    {
+        title = new TextBlock
+        {
+            FontWeight = FontWeight.Bold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 6),
+            Text = PageTitle(0),
+        };
+        var pin = new Button
+        {
+            Content = PinLabel,
+            Margin = new Thickness(4, 4, 0, 4),
+            Padding = new Thickness(6, 0),
+            MinHeight = 0,
+            [ToolTip.TipProperty] = PinTooltip,
+        };
+        pin.Click += (_, _) => PinToggle();
+        PinButton = pin;
+        var close = new Button
+        {
+            Content = "✕",
+            Margin = new Thickness(4),
+            Padding = new Thickness(6, 0),
+            MinHeight = 0,
+            [ToolTip.TipProperty] = "关闭",
+        };
+        close.Click += (_, _) => CloseCard();
+        var header = new Grid();
+        header.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
+        header.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+        header.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+        header.Children.Add(title);
+        Grid.SetColumn(pin, 1);
+        header.Children.Add(pin);
+        Grid.SetColumn(close, 2);
+        header.Children.Add(close);
+        UpdatePinButton();
+
+        var host = new ContentControl();
+        contentHost = host;
+        var body = new Grid();
+        body.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+        body.RowDefinitions.Add(new RowDefinition(new GridLength(1, GridUnitType.Star)));
+        Grid.SetRow(header, 0);
+        body.Children.Add(header);
+        Grid.SetRow(host, 1);
+        body.Children.Add(host);
+
+        return new Border
+        {
+            Width = FloatCardWidthDefault, // 初始 340；ShowCard 按页改 360/340（对话/问题清单 360）
+            MaxHeight = FloatCardMaxHeight,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = FloatCardMargin,
+            Background = (IBrush?)this.FindResource("SurfaceBrush") ?? Brushes.Black,
+            BorderBrush = (IBrush?)this.FindResource("StrokeBrush") ?? Brushes.DimGray,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Child = body,
+            // T5：开卡入场过渡（RenderTransform −16→0 + Opacity 0→1，200ms OutCubic）。
+            // ShowCard 直接置目标值（本地值立即可读），过渡由 Transitions 驱动。
+            Opacity = 0,
+            RenderTransform = CardHiddenTransform,
+            Transitions = new Transitions
+            {
+                new DoubleTransition
+                {
+                    Property = Visual.OpacityProperty,
+                    Duration = CardTransitionDuration,
+                    Easing = new CubicEaseOut(),
+                },
+                new TransformOperationsTransition
+                {
+                    Property = Visual.RenderTransformProperty,
+                    Duration = CardTransitionDuration,
+                    Easing = new CubicEaseOut(),
+                },
+            },
+        };
+    }
+
+    /// <summary>T6 工具岛：圆角 12 + Surface 底 + 投影；主体两行（工具行 + 输入行），
+    /// 折叠把手（FoldIslandButton）切换 _islandBody 显隐。</summary>
+    private Border BuildIsland()
+    {
+        _islandBody = new StackPanel { Orientation = Orientation.Vertical };
+        _islandBody.Children.Add(_toolbar!);
+        if (_toolbarInputs is not null) _islandBody.Children.Add(_toolbarInputs);
+
+        var fold = new Button
+        {
+            Content = "收起",
+            Margin = new Thickness(2),
+            Padding = new Thickness(6, 0),
+            MinHeight = 0,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            [ToolTip.TipProperty] = "折叠/展开工具岛",
+        };
+        fold.Click += (_, _) => ToggleIslandFold();
+        FoldIslandButton = fold;
+
+        var outer = new StackPanel { Orientation = Orientation.Vertical };
+        outer.Children.Add(fold);
+        outer.Children.Add(_islandBody);
+
+        return new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 8, 0, 0),
+            Padding = new Thickness(4, 2, 4, 4),
+            Background = (IBrush?)this.FindResource("SurfaceBrush") ?? Brushes.Black,
+            BorderBrush = (IBrush?)this.FindResource("StrokeBrush") ?? Brushes.DimGray,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            BoxShadow = new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 8, Blur = 24, Spread = 0, Color = Color.FromArgb(0x73, 0, 0, 0) }),
+            Child = outer,
+        };
+    }
+
+    /// <summary>T6 绘制工具抽屉（默认收起，控件常驻树内）：直线/多段线/矩形 三选项。</summary>
+    private Border BuildDrawToolDrawer()
+    {
+        Button Option(string label, EditTool tool, string tip)
+        {
+            var b = new Button
+            {
+                Content = label,
+                Margin = new Thickness(2),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                [ToolTip.TipProperty] = tip,
+            };
+            b.Click += (_, _) => PickDrawTool(tool);
+            return b;
+        }
+        var line = Option("直线", EditTool.Line, "画线：第一击设起点，第二击提交（经审计管线）");
+        var polyline = Option("多段线", EditTool.Polyline, "画闭合多段线：逐点点击，点回首点成环收尾（模型空间）");
+        var rect = Option("矩形", EditTool.Rect, "画矩形：两击对角点 → 闭合多段线（经审计管线，Yellow 图拦）");
+        DrawLineOption = line;
+        DrawPolylineOption = polyline;
+        DrawRectOption = rect;
+        var stack = new StackPanel { Orientation = Orientation.Vertical };
+        stack.Children.Add(line);
+        stack.Children.Add(polyline);
+        stack.Children.Add(rect);
+        return new Border
+        {
+            MinWidth = 96,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 96, 0, 0), // 近似落在岛上工具行下方（抽屉浮层）
+            Padding = new Thickness(2),
+            Background = (IBrush?)this.FindResource("SurfaceBrush") ?? Brushes.Black,
+            BorderBrush = (IBrush?)this.FindResource("StrokeBrush") ?? Brushes.DimGray,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            BoxShadow = new BoxShadows(new BoxShadow { OffsetX = 0, OffsetY = 8, Blur = 24, Spread = 0, Color = Color.FromArgb(0x73, 0, 0, 0) }),
+            Child = stack,
+            IsVisible = false,
+        };
+    }
+
+    /// <summary>T6：绘制工具显示名（主按钮/抽屉统一口径）。</summary>
+    private static string DrawToolLabel(EditTool tool) => tool switch
+    {
+        EditTool.Polyline => "多段线",
+        EditTool.Rect => "矩形",
+        _ => "直线",
+    };
+
+    /// <summary>T6：开合绘制抽屉（IsVisible 切换；控件常驻树内）。</summary>
+    public void ShowDrawToolDrawer(bool open)
+    {
+        _drawDrawerOpen = open;
+        if (DrawToolDrawer is not null) DrawToolDrawer.IsVisible = open;
+    }
+
+    /// <summary>T6：抽屉选绘制工具——记上次所选 + 主按钮文字同步 + 激活工具 + 关抽屉。</summary>
+    public void PickDrawTool(EditTool tool)
+    {
+        if (_editBusy || _diffBusy || ChatBusy) return; // T6 修复轮 1：忙态结构闸（镜像 SetActiveTool；防先改 _lastDrawTool/主按钮文案而 SetActiveTool 被拦 → 文案-工具不一致）
+        if (tool is not (EditTool.Line or EditTool.Polyline or EditTool.Rect)) return;
+        _lastDrawTool = tool;
+        if (DrawToolButton is not null) DrawToolButton.Content = DrawToolLabel(tool);
+        SetActiveTool(tool);
+        ShowDrawToolDrawer(false);
+    }
+
+    /// <summary>T6：工具岛主体当前是否展开（悬浮布局）。</summary>
+    public bool IslandBodyVisible => _islandBody?.IsVisible ?? false;
+
+    /// <summary>T6：折叠把手——切换工具岛主体显隐并同步把手文案。</summary>
+    public void ToggleIslandFold()
+    {
+        if (_islandBody is null) return;
+        _islandBody.IsVisible = !_islandBody.IsVisible;
+        if (FoldIslandButton is not null) FoldIslandButton.Content = _islandBody.IsVisible ? "收起" : "展开";
+    }
+
+    /// <summary>T4 最小状态浮签：包 _statusText 的 Border。</summary>
+    private Border BuildStatusPill()
+    {
+        return new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(60, 0, 0, 8),
+            Padding = new Thickness(4, 0),
+            Background = (IBrush?)this.FindResource("SurfaceBrush") ?? Brushes.Black,
+            BorderBrush = (IBrush?)this.FindResource("StrokeBrush") ?? Brushes.DimGray,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Child = _statusText,
+        };
+    }
+
+    /// <summary>页号 → 面板控件（0..6 七面板 + 7=问题清单 8=审计 9=签核）。</summary>
+    private Control? PanelContent(int page) => page switch
+    {
+        0 => _layersPanel,
+        1 => _semanticPanel,
+        2 => _adjudicationPanel,
+        3 => _chatPanel,
+        4 => _deepReadPanel,
+        5 => _roomCandidatePanel,
+        6 => _settingsPanel,
+        7 => _issuesPanel,
+        8 => _auditPanel,
+        9 => _signoffPanel,
+        _ => null,
+    };
+
+    /// <summary>页号 → 卡标题（0..6 用 PanelTitles；7..9 问题清单/审计/签核）。</summary>
+    private string PageTitle(int page) =>
+        page >= 0 && page < PanelTitles.Count ? PanelTitles[page] : page switch
+        {
+            7 => "问题清单",
+            8 => "审计",
+            9 => "签核",
+            _ => "",
+        };
+
+    /// <summary>浮卡悬浮形态：左贴 rail 右、顶对齐、限高 560。</summary>
+    private void ApplyFloatCardForm()
+    {
+        if (FloatingCard is null) return;
+        FloatingCard.Margin = FloatCardMargin;
+        FloatingCard.HorizontalAlignment = HorizontalAlignment.Left;
+        FloatingCard.VerticalAlignment = VerticalAlignment.Top;
+        FloatingCard.MaxHeight = FloatCardMaxHeight;
+    }
+
+    /// <summary>钉住形态：贴左 rail 侧固定通栏、画布左让位（52 + 当前卡宽：对话/问题清单 412，其余 392）。</summary>
+    private void ApplyPinnedCardForm()
+    {
+        if (FloatingCard is not null)
+        {
+            FloatingCard.Margin = PinnedCardMargin;
+            FloatingCard.HorizontalAlignment = HorizontalAlignment.Left;
+            FloatingCard.VerticalAlignment = VerticalAlignment.Stretch;
+            FloatingCard.MaxHeight = double.PositiveInfinity;
+        }
+        if (_canvasControl is not null)
+        {
+            double cardWidth = FloatingCard is not null && !double.IsNaN(FloatingCard.Width)
+                ? FloatingCard.Width
+                : FloatCardWidthDefault;
+            _canvasControl.Margin = new Thickness(RailWidth + cardWidth, 0, 0, 0);
+        }
+    }
+
+    /// <summary>卡头钉住 chip 文案/ToolTip 同步（未钉=「钉住」；已钉=「取消钉住」）。</summary>
+    private void UpdatePinButton()
+    {
+        if (PinButton is null) return;
+        bool pinned = PinnedPage is not null;
+        PinButton.Content = pinned ? UnpinLabel : PinLabel;
+        ToolTip.SetTip(PinButton, pinned ? UnpinTooltip : PinTooltip);
+    }
+
+    /// <summary>恢复画布满幅（取消钉住/关闭钉住卡）。</summary>
+    private void RestoreCanvasFullWidth()
+    {
+        if (_canvasControl is not null) _canvasControl.Margin = new Thickness(0);
+    }
+
+    /// <summary>
+    /// T5 浮卡展示（单卡模型）：设 OpenCardPage、切标题/面板内容；若旧卡钉住则自动取消钉住
+    /// （钉住只保留一页；旧钉住页回滚为关闭）；悬浮形态 + 入场动画目标值。
+    /// </summary>
+    private void ShowCard(int page)
+    {
+        Control? content = PanelContent(page);
+        if (content is null || FloatingCard is null) return;
+        if (PinnedPage is not null)
+        {
+            PinnedPage = null;
+            RestoreCanvasFullWidth();
+        }
+        UpdatePinButton(); // 新卡/切页恒为悬浮态 → chip 回「钉住」
+        FloatingCard.Width = CardWidthFor(page); // 宽度先设：后续钉住让位按当前卡宽计算
+        if (_floatCardTitle is not null) _floatCardTitle.Text = PageTitle(page);
+        if (_floatCardContentHost is ContentControl cc)
+        {
+            cc.Content = null; // 先摘旧页，保证同一时刻仅一页在浮卡内
+            cc.Content = content;
+        }
+        OpenCardPage = page;
+        ApplyFloatCardForm();
+        FloatingCard.IsVisible = true;
+        FloatingCard.Opacity = 1; // 目标值（过渡 0→1 由 Transitions 驱动）
+        FloatingCard.RenderTransform = CardShownTransform; // 目标值（过渡 −16→0）
+    }
+
+    /// <summary>摘旧布局：清旧容器子级与 TabItem.Content，释放共享控件的父级（画布/面板实例保留）。</summary>
+    private void DetachLayout()
+    {
+        if (_layoutHost?.Content is DockPanel old)
+        {
+            // 经典：先摘 TabItem.Content（否则面板仍挂在旧 TabItem 上），再清 dock 子级。
+            if (LeftTabs is not null)
+            {
+                foreach (var ti in LeftTabs.Items.OfType<TabItem>()) ti.Content = null;
+                LeftTabs.Items.Clear();
+            }
+            old.Children.Clear();
+            LeftTabs = null;
+        }
+        else if (_layoutHost?.Content is Panel oldPanel)
+        {
+            // 悬浮：清 root Grid 子级（画布/rail/浮卡/工具岛/状态浮签/注记一并摘除）。
+            oldPanel.Children.Clear();
+        }
+        // 浮卡内容宿主/工具岛/状态浮签仍持有面板/工具栏/状态文本的父级——必须先摘除，
+        // 否则换布局重新挂入同一实例会因“已有父级”失败。
+        if (_floatCardContentHost is ContentControl cc) cc.Content = null;
+        _floatCardContentHost = null;
+        if (FloatingCard is not null) { FloatingCard.Child = null; FloatingCard.IsVisible = false; }
+        if (ToolbarIsland is not null) ToolbarIsland.Child = null;
+        // T6：工具行/输入行/绘制抽屉可能仍挂在旧包装 StackPanel（岛主体或经典顶栏行）内——
+        // 必须先摘离父级，否则换布局重挂同一实例会因“已有父级”失败。
+        DetachFromParent(_toolbar);
+        DetachFromParent(_toolbarInputs);
+        DetachFromParent(DrawToolDrawer);
+        if (StatusPill is not null) StatusPill.Child = null;
+        if (RailHost is not null) RailHost.Child = null;
+        RailHost = null; FloatingCard = null; ToolbarIsland = null; StatusPill = null;
+        PinButton = null;
+        _islandBody = null;
+        FoldIslandButton = null;
+        _drawDrawerOpen = false;
+        if (DrawToolDrawer is not null) DrawToolDrawer.IsVisible = false;
+        OpenCardPage = null;
+        PinnedPage = null;
+        RestoreCanvasFullWidth();
+        if (_layoutHost is not null) _layoutHost.Content = null;
+    }
+
+    /// <summary>T6：把控件从其父容器摘离（Panel/Border/ContentControl 三种包装）。</summary>
+    private static void DetachFromParent(Control? c)
+    {
+        if (c is null) return;
+        switch (c.Parent)
+        {
+            case Panel p: p.Children.Remove(c); break;
+            case Border b when ReferenceEquals(b.Child, c): b.Child = null; break;
+            case ContentControl cc when ReferenceEquals(cc.Content, c): cc.Content = null; break;
+        }
+    }
+
+    /// <summary>切换布局：摘旧 → 重建 → 挂 _layoutHost.Content；CurrentLayout 更新，LeftTabs 仅经典非 null。</summary>
+    public void ApplyLayout(UiLayout layout)
+    {
+        DetachLayout();
+        CurrentLayout = layout;
+        _layoutHost!.Content = layout == UiLayout.Classic ? BuildClassicLayout() : BuildFloatingLayout();
+    }
+
+    /// <summary>
+    /// T7：切换并持久化界面布局（设置下拉与测试同一路径：Save → ApplyLayout）。
+    /// 保存失败不抛：错误明文入设置布局状态行，下拉选中回滚到实际 CurrentLayout，
+    /// 不留「选中≠实际布局」的半切换态；成功清空状态行。
+    /// </summary>
+    public void SetLayoutForTest(UiLayout layout)
+    {
+        try
+        {
+            UiLayoutStore.Save(_projectDir, layout);
+        }
+        catch (Exception ex)
+        {
+            if (SettingsLayoutStatus is not null) SettingsLayoutStatus.Text = "布局保存失败：" + ex.Message;
+            SyncLayoutCombo();
+            return;
+        }
+        ApplyLayout(layout);
+        if (SettingsLayoutStatus is not null) SettingsLayoutStatus.Text = "";
+        SyncLayoutCombo();
+    }
+
+    /// <summary>T7：把设置下拉选中同步到 CurrentLayout（重入护栏内，不触发保存）。</summary>
+    private void SyncLayoutCombo()
+    {
+        if (LayoutCombo is null) return;
+        _syncingLayoutCombo = true;
+        try { LayoutCombo.SelectedIndex = CurrentLayout == UiLayout.Classic ? 1 : 0; }
+        finally { _syncingLayoutCombo = false; }
+    }
+
+    /// <summary>经典=切 LeftTabs 第 index 项；悬浮=打开第 index 张卡（0..9 全接线，T5）。</summary>
+    public void ActivatePanel(int index)
+    {
+        if (CurrentLayout == UiLayout.Classic)
+        {
+            if (LeftTabs is not null && index >= 0 && index < LeftTabs.ItemCount) LeftTabs.SelectedIndex = index;
+            return;
+        }
+        ShowCard(index);
+    }
+
+    // T5 交互（单卡模型：同一时刻仅 1 张卡，浮或钉；rail 开/关/换卡/钉住/Esc/画布点击收起）：
+    /// <summary>
+    /// rail 点击入口：点已钉住页 → 取消钉住回悬浮；点当前未钉页 → 关闭（toggle）；
+    /// 其他页 → 开卡（换卡/自动取消旧钉住）。
+    /// </summary>
+    public void OpenFromRail(int page)
+    {
+        if (PanelContent(page) is null) return;
+        if (PinnedPage == page) { Unpin(); return; }
+        if (OpenCardPage == page) { CloseCard(); return; }
+        ShowCard(page);
+    }
+
+    /// <summary>关闭卡（浮卡或钉住卡）；清内容 + 隐藏 + 复位入场过渡起点；钉住时恢复画布满幅。</summary>
+    public void CloseCard()
+    {
+        bool wasPinned = PinnedPage is not null;
+        OpenCardPage = null;
+        PinnedPage = null;
+        if (_floatCardContentHost is ContentControl cc) cc.Content = null;
+        if (FloatingCard is not null)
+        {
+            FloatingCard.IsVisible = false;
+            FloatingCard.Opacity = 0;
+            FloatingCard.RenderTransform = CardHiddenTransform;
+        }
+        if (wasPinned)
+        {
+            ApplyFloatCardForm();
+            RestoreCanvasFullWidth();
+        }
+        UpdatePinButton(); // 关闭后（含钉住卡）chip 恒回「钉住」
+    }
+
+    /// <summary>
+    /// 钉住切换：浮卡 → 钉住（贴左 rail 侧通栏 + 画布左让位 52+360）；
+    /// 钉住 → 取消钉住（回悬浮态，画布恢复满幅）。无卡时 no-op。
+    /// </summary>
+    public void PinToggle()
+    {
+        if (PinnedPage is not null) { Unpin(); return; }
+        if (OpenCardPage is int p) Pin(p);
+    }
+
+    private void Pin(int page)
+    {
+        PinnedPage = page;
+        OpenCardPage = null;
+        if (FloatingCard is not null) FloatingCard.Width = CardWidthFor(page); // 宽度先设再算让位
+        ApplyPinnedCardForm();
+        if (FloatingCard is not null) FloatingCard.IsVisible = true;
+        UpdatePinButton();
+    }
+
+    private void Unpin()
+    {
+        if (PinnedPage is not int p) return;
+        PinnedPage = null;
+        OpenCardPage = p; // 回到悬浮态（同一控件 FloatingCard 承载两态，IsVisible 保持 true）
+        ApplyFloatCardForm();
+        RestoreCanvasFullWidth();
+        UpdatePinButton();
+    }
+
+    /// <summary>Esc 处理：未钉浮卡开 → 关并消费；钉住卡/无卡 → 不处理。KeyDown 与 RaiseEscForTest 共用。</summary>
+    internal bool HandleEsc()
+    {
+        if (OpenCardPage is not null)
+        {
+            CloseCard();
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>headless 测试通道：等价 Esc 按键（调同一 HandleEsc）。</summary>
+    internal void RaiseEscForTest() => HandleEsc();
 
     /// <summary>
     /// 状态文件损坏降级提示（最终审查修复③；audit.db/roles.yaml/signoffs.json）
@@ -1713,8 +2670,8 @@ public sealed class MainWindow : Window
     /// <summary>签认错误文本（角色拒绝/自审拒绝/未选事务等，可见时非空）。</summary>
     public TextBlock? SignoffError { get; }
 
-    /// <summary>左栏 tab 容器（T8：图层/纠偏/裁定；T10 计划；天读证据=第五 tab；加载成功时非 null）。</summary>
-    public TabControl? LeftTabs { get; }
+    /// <summary>左栏 tab 容器（仅经典布局非 null；悬浮布局为 null——面板改由浮卡承载）。</summary>
+    public TabControl? LeftTabs { get; private set; }
 
     /// <summary>语义纠偏视图模型（T8，加载成功时非 null）。</summary>
     public SemanticViewModel? Semantic { get; }
@@ -2007,6 +2964,9 @@ public sealed class MainWindow : Window
 
     /// <summary>MinerU 状态行（token 三态；不回显明文）。</summary>
     internal TextBlock? SettingsMineruStatus { get; }
+
+    /// <summary>T7：界面布局状态行（保存失败明文披露；成功清空）。</summary>
+    internal TextBlock? SettingsLayoutStatus { get; private set; }
 
     /// <summary>全模型渲染图元（终审 seam：应即 <see cref="MainViewModel.Items"/> 同一实例——
     /// 证明 MainWindow 不再于 UI 线程调用 RenderModelBuilder.Build）。</summary>
@@ -2477,6 +3437,8 @@ public sealed class MainWindow : Window
         _diffBusy = true;
         DiffToggle.IsEnabled = false;
         if (EditToolbar is not null) EditToolbar.IsEnabled = false; // T9：diff 加载期间禁止编辑（互斥）
+        if (_toolbarInputs is not null) _toolbarInputs.IsEnabled = false; // T6：输入行同步禁用
+        if (DrawToolDrawer is not null) DrawToolDrawer.IsEnabled = false; // T6 修复轮 1：抽屉不在 _toolbar 内，须单独同步禁用
         try
         {
             DiffResult result = await Audit.LoadDiffAsync(txId);
@@ -2501,6 +3463,8 @@ public sealed class MainWindow : Window
             _diffBusy = false;
             DiffToggle.IsEnabled = true;
             if (EditToolbar is not null) EditToolbar.IsEnabled = true;
+            if (_toolbarInputs is not null) _toolbarInputs.IsEnabled = true;
+            if (DrawToolDrawer is not null) DrawToolDrawer.IsEnabled = true; // T6 修复轮 1：与 _toolbar 同源恢复
         }
     }
 
@@ -3331,6 +4295,12 @@ public sealed class MainWindow : Window
         // T10 重入闸：编辑在途时忽略画布点击（消费事件，不落预览锚点/不改选择）。
         // 视图闭环 T5：_diffBusy 并列硬闸——diff 加载期间同样消费忽略。
         if (_editBusy || _diffBusy || ChatBusy) return true; // + I4 对话轮在途闸（消费事件，不落预览锚点）
+        // T5：未钉浮卡开时点画布任意处先收起卡并消费本次点击（钉住卡不收起，也不拦截工具点击）。
+        if (CurrentLayout == UiLayout.Floating && OpenCardPage is not null && PinnedPage is null)
+        {
+            CloseCard();
+            return true;
+        }
         switch (Edit.ActiveTool)
         {
             case EditTool.Line:
@@ -3412,7 +4382,7 @@ public sealed class MainWindow : Window
                 string text = EditTextInput?.Text ?? "";
                 if (text.Length == 0)
                 {
-                    SetEditError("请先输入文本内容（工具栏 Text content 框）");
+                    SetEditError("请先输入文本内容（工具栏文字内容框）");
                     return true;
                 }
                 if (!TryPointTarget(wx, wy, out PointTarget tp)) return true;
@@ -3429,7 +4399,7 @@ public sealed class MainWindow : Window
                 string block = EditBlockInput?.Text ?? "";
                 if (block.Length == 0)
                 {
-                    SetEditError("请先输入块名（工具栏 Block name 框）");
+                    SetEditError("请先输入块名（工具栏块名框）");
                     return true;
                 }
                 if (!TryPointTarget(wx, wy, out PointTarget bp)) return true;
@@ -3610,6 +4580,10 @@ public sealed class MainWindow : Window
         _editBusy = busy; // T10：结构性硬闸（画布点击/工具栏事件均检查）
         if (EditToolbar is not null) EditToolbar.IsEnabled = !busy;
         if (DiffToggle is not null) DiffToggle.IsEnabled = !busy;
+        // T6 修复轮 1（审查 Important）：输入行与绘制抽屉与 _toolbar 同源开关；
+        // 抽屉在悬浮/经典两布局下均不在 _toolbar 内，EditToolbar 禁用覆盖不到（共用实例，双布局同效）。
+        if (_toolbarInputs is not null) _toolbarInputs.IsEnabled = !busy;
+        if (DrawToolDrawer is not null) DrawToolDrawer.IsEnabled = !busy;
         // I2（fixwave2）：编辑在途时填充按钮同步禁用（镜像 EditToolbar/DiffToggle；
         // 恢复时仍须让位于 diff 在途/计划编排 busy——与 UpdatePlanPanel 口径一致）。
         // chat-dialog T8：发到对话按钮 busy 同步禁用（镜像 ChatSendButton 口径；

@@ -83,15 +83,51 @@ public class SignoffPanelHeadlessTests
         return new StepPlan(planId, specs);
     }
 
-    private static (MainWindow Window, Fixture F) ShowWindow(IIdentityProvider? identity = null)
+    private static (MainWindow Window, Fixture F) ShowWindow(
+        IIdentityProvider? identity = null, UiLayout layout = UiLayout.Floating)
     {
         var f = new Fixture();
+        // UI 重设计修复：默认悬浮布局（浮卡宽 340）——Approve/Reject 须在卡内可见可点；
+        // 经典布局仅保留一条显式回归用例。
+        if (layout == UiLayout.Classic) UiLayoutStore.Save(f.ProjectDir, UiLayout.Classic);
         var vm = new MainViewModel(f.DxfPath, f.ProjectDir);
         Assert.Null(vm.ErrorMessage);
         var window = new MainWindow(vm, identity);
         window.Show();
         Dispatcher.UIThread.RunJobs();
+        if (layout == UiLayout.Floating)
+        {
+            window.ActivatePanel(9); // 打开签核浮卡
+            Dispatcher.UIThread.RunJobs();
+        }
         return (window, f);
+    }
+
+    /// <summary>控件在窗口坐标下的矩形（含祖先变换）。</summary>
+    private static Rect BoundsInWindow(Control control, Window window)
+    {
+        Point topLeft = control.TranslatePoint(new Point(0, 0), window)!.Value;
+        Point bottomRight = control.TranslatePoint(
+            new Point(control.Bounds.Width, control.Bounds.Height), window)!.Value;
+        return new Rect(topLeft, bottomRight);
+    }
+
+    /// <summary>浮卡内按钮须完整落在浮卡边界内（340px 卡不溢出）。</summary>
+    private static void AssertButtonInsideFloatCard(MainWindow window, Button button)
+    {
+        Assert.Equal(UiLayout.Floating, window.CurrentLayout);
+        Border card = window.FloatingCard!;
+        Assert.True(card.IsVisible);
+        Assert.Equal(9, window.OpenCardPage);
+        Assert.True(button.Bounds.Width > 0 && button.Bounds.Height > 0,
+            $"{button.Content} 未完成布局：{button.Bounds}");
+        Rect cardRect = BoundsInWindow(card, window);
+        Rect buttonRect = BoundsInWindow(button, window);
+        Assert.True(buttonRect.Left >= cardRect.Left - 0.5
+            && buttonRect.Right <= cardRect.Right + 0.5
+            && buttonRect.Top >= cardRect.Top - 0.5
+            && buttonRect.Bottom <= cardRect.Bottom + 0.5,
+            $"{button.Content} 超出浮卡：button={buttonRect}, card={cardRect}");
     }
 
     private static void Cleanup(MainWindow window, Fixture f)
@@ -228,6 +264,55 @@ public class SignoffPanelHeadlessTests
             Assert.Empty(window.Signoff!.Signoffs);
             Assert.False(File.Exists(f.SignoffPath));
             Assert.DoesNotContain(f.Audit.ReadAll(), r => r.Entry.Kind == "review-signed");
+        }
+        finally { Cleanup(window, f); }
+    }
+
+    /// <summary>
+    /// 回归：悬浮布局默认浮卡宽 340——签核行须在卡内换行，Approve/Reject 的 Bounds
+    /// 完整落在浮卡内且真实指针点击 Approve 生效（不再被排到卡外点不到）。
+    /// </summary>
+    [AvaloniaFact]
+    public void Floating_SignoffCard_ButtonsInsideCard_AndApproveClickHits()
+    {
+        (MainWindow window, Fixture f) = ShowWindow(new FixedIdentity(new OperatorIdentity("reviewer", Role.Review)));
+        try
+        {
+            Assert.True(window.Signoff!.CanSign);
+            AssertButtonInsideFloatCard(window, window.ApproveButton!);
+            AssertButtonInsideFloatCard(window, window.RejectButton!);
+
+            window.SignoffTxSelector!.SelectedIndex = 0;
+            Dispatcher.UIThread.RunJobs();
+            Click(window, window.ApproveButton!);
+
+            Assert.False(window.SignoffError!.IsVisible);
+            ReviewSignoff s = Assert.Single(window.Signoff.Signoffs);
+            Assert.Equal(f.Tx1Id, s.TxId);
+            Assert.Equal("reviewer", s.Operator);
+            Assert.True(s.Approved);
+            Assert.Contains("approved ✓", window.SignoffStatus!.Text);
+        }
+        finally { Cleanup(window, f); }
+    }
+
+    /// <summary>经典布局回归：签核面板横向单行排布仍正常，真实指针点击 Approve 生效。</summary>
+    [AvaloniaFact]
+    public void Classic_SignoffPanel_ApproveClickStillWorks()
+    {
+        (MainWindow window, Fixture f) = ShowWindow(
+            new FixedIdentity(new OperatorIdentity("reviewer", Role.Review)), UiLayout.Classic);
+        try
+        {
+            window.SignoffTxSelector!.SelectedIndex = 0;
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(window.ApproveButton!.Bounds.Width > 0 && window.ApproveButton.Bounds.Height > 0);
+            Click(window, window.ApproveButton);
+
+            Assert.False(window.SignoffError!.IsVisible);
+            ReviewSignoff s = Assert.Single(window.Signoff!.Signoffs);
+            Assert.Equal(f.Tx1Id, s.TxId);
+            Assert.True(s.Approved);
         }
         finally { Cleanup(window, f); }
     }

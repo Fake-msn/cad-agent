@@ -77,10 +77,11 @@ public class ChatPanelHeadlessTests
         (MainWindow window, string path, string projectDir) = ShowWindow();
         try
         {
-            window.LeftTabs!.SelectedIndex = 3;
+            window.ActivatePanel(3);
             Dispatcher.UIThread.RunJobs();
-            Assert.Equal("对话", ((TabItem)window.LeftTabs.Items[3]!).Header);
-            Assert.Equal("设置", ((TabItem)window.LeftTabs.Items[6]!).Header);
+            Assert.Equal(7, window.PanelTitles.Count);
+            Assert.Equal("对话", window.PanelTitles[3]);
+            Assert.Equal("设置", window.PanelTitles[6]);
             Assert.NotNull(window.ChatInput);
             Assert.NotNull(window.ChatSendButton);
             Assert.NotNull(window.ChatMessagesList);
@@ -101,8 +102,7 @@ public class ChatPanelHeadlessTests
         (MainWindow window, string path, string projectDir) = ShowWindow();
         try
         {
-            var headers = window.LeftTabs!.Items.OfType<TabItem>()
-                .Select(t => t.Header as string).ToList();
+            var headers = window.PanelTitles.ToList();
             Assert.Contains("对话", headers);
             Assert.DoesNotContain("计划", headers); // 旧「计划」页已下线
             var flags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
@@ -112,7 +112,7 @@ public class ChatPanelHeadlessTests
                 Assert.Null(typeof(MainWindow).GetField(name, flags));
                 Assert.Null(typeof(MainWindow).GetField($"<{name}>k__BackingField", flags));
             }
-            window.LeftTabs.SelectedIndex = 3;
+            window.ActivatePanel(3);
             Dispatcher.UIThread.RunJobs();
             var buttonLabels = window.GetVisualDescendants().OfType<Button>()
                 .Select(b => b.Content as string).ToList();
@@ -140,7 +140,7 @@ public class ChatPanelHeadlessTests
         Dispatcher.UIThread.RunJobs();
         try
         {
-            window.LeftTabs!.SelectedIndex = 3;
+            window.ActivatePanel(3);
             Dispatcher.UIThread.RunJobs();
             // 构造尾 RefreshChatSessionList 已列出历史会话（新→旧）。
             var listed = window.ChatSessionSelector!.ItemsSource!.Cast<string>().ToList();
@@ -184,7 +184,7 @@ public class ChatPanelHeadlessTests
         Dispatcher.UIThread.RunJobs();
         try
         {
-            window.LeftTabs!.SelectedIndex = 3;
+            window.ActivatePanel(3);
             Dispatcher.UIThread.RunJobs();
             Assert.False(window.ChatStaleBanner!.IsVisible); // 初始无会话：隐藏
 
@@ -209,7 +209,7 @@ public class ChatPanelHeadlessTests
         (MainWindow window, string path, string projectDir) = ShowWindow();
         try
         {
-            window.LeftTabs!.SelectedIndex = 3;
+            window.ActivatePanel(3);
             Dispatcher.UIThread.RunJobs();
             window.ChatInput!.Text = "/rooms";
 
@@ -254,7 +254,7 @@ public class ChatPanelHeadlessTests
         Environment.SetEnvironmentVariable("CADAGENT_LLM_API_KEY", null); // KeyStatus env 优先，清场保确定性
         try
         {
-            window.LeftTabs!.SelectedIndex = 6;
+            window.ActivatePanel(6);
             Dispatcher.UIThread.RunJobs();
             Assert.Equal('•', window.SettingsLlmKey!.PasswordChar);
             Assert.Equal('•', window.SettingsEmbedKey!.PasswordChar);
@@ -300,7 +300,7 @@ public class ChatPanelHeadlessTests
         Dispatcher.UIThread.RunJobs();
         try
         {
-            window.LeftTabs!.SelectedIndex = 3;
+            window.ActivatePanel(3);
             Dispatcher.UIThread.RunJobs();
             Assert.False(window.ChatCancelButton!.IsEnabled); // 无在途轮：不可用
 
@@ -345,7 +345,7 @@ public class ChatPanelHeadlessTests
         (MainWindow window, string path, string projectDir) = ShowWindow();
         try
         {
-            window.LeftTabs!.SelectedIndex = 6;
+            window.ActivatePanel(6);
             Dispatcher.UIThread.RunJobs();
             // 先存一个合法档案 p0（后续断言它不被坏输入写坏）。
             window.SettingsLlmName!.Text = "p0";
@@ -388,7 +388,7 @@ public class ChatPanelHeadlessTests
         (MainWindow window, string path, string projectDir) = ShowWindow();
         try
         {
-            window.LeftTabs!.SelectedIndex = 6;
+            window.ActivatePanel(6);
             Dispatcher.UIThread.RunJobs();
             window.SettingsEmbedName!.Text = "e0";
             window.SettingsEmbedEndpoint!.Text = "http://localhost:8080/embed";
@@ -447,12 +447,16 @@ public class ChatPanelHeadlessTests
         Dispatcher.UIThread.RunJobs();
         try
         {
-            window.LeftTabs!.SelectedIndex = 3;
+            window.ActivatePanel(3);
             Dispatcher.UIThread.RunJobs();
+            // 悬浮布局：钉住对话卡使画布点击不被未钉浮卡消费（本用例真测画布点击到达画布）。
+            window.PinToggle();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(3, window.PinnedPage ?? -1);
             Button LineBtn() => window.GetVisualDescendants().OfType<Button>()
-                .First(b => b is not CheckBox && (b.Content as string) == "Line");
+                .First(b => b is not CheckBox && (b.Content as string) == "直线");
             Button MoveBtn() => window.GetVisualDescendants().OfType<Button>()
-                .First(b => b is not CheckBox && (b.Content as string) == "Move");
+                .First(b => b is not CheckBox && (b.Content as string) == "移动");
             DrawingCanvas canvas = window.GetVisualDescendants().OfType<DrawingCanvas>().Single();
             void ClickCanvas()
             {
@@ -515,7 +519,7 @@ public class ChatPanelHeadlessTests
         Dispatcher.UIThread.RunJobs();
         try
         {
-            window.LeftTabs!.SelectedIndex = 3;
+            window.ActivatePanel(3);
             Dispatcher.UIThread.RunJobs();
             window.ChatInput!.Text = "算一下";
             window.ChatSendButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
