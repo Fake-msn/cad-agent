@@ -61,6 +61,9 @@ public class IssuesPanelHeadlessTests
         var window = new MainWindow(vm);
         window.Show();
         Dispatcher.UIThread.RunJobs();
+        // UI 重设计：悬浮默认下问题清单在浮卡（rail 页 7）；打开该卡使行/徽章进入视觉树。
+        window.ActivatePanel(7);
+        Dispatcher.UIThread.RunJobs();
         return (window, f);
     }
 

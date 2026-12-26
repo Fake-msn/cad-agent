@@ -17,6 +17,7 @@ using CadAgent.Data;
 using CadAgent.Data.Handlers;
 using CadAgent.Data.Tests;
 using CadAgent.View.Controls;
+using CadAgent.View.Services;
 using CadAgent.View.ViewModels;
 using CSMath;
 using Point = Avalonia.Point; // ACadSharp.Entities.Point 冲突
@@ -105,6 +106,9 @@ public class AuditPanelHeadlessTests
     private static (MainWindow Window, Fixture F) ShowWindow()
     {
         var f = new Fixture();
+        // UI 重设计：本组用例按像素探针/指针点击审计面板与画布（依赖停靠几何）；
+        // 显式落盘经典布局偏好（悬浮默认浮卡壳由 UiShellTests 覆盖）。
+        UiLayoutStore.Save(f.ProjectDir, UiLayout.Classic);
         var vm = new MainViewModel(f.DxfPath, f.ProjectDir);
         Assert.Null(vm.ErrorMessage);
         var window = new MainWindow(vm);

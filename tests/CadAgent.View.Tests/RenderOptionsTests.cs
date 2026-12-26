@@ -10,6 +10,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CadAgent.View.Controls;
 using CadAgent.View.Rendering;
+using CadAgent.View.Services;
 using CadAgent.View.ViewModels;
 
 namespace CadAgent.View.Tests;
@@ -336,6 +337,8 @@ public class RenderOptionsTests
             doc.Entities.Add(new ACadSharp.Entities.Line { StartPoint = new CSMath.XYZ(0, 0, 0), EndPoint = new CSMath.XYZ(100, 0, 0) }));
         string project = Path.Combine(Path.GetTempPath(), "pick-options-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(project);
+        // UI 重设计：用例按窗口坐标点击画布；显式落盘经典布局偏好，避免悬浮默认浮卡消费首击。
+        UiLayoutStore.Save(project, UiLayout.Classic);
         var vm = new MainViewModel(path, project);
         var options = RenderOptions.Default with { Interaction = new InteractionOptions { WheelZoomBase = 1.2, PickTolerancePx = tolerance } };
         var window = new MainWindow(vm, renderOptions: options);
@@ -345,7 +348,7 @@ public class RenderOptionsTests
             Dispatcher.UIThread.RunJobs();
             var canvasVm = window.Canvas!;
             var canvas = window.GetVisualDescendants().OfType<DrawingCanvas>().Single();
-            var moveTool = window.GetVisualDescendants().OfType<Button>().Single(b => (b.Content as string) == "Move");
+            var moveTool = window.GetVisualDescendants().OfType<Button>().Single(b => (b.Content as string) == "移动");
             moveTool.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             (double sx, double sy) = canvasVm.WorldToScreen(50, 0);
             var point = canvas.TranslatePoint(new Point(sx, sy + 3), window)!.Value;

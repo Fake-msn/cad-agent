@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Headless;
+using Avalonia.Markup.Xaml.Styling;
 using Avalonia.Themes.Fluent;
 
 // Avalonia.Headless.XUnit 11.3.2 setup: [AvaloniaFact] tests run on the Avalonia
@@ -13,7 +14,15 @@ namespace CadAgent.View.Tests;
 /// <summary>Headless test application (plan 4 task 3): Fluent theme + Skia frames.</summary>
 public sealed class HeadlessTestApp : Application
 {
-    public override void Initialize() => Styles.Add(new FluentTheme());
+    public override void Initialize()
+    {
+        RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Dark; // 显式深色，不跟系统
+        Styles.Add(new FluentTheme());
+        Styles.Add(new StyleInclude(new Uri("avares://CadAgent.View/"))
+        {
+            Source = new Uri("avares://CadAgent.View/Themes/DesignSystem.axaml")
+        });
+    }
 
     public static AppBuilder BuildAvaloniaApp() =>
         AppBuilder.Configure<HeadlessTestApp>()

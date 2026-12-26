@@ -54,6 +54,9 @@ public class MakeRoomUiTests
         {
             ProjectDir = Path.Combine(Path.GetTempPath(), "cadagent-makeroom-ui-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(AgentDir);
+            // UI 重设计：本组用例按窗口坐标点选画布并同时打开房间候选面板；显式落盘经典布局偏好
+            // （悬浮布局为默认，未钉浮卡会消费首次画布点击——布局壳行为由 UiShellTests 覆盖）。
+            UiLayoutStore.Save(ProjectDir, UiLayout.Classic);
             DxfPath = DxfFixture.CreateTempDxf(doc =>
             {
                 var layer = new Layer("ROOM-A");
@@ -143,7 +146,7 @@ public class MakeRoomUiTests
 
     private static void SelectRoomTab(MainWindow window)
     {
-        window.LeftTabs!.SelectedIndex = 5; // 房间候选 = 第 6 tab
+        window.ActivatePanel(5); // 房间候选 = 第 6 面板（悬浮=开第 5 张卡；经典=切 LeftTabs[5]）
         Dispatcher.UIThread.RunJobs();
     }
 
