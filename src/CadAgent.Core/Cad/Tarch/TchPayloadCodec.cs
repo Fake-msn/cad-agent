@@ -67,7 +67,10 @@ internal static class TchPayloadCodec
         return (guid[4] - '0') * 100 + (guid[16] - '0') * 10 + (guid[30] - '0');
     }
 
-    /// <summary>TEntityFields 动态字段表（observed type=200 double；其余 fail-closed）。</summary>
+    /// <summary>
+    /// TEntityFields 动态字段表（TEntityField::DwgIn 实绩类型：0 bool、1/2 char、3 uchar、
+    /// 4/5 short、6/7 int、100 嵌套表、101 字符串、200 double；其余 fail-closed）。
+    /// </summary>
     internal static bool ReadEntityFields(TchBitReader r, Func<string?> readStr)
     {
         if (r.ReadBitLong() is not long count || count < 0 || count > 1024) return false;
@@ -75,7 +78,36 @@ internal static class TchPayloadCodec
         {
             if (readStr() is null) return false;
             if (r.ReadBitShort() is not long ty) return false;
-            if (ty != 200 || ReadBitDouble(r) is null) return false;
+            switch (ty)
+            {
+                case 0:
+                    if (r.ReadBit() is null) return false;
+                    break;
+                case 1:
+                case 2:
+                case 3:
+                    if (r.ReadBits(8) is null) return false;
+                    break;
+                case 4:
+                case 5:
+                    if (r.ReadBitShort() is null) return false;
+                    break;
+                case 6:
+                case 7:
+                    if (r.ReadBitLong() is null) return false;
+                    break;
+                case 100:
+                    if (!ReadEntityFields(r, readStr)) return false;
+                    break;
+                case 101:
+                    if (readStr() is null) return false;
+                    break;
+                case 200:
+                    if (ReadBitDouble(r) is null) return false;
+                    break;
+                default:
+                    return false;
+            }
         }
         return true;
     }

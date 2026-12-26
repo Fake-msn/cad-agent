@@ -188,6 +188,37 @@ public class TchOverlaySourceRebuildTests
         }
     }
 
+    [SkippableFact]
+    public void WorkingBranch_PreviousSidecarWithoutElevation_RebuildsOverlayFromSource()
+    {
+        string? specimen = TarchSpecimens.ArchS1();
+        Skip.If(specimen is null, "arch-s1 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-elev").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "arch-s1.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+            Assert.Equal(320, first.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_ELEVATION"));
+
+            // 旧侧车（Batch 3 口径）：walls/dims/TEXT/ML/DN 齐全，但缺 TCH_ELEVATION → 源重建补齐。
+            var prevOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords)
+            {
+                Texts = first.TchOverlay.Texts.Where(t => t.DxfClass != "TCH_ELEVATION").ToList(),
+            };
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, prevOverlay);
+
+            Assert.Equal(320, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_ELEVATION"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_ELEVATION"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_WALL"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_DIMENSION2"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
     [Fact]
     public void WorkingBranch_PersistedCensus_NoOverlaySidecar_SourceMissing_KeepsEmptyOverlay()
     {

@@ -171,6 +171,29 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_ElevationTextRecord_InjectedLocked_RotationMapped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("C5C", "TCH_ELEVATION", "HT-A-Anno-Elev", null,
+                    "513.50", 17018198.64, 30190613.71, 1050.0, 5.766721769),
+            },
+        };
+
+        RenderItem item = Assert.Single(TchRenderItems.Build(overlay, new CadDocument()));
+
+        Assert.Equal(RenderKind.Text, item.Kind);
+        Assert.Equal("tch:C5C:t", item.Handle);
+        Assert.Equal("513.50", item.Text);
+        Assert.Equal(1050.0, item.TextHeight, 1);
+        Assert.Equal(330.4, item.RotationDeg, 1);
+        Assert.Equal("HT-A-Anno-Elev", item.Layer);
+        Assert.True(item.Locked);
+    }
+
+    [Fact]
     public void EditRouting_LockedTchTextHandle_ReasonIsTchReadOnly()
     {
         var vp = new LayoutViewportContext("Q1", (0, 0), 100, 100, 100, (0, 0), 0);

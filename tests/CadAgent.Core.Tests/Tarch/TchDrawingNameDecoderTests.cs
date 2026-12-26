@@ -231,7 +231,7 @@ public class TchDrawingNameDecoderTests
     [Fact]
     public void Decode_V8UnknownFieldType_ReturnsNull()
     {
-        var (main, text) = BuildStream(10, 0x11, s => EncV8(s), 0.0, 0.0, fieldType: 5);
+        var (main, text) = BuildStream(10, 0x11, s => EncV8(s), 0.0, 0.0, fieldType: 201);
         Assert.Null(TchDrawingNameDecoder.Decode(main, text));
     }
 

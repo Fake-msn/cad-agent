@@ -7,8 +7,9 @@ namespace CadAgent.Data.Tarch;
 /// <summary>
 /// DrawingSession DWG 读取顺带解码（零额外读盘，R-3）：从 DwgReader.TchPayloads 解已点亮类产物——
 /// TCH_WALL 几何（TchGeomService.DecodePayloads）+ TCH_DIMENSION2 量测记录（TarchDecodeService.DecodeOne，
-/// 仅留 DimensionRun 有量测者；供 DimGeomAdapter 渲染）+ TCH_TEXT / TCH_MULTILEADER / TCH_DRAWINGNAME
-/// 文本标注（TchTextDecoder / TchMultiLeaderDecoder / TchDrawingNameDecoder）。其余类不产物。
+/// 仅留 DimensionRun 有量测者；供 DimGeomAdapter 渲染）+ TCH_TEXT / TCH_MULTILEADER / TCH_DRAWINGNAME /
+/// TCH_ELEVATION 文本标注（TchTextDecoder / TchMultiLeaderDecoder / TchDrawingNameDecoder /
+/// TchElevationDecoder）。其余类不产物。
 /// </summary>
 public static class TchOverlayDecoder
 {
@@ -30,7 +31,8 @@ public static class TchOverlayDecoder
             bool isText = string.Equals(p.DxfClassName, "TCH_TEXT", StringComparison.OrdinalIgnoreCase);
             bool isMLeader = string.Equals(p.DxfClassName, "TCH_MULTILEADER", StringComparison.OrdinalIgnoreCase);
             bool isDrawingName = string.Equals(p.DxfClassName, "TCH_DRAWINGNAME", StringComparison.OrdinalIgnoreCase);
-            if (!isDim && !isText && !isMLeader && !isDrawingName) continue;
+            bool isElevation = string.Equals(p.DxfClassName, "TCH_ELEVATION", StringComparison.OrdinalIgnoreCase);
+            if (!isDim && !isText && !isMLeader && !isDrawingName && !isElevation) continue;
             string? layer = p.LayerHandle is ulong lh && layerNames.TryGetValue(lh, out var name) ? name : null;
             string? space = TchSpaceOwnership.Label(p.EntityMode, p.OwnerBlockHandle, blockNames);
             if (isDim)
@@ -43,9 +45,14 @@ public static class TchOverlayDecoder
                 ? TchTextDecoder.Decode(p.ClassBytes, p.TextBytes)
                 : isMLeader
                     ? TchMultiLeaderDecoder.Decode(p.ClassBytes, p.TextBytes)
-                    : TchDrawingNameDecoder.Decode(p.ClassBytes, p.TextBytes);
+                    : isDrawingName
+                        ? TchDrawingNameDecoder.Decode(p.ClassBytes, p.TextBytes)
+                        : TchElevationDecoder.Decode(p.ClassBytes, p.TextBytes);
             if (geom is null) continue;
-            string dxfClass = isText ? "TCH_TEXT" : isMLeader ? "TCH_MULTILEADER" : "TCH_DRAWINGNAME";
+            string dxfClass = isText ? "TCH_TEXT"
+                : isMLeader ? "TCH_MULTILEADER"
+                : isDrawingName ? "TCH_DRAWINGNAME"
+                : "TCH_ELEVATION";
             texts.Add(new TchTextRecord(
                 p.Handle.ToString("X"), dxfClass, layer, space,
                 geom.Text, geom.X, geom.Y, geom.Height, geom.RotationRad));

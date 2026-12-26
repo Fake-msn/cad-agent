@@ -94,6 +94,27 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_ElevationV5_ReturnsTextRecordWithScaledHeightAndRotation()
+    {
+        var doc = new CadDocument();
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.ElevationV5(0xE2, null, "12.000", 53870.9, 575290.6, 3.5, 200.0, 0.25),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, doc);
+
+        TchTextRecord rec = Assert.Single(overlay.Texts);
+        Assert.Equal("E2", rec.Handle);
+        Assert.Equal("TCH_ELEVATION", rec.DxfClass);
+        Assert.Equal("12.000", rec.Text);
+        Assert.Equal(53870.9, rec.X, 3);
+        Assert.Equal(575290.6, rec.Y, 3);
+        Assert.Equal(700.0, rec.Height, 3);
+        Assert.Equal(0.25, rec.RotationRad, 6);
+    }
+
+    [Fact]
     public void Decode_NoPayloads_ReturnsEmpty()
     {
         Assert.True(TchOverlayDecoder.Decode(Array.Empty<TchRawPayload>(), new CadDocument()).IsEmpty);

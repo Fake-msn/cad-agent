@@ -251,6 +251,39 @@ internal static class TchSyntheticPayloads
             TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
     }
 
+    /// <summary>AC1018 V5 TCH_ELEVATION 类数据流（legacy own=3 + 锚点 raw point2d + 内联文本）。</summary>
+    public static TchRawPayload ElevationV5(
+        ulong handle, ulong? layerHandle, string text, double x, double y,
+        double paperHeight = 3.5, double scale = 100.0, double rotation = 0.0, byte flags = 0)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(scale);
+        w.BitDouble(rotation); // layout rotation
+        w.Bits(0, 8);
+        w.BitLongZero();       // TEntityFields count=0（最小形态）
+        w.Bits(3, 8);          // TDbSymbWithText legacy ver_w=3
+        w.BitDouble(paperHeight);
+        w.BitDouble(0.0);
+        w.BitShort8(7);
+        w.Bits(3, 8);          // TDbSymbElevation own=3
+        w.Bits(flags, 8);
+        w.RawDouble(x);
+        w.RawDouble(y);
+        w.InlineStr(Encoding.ASCII.GetBytes(text));
+        w.BitDouble(3.0);
+        if ((flags & 4) != 0) w.BitDouble(0.5);
+        if ((flags & 8) != 0) w.BitDouble(0.7);
+        w.BitDouble(-1000.0);
+        w.Bits(7, 8);
+        w.RawDouble(0.0); w.RawDouble(0.0);
+        w.RawDouble(0.0); w.RawDouble(0.0);
+        w.InlineStr(Array.Empty<byte>());
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_ELEVATION", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
+    }
+
     /// <summary>AC1027 V10 TCH_DIMENSION2（layout 0：Y=0x76/xor=0；加密串 + 文本流）。</summary>
     public static TchRawPayload Dim2EncV10(
         ulong handle, ulong? layerHandle, double x, double y,
