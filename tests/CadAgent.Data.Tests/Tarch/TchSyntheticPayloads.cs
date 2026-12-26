@@ -284,6 +284,34 @@ internal static class TchSyntheticPayloads
             TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
     }
 
+    /// <summary>AC1018 V5 TCH_MTEXT 类数据流（TDbText 基础层 + MText own ver=1 两个 double）。</summary>
+    public static TchRawPayload MTextV5(
+        ulong handle, ulong? layerHandle, string text, double x, double y,
+        double height = 3.5, double rotation = 0.0, double scale = 100.0)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(scale);
+        w.BitDouble(0.0);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(2, 8); // TDbText own ver2
+        w.InlineStr(Encoding.ASCII.GetBytes(text));
+        w.BitDouble(x);
+        w.BitDouble(y);
+        w.BitDouble(0.0);
+        w.BitDouble(height);
+        w.BitDouble(rotation);
+        w.Bits(7, 8);
+        w.Bits(0, 8);
+        w.Bits(1, 8); // TDbMText own ver<2
+        w.BitDouble(3.0);
+        w.BitDouble(4.0);
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_MTEXT", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
+    }
+
     /// <summary>AC1027 V10 TCH_DIMENSION2（layout 0：Y=0x76/xor=0；加密串 + 文本流）。</summary>
     public static TchRawPayload Dim2EncV10(
         ulong handle, ulong? layerHandle, double x, double y,

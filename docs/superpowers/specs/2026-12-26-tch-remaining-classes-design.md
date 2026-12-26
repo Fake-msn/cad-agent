@@ -110,6 +110,7 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
 - **TCH_DRAWINGNAME**（arch-s1 32、s2 1、s3 14、elec-01 33、elec-02 1 = 81）：**已完成（Batch 3）**，见 `docs/superpowers/specs/2026-12-26-tch-drawingname-design.md`（81/81 全解，图名/中心点/字高/旋转入 overlay 与渲染）。
 - **TCH_MULTILEADER**（s1 166、s2 17、s3 340、elec-01 28、elec-02 190 = 741）：**已完成（Batch 2）**，见 `docs/superpowers/specs/2026-12-26-tch-multileader-design.md`（741/741 全解，两行文本/锚点/字高入 overlay 与渲染）。
 - **TCH_ELEVATION**（s1 320、s2 23、s3 258、elec-01 0、elec-02 0 = 601）：**已完成（Batch 4）**，见 `docs/superpowers/specs/2026-12-26-tch-elevation-design.md`（601/601 全解，锚点/标高文本/字高/旋转入 overlay 与渲染；`TEntityFields` 字段类型按 `TEntityField::DwgIn` 补齐）。
+- **TCH_MTEXT**（s1 3、s3 33、elec-01 1，其余 0 = 37）：**已完成（Batch 5）**，见 `docs/superpowers/specs/2026-12-26-tch-mtext-design.md`（37/37 全解，继承 TDbText 基础层 + MText own 校验；多行说明文本入 overlay 与渲染）。
 - **其余文本/标注类**与**几何类**：按 §0 清单逐类 RE；几何类沿用 `TCH_WALL`/`TCH_DIMENSION2` 的 Ghidra 字段序 + 合成编码单测路径。
 
 ## 3. 实现设计（Batch 1）

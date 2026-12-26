@@ -41,6 +41,7 @@ public class TchSessionSupportMatrixTests
         Assert.False(matrix.IsSupported("TCH_MULTILEADER"));
         Assert.False(matrix.IsSupported("TCH_DRAWINGNAME"));
         Assert.False(matrix.IsSupported("TCH_ELEVATION"));
+        Assert.False(matrix.IsSupported("TCH_MTEXT"));
         Assert.False(matrix.IsSupported("TCH_OPENING"));
         Assert.False(matrix.IsSupported(null!));
     }
@@ -96,7 +97,30 @@ public class TchSessionSupportMatrixTests
         Assert.False(matrix.IsSupported("TCH_MULTILEADER"));
         Assert.False(matrix.IsSupported("TCH_DRAWINGNAME"));
         Assert.False(matrix.IsSupported("TCH_ELEVATION"));
+        Assert.False(matrix.IsSupported("TCH_MTEXT"));
         Assert.False(matrix.IsSupported("TCH_OPENING"));
+    }
+
+    [Fact]
+    public void For_MTextOverlay_LightsOnlyMText()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("1020B34", "TCH_MTEXT", "A-Text", null,
+                    "说明：\n多行", -309410.43, 242797.95, 646.66, 0.0),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_MTEXT"));
+        Assert.False(matrix.IsSupported("TCH_TEXT"));
+        Assert.False(matrix.IsSupported("TCH_MULTILEADER"));
+        Assert.False(matrix.IsSupported("TCH_DRAWINGNAME"));
+        Assert.False(matrix.IsSupported("TCH_ELEVATION"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
     }
 
     [Fact]

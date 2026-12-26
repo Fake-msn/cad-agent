@@ -62,6 +62,8 @@ public class TchOverlaySourceRebuildTests
             Assert.Equal(48, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_TEXT"));
             Assert.Equal(28, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_MULTILEADER"));
             Assert.Equal(33, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_DRAWINGNAME"));
+            Assert.Equal(1, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_MTEXT"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_MTEXT"));
             Assert.True(reopened.TchSupport.IsSupported("TCH_TEXT"));
             Assert.True(reopened.TchSupport.IsSupported("TCH_MULTILEADER"));
             Assert.True(reopened.TchSupport.IsSupported("TCH_DRAWINGNAME"));
@@ -212,6 +214,37 @@ public class TchOverlaySourceRebuildTests
             Assert.True(reopened.TchSupport.IsSupported("TCH_ELEVATION"));
             Assert.True(reopened.TchSupport.IsSupported("TCH_WALL"));
             Assert.True(reopened.TchSupport.IsSupported("TCH_DIMENSION2"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [SkippableFact]
+    public void WorkingBranch_PreviousSidecarWithoutMText_RebuildsOverlayFromSource()
+    {
+        string? specimen = TarchSpecimens.ElecTdbe01();
+        Skip.If(specimen is null, "elec-tdbe-01.dwg 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-mtext").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "elec-tdbe-01.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+            Assert.Equal(1, first.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_MTEXT"));
+
+            // Batch 4 旧侧车：walls/dims/TEXT/ML/DN/Elevation 口径，但缺 TCH_MTEXT → 源重建补齐。
+            var prevOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords)
+            {
+                Texts = first.TchOverlay.Texts.Where(t => t.DxfClass != "TCH_MTEXT").ToList(),
+            };
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, prevOverlay);
+
+            Assert.Equal(1, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_MTEXT"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_MTEXT"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_TEXT"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_DRAWINGNAME"));
         }
         finally
         {

@@ -26,6 +26,8 @@ public sealed class TchSupportMatrix : ISupportMatrix
             "5 标本 81/81（arch-s1 32、arch-s2 1、arch-s3 14、elec-tdbe-01 33、elec-tdbe-02 1）"),
         new("TCH_ELEVATION", "TchElevationDecoder",
             "5 标本 601/601（arch-s1 320、arch-s2 23、arch-s3 258；elec-tdbe-01/02 0）"),
+        new("TCH_MTEXT", "TchMTextDecoder",
+            "5 标本 37/37（arch-s1 3、arch-s3 33、elec-tdbe-01 1；arch-s2/elec-tdbe-02 0）"),
     };
 
     public static readonly TchSupportMatrix Instance = new();

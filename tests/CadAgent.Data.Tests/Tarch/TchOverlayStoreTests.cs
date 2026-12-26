@@ -34,6 +34,8 @@ public class TchOverlayStoreTests
                 "地下室A区防火分区一火灾报警及消防联动系统图", 10115.24, 202420.34, 700.0, 0.5),
             new TchTextRecord("10D1", "TCH_ELEVATION", "A-ANN0-ELEV", null,
                 "12.000", 53870.91, 575290.62, 700.0, 0.0),
+            new TchTextRecord("1020B34", "TCH_MTEXT", "A-Text", null,
+                "说明：\n1.多行说明", -309410.43, 242797.95, 646.66, 0.0),
         },
     };
 
@@ -77,7 +79,7 @@ public class TchOverlayStoreTests
             Assert.Equal(new[] { "100", "200" }, run.MeasurementLabels);
             Assert.Equal(50.0, run.ObjectScale);
 
-            Assert.Equal(4, loaded.Texts.Count);
+            Assert.Equal(5, loaded.Texts.Count);
             TchTextRecord text = loaded.Texts.Single(t => t.DxfClass == "TCH_TEXT");
             Assert.Equal("1551C", text.Handle);
             Assert.Equal("TEL_TEXT", text.Layer);
@@ -104,6 +106,13 @@ public class TchOverlayStoreTests
             Assert.Equal(575290.62, elev.Y, 2);
             Assert.Equal(700.0, elev.Height, 3);
             Assert.Equal(0.0, elev.RotationRad, 6);
+            TchTextRecord mtext = loaded.Texts.Single(t => t.DxfClass == "TCH_MTEXT");
+            Assert.Equal("1020B34", mtext.Handle);
+            Assert.Equal("A-Text", mtext.Layer);
+            Assert.Equal("说明：\n1.多行说明", mtext.Text);
+            Assert.Equal(-309410.43, mtext.X, 2);
+            Assert.Equal(242797.95, mtext.Y, 2);
+            Assert.Equal(646.66, mtext.Height, 2);
         }
         finally { Directory.Delete(projectDir, true); }
     }
