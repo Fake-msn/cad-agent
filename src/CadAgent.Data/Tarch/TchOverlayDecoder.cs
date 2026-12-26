@@ -8,9 +8,10 @@ namespace CadAgent.Data.Tarch;
 /// DrawingSession DWG 读取顺带解码（零额外读盘，R-3）：从 DwgReader.TchPayloads 解已点亮类产物——
 /// TCH_WALL 几何（TchGeomService.DecodePayloads）+ TCH_DIMENSION2 量测记录（TarchDecodeService.DecodeOne，
 /// 仅留 DimensionRun 有量测者；供 DimGeomAdapter 渲染）+ TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER /
-/// TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW 文本标注（TchTextDecoder / TchMTextDecoder /
-/// TchMultiLeaderDecoder / TchDrawingNameDecoder / TchElevationDecoder / TchArrowDecoder）。
-/// TCH_ARROW 可含 text1/text2 两条记录，text2 句柄加 `#2` 后缀。其余类不产物。
+/// TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION 文本标注（TchTextDecoder /
+/// TchMTextDecoder / TchMultiLeaderDecoder / TchDrawingNameDecoder / TchElevationDecoder /
+/// TchArrowDecoder / TchSectionDecoder）。TCH_ARROW 可含 text1/text2 两条记录、TCH_SYMB_SECTION
+/// 双端两条记录，次记录句柄加 `#2` 后缀。其余类不产物。
 /// </summary>
 public static class TchOverlayDecoder
 {
@@ -35,13 +36,25 @@ public static class TchOverlayDecoder
             bool isElevation = string.Equals(p.DxfClassName, "TCH_ELEVATION", StringComparison.OrdinalIgnoreCase);
             bool isMText = string.Equals(p.DxfClassName, "TCH_MTEXT", StringComparison.OrdinalIgnoreCase);
             bool isArrow = string.Equals(p.DxfClassName, "TCH_ARROW", StringComparison.OrdinalIgnoreCase);
-            if (!isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow) continue;
+            bool isSection = string.Equals(p.DxfClassName, "TCH_SYMB_SECTION", StringComparison.OrdinalIgnoreCase);
+            if (!isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow && !isSection) continue;
             string? layer = p.LayerHandle is ulong lh && layerNames.TryGetValue(lh, out var name) ? name : null;
             string? space = TchSpaceOwnership.Label(p.EntityMode, p.OwnerBlockHandle, blockNames);
             if (isDim)
             {
                 TarchDecodedRecord rec = TarchDecodeService.DecodeOne(p, p.Handle.ToString("X"), layer, space);
                 if (rec.DimensionRun is { Measurements.Count: > 0 }) dims.Add(rec);
+                continue;
+            }
+            if (isSection)
+            {
+                TchSectionGeom? sec = TchSectionDecoder.Decode(p.ClassBytes, p.TextBytes);
+                if (sec is null) continue;
+                string h = p.Handle.ToString("X");
+                texts.Add(new TchTextRecord(h, "TCH_SYMB_SECTION", layer, space,
+                    sec.Text, sec.X1, sec.Y1, sec.Height, sec.RotationRad));
+                texts.Add(new TchTextRecord(h + "#2", "TCH_SYMB_SECTION", layer, space,
+                    sec.Text, sec.X2, sec.Y2, sec.Height, sec.RotationRad));
                 continue;
             }
             if (isArrow)

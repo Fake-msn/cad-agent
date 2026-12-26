@@ -30,6 +30,8 @@ public sealed class TchSupportMatrix : ISupportMatrix
             "5 标本 37/37（arch-s1 3、arch-s3 33、elec-tdbe-01 1；arch-s2/elec-tdbe-02 0）"),
         new("TCH_ARROW", "TchArrowDecoder",
             "3 有样标本 477/477（arch-s1 142、arch-s2 13（另 text2 13）、arch-s3 322；elec-tdbe-01/02 0）"),
+        new("TCH_SYMB_SECTION", "TchSectionDecoder",
+            "2 有样标本 4/4（arch-s1 3、arch-s3 1；其余 0；每条双端 2 记录）"),
     };
 
     public static readonly TchSupportMatrix Instance = new();

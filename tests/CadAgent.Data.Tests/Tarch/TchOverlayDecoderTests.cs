@@ -179,6 +179,28 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_SectionV5_ReturnsTwoEndTextRecords()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.SectionV5(0xE4, null, "2", 10.0, 20.0, 110.0, 20.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        Assert.Equal(2, overlay.Texts.Count);
+        TchTextRecord a = overlay.Texts.Single(r => r.Handle == "E4");
+        Assert.Equal("TCH_SYMB_SECTION", a.DxfClass);
+        Assert.Equal("2", a.Text);
+        Assert.Equal(10.0, a.X, 3);
+        Assert.Equal(20.0, a.Y, 3);
+        Assert.Equal(525.0, a.Height, 3);
+        TchTextRecord b = overlay.Texts.Single(r => r.Handle == "E4#2");
+        Assert.Equal("2", b.Text);
+        Assert.Equal(110.0, b.X, 3);
+    }
+
+    [Fact]
     public void Decode_NoPayloads_ReturnsEmpty()
     {
         Assert.True(TchOverlayDecoder.Decode(Array.Empty<TchRawPayload>(), new CadDocument()).IsEmpty);

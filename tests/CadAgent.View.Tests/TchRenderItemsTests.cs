@@ -242,6 +242,28 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_SectionTextRecords_InjectedLocked_TwoEnds()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("2085", "TCH_SYMB_SECTION", "DIM_SYMB", null,
+                    "2", -145411.81, 213302.92, 250.0, 0.0),
+                new TchTextRecord("2085#2", "TCH_SYMB_SECTION", "DIM_SYMB", null,
+                    "2", -132533.91, 213302.92, 250.0, 0.0),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(2, items.Count);
+        Assert.All(items, i => { Assert.Equal(RenderKind.Text, i.Kind); Assert.Equal("DIM_SYMB", i.Layer); Assert.True(i.Locked); Assert.Equal("2", i.Text); });
+        Assert.Contains(items, i => i.Handle == "tch:2085:t");
+        Assert.Contains(items, i => i.Handle == "tch:2085#2:t");
+    }
+
+    [Fact]
     public void EditRouting_LockedTchTextHandle_ReasonIsTchReadOnly()
     {
         var vp = new LayoutViewportContext("Q1", (0, 0), 100, 100, 100, (0, 0), 0);

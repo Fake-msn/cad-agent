@@ -43,6 +43,7 @@ public class TchSessionSupportMatrixTests
         Assert.False(matrix.IsSupported("TCH_ELEVATION"));
         Assert.False(matrix.IsSupported("TCH_MTEXT"));
         Assert.False(matrix.IsSupported("TCH_ARROW"));
+        Assert.False(matrix.IsSupported("TCH_SYMB_SECTION"));
         Assert.False(matrix.IsSupported("TCH_OPENING"));
         Assert.False(matrix.IsSupported(null!));
     }
@@ -100,7 +101,28 @@ public class TchSessionSupportMatrixTests
         Assert.False(matrix.IsSupported("TCH_ELEVATION"));
         Assert.False(matrix.IsSupported("TCH_MTEXT"));
         Assert.False(matrix.IsSupported("TCH_ARROW"));
+        Assert.False(matrix.IsSupported("TCH_SYMB_SECTION"));
         Assert.False(matrix.IsSupported("TCH_OPENING"));
+    }
+
+    [Fact]
+    public void For_SectionOverlay_LightsOnlySection()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("4D24", "TCH_SYMB_SECTION", "DIM_SYMB", null,
+                    "1", -5762.09, 33524.69, 525.0, 0.0),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_SYMB_SECTION"));
+        Assert.False(matrix.IsSupported("TCH_ARROW"));
+        Assert.False(matrix.IsSupported("TCH_TEXT"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
     }
 
     [Fact]

@@ -348,6 +348,35 @@ internal static class TchSyntheticPayloads
             TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
     }
 
+    /// <summary>AC1018 V5 TCH_SYMB_SECTION 类数据流（legacy own=1 + 双端文本位置）。</summary>
+    public static TchRawPayload SectionV5(
+        ulong handle, ulong? layerHandle, string text, double x1, double y1, double x2, double y2,
+        double scale = 150.0, double paperHeight = 3.5)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(scale);
+        w.BitDouble(0.0);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(3, 8);
+        w.BitDouble(paperHeight);
+        w.BitDouble(0.0);
+        w.BitShort8(7);
+        w.Bits(1, 8); // own=1
+        w.Bits(1, 8); // flag
+        w.BitDouble(Math.PI / 2.0);
+        w.Bits(2, 8); // point count
+        w.RawDouble(0.0); w.RawDouble(0.0);
+        w.RawDouble(100.0); w.RawDouble(0.0);
+        w.InlineStr(Encoding.ASCII.GetBytes(text));
+        w.RawDouble(x1); w.RawDouble(y1);
+        w.RawDouble(x2); w.RawDouble(y2);
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_SYMB_SECTION", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
+    }
+
     /// <summary>AC1027 V10 TCH_DIMENSION2（layout 0：Y=0x76/xor=0；加密串 + 文本流）。</summary>
     public static TchRawPayload Dim2EncV10(
         ulong handle, ulong? layerHandle, double x, double y,
