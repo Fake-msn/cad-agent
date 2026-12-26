@@ -18,6 +18,7 @@ using CadAgent.Data;
 using CadAgent.Data.Handlers;
 using CadAgent.Data.Tests;
 using CadAgent.View.Controls;
+using CadAgent.View.Services;
 using CadAgent.View.ViewModels;
 using CSMath;
 using Point = Avalonia.Point; // ACadSharp.Entities.Point 冲突
@@ -45,12 +46,14 @@ public class MainWindowHeadlessTests
         doc.Entities.Add(new Line { StartPoint = new XYZ(0, 20, 0), EndPoint = new XYZ(10, 20, 0), Layer = beta });
     });
 
-    private static (MainWindow Window, MainViewModel Vm, string Path, string ProjectDir) ShowWindow()
+    private static (MainWindow Window, MainViewModel Vm, string Path, string ProjectDir) ShowWindow(
+        UiLayout layout = UiLayout.Floating)
     {
         string path = TwoLayerDxf();
         // 合并前审查：项目目录按测试隔离（sidecar 落 <project>/.cadagent，不共享 %TEMP%）。
         string projectDir = Path.Combine(Path.GetTempPath(), "cadagent-mw-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(projectDir);
+        if (layout == UiLayout.Classic) UiLayoutStore.Save(projectDir, layout);
         var vm = new MainViewModel(path, projectDir);
         Assert.Null(vm.ErrorMessage);
         var window = new MainWindow(vm);
@@ -200,7 +203,9 @@ public class MainWindowHeadlessTests
     [AvaloniaFact]
     public void CanvasSelection_UpdatesStatusBar_WithHandleKindLayer()
     {
-        (MainWindow window, MainViewModel vm, string path, string projectDir) = ShowWindow();
+        // UI 重设计：用例按画布局部坐标 (5,5) 点背景并读取状态栏停靠文案；
+        // 显式经典布局保留停靠几何（悬浮默认浮卡会消费首击且 rail 覆盖左上角）。
+        (MainWindow window, MainViewModel vm, string path, string projectDir) = ShowWindow(UiLayout.Classic);
         try
         {
             DrawingCanvas canvas = window.GetVisualDescendants().OfType<DrawingCanvas>().Single();
@@ -288,6 +293,9 @@ public class MainWindowHeadlessTests
     private static (MainWindow Window, AuditFixture F) ShowAuditWindow(SemaphoreSlim? gate = null)
     {
         var f = new AuditFixture();
+        // UI 重设计：审计时间线/ Diff 开关按拍针点击且画布按坐标编辑；显式落盘经典布局偏好，
+        // 保持审计面板常驻与停靠画布几何（悬浮默认浮卡壳由 UiShellTests 覆盖）。
+        UiLayoutStore.Save(f.ProjectDir, UiLayout.Classic);
         var vm = new MainViewModel(f.DxfPath, f.ProjectDir);
         Assert.Null(vm.ErrorMessage);
         var window = new MainWindow(vm, new FixedIdentity(new OperatorIdentity("tester", Role.Draw)), gate);
@@ -296,9 +304,14 @@ public class MainWindowHeadlessTests
         return (window, f);
     }
 
-    private static Button ToolButton(MainWindow window, string label) =>
-        window.GetVisualDescendants().OfType<Button>()
+    private static Button ToolButton(MainWindow window, string label)
+    {
+        // 工具栏内查找优先（「删除」等文案在设置面板也有同名按钮）。
+        Button? toolbar = window.EditToolbar?.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(b => b is not CheckBox && (b.Content as string) == label);
+        return toolbar ?? window.GetVisualDescendants().OfType<Button>()
             .First(b => b is not CheckBox && (b.Content as string) == label);
+    }
 
     private static void ClickCanvasAtWorld(MainWindow window, double wx, double wy)
     {
@@ -336,7 +349,7 @@ public class MainWindowHeadlessTests
             window.Edit!.EditCompleted += EditHandler;
             try
             {
-                ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Dispatcher.UIThread.RunJobs();
                 ClickCanvasAtWorld(window, 20, 20); // 锚点
                 ClickCanvasAtWorld(window, 80, 30); // 提交 → 编辑完成
@@ -370,9 +383,9 @@ public class MainWindowHeadlessTests
                     ClickCanvasAtWorld(window, 80, 30);
                     Assert.Equal(viewEditsBefore, f.Audit.ReadAll().Count(r => r.Entry.Kind == "view-edit"));
                     // 工具切换/删除确认一律忽略（RaiseEvent 绕过 IsEnabled=false）。
-                    ToolButton(window, "Text").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    ToolButton(window, "文字").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     Assert.Equal(EditTool.Line, window.Edit.ActiveTool);
-                    ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     Assert.Equal(EditTool.Line, window.Edit.ActiveTool);
                     // 撤销一律忽略（释闸后也不得发生 rollback）。
                     window.UndoButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -569,7 +582,7 @@ public class MainWindowHeadlessTests
             window = new MainWindow(vm, identity, gate, planVm, chat: chatVm);
             window.Show();
             Dispatcher.UIThread.RunJobs();
-            window.LeftTabs!.SelectedIndex = 3; // 对话 Tab 进视觉树
+            window.ActivatePanel(3); // 对话面板进视觉树（悬浮=开第 3 张卡；经典=切 tab 3）
             Dispatcher.UIThread.RunJobs();
 
             window.ChatInput!.Text = "/help"; // 斜杠确定性路径，不经 LLM
@@ -626,7 +639,7 @@ public class MainWindowHeadlessTests
             window = new MainWindow(vm, identity, gate, planVm, chat: chatVm);
             window.Show();
             Dispatcher.UIThread.RunJobs();
-            window.LeftTabs!.SelectedIndex = 3;
+            window.ActivatePanel(3);
             Dispatcher.UIThread.RunJobs();
 
             // 第一轮：/help 落盘到会话 A
@@ -706,7 +719,7 @@ public class MainWindowHeadlessTests
             int before = window.Canvas!.Items.Count;
 
             // 切到"对话"tab（第四 tab）——面板进入视觉树。
-            window.LeftTabs!.SelectedIndex = 3;
+            window.ActivatePanel(3);
             Dispatcher.UIThread.RunJobs();
             window.ChatInput!.Text = "在 y=5 加一条线";
 
@@ -806,6 +819,9 @@ public class MainWindowHeadlessTests
         {
             ProjectDir = Path.Combine(Path.GetTempPath(), "cadagent-issue-intent-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Path.Combine(ProjectDir, ".cadagent"));
+            // UI 重设计：本夹具混合问题清单视觉树/复选框指针点击/画布坐标编辑与对话面板；
+            // 显式落盘经典布局偏好保持全部面板常驻与停靠画布几何（悬浮默认壳由 UiShellTests 覆盖）。
+            UiLayoutStore.Save(ProjectDir, UiLayout.Classic);
             DxfPath = DxfFixture.CreateTempDxf(doc =>
             {
                 var wall = new Layer("W-墙体");
@@ -1083,7 +1099,7 @@ public class MainWindowHeadlessTests
         MainWindow window = f.Window;
         foreach (IssueEntry i in window.Issues!.Issues) i.IsChecked = true;
         ClickFillIntent(window);
-        window.LeftTabs!.SelectedIndex = 3; // 切到"对话"tab，面板进入视觉树
+        window.ActivatePanel(3); // 切到对话面板，面板进入视觉树
         Dispatcher.UIThread.RunJobs();
         string sent = window.ChatInput!.Text!; // 发送会清空输入框——先快照再点发送
 
@@ -1169,7 +1185,7 @@ public class MainWindowHeadlessTests
         MainWindow window = f.Window;
         window.Issues!.Issues.Single(i => i.RuleId == "R-50001-13.0.1").IsChecked = true;
         window.ChatInput!.Text = "既有意图哨兵"; // 钉住"不填充"
-        ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
         ClickCanvasAtWorld(window, 20, 20); // 锚点
         await f.Gate.WaitAsync(); // 持闸：提交后的编辑确定性停在会话闸上
@@ -1210,7 +1226,7 @@ public class MainWindowHeadlessTests
         await f.RefreshIssuesAsync();
         MainWindow window = f.Window;
         window.ChatInput!.Text = "既有意图哨兵"; // 钉住"不发送不吞输入"（硬闸先于清空）
-        ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
         ClickCanvasAtWorld(window, 20, 20); // 锚点
         await f.Gate.WaitAsync(); // 持闸：提交后的编辑确定性停在会话闸上

@@ -13,6 +13,7 @@ using CadAgent.Core;
 using CadAgent.Data.Rules;
 using CadAgent.Data.Tests;
 using CadAgent.View.Controls;
+using CadAgent.View.Services;
 using CadAgent.View.ViewModels;
 using CSMath;
 using Point = Avalonia.Point; // ACadSharp.Entities.Point 冲突
@@ -42,6 +43,9 @@ public class IntegrationHeadlessTests
         {
             ProjectDir = Path.Combine(Path.GetTempPath(), "cadagent-t10-ui-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(AgentDir);
+            // UI 重设计：本组用例按窗口坐标点击画布/依赖常驻停靠面板（审计/问题清单）；
+            // 显式落盘经典布局偏好（悬浮布局壳交互由 UiShellTests 覆盖）。
+            UiLayoutStore.Save(ProjectDir, UiLayout.Classic);
             DxfPath = DxfFixture.CreateTempDxf(populate ?? (doc =>
             {
                 var wall = new Layer("WALL");
@@ -75,9 +79,14 @@ public class IntegrationHeadlessTests
 
     private static string SampleSkillDir() => Path.Combine(RepoRoot(), "examples", "skills", "sample-institute");
 
-    private static Button ToolButton(MainWindow window, string label) =>
-        window.GetVisualDescendants().OfType<Button>()
+    private static Button ToolButton(MainWindow window, string label)
+    {
+        // 工具栏内查找优先（「删除」等文案在设置面板也有同名按钮）。
+        Button? toolbar = window.EditToolbar?.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(b => b is not CheckBox && (b.Content as string) == label);
+        return toolbar ?? window.GetVisualDescendants().OfType<Button>()
             .First(b => b is not CheckBox && (b.Content as string) == label);
+    }
 
     private static void ClickCanvasAtWorld(MainWindow window, double wx, double wy)
     {
@@ -104,7 +113,7 @@ public class IntegrationHeadlessTests
         Dispatcher.UIThread.RunJobs();
         try
         {
-            ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 20, 20); // anchor
             Assert.NotNull(window.Canvas!.PendingPoint);
@@ -123,7 +132,7 @@ public class IntegrationHeadlessTests
                 // (no new preview anchor, no tool switch via toolbar presses).
                 ClickCanvasAtWorld(window, 90, 40);
                 Assert.Null(window.Canvas.PendingPoint);
-                ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Assert.Equal(EditTool.Line, window.Edit.ActiveTool);
                 window.UndoButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Assert.Equal(EditTool.Line, window.Edit.ActiveTool);
@@ -161,7 +170,7 @@ public class IntegrationHeadlessTests
         Dispatcher.UIThread.RunJobs();
         try
         {
-            ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 20, 20); // anchor
 
@@ -176,9 +185,9 @@ public class IntegrationHeadlessTests
                 Assert.False(window.EditToolbar!.IsEnabled);
 
                 // Tool switch attempts while busy: ignored, ActiveTool unchanged.
-                ToolButton(window, "Text").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                ToolButton(window, "文字").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Assert.Equal(EditTool.Line, window.Edit.ActiveTool);
-                ToolButton(window, "Select").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                ToolButton(window, "选择").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Assert.Equal(EditTool.Line, window.Edit.ActiveTool);
 
                 gate.Release();
@@ -194,7 +203,7 @@ public class IntegrationHeadlessTests
             Assert.Null(window.Edit.ErrorMessage);
             Assert.Equal(2, window.Canvas!.Items.Count); // exactly ONE line added
             // After completion tool switching works again.
-            ToolButton(window, "Text").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "文字").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert.Equal(EditTool.Text, window.Edit.ActiveTool);
         }
         finally { window.Close(); }
@@ -314,7 +323,7 @@ public class IntegrationHeadlessTests
         Dispatcher.UIThread.RunJobs();
         try
         {
-            ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 20, 20); // 第一击设预览锚点
             ClickCanvasAtWorld(window, 80, 30); // 第二击提交 → 编辑 + 回归检查
@@ -348,9 +357,19 @@ public class IntegrationHeadlessTests
         Dispatcher.UIThread.RunJobs();
         try
         {
+            // UI 重设计：工具标签全中文；绘制工具（直线/多段线/矩形）收进 split 下拉组
+            // （主按钮 + ▾ 两个按钮同属 toolbar 的一个 StackPanel 子组），不再是扁平 12 钮。
             List<Button> buttons = window.EditToolbar!.Children.OfType<Button>().ToList();
-            Assert.Equal(12, buttons.Count); // 10 tools（含改文字+矩形+多段线）+ Undo + 项2 Plan-3 T6 子图元 Toggle
-            Assert.All(buttons, b => Assert.NotNull(ToolTip.GetTip(b)));
+            StackPanel drawGroup = window.EditToolbar.Children.OfType<StackPanel>().Single();
+            List<Button> drawButtons = drawGroup.Children.OfType<Button>().ToList();
+            Assert.Equal(9, buttons.Count); // 选择/文字/移动/删除/改图层/插入块/改文字/撤销/子图元
+            Assert.Equal(2, drawButtons.Count); // 绘制主按钮 + 下拉 ▾
+            Assert.Equal("直线", window.DrawToolButton!.Content); // 默认显示上一次所选（初始直线）
+            Assert.All(buttons.Concat(drawButtons), b => Assert.NotNull(ToolTip.GetTip(b)));
+            // 绘制抽屉三选项（直线/多段线/矩形）同须有 tooltip。
+            List<Button> drawerButtons = window.DrawToolDrawer!.GetVisualDescendants().OfType<Button>().ToList();
+            Assert.Equal(3, drawerButtons.Count);
+            Assert.All(drawerButtons, b => Assert.NotNull(ToolTip.GetTip(b)));
         }
         finally { window.Close(); }
     }

@@ -7,6 +7,7 @@ using Avalonia.VisualTree;
 using CadAgent.Core;
 using CadAgent.Data.Tests;
 using CadAgent.View.Controls;
+using CadAgent.View.Services;
 using CadAgent.View.ViewModels;
 using CSMath;
 
@@ -88,16 +89,31 @@ public class CorruptStateHeadlessTests
         return canvas;
     }
 
-    /// <summary>StateNote must be docked Bottom BELOW the canvas, not filling the center.</summary>
+    /// <summary>
+    /// StateNote 不得抢占画布填充位（画布仍实宽实高）；放置按当前布局口径校验：
+    /// 经典 = Dock.Bottom 停靠在画布下方；悬浮 = 底部左侧叠层（含在画布底部区域内、不全宽）。
+    /// </summary>
     private static void AssertNoteDockedBottomNotFilling(MainWindow window, DrawingCanvas canvas)
     {
         TextBlock note = window.StateNote!;
-        Assert.Equal(Dock.Bottom, DockPanel.GetDock(note));
         Assert.True(note.Bounds.Height > 0, "StateNote has no layout height");
         Assert.True(note.Bounds.Height < canvas.Bounds.Height,
             $"StateNote fills center: note height={note.Bounds.Height}, canvas height={canvas.Bounds.Height}");
-        Assert.True(note.Bounds.Y >= canvas.Bounds.Bottom - 0.5,
-            $"StateNote not below canvas: note.Y={note.Bounds.Y}, canvas.Bottom={canvas.Bounds.Bottom}");
+        if (window.CurrentLayout == UiLayout.Classic)
+        {
+            Assert.Equal(Dock.Bottom, DockPanel.GetDock(note));
+            Assert.True(note.Bounds.Y >= canvas.Bounds.Bottom - 0.5,
+                $"StateNote not below canvas: note.Y={note.Bounds.Y}, canvas.Bottom={canvas.Bounds.Bottom}");
+        }
+        else
+        {
+            Assert.Equal(Avalonia.Layout.HorizontalAlignment.Left, note.HorizontalAlignment);
+            Assert.Equal(Avalonia.Layout.VerticalAlignment.Bottom, note.VerticalAlignment);
+            Assert.True(note.Bounds.Y > canvas.Bounds.Y && note.Bounds.Bottom <= canvas.Bounds.Bottom + 0.5,
+                $"StateNote not inside canvas bottom: note={note.Bounds}, canvas={canvas.Bounds}");
+            Assert.True(note.Bounds.Width < canvas.Bounds.Width,
+                $"StateNote spans full width: note={note.Bounds}, canvas={canvas.Bounds}");
+        }
     }
 
     [AvaloniaFact]
@@ -118,6 +134,18 @@ public class CorruptStateHeadlessTests
             Assert.Empty(window.Audit!.Transactions); // degraded to empty timeline
             DrawingCanvas canvas = AssertCanvasFills(window);
             AssertNoteDockedBottomNotFilling(window, canvas);
+            // 默认悬浮：上述断言走悬浮叠层分支；经典回滚布局仍须 Dock.Bottom 停靠画布下方。
+            Assert.Equal(UiLayout.Floating, window.CurrentLayout);
+            window.Close();
+            UiLayoutStore.Save(f.ProjectDir, UiLayout.Classic);
+            MainWindow classic = ShowWindow(f, new FixedIdentity(new OperatorIdentity("tester", Role.Draw)));
+            try
+            {
+                Assert.Equal(UiLayout.Classic, classic.CurrentLayout);
+                DrawingCanvas classicCanvas = AssertCanvasFills(classic);
+                AssertNoteDockedBottomNotFilling(classic, classicCanvas);
+            }
+            finally { classic.Close(); }
         }
         finally { window.Close(); }
     }

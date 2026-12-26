@@ -151,9 +151,9 @@ public class DeepReadPanelHeadlessTests
         {
             // 切片#2 T9：房间候选追加为第六 tab；chat-dialog T8："设置"追加为第七 tab
             // （本用例只关心天读证据仍是 index 4——对话在 index 3，其后不变）。
-            Assert.Equal(7, window.LeftTabs!.ItemCount);
-            Assert.Equal("天读证据", ((TabItem)window.LeftTabs.Items[4]!).Header);
-            window.LeftTabs.SelectedIndex = 4;
+            Assert.Equal(7, window.PanelTitles.Count);
+            Assert.Equal("天读证据", window.PanelTitles[4]);
+            window.ActivatePanel(4); // 悬浮=开第 4 张卡；经典=切 LeftTabs[4]
             Dispatcher.UIThread.RunJobs();
 
             Assert.NotNull(window.DeepRead);
@@ -195,7 +195,7 @@ public class DeepReadPanelHeadlessTests
         MainWindow window = Show(f);
         try
         {
-            window.LeftTabs!.SelectedIndex = 4;
+            window.ActivatePanel(4);
             Dispatcher.UIThread.RunJobs();
             Assert.False(string.IsNullOrEmpty(window.DeepRead!.ErrorMessage));
             Assert.True(window.DeepReadError!.IsVisible);
@@ -220,7 +220,7 @@ public class DeepReadPanelHeadlessTests
         MainWindow window = Show(f);
         try
         {
-            window.LeftTabs!.SelectedIndex = 4;
+            window.ActivatePanel(4);
             Dispatcher.UIThread.RunJobs();
 
             Assert.False(window.DeepRead!.HasCenterlines);
@@ -240,7 +240,7 @@ public class DeepReadPanelHeadlessTests
         MainWindow window = Show(f);
         try
         {
-            window.LeftTabs!.SelectedIndex = 4;
+            window.ActivatePanel(4);
             Dispatcher.UIThread.RunJobs();
             CheckBox show = window.DeepReadShowCenterlines!;
             Assert.True(show.IsEnabled);
@@ -268,7 +268,7 @@ public class DeepReadPanelHeadlessTests
         MainWindow window = Show(f);
         try
         {
-            window.LeftTabs!.SelectedIndex = 4;
+            window.ActivatePanel(4);
             Dispatcher.UIThread.RunJobs();
 
             Assert.Equal(1, window.DeepReadExplodeList!.ItemCount);
@@ -295,7 +295,7 @@ public class DeepReadPanelHeadlessTests
         MainWindow window = Show(f);
         try
         {
-            window.LeftTabs!.SelectedIndex = 4;
+            window.ActivatePanel(4);
             Dispatcher.UIThread.RunJobs();
 
             int missing = RowIndex(window.DeepReadNativeList!, "EE01");
@@ -339,7 +339,7 @@ public class DeepReadPanelHeadlessTests
         MainWindow window = Show(f);
         try
         {
-            window.LeftTabs!.SelectedIndex = 4;
+            window.ActivatePanel(4);
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(1, window.DeepReadNativeList!.ItemCount);
             BlockDefRow before = Assert.Single(window.DeepRead!.BlockDefRows);

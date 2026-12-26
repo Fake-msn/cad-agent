@@ -13,6 +13,7 @@ using CadAgent.Data.Tarch;
 using CadAgent.Data.Tests;
 using CadAgent.View.Controls;
 using CadAgent.View.Rendering;
+using CadAgent.View.Services;
 using CadAgent.View.ViewModels;
 using CSMath;
 using Point = Avalonia.Point;
@@ -47,9 +48,14 @@ public class TchModelEditGuardHeadlessTests
         },
         Array.Empty<TarchDecodedRecord>());
 
-    private static Button ToolButton(MainWindow window, string label) =>
-        window.GetVisualDescendants().OfType<Button>()
+    private static Button ToolButton(MainWindow window, string label)
+    {
+        // 工具栏内查找优先（「删除」等文案在设置面板也有同名按钮）。
+        Button? toolbar = window.EditToolbar?.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(b => b is not CheckBox && (b.Content as string) == label);
+        return toolbar ?? window.GetVisualDescendants().OfType<Button>()
             .First(b => b is not CheckBox && (b.Content as string) == label);
+    }
 
     private static void ClickCanvasAtWorld(MainWindow window, double wx, double wy)
     {
@@ -67,6 +73,9 @@ public class TchModelEditGuardHeadlessTests
         string projectDir = Path.Combine(Path.GetTempPath(), "cadagent-tch-guard-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(projectDir);
         Assert.True(TchOverlayStore.Save(projectDir, path, WallOverlay()));
+        // UI 重设计：本组用例按窗口坐标点击画布并断言经典布局文案；显式落盘经典布局偏好
+        // （悬浮布局为默认且浮卡会消费首次画布点击——布局壳行为由 UiShellTests 覆盖）。
+        UiLayoutStore.Save(projectDir, UiLayout.Classic);
         var vm = new MainViewModel(path, projectDir);
         Assert.Null(vm.ErrorMessage);
         Assert.True(vm.Session.TchSupport.IsSupported("TCH_WALL"));
@@ -102,13 +111,13 @@ public class TchModelEditGuardHeadlessTests
             Assert.Contains("目标 天正对象（只读）", window.Status!.Text);
             Assert.DoesNotContain("目标 视口框（只读）", window.Status.Text);
 
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(EditTool.Delete, window.Edit!.ActiveTool);
             window.Canvas.Select(tchIndex);
             bool confirmInvoked = false;
             window.ConfirmDeleteOverride = _ => { confirmInvoked = true; return Task.FromResult(true); };
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
 
             Assert.False(confirmInvoked); // 守卫先于确认（不对只读目标弹确认）
@@ -127,7 +136,7 @@ public class TchModelEditGuardHeadlessTests
         (MainWindow window, string path, string projectDir) = Show();
         try
         {
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(EditTool.Move, window.Edit!.ActiveTool);
 

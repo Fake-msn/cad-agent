@@ -13,6 +13,7 @@ using CadAgent.Core;
 using CadAgent.Data.Tests;
 using CadAgent.View.Controls;
 using CadAgent.View.Rendering;
+using CadAgent.View.Services;
 using CadAgent.View.ViewModels;
 using CSMath;
 using Point = Avalonia.Point; // ACadSharp.Entities.Point 冲突
@@ -102,6 +103,9 @@ public class SheetSelectorHeadlessTests
         string dxfPath, IIdentityProvider? identity = null, SemaphoreSlim? sessionGate = null)
     {
         string projectDir = UniqueProjectDir();
+        // UI 重设计：本组用例按窗口坐标点击画布并依赖经典停靠几何；显式落盘经典布局偏好
+        // （悬浮布局为默认且浮卡会消费首次画布点击——布局壳行为由 UiShellTests 覆盖）。
+        UiLayoutStore.Save(projectDir, UiLayout.Classic);
         var vm = new MainViewModel(dxfPath, projectDir);
         Assert.Null(vm.ErrorMessage);
         var window = new MainWindow(vm, identity, sessionGate);
@@ -118,9 +122,14 @@ public class SheetSelectorHeadlessTests
         if (Directory.Exists(projectDir)) Directory.Delete(projectDir, true);
     }
 
-    private static Button ToolButton(MainWindow window, string label) =>
-        window.GetVisualDescendants().OfType<Button>()
+    private static Button ToolButton(MainWindow window, string label)
+    {
+        // 工具栏内查找优先（「删除」等文案在设置面板也有同名按钮）。
+        Button? toolbar = window.EditToolbar?.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(b => b is not CheckBox && (b.Content as string) == label);
+        return toolbar ?? window.GetVisualDescendants().OfType<Button>()
             .First(b => b is not CheckBox && (b.Content as string) == label);
+    }
 
     private static void ClickCanvasAtWorld(MainWindow window, double wx, double wy)
     {
@@ -223,7 +232,7 @@ public class SheetSelectorHeadlessTests
             Assert.Equal(5, window.Canvas!.Items.Count);
             Assert.Equal(4, window.Canvas.Items.Count(i => i.Locked));
 
-            ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 500, 350); // 纸面中心 → 模型 (0,0)
             Assert.NotNull(window.Canvas.PendingPoint);
@@ -258,7 +267,7 @@ public class SheetSelectorHeadlessTests
             window.SheetSelector!.SelectedIndex = 1;
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(5, window.Canvas!.Items.Count);
-            ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 500, 350); // 视口内 → 预览锚点
             Assert.NotNull(window.Canvas.PendingPoint);
@@ -286,7 +295,7 @@ public class SheetSelectorHeadlessTests
         {
             window.SheetSelector!.SelectedIndex = 1;
             Dispatcher.UIThread.RunJobs();
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(EditTool.Move, window.Edit!.ActiveTool);
 
@@ -327,7 +336,7 @@ public class SheetSelectorHeadlessTests
             Assert.Equal(2, window.SheetSelector!.ItemCount); // 旋转不影响幅面登记
             window.SheetSelector.SelectedIndex = 1;
             Dispatcher.UIThread.RunJobs();
-            ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 500, 350); // 视口内 → 纸→模型映射不可用（旋转）
 
@@ -356,7 +365,7 @@ public class SheetSelectorHeadlessTests
             window.SheetSelector!.SelectedIndex = 1;
             Dispatcher.UIThread.RunJobs();
             // 工具激活不再被整体拒绝
-            ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(EditTool.Line, window.Edit!.ActiveTool);
             // 视口框不可删：选中框线 → Delete（确认 seam 注入 true）→ 守卫先于确认拒绝
@@ -365,7 +374,7 @@ public class SheetSelectorHeadlessTests
             bool confirmInvoked = false;
             window.ConfirmDeleteOverride = _ => { confirmInvoked = true; return Task.FromResult(true); };
             window.Edit.ActiveTool = EditTool.Delete;
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             Assert.False(confirmInvoked); // 守卫先于确认（不对只读框弹确认）
             Assert.Empty(window.Edit.RecentTxIds);
@@ -375,7 +384,7 @@ public class SheetSelectorHeadlessTests
             // Minor 5：切回模型幅面 → 编辑恢复可用（工具激活 + 错误行隐藏）
             window.SheetSelector.SelectedIndex = 0;
             Dispatcher.UIThread.RunJobs();
-            ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(EditTool.Line, window.Edit.ActiveTool);
             Assert.False(window.EditError.IsVisible);
@@ -400,7 +409,7 @@ public class SheetSelectorHeadlessTests
         {
             Assert.Equal(0, window.SheetSelector!.SelectedIndex); // 默认模型幅面 S0
             Assert.Equal(2, window.Canvas!.Items.Count);
-            ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 20, 20); // 预览锚点
             Assert.NotNull(window.Canvas.PendingPoint);
@@ -480,7 +489,7 @@ public class SheetSelectorHeadlessTests
             Assert.Equal(2, window.Canvas!.Items.Count);
 
             // 编辑：加一条落在视口模型区域内的线（锚点 (20,20) ∈ viewTarget±区域）
-            ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 20, 20); // 预览锚点
             await ActAndWaitForEditAsync(window, () => ClickCanvasAtWorld(window, 80, 30));
@@ -525,7 +534,7 @@ public class SheetSelectorHeadlessTests
         {
             window.SheetSelector!.SelectedIndex = 1;
             Dispatcher.UIThread.RunJobs();
-            ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 500, 350); // 纸面中心 → 模型 (0,0)
             await ActAndWaitForEditAsync(window, () => ClickCanvasAtWorld(window, 850, 420)); // → 模型 (100,20)
@@ -558,7 +567,7 @@ public class SheetSelectorHeadlessTests
         {
             window.SheetSelector!.SelectedIndex = 1;
             Dispatcher.UIThread.RunJobs();
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 500, 350); // 命中映射线 (500,350)-(675,350)
             Assert.NotNull(window.Canvas!.SelectedHandle);
@@ -600,12 +609,12 @@ public class SheetSelectorHeadlessTests
                 i.Handle.Contains(':') && i.Space == RenderSpace.ModelSpace && !i.Locked);
             Assert.True(index >= 0, "夹具块子图元未入视口");
 
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             bool confirmInvoked = false;
             window.ConfirmDeleteOverride = _ => { confirmInvoked = true; return Task.FromResult(true); };
             window.Canvas.Select(index);
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
 
             Assert.False(confirmInvoked); // 守卫先于确认（模式关的块子图元不弹确认）
@@ -633,12 +642,12 @@ public class SheetSelectorHeadlessTests
             int index = window.Canvas!.Items.ToList().FindIndex(i => !i.Locked);
             Assert.True(index >= 0);
 
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             window.ConfirmDeleteOverride = _ => Task.FromResult(true);
             window.Canvas.Select(index);
             await ActAndWaitForEditAsync(window, () =>
-                ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+                ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
 
             Assert.Null(window.Edit!.ErrorMessage);
             Assert.Single(window.Edit.RecentTxIds);
@@ -664,7 +673,7 @@ public class SheetSelectorHeadlessTests
         {
             window.SheetSelector!.SelectedIndex = 1;
             Dispatcher.UIThread.RunJobs();
-            ToolButton(window, "ChangeLayer").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "改图层").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(EditTool.ChangeLayer, window.Edit!.ActiveTool);
             int index = window.Canvas!.Items.ToList().FindIndex(i => !i.Locked);
@@ -699,12 +708,12 @@ public class SheetSelectorHeadlessTests
             window.SheetSelector!.SelectedIndex = 1;
             Dispatcher.UIThread.RunJobs();
             int index = window.Canvas!.Items.ToList().FindIndex(i => !i.Locked);
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             window.ConfirmDeleteOverride = _ => Task.FromResult(true);
             window.Canvas.Select(index);
             await ActAndWaitForEditAsync(window, () =>
-                ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+                ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
             Assert.Single(window.Edit!.RecentTxIds);
 
             await ActAndWaitForEditAsync(window, () =>
@@ -734,7 +743,7 @@ public class SheetSelectorHeadlessTests
         try
         {
             Assert.Equal(0, window.SheetSelector!.SelectedIndex);
-            ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 500, 350); // 模型幅面空白点 → 锚点
             Assert.NotNull(window.Canvas!.PendingPoint);
@@ -763,7 +772,7 @@ public class SheetSelectorHeadlessTests
         {
             window.SheetSelector!.SelectedIndex = 1;
             Dispatcher.UIThread.RunJobs();
-            ToolButton(window, "Text").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "文字").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(EditTool.Text, window.Edit!.ActiveTool);
             window.EditTextInput!.Text = "轴号";

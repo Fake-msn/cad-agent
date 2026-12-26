@@ -13,6 +13,7 @@ using CadAgent.Core;
 using CadAgent.Data.Tests;
 using CadAgent.View.Controls;
 using CadAgent.View.Rendering;
+using CadAgent.View.Services;
 using CadAgent.View.ViewModels;
 using CSMath;
 using Point = Avalonia.Point; // ACadSharp.Entities.Point 冲突
@@ -105,6 +106,9 @@ public class EditPanelHeadlessTests
         bool withLumInsert = false, bool withDimension = false, bool withModelAttribute = false)
     {
         var f = new Fixture(withLumBlock, withLumInsert, withDimension, withModelAttribute);
+        // UI 重设计：本组用例按窗口坐标点击画布并依赖经典停靠几何；显式落盘经典布局偏好
+        // （悬浮布局为默认且浮卡会消费首次画布点击——布局壳行为由 UiShellTests 覆盖）。
+        UiLayoutStore.Save(f.ProjectDir, UiLayout.Classic);
         var vm = new MainViewModel(f.DxfPath, f.ProjectDir);
         Assert.Null(vm.ErrorMessage);
         var window = new MainWindow(vm, new FixedIdentity(new OperatorIdentity("tester", Role.Draw)));
@@ -119,9 +123,14 @@ public class EditPanelHeadlessTests
         f.Dispose();
     }
 
-    private static Button ToolButton(MainWindow window, string label) =>
-        window.GetVisualDescendants().OfType<Button>()
+    private static Button ToolButton(MainWindow window, string label)
+    {
+        // 工具栏内查找优先（「删除」等文案在设置面板也有同名按钮）。
+        Button? toolbar = window.EditToolbar?.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(b => b is not CheckBox && (b.Content as string) == label);
+        return toolbar ?? window.GetVisualDescendants().OfType<Button>()
             .First(b => b is not CheckBox && (b.Content as string) == label);
+    }
 
     /// <summary>Run a UI action that triggers an edit and await EditCompleted (T8 pattern).</summary>
     private static async Task ActAndWaitForEditAsync(MainWindow window, Action action)
@@ -157,8 +166,20 @@ public class EditPanelHeadlessTests
             Assert.NotNull(window.Edit);
             Assert.NotNull(window.EditToolbar);
             Assert.Equal(EditTool.Select, window.Edit!.ActiveTool);
-            foreach (string label in new[] { "Select", "Line", "Text", "Move", "Delete", "ChangeLayer", "InsertBlock", "Undo" })
+            // UI 重设计：全中文工具标签 + 绘制工具收进 split 下拉抽屉（主按钮默认「直线」，
+            // 多段线/矩形在抽屉内）——仍须钉住全部工具按钮就位且可用。
+            foreach (string label in new[] { "选择", "直线", "文字", "移动", "删除", "改图层", "插入块", "改文字", "撤销" })
                 Assert.True(ToolButton(window, label).IsVisible, $"toolbar button {label}");
+            Assert.Equal("直线", window.DrawToolButton!.Content); // 默认绘制工具 = 直线
+            Assert.NotNull(window.DrawToolChevronButton);
+            // 绘制抽屉三选项（直线/多段线/矩形）常驻其内，由 split 按钮开合。
+            Assert.Equal(new[] { "直线", "多段线", "矩形" },
+                window.DrawToolDrawer!.GetVisualDescendants().OfType<Button>()
+                    .Select(b => (string?)b.Content).ToArray());
+            Assert.Same(window.DrawLineOption, window.DrawToolDrawer.GetVisualDescendants()
+                .OfType<Button>().First());
+            Assert.Equal("多段线", window.DrawPolylineOption!.Content);
+            Assert.Equal("矩形", window.DrawRectOption!.Content);
             Assert.False(window.UndoButton!.IsEnabled); // no transaction yet
             Assert.NotNull(window.EditTextInput);
             Assert.NotNull(window.EditBlockInput);
@@ -174,10 +195,10 @@ public class EditPanelHeadlessTests
             Assert.False(window.EditError!.IsVisible);
             Assert.False(File.Exists(f.AuditDbPath)); // opening the window creates nothing (T6/T8)
 
-            ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(EditTool.Line, window.Edit.ActiveTool);
-            ToolButton(window, "Select").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "选择").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(EditTool.Select, window.Edit.ActiveTool);
         }
@@ -191,7 +212,7 @@ public class EditPanelHeadlessTests
         try
         {
             Assert.Single(window.Canvas!.Items);
-            ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
 
             ClickCanvasAtWorld(window, 20, 20); // first click -> pending preview point
@@ -236,7 +257,7 @@ public class EditPanelHeadlessTests
         (MainWindow window, Fixture f) = ShowWindow();
         try
         {
-            ToolButton(window, "Line").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "直线").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             ClickCanvasAtWorld(window, 20, 20);
             await ActAndWaitForEditAsync(window, () => ClickCanvasAtWorld(window, 80, 30));
             Assert.Equal(2, window.Canvas!.Items.Count);
@@ -271,7 +292,7 @@ public class EditPanelHeadlessTests
             // 视图闭环 T9（sanctioned）：模态引入后第二击不再无条件删除——
             // headless 经 seam 注入确认 true（等价模态 Close(true)）。
             window.ConfirmDeleteOverride = _ => Task.FromResult(true);
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(EditTool.Delete, window.Edit!.ActiveTool);
 
@@ -281,7 +302,7 @@ public class EditPanelHeadlessTests
 
             // Second press of the Delete toolbar button = confirmation.
             await ActAndWaitForEditAsync(window, () =>
-                ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+                ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
 
             Assert.Null(window.Edit.ErrorMessage);
             Assert.Empty(window.Canvas.Items);
@@ -302,7 +323,7 @@ public class EditPanelHeadlessTests
         (MainWindow window, Fixture f) = ShowWindow();
         try
         {
-            ToolButton(window, "Text").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "文字").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
 
             ClickCanvasAtWorld(window, 30, 10); // empty input -> guidance, no edit/audit
@@ -331,7 +352,7 @@ public class EditPanelHeadlessTests
         (MainWindow window, Fixture f) = ShowWindow();
         try
         {
-            ToolButton(window, "Text").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "文字").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             window.EditTextInput!.Text = "注记";
             window.TextHeightInput!.Text = "7";
@@ -357,7 +378,7 @@ public class EditPanelHeadlessTests
         (MainWindow window, Fixture f) = ShowWindow();
         try
         {
-            ToolButton(window, "Text").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "文字").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             window.EditTextInput!.Text = "注记";
             window.TextHeightInput!.Text = "abc"; // 非法输入 → fallback 3.5，不崩
@@ -381,7 +402,7 @@ public class EditPanelHeadlessTests
         (MainWindow window, Fixture f) = ShowWindow(withLumBlock: true);
         try
         {
-            ToolButton(window, "InsertBlock").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "插入块").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             window.EditBlockInput!.Text = "LUM";
             window.BlockScaleInput!.Text = "2";
@@ -416,12 +437,12 @@ public class EditPanelHeadlessTests
                 asked.TrySetResult();
                 return Task.FromResult(false);
             };
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 50, 0); // 选中夹具线
             Assert.NotNull(window.Canvas!.SelectedHandle);
 
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await asked.Task.WaitAsync(TimeSpan.FromSeconds(15));
             Dispatcher.UIThread.RunJobs();
 
@@ -442,13 +463,13 @@ public class EditPanelHeadlessTests
         try
         {
             window.ConfirmDeleteOverride = _ => Task.FromResult(true); // 等价 Close(true)
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 50, 0);
             Assert.NotNull(window.Canvas!.SelectedHandle);
 
             await ActAndWaitForEditAsync(window, () =>
-                ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+                ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
 
             Assert.Null(window.Edit!.ErrorMessage);
             Assert.Empty(window.Canvas.Items); // 实体消失
@@ -474,7 +495,7 @@ public class EditPanelHeadlessTests
         {
             // 夹具：WALL 线 + LUM Insert@(50,10)（块内对角线 (49,9)-(51,11) 展开为子图元）。
             Assert.Equal(2, window.Canvas!.Items.Count);
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
 
             ClickCanvasAtWorld(window, 50, 10); // 命中子图元 → 选中 "{insert}:0" + 记基准 (49,9)
@@ -510,7 +531,7 @@ public class EditPanelHeadlessTests
             // 夹具：WALL 线 + Dimension 匿名块展开（线 y=20 + 文本 (5,22)）→ 3 render items。
             Assert.Equal(3, window.Canvas!.Items.Count);
             window.ConfirmDeleteOverride = _ => Task.FromResult(true);
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
 
             ClickCanvasAtWorld(window, 5, 20); // 命中标注子图元线 → 选中 "{dim}:0"
@@ -519,7 +540,7 @@ public class EditPanelHeadlessTests
             ulong parentHandle = ulong.Parse(window.Canvas.SelectedHandle!.Split(':')[0]);
 
             await ActAndWaitForEditAsync(window, () =>
-                ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+                ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
 
             Assert.Null(window.Edit!.ErrorMessage); // 旧缺陷：后缀句柄 → 非法句柄，标注不可删
             Assert.Single(window.Canvas.Items); // 父标注整体删除（两子图元一并消失），WALL 线保留
@@ -542,7 +563,7 @@ public class EditPanelHeadlessTests
         (MainWindow window, Fixture f) = ShowWindow(withLumBlock: true);
         try
         {
-            ToolButton(window, "InsertBlock").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "插入块").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             window.EditBlockInput!.Text = "LUM";
             window.BlockRotationInput!.Text = "NaN"; // NaN → fallback 0（旧缺陷：NaN 入 JSON 序列化抛异常）
@@ -564,7 +585,7 @@ public class EditPanelHeadlessTests
         (MainWindow window, Fixture f) = ShowWindow(withLumBlock: true);
         try
         {
-            ToolButton(window, "InsertBlock").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "插入块").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             window.EditBlockInput!.Text = "LUM";
             window.BlockScaleInput!.Text = "Infinity"; // +∞ 通过 >0 检查 → 须 IsFinite 拦截 → 1
@@ -586,7 +607,7 @@ public class EditPanelHeadlessTests
         (MainWindow window, Fixture f) = ShowWindow();
         try
         {
-            ToolButton(window, "Text").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "文字").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             window.EditTextInput!.Text = "注记";
             window.TextHeightInput!.Text = "Infinity"; // +∞ 通过 >0 检查 → 须 IsFinite 拦截 → 3.5
@@ -613,10 +634,12 @@ public class EditPanelHeadlessTests
         (MainWindow window, Fixture f) = ShowWindow();
         try
         {
-            ToolButton(window, "Text").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "文字").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             window.EditTextInput!.Text = "旧字";
-            await ActAndWaitForEditAsync(window, () => ClickCanvasAtWorld(window, 30, 40));
+            // UI 重设计：经典顶栏改两行（工具行+输入行）后画布高度收缩；点改取画布可见区内
+            // 世界坐标 (30,10)（原 (30,40) 已映射到画布上方工具栏区，点击不到画布）。
+            await ActAndWaitForEditAsync(window, () => ClickCanvasAtWorld(window, 30, 10));
             Assert.Null(window.Edit!.ErrorMessage);
             Assert.Single(window.Edit.RecentTxIds);
 
@@ -624,7 +647,7 @@ public class EditPanelHeadlessTests
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(EditTool.SetText, window.Edit.ActiveTool);
             window.EditTextInput.Text = "新字";
-            await ActAndWaitForEditAsync(window, () => ClickCanvasAtWorld(window, 30, 40)); // 命中文字盒
+            await ActAndWaitForEditAsync(window, () => ClickCanvasAtWorld(window, 30, 10)); // 命中文字盒
 
             Assert.Null(window.Edit.ErrorMessage);
             Assert.Equal(2, window.Edit.RecentTxIds.Count);
@@ -673,12 +696,12 @@ public class EditPanelHeadlessTests
         try
         {
             window.ConfirmDeleteOverride = _ => Task.FromResult(true);
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             SelectModelAttribute(window);
 
             await ActAndWaitForEditAsync(window, () =>
-                ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+                ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
 
             Assert.Null(window.Edit!.ErrorMessage); // 旧缺陷：父句柄删除整个 Insert
             Assert.Single(window.Edit.RecentTxIds);
@@ -702,7 +725,7 @@ public class EditPanelHeadlessTests
         (MainWindow window, Fixture f) = ShowWindow(withModelAttribute: true);
         try
         {
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             SelectModelAttribute(window); // 基准 = 属性锚点 (60,4)
 
@@ -730,7 +753,7 @@ public class EditPanelHeadlessTests
         (MainWindow window, Fixture f) = ShowWindow(withModelAttribute: true);
         try
         {
-            ToolButton(window, "ChangeLayer").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "改图层").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             SelectModelAttribute(window);
             Assert.Contains("WALL", window.EditLayerSelector!.ItemsSource!.Cast<string>());

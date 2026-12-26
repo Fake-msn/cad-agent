@@ -19,6 +19,7 @@ using CadAgent.Data;
 using CadAgent.Data.Tests;
 using CadAgent.View.Controls;
 using CadAgent.View.Rendering;
+using CadAgent.View.Services;
 using CadAgent.View.ViewModels;
 using CSMath;
 using Point = Avalonia.Point; // ACadSharp.Entities.Point 冲突
@@ -204,6 +205,9 @@ public class BlockEditHeadlessTests
         string dxfPath, Action<CadDocument>? mutate = null)
     {
         string projectDir = UniqueProjectDir();
+        // UI 重设计：本组用例按窗口坐标点击画布并依赖经典停靠几何；显式落盘经典布局偏好
+        // （悬浮布局为默认且浮卡会消费首次画布点击——布局壳行为由 UiShellTests 覆盖）。
+        UiLayoutStore.Save(projectDir, UiLayout.Classic);
         var vm = new MainViewModel(dxfPath, projectDir);
         Assert.Null(vm.ErrorMessage);
         mutate?.Invoke(vm.Session.Doc);
@@ -222,9 +226,14 @@ public class BlockEditHeadlessTests
         try { if (Directory.Exists(projectDir)) Directory.Delete(projectDir, true); } catch (IOException) { }
     }
 
-    private static Button ToolButton(MainWindow window, string label) =>
-        window.GetVisualDescendants().OfType<Button>()
+    private static Button ToolButton(MainWindow window, string label)
+    {
+        // 工具栏内查找优先（「删除」等文案在设置面板也有同名按钮）。
+        Button? toolbar = window.EditToolbar?.GetVisualDescendants().OfType<Button>()
+            .FirstOrDefault(b => b is not CheckBox && (b.Content as string) == label);
+        return toolbar ?? window.GetVisualDescendants().OfType<Button>()
             .First(b => b is not CheckBox && (b.Content as string) == label);
+    }
 
     private static void ClickCanvasAtWorld(MainWindow window, double wx, double wy)
     {
@@ -278,12 +287,12 @@ public class BlockEditHeadlessTests
             int index = BlockChildIndex(window, RenderKind.Line);
             Assert.True(index >= 0, "夹具块子图元未入视口");
 
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             bool confirmInvoked = false;
             window.ConfirmDeleteOverride = _ => { confirmInvoked = true; return Task.FromResult(true); };
             window.Canvas!.Select(index);
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
 
             Assert.False(window.SubEntityToggle!.IsChecked);
@@ -311,7 +320,7 @@ public class BlockEditHeadlessTests
             int index = BlockChildIndex(window, RenderKind.Line);
             Assert.True(index >= 0);
 
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 5, 0); // 命中实例 1 的子线 (0,0)-(10,0)
             Assert.NotNull(window.Canvas!.SelectedHandle);
@@ -355,7 +364,7 @@ public class BlockEditHeadlessTests
         (MainWindow window, string path, string projectDir) = Show(TwoInsertDxf());
         try
         {
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 0, -20); // 顶层包络线（块外实体，y=-20）
             Assert.NotNull(window.Canvas!.SelectedHandle);
@@ -393,7 +402,7 @@ public class BlockEditHeadlessTests
             double wdx = t.A * ldx + t.B * ldy;
             double wdy = t.C * ldx + t.D * ldy;
 
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, (rx + ex) / 2, (ry + ey) / 2);
             Assert.NotNull(window.Canvas!.SelectedHandle);
@@ -437,7 +446,7 @@ public class BlockEditHeadlessTests
             Assert.Equal(325, px, 6);
             Assert.Equal(350, py, 6);
 
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, (first.Points[0].X + first.Points[1].X) / 2, py);
             Assert.NotNull(window.Canvas!.SelectedHandle);
@@ -471,13 +480,13 @@ public class BlockEditHeadlessTests
             EnableSubEntityMode(window);
             int index = BlockChildIndex(window, RenderKind.Line);
             Assert.True(index >= 0);
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             var messages = new List<string>();
             window.ConfirmEditOverride = msg => { messages.Add(msg); return Task.FromResult(true); };
             window.Canvas!.Select(index);
             await ActAndWaitForEditAsync(window, () =>
-                ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+                ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
 
             Assert.Null(window.Edit!.ErrorMessage);
             Assert.Single(messages);
@@ -508,7 +517,7 @@ public class BlockEditHeadlessTests
             EnableSubEntityMode(window);
             int index = BlockChildIndex(window, RenderKind.Text);
             Assert.True(index >= 0);
-            ToolButton(window, "ChangeLayer").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "改图层").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(EditTool.ChangeLayer, window.Edit!.ActiveTool);
             window.Canvas!.Select(index);
@@ -571,7 +580,7 @@ public class BlockEditHeadlessTests
             EnableSubEntityMode(window);
             bool confirmInvoked = false;
             window.ConfirmEditOverride = _ => { confirmInvoked = true; return Task.FromResult(false); };
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
 
             bool editCompleted = false;
@@ -614,13 +623,13 @@ public class BlockEditHeadlessTests
             EnableSubEntityMode(window);
             int index = window.Canvas!.Items.ToList().FindIndex(i => i.BlockName is not null);
             Assert.True(index >= 0, "Dimension 匿名块子图元未渲染");
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             bool confirmInvoked = false;
             window.ConfirmEditOverride = _ => { confirmInvoked = true; return Task.FromResult(true); };
             window.ConfirmDeleteOverride = _ => { confirmInvoked = true; return Task.FromResult(true); };
             window.Canvas.Select(index);
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
 
             Assert.False(confirmInvoked);
@@ -650,12 +659,12 @@ public class BlockEditHeadlessTests
             EnableSubEntityMode(window);
             int index = BlockChildIndex(window, RenderKind.Line);
             Assert.True(index >= 0);
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             bool confirmInvoked = false;
             window.ConfirmEditOverride = _ => { confirmInvoked = true; return Task.FromResult(true); };
             window.Canvas!.Select(index);
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
 
             Assert.False(confirmInvoked);
@@ -681,13 +690,13 @@ public class BlockEditHeadlessTests
             EnableSubEntityMode(window);
             int index = window.Canvas!.Items.ToList().FindIndex(i => i.AttributeTag is not null);
             Assert.True(index >= 0, "属性图元未渲染");
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             var messages = new List<string>();
             window.ConfirmDeleteOverride = msg => { messages.Add(msg); return Task.FromResult(true); };
             window.Canvas.Select(index);
             await ActAndWaitForEditAsync(window, () =>
-                ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+                ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
 
             Assert.Null(window.Edit!.ErrorMessage);
             Assert.Single(messages);
@@ -711,12 +720,12 @@ public class BlockEditHeadlessTests
             EnableSubEntityMode(window);
             int index = BlockChildIndex(window, RenderKind.Line);
             Assert.True(index >= 0);
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             window.ConfirmEditOverride = _ => Task.FromResult(true);
             window.Canvas!.Select(index);
             await ActAndWaitForEditAsync(window, () =>
-                ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+                ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
             Assert.Single(window.Edit!.RecentTxIds);
             Assert.DoesNotContain(window.Canvas.Items,
                 i => i.BlockName == TitleBlockName && i.Kind == RenderKind.Line);
@@ -754,7 +763,7 @@ public class BlockEditHeadlessTests
             Assert.Equal(2, lines.Count);
             Assert.Equal(100, lines[0].Points[0].X, 6);
 
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 105, 100); // 实例 1 子线纸面中点
             Assert.NotNull(window.Canvas!.SelectedHandle);
@@ -796,7 +805,7 @@ public class BlockEditHeadlessTests
             Assert.Equal(2, lines[0].ParentInsertChain!.Count); // 反空断言：链长确为 2
             Assert.Equal(2, lines[0].Points[0].X, 6); // outer(0,0)+inner(2,0)
 
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 4, 0);
             Assert.NotNull(window.Canvas!.SelectedHandle);
@@ -835,7 +844,7 @@ public class BlockEditHeadlessTests
             window.Canvas.Refresh(items);
             Dispatcher.UIThread.RunJobs();
 
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 5, 0);
             bool confirmInvoked = false;
@@ -878,7 +887,7 @@ public class BlockEditHeadlessTests
             window.ConfirmEditOverride = _ => { confirmInvoked = true; return Task.FromResult(true); };
 
             // Move：首击纸面线（允许）→ 选中漂移到块子图元 → 第二击复检须拒绝。
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 150, 100);
             Assert.NotNull(window.Canvas!.SelectedHandle);
@@ -891,10 +900,10 @@ public class BlockEditHeadlessTests
             Assert.Contains("视口带旋转，布局内模型编辑暂不支持", window.EditError!.Text);
 
             // Delete：选中块子图元后按删除 → 守卫先于确认。
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             window.Canvas.Select(index);
-            ToolButton(window, "Delete").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "删除").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
 
             Assert.False(confirmInvoked);
@@ -928,7 +937,7 @@ public class BlockEditHeadlessTests
             Dispatcher.UIThread.RunJobs();
             EnableSubEntityMode(window);
 
-            ToolButton(window, "Move").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            ToolButton(window, "移动").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             ClickCanvasAtWorld(window, 150, 100); // 纸面线中点 → 选中 + 基准 (100,100)
             Assert.NotNull(window.Canvas!.SelectedHandle);

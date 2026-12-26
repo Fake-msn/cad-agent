@@ -11,6 +11,7 @@ using Avalonia.VisualTree;
 using CadAgent.Core;
 using CadAgent.Data;
 using CadAgent.Data.Tests;
+using CadAgent.View.Services;
 using CadAgent.View.ViewModels;
 using CSMath;
 
@@ -96,7 +97,7 @@ public class SemanticAdjudicationPanelHeadlessTests
 
     private static void SelectTab(MainWindow window, int index)
     {
-        window.LeftTabs!.SelectedIndex = index;
+        window.ActivatePanel(index); // 悬浮=开第 index 张卡；经典=切 LeftTabs[index]
         Dispatcher.UIThread.RunJobs();
     }
 
@@ -153,23 +154,19 @@ public class SemanticAdjudicationPanelHeadlessTests
     [AvaloniaFact]
     public void LeftTabs_Build_SevenTabs_LayersDefault()
     {
+        // UI 重设计：默认悬浮布局无 LeftTabs——PanelTitles 七项顺序与页面映射仍是契约，
+        // 悬浮默认打开第 0 张卡（图层）；ActivatePanel(0) 可回开。
         (MainWindow window, Fixture f) = ShowWindow();
         try
         {
-            Assert.NotNull(window.LeftTabs);
-            // 视图闭环 T10：新增"计划"tab（④纠偏计划预览）——三 tab 扩为四 tab；
-            // 天读证据：新增"天读证据"tab（只读 overlay 深读面板）——扩为五 tab；
-            // 切片#2 T9：新增"房间候选"tab（确认/驳回 + 房间/障碍只读叠加）——扩为六 tab；
-            // chat-dialog T8："计划"重构为"对话"（index 3 不变），末尾新增"设置"——七 tab。
-            Assert.Equal(7, window.LeftTabs!.ItemCount);
-            Assert.Equal("图层", ((TabItem)window.LeftTabs.Items[0]!).Header);
-            Assert.Equal("纠偏", ((TabItem)window.LeftTabs.Items[1]!).Header);
-            Assert.Equal("裁定", ((TabItem)window.LeftTabs.Items[2]!).Header);
-            Assert.Equal("对话", ((TabItem)window.LeftTabs.Items[3]!).Header);
-            Assert.Equal("天读证据", ((TabItem)window.LeftTabs.Items[4]!).Header);
-            Assert.Equal("房间候选", ((TabItem)window.LeftTabs.Items[5]!).Header);
-            Assert.Equal("设置", ((TabItem)window.LeftTabs.Items[6]!).Header);
-            Assert.Equal(0, window.LeftTabs.SelectedIndex);
+            Assert.Equal(UiLayout.Floating, window.CurrentLayout);
+            Assert.Null(window.LeftTabs);
+            Assert.Equal(new[] { "图层", "纠偏", "裁定", "对话", "天读证据", "房间候选", "设置" },
+                window.PanelTitles.ToArray());
+            Assert.True(window.IsCardOpen(0)); // 默认浮卡=图层
+            window.ActivatePanel(0);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(window.IsCardOpen(0));
             Assert.NotNull(window.PlanPreview); // 生产装配（未注入 → writeAudit/signoffIdentity 同源）
             // Layers tab keeps T4 behavior; the other VMs are wired.
             Assert.Equal(3, window.LayerList!.ItemCount); // T8 图层表并集：含默认空层 "0"
@@ -188,6 +185,22 @@ public class SemanticAdjudicationPanelHeadlessTests
             Assert.False(window.SemanticError!.IsVisible);
         }
         finally { Cleanup(window, f); }
+    }
+
+    [AvaloniaFact]
+    public void ClassicLayout_LeftTabs_Build_SevenTabs_LayersDefault()
+    {
+        // 经典（回滚）布局：LeftTabs 七项顺序与 PanelTitles 一致，默认选中第 0 项。
+        using var f = new UiFixture(UiLayout.Classic);
+        MainWindow window = f.Window;
+        Assert.Equal(UiLayout.Classic, window.CurrentLayout);
+        Assert.NotNull(window.LeftTabs);
+        Assert.Equal(7, window.LeftTabs!.ItemCount);
+        Assert.Equal(window.PanelTitles.ToArray(),
+            window.LeftTabs.Items.OfType<TabItem>().Select(t => (string)t.Header!).ToArray());
+        Assert.Equal(0, window.LeftTabs.SelectedIndex);
+        Assert.Equal(new[] { "图层", "纠偏", "裁定", "对话", "天读证据", "房间候选", "设置" },
+            window.PanelTitles.ToArray());
     }
 
     [AvaloniaFact]
@@ -286,6 +299,9 @@ public class SemanticAdjudicationPanelHeadlessTests
             // Issues auto-refreshed via AdjudicationsChanged linkage — no manual Refresh.
             Assert.Equal(1, window.Issues!.MandatoryCount);
             Assert.Contains("1 mandatory", window.IssuesHeader!.Text);
+            // 悬浮默认下问题清单在浮卡（rail 页 7）：开卡后徽章进视觉树再验配色/数量。
+            window.ActivatePanel(7);
+            Dispatcher.UIThread.RunJobs();
             Assert.Single(Badges(window, "#B71C1C"));
             Assert.Equal(2, Badges(window, "#F9A825").Count); // 13.0.1 + 13.0.2 stay Recommended
 
