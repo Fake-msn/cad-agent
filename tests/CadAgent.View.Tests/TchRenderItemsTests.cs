@@ -216,6 +216,32 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_ArrowTextRecords_InjectedLocked_PrimaryAndSecondary()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("C62", "TCH_ARROW", "HT-A-Anno-Mark", null,
+                    "0.38%", 17113975.03, 30288442.33, 1050.0, 6.254152787),
+                new TchTextRecord("C62#2", "TCH_ARROW", "HT-A-Anno-Mark", null,
+                    "185.21", 17113648.16, 30287903.76, 1050.0, 6.254152787),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(2, items.Count);
+        Assert.All(items, i => { Assert.Equal(RenderKind.Text, i.Kind); Assert.True(i.Locked); Assert.Equal("HT-A-Anno-Mark", i.Layer); });
+        RenderItem a1 = items.Single(i => i.Handle == "tch:C62:t");
+        Assert.Equal("0.38%", a1.Text);
+        Assert.Equal(1050.0, a1.TextHeight, 1);
+        Assert.Equal(358.34, a1.RotationDeg, 2);
+        RenderItem a2 = items.Single(i => i.Handle == "tch:C62#2:t");
+        Assert.Equal("185.21", a2.Text);
+    }
+
+    [Fact]
     public void EditRouting_LockedTchTextHandle_ReasonIsTchReadOnly()
     {
         var vp = new LayoutViewportContext("Q1", (0, 0), 100, 100, 100, (0, 0), 0);

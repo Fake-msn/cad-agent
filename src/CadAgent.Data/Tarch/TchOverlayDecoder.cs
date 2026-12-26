@@ -8,8 +8,9 @@ namespace CadAgent.Data.Tarch;
 /// DrawingSession DWG 读取顺带解码（零额外读盘，R-3）：从 DwgReader.TchPayloads 解已点亮类产物——
 /// TCH_WALL 几何（TchGeomService.DecodePayloads）+ TCH_DIMENSION2 量测记录（TarchDecodeService.DecodeOne，
 /// 仅留 DimensionRun 有量测者；供 DimGeomAdapter 渲染）+ TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER /
-/// TCH_DRAWINGNAME / TCH_ELEVATION 文本标注（TchTextDecoder / TchMTextDecoder / TchMultiLeaderDecoder /
-/// TchDrawingNameDecoder / TchElevationDecoder）。其余类不产物。
+/// TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW 文本标注（TchTextDecoder / TchMTextDecoder /
+/// TchMultiLeaderDecoder / TchDrawingNameDecoder / TchElevationDecoder / TchArrowDecoder）。
+/// TCH_ARROW 可含 text1/text2 两条记录，text2 句柄加 `#2` 后缀。其余类不产物。
 /// </summary>
 public static class TchOverlayDecoder
 {
@@ -33,13 +34,29 @@ public static class TchOverlayDecoder
             bool isDrawingName = string.Equals(p.DxfClassName, "TCH_DRAWINGNAME", StringComparison.OrdinalIgnoreCase);
             bool isElevation = string.Equals(p.DxfClassName, "TCH_ELEVATION", StringComparison.OrdinalIgnoreCase);
             bool isMText = string.Equals(p.DxfClassName, "TCH_MTEXT", StringComparison.OrdinalIgnoreCase);
-            if (!isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText) continue;
+            bool isArrow = string.Equals(p.DxfClassName, "TCH_ARROW", StringComparison.OrdinalIgnoreCase);
+            if (!isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow) continue;
             string? layer = p.LayerHandle is ulong lh && layerNames.TryGetValue(lh, out var name) ? name : null;
             string? space = TchSpaceOwnership.Label(p.EntityMode, p.OwnerBlockHandle, blockNames);
             if (isDim)
             {
                 TarchDecodedRecord rec = TarchDecodeService.DecodeOne(p, p.Handle.ToString("X"), layer, space);
                 if (rec.DimensionRun is { Measurements.Count: > 0 }) dims.Add(rec);
+                continue;
+            }
+            if (isArrow)
+            {
+                TchArrowGeom? arrow = TchArrowDecoder.Decode(p.ClassBytes, p.TextBytes);
+                if (arrow is null) continue;
+                string h = p.Handle.ToString("X");
+                TchArrowTextGeom a1 = arrow.Text1;
+                texts.Add(new TchTextRecord(h, "TCH_ARROW", layer, space,
+                    a1.Text, a1.X, a1.Y, a1.Height, a1.RotationRad));
+                if (arrow.Text2 is TchArrowTextGeom a2)
+                {
+                    texts.Add(new TchTextRecord(h + "#2", "TCH_ARROW", layer, space,
+                        a2.Text, a2.X, a2.Y, a2.Height, a2.RotationRad));
+                }
                 continue;
             }
             TchTextGeom? geom = isText

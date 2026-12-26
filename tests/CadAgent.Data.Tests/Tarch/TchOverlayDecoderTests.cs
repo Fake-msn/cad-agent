@@ -136,6 +136,49 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_ArrowV5_ReturnsPrimaryAndSecondaryTextRecords()
+    {
+        var doc = new CadDocument();
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.ArrowV5(0xA2, null, "0.38%", 1100.0, 2030.0,
+                "185.21", show2: true, x2: 1000.0, y2: 1970.0, scale: 300.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, doc);
+
+        Assert.Equal(2, overlay.Texts.Count);
+        TchTextRecord t1 = overlay.Texts.Single(r => r.Handle == "A2");
+        Assert.Equal("TCH_ARROW", t1.DxfClass);
+        Assert.Equal("0.38%", t1.Text);
+        Assert.Equal(1100.0, t1.X, 3);
+        Assert.Equal(2030.0, t1.Y, 3);
+        Assert.Equal(1050.0, t1.Height, 3);
+        Assert.Equal(0.0, t1.RotationRad, 6);
+        TchTextRecord t2 = overlay.Texts.Single(r => r.Handle == "A2#2");
+        Assert.Equal("TCH_ARROW", t2.DxfClass);
+        Assert.Equal("185.21", t2.Text);
+        Assert.Equal(1000.0, t2.X, 3);
+        Assert.Equal(1970.0, t2.Y, 3);
+        Assert.Equal(1050.0, t2.Height, 3);
+    }
+
+    [Fact]
+    public void Decode_ArrowV5_Show2FalseOnlyPrimaryRecord()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.ArrowV5(0xA3, null, "1:20", 500.0, 600.0, "unused", show2: false),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        TchTextRecord rec = Assert.Single(overlay.Texts);
+        Assert.Equal("A3", rec.Handle);
+        Assert.Equal("1:20", rec.Text);
+    }
+
+    [Fact]
     public void Decode_NoPayloads_ReturnsEmpty()
     {
         Assert.True(TchOverlayDecoder.Decode(Array.Empty<TchRawPayload>(), new CadDocument()).IsEmpty);

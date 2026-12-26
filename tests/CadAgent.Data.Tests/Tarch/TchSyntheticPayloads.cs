@@ -312,6 +312,42 @@ internal static class TchSyntheticPayloads
             TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
     }
 
+    /// <summary>AC1018 V5 TCH_ARROW 类数据流（legacy own=4 + text1/text2 + 两点直线箭头）。</summary>
+    public static TchRawPayload ArrowV5(
+        ulong handle, ulong? layerHandle,
+        string text1, double x1, double y1,
+        string text2 = "", bool show2 = false, double x2 = 0.0, double y2 = 0.0,
+        int arrowType = 2, double scale = 100.0, double paperHeight = 3.5, double layoutRotation = 0.0)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(scale);
+        w.BitDouble(layoutRotation);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(3, 8);
+        w.BitDouble(paperHeight);
+        w.BitDouble(0.0);
+        w.BitShort8(7);
+        w.Bits(4, 8); // Arrow own
+        w.Bits((ulong)arrowType, 8);
+        w.InlineStr(Encoding.ASCII.GetBytes(text1));
+        w.BitDouble(x1); w.BitDouble(y1); w.BitDouble(0.0);
+        w.Bits(0, 8); // poly flag
+        w.BitShort8(2);
+        w.RawDouble(x1 - 100.0); w.RawDouble(y1); w.BitDouble(0.0);
+        w.RawDouble(x1 + 100.0); w.RawDouble(y1); w.BitDouble(0.0);
+        w.BitDouble(3.0);
+        w.Bits(1, 8);
+        w.BitDouble(-1000.0);
+        w.Bits(show2 ? 1UL : 0UL, 1);
+        w.InlineStr(Encoding.ASCII.GetBytes(text2));
+        w.BitDouble(x2); w.BitDouble(y2); w.BitDouble(0.0);
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_ARROW", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
+    }
+
     /// <summary>AC1027 V10 TCH_DIMENSION2（layout 0：Y=0x76/xor=0；加密串 + 文本流）。</summary>
     public static TchRawPayload Dim2EncV10(
         ulong handle, ulong? layerHandle, double x, double y,

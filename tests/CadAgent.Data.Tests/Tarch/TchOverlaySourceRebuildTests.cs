@@ -252,6 +252,36 @@ public class TchOverlaySourceRebuildTests
         }
     }
 
+    [SkippableFact]
+    public void WorkingBranch_PreviousSidecarWithoutArrow_RebuildsOverlayFromSource()
+    {
+        string? specimen = TarchSpecimens.ArchS2();
+        Skip.If(specimen is null, "arch-s2 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-arrow").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "arch-s2.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+            Assert.Equal(26, first.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_ARROW"));
+
+            // Batch 5 旧侧车：其余齐全但缺 TCH_ARROW → 源重建补齐（13 条 text1 + 13 条 text2#2）。
+            var prevOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords)
+            {
+                Texts = first.TchOverlay.Texts.Where(t => t.DxfClass != "TCH_ARROW").ToList(),
+            };
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, prevOverlay);
+
+            Assert.Equal(26, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_ARROW"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_ARROW"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_TEXT"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
     [Fact]
     public void WorkingBranch_PersistedCensus_NoOverlaySidecar_SourceMissing_KeepsEmptyOverlay()
     {
