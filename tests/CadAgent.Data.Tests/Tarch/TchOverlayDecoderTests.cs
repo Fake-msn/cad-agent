@@ -260,6 +260,176 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_DrawingIndexV5_ReturnsIndexDrawingAndScaleRecords()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.DrawingIndexV5(0xD5, null, "1", "A20", "1:50",
+                10.0, 20.0, scale: 160.0, paperHeight: 3.5,
+                isDrawScale: true, d190: 3.75, d1d0: 3.5, d1d8: 9.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        Assert.Equal(3, overlay.Texts.Count);
+        TchTextRecord idx = overlay.Texts.Single(r => r.Handle == "D5");
+        Assert.Equal("TCH_DRAWINGINDEX", idx.DxfClass);
+        Assert.Equal("1", idx.Text);
+        Assert.Equal(10.0, idx.X, 3);
+        Assert.Equal(300.0, idx.Y, 3); // 中心 + 0.5*字高(560)
+        Assert.Equal(560.0, idx.Height, 3);
+        TchTextRecord drw = overlay.Texts.Single(r => r.Handle == "D5#2");
+        Assert.Equal("A20", drw.Text);
+        Assert.Equal(-260.0, drw.Y, 3); // 中心 - 0.5*字高
+        Assert.Equal(560.0, drw.Height, 3);
+        TchTextRecord scale = overlay.Texts.Single(r => r.Handle == "D5#3");
+        Assert.Equal("1:50", scale.Text);
+        Assert.Equal(1450.0, scale.X, 3); // 10 + 9*160
+        Assert.Equal(20.0, scale.Y, 3);
+        Assert.Equal(560.0, scale.Height, 3);
+    }
+
+    [Fact]
+    public void Decode_IndexPointerV5_ReturnsSequentialUpDownIndexDrawingAndSubRecords()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.IndexPointerV5(0xE7, null, "1", "DT01", "UpText", "DownText",
+                p1x: 0.0, p1y: 0.0, p2x: 10.0, p2y: 20.0, scale: 100.0,
+                v1b0: 5.0, v1b8: 2.0, list1: new[] { "4" }, list2: new[] { "5a" }),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        Assert.Equal(6, overlay.Texts.Count);
+        Assert.All(overlay.Texts, r => Assert.Equal("TCH_INDEXPOINTER", r.DxfClass));
+        Assert.All(overlay.Texts, r => Assert.Equal(350.0, r.Height, 3));
+        TchTextRecord up = overlay.Texts.Single(r => r.Handle == "E7");
+        Assert.Equal("UpText", up.Text);
+        Assert.Equal(210.0, up.X, 3);
+        Assert.Equal(370.0, up.Y, 3);
+        TchTextRecord down = overlay.Texts.Single(r => r.Handle == "E7#2");
+        Assert.Equal("DownText", down.Text);
+        Assert.Equal(-330.0, down.Y, 3);
+        TchTextRecord idx = overlay.Texts.Single(r => r.Handle == "E7#3");
+        Assert.Equal("1", idx.Text);
+        Assert.Equal(195.0, idx.Y, 3);
+        TchTextRecord drw = overlay.Texts.Single(r => r.Handle == "E7#4");
+        Assert.Equal("DT01", drw.Text);
+        Assert.Equal(-155.0, drw.Y, 3);
+        TchTextRecord subIdx = overlay.Texts.Single(r => r.Handle == "E7#5");
+        Assert.Equal("5a", subIdx.Text);
+        Assert.Equal(1210.0, subIdx.X, 3);
+        TchTextRecord subDrw = overlay.Texts.Single(r => r.Handle == "E7#6");
+        Assert.Equal("4", subDrw.Text);
+        Assert.Equal(1210.0, subDrw.X, 3);
+    }
+
+    [Fact]
+    public void Decode_AxisLabelV5_ReturnsSequentialLabelRecords()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.AxisLabelV5(0xE8, null, new[] { "1-A", "1-B" },
+                x1: 0.0, y1: 10.0, x2: 100.0, y2: 10.0, scale: 100.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        Assert.Equal(2, overlay.Texts.Count);
+        TchTextRecord a = overlay.Texts.Single(r => r.Handle == "E8");
+        Assert.Equal("TCH_AXIS_LABEL", a.DxfClass);
+        Assert.Equal("1-A", a.Text);
+        Assert.Equal(0.0, a.X, 3);
+        Assert.Equal(10.0, a.Y, 3);
+        Assert.Equal(350.0, a.Height, 3);
+        TchTextRecord b = overlay.Texts.Single(r => r.Handle == "E8#2");
+        Assert.Equal("1-B", b.Text);
+        Assert.Equal(100.0, b.X, 3);
+        Assert.Equal(10.0, b.Y, 3);
+    }
+
+    [Fact]
+    public void Decode_AxisLabelV5_EmptyLabelsSkippedWithCompactHandles()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.AxisLabelV5(0xEB, null, new[] { "A", "", "C" },
+                x1: 0.0, y1: 10.0, x2: 100.0, y2: 10.0, scale: 100.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        Assert.Equal(2, overlay.Texts.Count);
+        TchTextRecord a = overlay.Texts.Single(r => r.Handle == "EB");
+        Assert.Equal("A", a.Text);
+        Assert.Equal(0.0, a.X, 3);
+        TchTextRecord c = overlay.Texts.Single(r => r.Handle == "EB#2");
+        Assert.Equal("C", c.Text);
+        Assert.Equal(100.0, c.X, 3);
+    }
+
+    [Fact]
+    public void Decode_CoordV5_ReturnsXAndYTextRecords()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.CoordV5(0xE9, null, 17065.628988, 30280.211448, bx: 100.0, by: 200.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        Assert.Equal(2, overlay.Texts.Count);
+        TchTextRecord x = overlay.Texts.Single(r => r.Handle == "E9");
+        Assert.Equal("TCH_COORD", x.DxfClass);
+        Assert.Equal("X=17065.629", x.Text);
+        Assert.Equal(100.0, x.X, 3);
+        Assert.Equal(725.0, x.Y, 3);
+        Assert.Equal(1050.0, x.Height, 3);
+        TchTextRecord y = overlay.Texts.Single(r => r.Handle == "E9#2");
+        Assert.Equal("Y=30280.211", y.Text);
+        Assert.Equal(-325.0, y.Y, 3);
+    }
+
+    [Fact]
+    public void Decode_PromptMarkV5_ReturnsErrorTextRecord()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.PromptMarkV5(0xEA, null, "DuplicateWall", 15799.69, 41199.69, scale: 150.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        TchTextRecord rec = Assert.Single(overlay.Texts);
+        Assert.Equal("EA", rec.Handle);
+        Assert.Equal("TCH_ERRORMSG", rec.DxfClass);
+        Assert.Equal("DuplicateWall", rec.Text);
+        Assert.Equal(15799.69, rec.X, 2);
+        Assert.Equal(41199.69, rec.Y, 2);
+        Assert.Equal(525.0, rec.Height, 2);
+    }
+
+    [Fact]
+    public void Decode_NorthThumbV5_ReturnsEmptyTextMetadataRecord()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.NorthThumbV5(0xEB, null, 58773.5, -24332.6, scale: 200.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        TchTextRecord rec = Assert.Single(overlay.Texts);
+        Assert.Equal("EB", rec.Handle);
+        Assert.Equal("TCH_NORTHTHUMB", rec.DxfClass);
+        Assert.Equal("", rec.Text);
+        Assert.Equal(58773.5, rec.X, 2);
+        Assert.Equal(-24332.6, rec.Y, 2);
+        Assert.Equal(700.0, rec.Height, 2);
+    }
+
+    [Fact]
     public void Decode_NoPayloads_ReturnsEmpty()
     {
         Assert.True(TchOverlayDecoder.Decode(Array.Empty<TchRawPayload>(), new CadDocument()).IsEmpty);

@@ -1,3 +1,4 @@
+using CadAgent.Core;
 using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data;
 using CadAgent.Data.Tarch;
@@ -65,12 +66,18 @@ public class SupportMatrixNotesTests
         Assert.Equal(new[] { "含 3 个未解析天正几何对象，显示不完整（只读审查）" }, notes);
     }
 
+    private sealed class OnlyWallSupportMatrix : ISupportMatrix
+    {
+        public bool IsSupported(string cppClassName) =>
+            string.Equals(cppClassName, "TCH_WALL", StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public void Build_AnnotationOnlyUnsupported_OnlyAnnotationWarning()
     {
-        var census = new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_DRAWINGINDEX", 5) });
+        var census = new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_ERRORMSG", 5) });
 
-        IReadOnlyList<string> notes = SupportMatrixNotes.Build(census, TchSupportMatrix.Instance);
+        IReadOnlyList<string> notes = SupportMatrixNotes.Build(census, new EmptySupportMatrix());
 
         Assert.Equal(new[] { "含 5 个未解析天正标注对象（仅警示，不阻断修改）" }, notes);
     }
@@ -81,11 +88,11 @@ public class SupportMatrixNotesTests
         var census = new UnparsedCensus(new[]
         {
             new UnparsedClassBrief("TCH_OPENING", 20),
-            new UnparsedClassBrief("TCH_DRAWINGINDEX", 5),
+            new UnparsedClassBrief("TCH_ERRORMSG", 5),
             new UnparsedClassBrief("TCH_WALL", 40),
         });
 
-        IReadOnlyList<string> notes = SupportMatrixNotes.Build(census, TchSupportMatrix.Instance);
+        IReadOnlyList<string> notes = SupportMatrixNotes.Build(census, new OnlyWallSupportMatrix());
 
         Assert.Equal(new[]
         {

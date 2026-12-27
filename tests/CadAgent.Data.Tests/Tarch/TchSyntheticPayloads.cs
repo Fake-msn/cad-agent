@@ -404,6 +404,204 @@ internal static class TchSyntheticPayloads
             TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
     }
 
+    /// <summary>AC1018 V5 TCH_DRAWINGINDEX 类数据流（legacy own=2：索引/图号/比例串 + 中心点）。</summary>
+    public static TchRawPayload DrawingIndexV5(
+        ulong handle, ulong? layerHandle,
+        string indexLabel, string drawingLabel, string scaleText,
+        double x, double y, double scale = 160.0, double paperHeight = 3.5,
+        bool isDrawScale = false, int oldStyle = 2, double d190 = 3.75,
+        double d1d0 = 3.5, double d1d8 = 9.0, double layoutRotation = 0.0)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(scale);
+        w.BitDouble(layoutRotation);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(3, 8);
+        w.BitDouble(paperHeight);
+        w.BitDouble(0.0);
+        w.BitShort8(7);
+        w.Bits(2, 8); // own=2
+        w.RawDouble(x);
+        w.RawDouble(y);
+        w.BitDouble(d190);
+        w.BitDouble(0.0);
+        w.InlineStr(Encoding.ASCII.GetBytes(indexLabel));
+        w.InlineStr(Encoding.ASCII.GetBytes(drawingLabel));
+        w.InlineStr(Encoding.ASCII.GetBytes(scaleText));
+        w.BitDouble(d1d0);
+        w.BitDouble(d1d8);
+        w.Bits(isDrawScale ? 1UL : 0UL, 8);
+        w.Bits((ulong)oldStyle, 8);
+        w.BitDouble(0.0);
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_DRAWINGINDEX", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
+    }
+
+    /// <summary>AC1018 V5 TCH_INDEXPOINTER 类数据流（legacy own=3：Up/Down + 索引/图号 + 子索引对）。</summary>
+    public static TchRawPayload IndexPointerV5(
+        ulong handle, ulong? layerHandle,
+        string index, string drawing, string up = "", string down = "",
+        double p1x = 0.0, double p1y = 0.0, double p2x = 10.0, double p2y = 20.0,
+        double scale = 100.0, double paperHeight = 3.5,
+        double v1b0 = 5.0, double v1b8 = 2.0, double layoutRotation = 0.0,
+        int pidx = 0, string[]? list1 = null, string[]? list2 = null)
+    {
+        list1 ??= Array.Empty<string>();
+        list2 ??= Array.Empty<string>();
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(scale);
+        w.BitDouble(layoutRotation);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(3, 8);
+        w.BitDouble(paperHeight);
+        w.BitDouble(0.0);
+        w.BitShort8(7);
+        w.Bits(3, 8); // own=3
+        w.Bits((ulong)pidx, 8);
+        w.RawDouble(p1x); w.RawDouble(p1y);
+        w.RawDouble(p2x); w.RawDouble(p2y);
+        w.BitDouble(v1b0);
+        w.BitDouble(v1b8);
+        w.BitDouble(7.0);
+        w.InlineStr(Encoding.ASCII.GetBytes(index));
+        w.InlineStr(Encoding.ASCII.GetBytes(drawing));
+        w.InlineStr(Encoding.ASCII.GetBytes(up));
+        w.InlineStr(Encoding.ASCII.GetBytes(down));
+        w.Bits((ulong)list1.Length, 8);
+        foreach (string s in list1) w.InlineStr(Encoding.ASCII.GetBytes(s));
+        w.Bits((ulong)list2.Length, 8);
+        foreach (string s in list2) w.InlineStr(Encoding.ASCII.GetBytes(s));
+        w.BitDouble(-1000.0);
+        w.BitDouble(0.0);
+        w.Bits(3, 8);
+        w.Bits(0, 8);
+        w.BitShort8(0);
+        w.BitDouble(0.0);
+        w.InlineStr(Array.Empty<byte>());
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_INDEXPOINTER", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
+    }
+
+    /// <summary>AC1018 V5 TCH_AXIS_LABEL 类数据流（legacy own=4：轴段 + 标签列表）。</summary>
+    public static TchRawPayload AxisLabelV5(
+        ulong handle, ulong? layerHandle,
+        string[] labels, double x1 = 0.0, double y1 = 0.0, double x2 = 100.0, double y2 = 0.0,
+        double scale = 100.0, double layoutRotation = 0.0, int[]? flags = null)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(scale);
+        w.BitDouble(layoutRotation);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(4, 8); // own=4
+        w.BitShort8(0); // f150
+        w.RawDouble(x1); w.RawDouble(y1);
+        w.RawDouble(x2); w.RawDouble(y2);
+        w.BitDouble(0.0); // bulge
+        w.Bits((ulong)labels.Length, 8);
+        for (int i = 0; i < labels.Length; i++)
+        {
+            int fl = flags is not null && i < flags.Length ? flags[i] : 0;
+            w.BitShort8(fl);
+            w.InlineStr(Encoding.ASCII.GetBytes(labels[i]));
+            w.BitDouble(i == 0 ? 1.0 : 0.0);
+            if ((fl & 0x80) != 0) w.BitDouble(1.0);
+            if ((fl & 0x100) != 0) w.BitDouble(2.0);
+        }
+        w.BitDouble(0.0); // v1e0
+        w.BitDouble(40.0); // v1e8
+        w.BitDouble(40.0); // v1f0
+        w.BitDouble(4.0); // v1f8
+        w.BitShort8(7); // u210
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_AXIS_LABEL", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
+    }
+
+    /// <summary>AC1018 V5 TCH_COORD 类数据流（legacy own=4：坐标文本 X/Y）。</summary>
+    public static TchRawPayload CoordV5(
+        ulong handle, ulong? layerHandle,
+        double x, double y, double bx = 100.0, double by = 200.0,
+        double scale = 300.0, double paperHeight = 3.5, double layoutRotation = 0.0,
+        int b178 = 0x30, int b179 = 0)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(scale);
+        w.BitDouble(layoutRotation);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(3, 8);
+        w.BitDouble(paperHeight);
+        w.BitDouble(0.0);
+        w.BitShort8(7);
+        w.Bits(4, 8); // own=4
+        w.Bits((ulong)b178, 8);
+        w.Bits((ulong)b179, 8);
+        w.RawDouble(x); w.RawDouble(y);       // p180
+        w.RawDouble(x); w.RawDouble(y);       // p198（显示坐标值）
+        w.RawDouble(bx); w.RawDouble(by);     // p1b0
+        w.Bits(0, 8);                         // c8
+        w.BitDouble(-1000.0);                 // d1d0
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_COORD", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
+    }
+
+    /// <summary>AC1018 V5 TCH_ERRORMSG 类数据流（legacy own=3：提示文本 + 位置 + 参数字段）。</summary>
+    public static TchRawPayload PromptMarkV5(
+        ulong handle, ulong? layerHandle, string text, double x, double y,
+        double scale = 150.0, int v158 = 0, int v15c = 0,
+        double d180 = 40.0, double d188 = 40.0, double d190 = 0.0, int u198 = 14694,
+        double layoutRotation = 0.0)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(scale);
+        w.BitDouble(layoutRotation);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(3, 8); // own=3
+        w.BitLong8((byte)v158);
+        w.Bits((ulong)v15c, 8);
+        w.InlineStr(Encoding.ASCII.GetBytes(text));
+        w.RawDouble(x); w.RawDouble(y);
+        w.BitDouble(d180);
+        w.BitDouble(d188);
+        w.BitDouble(d190);
+        w.BitShort8(u198);
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_ERRORMSG", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
+    }
+
+    /// <summary>AC1018 V5 TCH_NORTHTHUMB 类数据流（legacy own=1：锚点 + 北向角参数，文本空）。</summary>
+    public static TchRawPayload NorthThumbV5(
+        ulong handle, ulong? layerHandle, double x, double y,
+        double scale = 200.0, double d168 = 12.0, double d170 = 1.55, double layoutRotation = 0.0)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(scale);
+        w.BitDouble(layoutRotation);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(1, 8); // own=1
+        w.RawDouble(x); w.RawDouble(y);
+        w.BitDouble(d168);
+        w.BitDouble(d170);
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_NORTHTHUMB", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
+    }
+
     /// <summary>AC1027 V10 TCH_DIMENSION2（layout 0：Y=0x76/xor=0；加密串 + 文本流）。</summary>
     public static TchRawPayload Dim2EncV10(
         ulong handle, ulong? layerHandle, double x, double y,
