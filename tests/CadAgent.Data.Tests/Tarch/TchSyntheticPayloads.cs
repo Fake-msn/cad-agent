@@ -287,12 +287,13 @@ internal static class TchSyntheticPayloads
     /// <summary>AC1018 V5 TCH_MTEXT 类数据流（TDbText 基础层 + MText own ver=1 两个 double）。</summary>
     public static TchRawPayload MTextV5(
         ulong handle, ulong? layerHandle, string text, double x, double y,
-        double height = 3.5, double rotation = 0.0, double scale = 100.0)
+        double height = 3.5, double rotation = 0.0, double scale = 100.0,
+        double layoutRotation = 0.0)
     {
         var w = new TchBitWriter();
         w.Bits(5, 8);
         w.BitDouble(scale);
-        w.BitDouble(0.0);
+        w.BitDouble(layoutRotation);
         w.Bits(0, 8);
         w.BitLongZero();
         w.Bits(2, 8); // TDbText own ver2
@@ -382,7 +383,8 @@ internal static class TchSyntheticPayloads
         ulong handle, ulong? layerHandle,
         double cx, double cy, double px, double py,
         double scale = 150.0, double d188 = 10.0, int flags = 0,
-        string? customText = null, double layoutRotation = 0.0)
+        string? customText = null, double layoutRotation = 0.0,
+        double? customX = null, double? customY = null)
     {
         var w = new TchBitWriter();
         w.Bits(5, 8);
@@ -396,6 +398,7 @@ internal static class TchSyntheticPayloads
         w.BitDouble(cx); w.BitDouble(cy); w.BitDouble(0.0);
         w.RawDouble(px); w.RawDouble(py);
         if ((flags & 4) != 0) w.InlineStr(Encoding.ASCII.GetBytes(customText ?? ""));
+        if ((flags & 2) != 0) { w.RawDouble(customX ?? 0.0); w.RawDouble(customY ?? 0.0); }
         byte[] classBytes = w.ToArray();
         return new TchRawPayload(handle, "TCH_RADIUSDIM", classBytes, layerHandle,
             TextBytes: null, HandleBytes: null, ClassBytes: classBytes);

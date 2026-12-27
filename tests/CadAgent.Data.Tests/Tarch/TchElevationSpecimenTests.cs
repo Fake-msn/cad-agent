@@ -103,4 +103,17 @@ public class TchElevationSpecimenTests
         AssertSample(records, "173C", "-6.200&结构/-5.200&建筑", 11927.99, -292016.12, 350.0);
         AssertSample(records, "1816", "-6.700&结构/-6.400&建筑", 65304.71, -296038.00, 350.0);
     }
+
+    [SkippableFact]
+    public void ZeroDenominatorSpecimens_HaveNoElevationPayloadOrOverlayRecords()
+    {
+        var zero = new (string? Path, string Label)[]
+        {
+            (TarchSpecimens.ElecTdbe01(), "elec-tdbe-01"),
+            (TarchSpecimens.ElecTdbe02(), "elec-tdbe-02"),
+        };
+        Skip.If(zero.Any(z => z.Path is null), "零分母标本不在场");
+        foreach (var (path, label) in zero)
+            TarchSpecimenZeroAssert.AssertNone(path!, label, "TCH_ELEVATION");
+    }
 }

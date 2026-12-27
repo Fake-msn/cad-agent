@@ -67,4 +67,19 @@ public class TchRadiusDimSpecimenTests
         Assert.Equal(300.0, b.Height, 2);
         Assert.Equal(0.8463, b.RotationRad, 4);
     }
+
+    [SkippableFact]
+    public void ZeroDenominatorSpecimens_HaveNoRadiusDimPayloadOrOverlayRecords()
+    {
+        var zero = new (string? Path, string Label)[]
+        {
+            (TarchSpecimens.ArchS1(), "arch-s1"),
+            (TarchSpecimens.ArchS2(), "arch-s2"),
+            (TarchSpecimens.ElecTdbe01(), "elec-tdbe-01"),
+            (TarchSpecimens.ElecTdbe02(), "elec-tdbe-02"),
+        };
+        Skip.If(zero.Any(z => z.Path is null), "零分母标本不在场");
+        foreach (var (path, label) in zero)
+            TarchSpecimenZeroAssert.AssertNone(path!, label, "TCH_RADIUSDIM");
+    }
 }

@@ -45,12 +45,13 @@ public static class TchSectionDecoder
 
         if (r.ReadBits(8) is not ulong ownRaw || ownRaw < 1 || ownRaw > 2) return null; // legacy 实测 1；own>=3 新路
         int own = (int)ownRaw;
-        byte flag = (byte)(r.ReadBits(8) ?? 0);
+        if (r.ReadBits(8) is not ulong flagRaw) return null;
+        byte flag = (byte)flagRaw;
         if (TchPayloadCodec.ReadBitDouble(r) is null) return null; // d210 头方向
         if (r.ReadBits(8) is not ulong pcRaw || pcRaw > 2048) return null;
         var poly = ReadPoints(r, (int)pcRaw);
         if (poly is null) return null;
-        string? text1 = ReadStr();
+        string? text1 = ReadStr()?.TrimEnd('\0');
         if (text1 is null) return null;
         var loc1 = TchPayloadCodec.ReadRawPoint2d(r);
         var loc2 = TchPayloadCodec.ReadRawPoint2d(r);

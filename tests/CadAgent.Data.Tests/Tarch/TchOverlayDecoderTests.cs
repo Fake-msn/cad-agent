@@ -136,6 +136,23 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_MTextV5_CrlfPreservedAndRotationUsesTextFieldOnly()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.MTextV5(0xE3, null, "Line1\r\nLine2", 14594.8, 36467.2,
+                height: 3.5, rotation: 0.25, scale: 200.0, layoutRotation: 0.5),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        TchTextRecord rec = Assert.Single(overlay.Texts);
+        Assert.Equal("TCH_MTEXT", rec.DxfClass);
+        Assert.Equal("Line1\r\nLine2", rec.Text);
+        Assert.Equal(0.25, rec.RotationRad, 6); // 与 TCH_TEXT 口径一致：只用 TDbText 自带旋转角
+    }
+
+    [Fact]
     public void Decode_ArrowV5_ReturnsPrimaryAndSecondaryTextRecords()
     {
         var doc = new CadDocument();
@@ -218,6 +235,28 @@ public class TchOverlayDecoderTests
         Assert.Equal(225.0, rec.Y, 3);
         Assert.Equal(450.0, rec.Height, 3);
         Assert.Equal(0.0, rec.RotationRad, 6);
+    }
+
+    [Fact]
+    public void Decode_RadiusDimV5_CustomTextAndPosition_RespectsFlags()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.RadiusDimV5(0xE6, null, 0.0, 0.0, 100.0, 0.0,
+                scale: 150.0, d188: 10.0, flags: 4 | 2,
+                customText: "R50", layoutRotation: 0.25, customX: 7.0, customY: 8.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        TchTextRecord rec = Assert.Single(overlay.Texts);
+        Assert.Equal("E6", rec.Handle);
+        Assert.Equal("TCH_RADIUSDIM", rec.DxfClass);
+        Assert.Equal("R50", rec.Text);
+        Assert.Equal(7.0, rec.X, 3);
+        Assert.Equal(8.0, rec.Y, 3);
+        Assert.Equal(450.0, rec.Height, 3);
+        Assert.Equal(2.0 * Math.PI - 0.25, rec.RotationRad, 6);
     }
 
     [Fact]

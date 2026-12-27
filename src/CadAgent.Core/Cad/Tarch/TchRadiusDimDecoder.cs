@@ -55,7 +55,7 @@ public static class TchRadiusDimDecoder
         var p158 = TchPayloadCodec.ReadBitDoublePoint3d(r);
         var p170 = TchPayloadCodec.ReadRawPoint2d(r);
         if (d188 is null || p158 is null || p170 is null) return null;
-        string? customText = (flags & 4) != 0 ? ReadStr() : null;
+        string? customText = (flags & 4) != 0 ? ReadStr()?.TrimEnd('\0') : null;
         if ((flags & 4) != 0 && customText is null) return null;
         (double X, double Y)? customPos = null;
         if ((flags & 2) != 0)

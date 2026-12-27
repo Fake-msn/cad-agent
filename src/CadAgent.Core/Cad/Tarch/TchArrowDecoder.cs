@@ -49,7 +49,8 @@ public static class TchArrowDecoder
 
         if (r.ReadBits(8) is not ulong ownRaw || ownRaw < 2 || ownRaw > 5) return null;
         int own = (int)ownRaw;
-        int arrowType = (int)(r.ReadBits(8) ?? 0);
+        if (r.ReadBits(8) is not ulong arrowTypeRaw) return null;
+        int arrowType = (int)arrowTypeRaw;
         string? text1 = ReadStr();
         if (text1 is null) return null;
         var p1 = TchPayloadCodec.ReadBitDoublePoint3d(r);

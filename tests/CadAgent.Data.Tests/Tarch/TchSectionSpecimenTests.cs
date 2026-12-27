@@ -77,4 +77,18 @@ public class TchSectionSpecimenTests
 
         AssertPair(records, "4D24", "1", -5762.09, 33524.69, 92158.16, 33517.22, 525.0);
     }
+
+    [SkippableFact]
+    public void ZeroDenominatorSpecimens_HaveNoSectionPayloadOrOverlayRecords()
+    {
+        var zero = new (string? Path, string Label)[]
+        {
+            (TarchSpecimens.ArchS2(), "arch-s2"),
+            (TarchSpecimens.ElecTdbe01(), "elec-tdbe-01"),
+            (TarchSpecimens.ElecTdbe02(), "elec-tdbe-02"),
+        };
+        Skip.If(zero.Any(z => z.Path is null), "零分母标本不在场");
+        foreach (var (path, label) in zero)
+            TarchSpecimenZeroAssert.AssertNone(path!, label, "TCH_SYMB_SECTION");
+    }
 }

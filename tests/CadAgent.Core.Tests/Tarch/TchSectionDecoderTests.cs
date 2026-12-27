@@ -94,6 +94,61 @@ public class TchSectionDecoderTests
         Assert.Null(TchSectionDecoder.Decode(Array.Empty<byte>(), null));
     }
 
+    [Fact]
+    public void Decode_LegacyTruncatedBeforeFlagByte_ReturnsNull()
+    {
+        var w = new TchTestBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(150.0);
+        w.BitDouble(0.0);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(3, 8);
+        w.BitDouble(3.5);
+        w.BitDouble(0.0);
+        w.BitShort8(7);
+        w.Bits(1, 8); // own 后即截断（无 flag 字节）
+        Assert.Null(TchSectionDecoder.Decode(w.ToArray(), null));
+    }
+
+    [Fact]
+    public void Decode_LegacyV6StreamContainer_TrimsTrailingNul()
+    {
+        var main = new TchTestBitWriter();
+        main.Bits(6, 8);
+        main.BitDouble(50.0);
+        main.BitDouble(0.25);
+        main.Bits(0, 8);
+        main.BitLongZero();
+        main.Bits(3, 8);
+        main.BitDouble(3.5);
+        main.BitDouble(0.0);
+        main.BitShort8(7);
+        main.Bits(1, 8); // own=1
+        main.Bits(1, 8); // flag
+        main.BitDouble(Math.PI / 2.0);
+        main.Bits(2, 8);
+        main.RawDouble(0.0); main.RawDouble(0.0);
+        main.RawDouble(100.0); main.RawDouble(0.0);
+        main.RawDouble(10.0); main.RawDouble(20.0);
+        main.RawDouble(110.0); main.RawDouble(20.0);
+        var text = new TchTestBitWriter();
+        text.Utf16Str("TDBXDATAMAP_BLOCK_BEGIN_");
+        text.Utf16Str("TDBXDATAMAP_BLOCK_END_");
+        text.Utf16Str("StreamSec\0");
+
+        TchSectionGeom? g = TchSectionDecoder.Decode(main.ToArray(), text.ToArray());
+
+        Assert.NotNull(g);
+        Assert.Equal("StreamSec", g!.Text);
+        Assert.Equal(10.0, g.X1, 3);
+        Assert.Equal(20.0, g.Y1, 3);
+        Assert.Equal(110.0, g.X2, 3);
+        Assert.Equal(20.0, g.Y2, 3);
+        Assert.Equal(175.0, g.Height, 3);
+        Assert.Equal(0.25, g.RotationRad, 6);
+    }
+
     private static string EncV8(string target, int y = 0xdf, int xor = 0x09)
     {
         string u = "A" + target[0] + "B" + target.Substring(1);
@@ -195,6 +250,36 @@ public class TchSectionDecoderTests
         Assert.Equal(653.0, g.X2, 3);
         Assert.Equal(4.0, g.Y2, 3);
         Assert.Equal(0.25, g.RotationRad, 6);
+    }
+
+    [Fact]
+    public void Decode_V8Stream_FlagZero_DefaultDistanceHasNoExtraSpan()
+    {
+        var (main, text) = BuildStream(scale: 50.0, paper: 5.0, flag: 0, d210: 0.0, tailAngle: 0.0);
+
+        TchSectionGeom? g = TchSectionDecoder.Decode(main, text);
+
+        Assert.NotNull(g);
+        // flag=0：极距 = 字高 250（无 6×比例 300 附加）
+        Assert.Equal(250.0, g!.X1, 3);
+        Assert.Equal(0.0, g.Y1, 3);
+        Assert.Equal(350.0, g.X2, 3);
+        Assert.Equal(0.0, g.Y2, 3);
+    }
+
+    [Fact]
+    public void Decode_V8Stream_TailEndUsesTailAngleFieldNotHeadAngle()
+    {
+        var (main, text) = BuildStream(scale: 50.0, paper: 5.0, flag: 1,
+            d210: 0.0, tailAngle: Math.PI / 2.0, points: new[] { (0.0, 0.0), (100.0, 0.0) });
+
+        TchSectionGeom? g = TchSectionDecoder.Decode(main, text);
+
+        Assert.NotNull(g);
+        Assert.Equal(550.0, g!.X1, 3); // 头端沿 d210=0 偏移 550
+        Assert.Equal(0.0, g.Y1, 3);
+        Assert.Equal(100.0, g.X2, 3); // 尾端沿 d298=π/2 偏移 550
+        Assert.Equal(550.0, g.Y2, 3);
     }
 
     [Fact]

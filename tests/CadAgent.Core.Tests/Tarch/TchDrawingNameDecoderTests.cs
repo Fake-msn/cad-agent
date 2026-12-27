@@ -69,6 +69,20 @@ public class TchDrawingNameDecoderTests
     }
 
     [Fact]
+    public void Decode_LegacyVersion2_Accepted()
+    {
+        TchTextGeom? g = TchDrawingNameDecoder.Decode(
+            BuildLegacy(version: 2, layoutRotation: 0.25, height: 7.0), null);
+
+        Assert.NotNull(g);
+        Assert.Equal("Plan", g!.Text);
+        Assert.Equal(10.0, g.X, 3);
+        Assert.Equal(20.0, g.Y, 3);
+        Assert.Equal(700.0, g.Height, 3);
+        Assert.Equal(0.25, g.RotationRad, 6);
+    }
+
+    [Fact]
     public void Decode_LegacyTruncatedPrefixes_ReturnsNull()
     {
         byte[] full = BuildLegacy();
@@ -98,6 +112,13 @@ public class TchDrawingNameDecoderTests
     }
 
     [Fact]
+    public void Decode_LegacyNonFiniteCenter_ReturnsNull()
+    {
+        Assert.Null(TchDrawingNameDecoder.Decode(BuildLegacy(centerX: double.NaN), null));
+        Assert.Null(TchDrawingNameDecoder.Decode(BuildLegacy(centerY: double.PositiveInfinity), null));
+    }
+
+    [Fact]
     public void Decode_LegacyV6StreamContainer_ReadsStringsFromTextStream()
     {
         var main = new TchTestBitWriter();
@@ -116,7 +137,7 @@ public class TchDrawingNameDecoderTests
         var text = new TchTestBitWriter();
         text.Utf16Str("TDBXDATAMAP_BLOCK_BEGIN_");
         text.Utf16Str("TDBXDATAMAP_BLOCK_END_");
-        text.Utf16Str("StreamPlan");
+        text.Utf16Str("StreamPlan\0");
         text.Utf16Str("1:50");
 
         TchTextGeom? g = TchDrawingNameDecoder.Decode(main.ToArray(), text.ToArray());

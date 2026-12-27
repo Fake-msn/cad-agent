@@ -97,6 +97,39 @@ public class TchArrowDecoderTests
     }
 
     [Fact]
+    public void Decode_LegacyType4_UsesLastSegmentDirectionPlusPi()
+    {
+        TchArrowGeom? g = TchArrowDecoder.Decode(BuildLegacy(
+            arrowType: 4, x1: 5.0, y1: 5.0,
+            points: new[] { (0.0, 0.0), (10.0, 0.0), (10.0, 10.0) }), null);
+
+        Assert.NotNull(g);
+        // 末段 (10,0)→(10,10) 方向 π/2，+π → 3π/2
+        Assert.Equal(3.0 * Math.PI / 2.0, g!.Text1.RotationRad, 6);
+    }
+
+    [Fact]
+    public void Decode_LegacyType2TextBeforeSegmentStart_UsesFirstSegmentDirection()
+    {
+        // 文本点 (-10,0)/(-200,0) 投到首段 (0,0)→(100,0) 的 t<0，距起点更近 → 首段方向 0
+        foreach (double tx in new[] { -10.0, -200.0 })
+        {
+            TchArrowGeom? g = TchArrowDecoder.Decode(BuildLegacy(
+                arrowType: 2, x1: tx, y1: 0.0,
+                points: new[] { (0.0, 0.0), (100.0, 0.0) }), null);
+            Assert.NotNull(g);
+            Assert.Equal(0.0, g!.Text1.RotationRad, 6);
+        }
+
+        // 首段朝左 (100,0)→(0,0)，文本点 (200,0)（t=-1<0）→ 首段方向 π
+        TchArrowGeom? left = TchArrowDecoder.Decode(BuildLegacy(
+            arrowType: 2, x1: 200.0, y1: 0.0,
+            points: new[] { (100.0, 0.0), (0.0, 0.0) }), null);
+        Assert.NotNull(left);
+        Assert.Equal(Math.PI, left!.Text1.RotationRad, 6);
+    }
+
+    [Fact]
     public void Decode_LegacyLayoutRotationSubtracted_AndNegativeNormalized()
     {
         TchArrowGeom? g = TchArrowDecoder.Decode(BuildLegacy(
@@ -130,6 +163,30 @@ public class TchArrowDecoderTests
         Assert.NotNull(g);
         Assert.Equal(0.0, g.Text1.X, 3);
         Assert.Equal(-105.0, g.Text1.Y, 3); // 起点 - 方向(0,1)*0.3*350
+    }
+
+    [Fact]
+    public void Decode_LegacyType3ZeroPoint_UsesMidpointMinusLeftNormal()
+    {
+        TchArrowGeom? g = TchArrowDecoder.Decode(BuildLegacy(
+            arrowType: 3, x1: 0.0, y1: 0.0, points: new[] { (0.0, 0.0), (100.0, 0.0) }), null);
+
+        Assert.NotNull(g);
+        Assert.Equal(50.0, g!.Text1.X, 3);
+        Assert.Equal(-105.0, g.Text1.Y, 3); // 中点 - 左法线(0,1)*0.3*350
+        Assert.Equal(0.0, g.Text1.RotationRad, 6);
+    }
+
+    [Fact]
+    public void Decode_LegacyDegeneratePolyline_ZeroPointUsesMidpoint()
+    {
+        TchArrowGeom? g = TchArrowDecoder.Decode(BuildLegacy(
+            arrowType: 2, x1: 0.0, y1: 0.0, points: new[] { (5.0, 5.0), (5.0, 5.0) }), null);
+
+        Assert.NotNull(g);
+        Assert.Equal(5.0, g!.Text1.X, 3);
+        Assert.Equal(5.0, g.Text1.Y, 3);
+        Assert.Equal(0.0, g.Text1.RotationRad, 6);
     }
 
     [Theory]
@@ -177,6 +234,23 @@ public class TchArrowDecoderTests
         Assert.Null(TchArrowDecoder.Decode(BuildLegacy(layoutRotation: double.NaN), null));
         Assert.Null(TchArrowDecoder.Decode(BuildLegacy(points: new[] { (1.0, 2.0) }), null));
         Assert.Null(TchArrowDecoder.Decode(Array.Empty<byte>(), null));
+    }
+
+    [Fact]
+    public void Decode_LegacyTruncatedBeforeArrowTypeByte_ReturnsNull()
+    {
+        var w = new TchTestBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(100.0);
+        w.BitDouble(0.0);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(3, 8);
+        w.BitDouble(3.5);
+        w.BitDouble(0.0);
+        w.BitShort8(7);
+        w.Bits(4, 8); // own 后即截断（无 arrowType 字节）
+        Assert.Null(TchArrowDecoder.Decode(w.ToArray(), null));
     }
 
     [Theory]
@@ -313,6 +387,18 @@ public class TchArrowDecoderTests
         Assert.NotNull(g.Text2);
         Assert.Equal(50.0, g.Text2!.X, 3);
         Assert.Equal(-105.0, g.Text2.Y, 3);
+    }
+
+    [Fact]
+    public void Decode_StreamShow2False_NonEmptyText2Discarded()
+    {
+        var (main, text) = BuildStream(show2: false, text2: "12.34", layoutRotation: 0.0);
+
+        TchArrowGeom? g = TchArrowDecoder.Decode(main, text);
+
+        Assert.NotNull(g);
+        Assert.Equal("0.38%", g!.Text1.Text);
+        Assert.Null(g.Text2);
     }
 
     [Fact]

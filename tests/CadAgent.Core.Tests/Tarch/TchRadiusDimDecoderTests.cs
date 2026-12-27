@@ -63,6 +63,66 @@ public class TchRadiusDimDecoderTests
         Assert.Equal(7.0, g.X, 3);
         Assert.Equal(8.0, g.Y, 3);
         Assert.Equal("R100", g!.Text);
+        Assert.Equal(0.0, g.RotationRad, 6);
+    }
+
+    [Fact]
+    public void Decode_LegacyCustomTextPosition_RotationSubtractsLayoutRotation()
+    {
+        TchTextGeom? g = TchRadiusDimDecoder.Decode(
+            BuildLegacy(flags: 2, customX: 7.0, customY: 8.0, layoutRotation: 0.25), null);
+        Assert.NotNull(g);
+        Assert.Equal(7.0, g.X, 3);
+        Assert.Equal(8.0, g.Y, 3);
+        Assert.Equal(2.0 * Math.PI - 0.25, g!.RotationRad, 6);
+    }
+
+    [Fact]
+    public void Decode_LegacyEmptyCustomText_FallsBackToDefaultText()
+    {
+        TchTextGeom? g = TchRadiusDimDecoder.Decode(BuildLegacy(flags: 4, customText: ""), null);
+        Assert.NotNull(g);
+        Assert.Equal("R100", g!.Text);
+        Assert.Equal(-1400.0, g.X, 3);
+        Assert.Equal(225.0, g.Y, 3);
+    }
+
+    [Fact]
+    public void Decode_LegacyCustomTextOverridesDiameterFlag()
+    {
+        TchTextGeom? g = TchRadiusDimDecoder.Decode(
+            BuildLegacy(flags: 16 | 4, customText: "R50"), null);
+        Assert.NotNull(g);
+        Assert.Equal("R50", g!.Text);
+    }
+
+    [Fact]
+    public void Decode_LegacyV6StreamContainer_TrimsTrailingNulFromCustomText()
+    {
+        var main = new TchTestBitWriter();
+        main.Bits(6, 8);
+        main.BitDouble(150.0);
+        main.BitDouble(0.0);
+        main.Bits(0, 8);
+        main.BitLongZero();
+        main.Bits(1, 8); // own=1
+        main.BitShort8(4); // flags: custom text
+        main.BitDouble(10.0);
+        main.BitDouble(0.0); main.BitDouble(0.0); main.BitDouble(0.0);
+        main.RawDouble(100.0); main.RawDouble(0.0);
+        var text = new TchTestBitWriter();
+        text.Utf16Str("TDBXDATAMAP_BLOCK_BEGIN_");
+        text.Utf16Str("TDBXDATAMAP_BLOCK_END_");
+        text.Utf16Str("R50\0");
+
+        TchTextGeom? g = TchRadiusDimDecoder.Decode(main.ToArray(), text.ToArray());
+
+        Assert.NotNull(g);
+        Assert.Equal("R50", g!.Text);
+        Assert.Equal(-1400.0, g.X, 3);
+        Assert.Equal(225.0, g.Y, 3);
+        Assert.Equal(450.0, g.Height, 3);
+        Assert.Equal(0.0, g.RotationRad, 6);
     }
 
     [Fact]
@@ -102,6 +162,8 @@ public class TchRadiusDimDecoderTests
     [Theory]
     [InlineData(7)]
     [InlineData(8)]
+    [InlineData(9)]
+    [InlineData(10)]
     public void Decode_UnsupportedVer_ReturnsNull(int ver)
     {
         Assert.Null(TchRadiusDimDecoder.Decode(new byte[] { (byte)ver, 0x11, 0x00 }, null));

@@ -50,10 +50,11 @@ public static class TchElevationDecoder
 
         if (r.ReadBits(8) is not ulong ownRaw || ownRaw < 2 || ownRaw > 4) return null;
         int own = (int)ownRaw;
-        byte flags = (byte)(r.ReadBits(8) ?? 0);
+        if (r.ReadBits(8) is not ulong flagsRaw) return null;
+        byte flags = (byte)flagsRaw;
         (double X, double Y)? anchor = TchPayloadCodec.ReadRawPoint2d(r);
         if (anchor is null) return null;
-        string? text1 = ReadStr();
+        string? text1 = ReadStr()?.TrimEnd('\0');
         if (text1 is null) return null;
         if (TchPayloadCodec.ReadBitDouble(r) is null) return null; // +0x1a0
         if ((flags & 4) != 0 && TchPayloadCodec.ReadBitDouble(r) is null) return null;

@@ -66,6 +66,17 @@ public class TchElevationDecoderTests
             w.InlineStr(Encoding.ASCII.GetBytes("未知"));
             w.BitShort8(201);
         }
+        else if (mode >= 1000)
+        {
+            int depth = mode - 1000;
+            for (int i = 0; i < depth; i++)
+            {
+                w.BitLong8(1);
+                w.InlineStr(Encoding.ASCII.GetBytes("nested"));
+                w.BitShort8(100);
+            }
+            w.BitLongZero();
+        }
         else
         {
             // 全类型覆盖：0/1/2/3/4/5/6/7/100 嵌套/101 串/200 double
@@ -145,11 +156,26 @@ public class TchElevationDecoderTests
     }
 
     [Fact]
+    public void Decode_LegacyNestedEntityFields_AtDepthLimitDecoded_BeyondLimitFailsClosed()
+    {
+        TchTextGeom? ok = TchElevationDecoder.Decode(BuildLegacy(fieldMode: 1000 + 8), null);
+        Assert.NotNull(ok);
+        Assert.Equal("12.345", ok!.Text);
+
+        Assert.Null(TchElevationDecoder.Decode(BuildLegacy(fieldMode: 1000 + 9), null));
+        Assert.Null(TchElevationDecoder.Decode(BuildLegacy(fieldMode: 1000 + 32), null));
+    }
+
+    [Fact]
     public void Decode_LegacyFlagsOptionalDoubles_Decoded()
     {
         TchTextGeom? g = TchElevationDecoder.Decode(BuildLegacy(flags: 12), null);
         Assert.NotNull(g);
         Assert.Equal("12.345", g!.Text);
+        Assert.Equal(10.0, g.X, 3);
+        Assert.Equal(20.0, g.Y, 3);
+        Assert.Equal(350.0, g.Height, 3);
+        Assert.Equal(0.0, g.RotationRad, 6);
     }
 
     [Fact]
@@ -160,13 +186,38 @@ public class TchElevationDecoderTests
         Assert.Equal("12.345", g!.Text);
     }
 
-    [Fact]
-    public void Decode_LegacyUnknownFlagsBit_Succeeds()
+    [Theory]
+    [InlineData(50)] // 0x32：bit5|bit4|bit1，4/8 位未置位
+    [InlineData(54)] // 0x36：含 bit2(4)
+    [InlineData(58)] // 0x3A：含 bit3(8)
+    public void Decode_LegacyUnknownFlagsBits_PreserveFieldAlignment(int flags)
     {
-        // 标本 flags=50（bit5|4|1）：非 4/8 位不改变读取布局。
-        TchTextGeom? g = TchElevationDecoder.Decode(BuildLegacy(flags: 50), null);
+        TchTextGeom? g = TchElevationDecoder.Decode(
+            BuildLegacy(flags: flags, layoutRotation: 0.25, textRotation: 0.5), null);
+
         Assert.NotNull(g);
-        Assert.Equal(50.0, 50.0); // placeholder replaced below
+        Assert.Equal("12.345", g!.Text);
+        Assert.Equal(10.0, g.X, 3);
+        Assert.Equal(20.0, g.Y, 3);
+        Assert.Equal(350.0, g.Height, 3);
+        Assert.Equal(0.75, g.RotationRad, 6);
+    }
+
+    [Fact]
+    public void Decode_LegacyTruncatedBeforeFlagsByte_ReturnsNull()
+    {
+        var w = new TchTestBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(100.0);
+        w.BitDouble(0.0);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(3, 8);
+        w.BitDouble(3.5);
+        w.BitDouble(0.0);
+        w.BitShort8(7);
+        w.Bits(3, 8); // own 后即截断（无 flags 字节）
+        Assert.Null(TchElevationDecoder.Decode(w.ToArray(), null));
     }
 
     [Fact]
@@ -212,7 +263,7 @@ public class TchElevationDecoderTests
         var text = new TchTestBitWriter();
         text.Utf16Str("TDBXDATAMAP_BLOCK_BEGIN_");
         text.Utf16Str("TDBXDATAMAP_BLOCK_END_");
-        text.Utf16Str("StreamElevation");
+        text.Utf16Str("StreamElevation\0");
         text.Utf16Str("");
 
         TchTextGeom? g = TchElevationDecoder.Decode(main.ToArray(), text.ToArray());

@@ -123,4 +123,17 @@ public class TchMTextSpecimenTests
         Assert.Equal(0.0, rec.RotationRad, 3);
         Assert.Equal("_ACM-E-CCTV-AANO", rec.Layer);
     }
+
+    [SkippableFact]
+    public void ZeroDenominatorSpecimens_HaveNoMTextPayloadOrOverlayRecords()
+    {
+        var zero = new (string? Path, string Label)[]
+        {
+            (TarchSpecimens.ArchS2(), "arch-s2"),
+            (TarchSpecimens.ElecTdbe02(), "elec-tdbe-02"),
+        };
+        Skip.If(zero.Any(z => z.Path is null), "零分母标本不在场");
+        foreach (var (path, label) in zero)
+            TarchSpecimenZeroAssert.AssertNone(path!, label, "TCH_MTEXT");
+    }
 }

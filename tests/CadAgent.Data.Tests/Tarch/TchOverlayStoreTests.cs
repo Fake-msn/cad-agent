@@ -42,6 +42,8 @@ public class TchOverlayStoreTests
                 "185.21", 990.0, 1990.0, 350.0, 0.25),
             new TchTextRecord("4D24", "TCH_SYMB_SECTION", "DIM_SYMB", null,
                 "1", -5762.09, 33524.69, 525.0, 0.0),
+            new TchTextRecord("4D24#2", "TCH_SYMB_SECTION", "DIM_SYMB", null,
+                "1", 92158.16, 33517.22, 525.0, 0.0),
             new TchTextRecord("1651", "TCH_RADIUSDIM", "A-ANNO-DIMS", null,
                 "R9000", 79962.41, 4010.59, 450.0, 5.4369),
         },
@@ -87,7 +89,7 @@ public class TchOverlayStoreTests
             Assert.Equal(new[] { "100", "200" }, run.MeasurementLabels);
             Assert.Equal(50.0, run.ObjectScale);
 
-            Assert.Equal(9, loaded.Texts.Count);
+            Assert.Equal(10, loaded.Texts.Count);
             TchTextRecord text = loaded.Texts.Single(t => t.DxfClass == "TCH_TEXT");
             Assert.Equal("1551C", text.Handle);
             Assert.Equal("TEL_TEXT", text.Layer);
@@ -128,9 +130,16 @@ public class TchOverlayStoreTests
             TchTextRecord arrow2 = loaded.Texts.Single(t => t.Handle == "A1#2");
             Assert.Equal("185.21", arrow2.Text);
             Assert.Equal(0.25, arrow2.RotationRad, 6);
-            TchTextRecord sec = loaded.Texts.Single(t => t.DxfClass == "TCH_SYMB_SECTION");
+            TchTextRecord sec = loaded.Texts.Single(t => t.Handle == "4D24");
+            Assert.Equal("TCH_SYMB_SECTION", sec.DxfClass);
             Assert.Equal("1", sec.Text);
             Assert.Equal(525.0, sec.Height, 3);
+            TchTextRecord sec2 = loaded.Texts.Single(t => t.Handle == "4D24#2");
+            Assert.Equal("TCH_SYMB_SECTION", sec2.DxfClass);
+            Assert.Equal("1", sec2.Text);
+            Assert.Equal(92158.16, sec2.X, 2);
+            Assert.Equal(33517.22, sec2.Y, 2);
+            Assert.Equal(525.0, sec2.Height, 3);
             TchTextRecord rd = loaded.Texts.Single(t => t.DxfClass == "TCH_RADIUSDIM");
             Assert.Equal("R9000", rd.Text);
             Assert.Equal(450.0, rd.Height, 3);

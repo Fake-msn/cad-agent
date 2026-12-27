@@ -67,12 +67,16 @@ internal static class TchPayloadCodec
         return (guid[4] - '0') * 100 + (guid[16] - '0') * 10 + (guid[30] - '0');
     }
 
+    private const int MaxEntityFieldDepth = 8;
+
     /// <summary>
     /// TEntityFields 动态字段表（TEntityField::DwgIn 实绩类型：0 bool、1/2 char、3 uchar、
     /// 4/5 short、6/7 int、100 嵌套表、101 字符串、200 double；其余 fail-closed）。
+    /// 嵌套表递归深度上限 8（超限 fail-closed，防不可信输入栈溢出）。
     /// </summary>
-    internal static bool ReadEntityFields(TchBitReader r, Func<string?> readStr)
+    internal static bool ReadEntityFields(TchBitReader r, Func<string?> readStr, int depth = 0)
     {
+        if (depth > MaxEntityFieldDepth) return false;
         if (r.ReadBitLong() is not long count || count < 0 || count > 1024) return false;
         for (int i = 0; i < count; i++)
         {
@@ -97,7 +101,7 @@ internal static class TchPayloadCodec
                     if (r.ReadBitLong() is null) return false;
                     break;
                 case 100:
-                    if (!ReadEntityFields(r, readStr)) return false;
+                    if (depth >= MaxEntityFieldDepth || !ReadEntityFields(r, readStr, depth + 1)) return false;
                     break;
                 case 101:
                     if (readStr() is null) return false;

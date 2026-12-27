@@ -194,3 +194,14 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
 - **门禁**（worktree `feat/tch-remaining-classes`，ISTQB 补强后）：`dotnet test CadAgent.sln` **4399 通过 / 0 失败 / 47 跳过**（Core 740、Data 1633、View 770、Cli 600 等 11 个项目全绿）；临时探针测试已删，工作区无遗留。
 - **ISTQB 审查（PR #68）**：4 Important + 3 Minor 全部关闭/补强——① export 对 Advisory 仍拒绝（仅 Green 放行，导出专属 guidance，保真优先于修改闸）；② CLI `run`/`skill run`/`repl`/`agent` Advisory 放行时 stderr 警示 + 审计 `gate-advisory`；③ legacy 路 `TEntityFields count` 非 0 改 fail-closed；④ 解码器截断/非有限/选择子3/ver2 边界/非法 ver18/GUID/layout/非空 XDataMap/空文本流测试补齐；⑤ 侧车坏文本元素多态用例、渲染跳过条件、elec-01 模型空间非空文本 19 条计数、样本旋转/图层/Space 断言补齐；⑥ `d8` 比例有效域 (0,1e6) 文档化并测 NaN/Inf/负值/1e7 回落；⑦ 更新过时注释。
 - **未决/后续**：§2.2 其余文本类（MULTILEADER 741、DRAWINGNAME 81 等）与几何类按批次继续；V8/V10 TCH_TEXT own ver2<3 legacy 路 specimens 未观测，实现 fail-closed 返回 null；`TCH_SPACE`/`TCH_RECT` 等未列入纯标注白名单保持阻断。
+
+## 7. PR #71 ISTQB 审查修复（2026-12-27）
+
+Batch 3–8 全量 diff 合并前审查：0 Critical / 4 Important / 7 Minor 全部关闭。
+
+- **I1** `TchPayloadCodec.ReadEntityFields`（type=100 嵌套）递归深度上限 8，超限 fail-closed；补 depth=8 合法、depth=9/32 返回 null 用例。
+- **I2** Elevation / Section / RadiusDim 的 legacy V6 文本流路径统一 `TrimEnd('\0')`，补三条 V6 流 UTF-16 带 `\0` 文本用例。
+- **I3** Arrow 补测 `type=4` 末段方向+π、`type=2` 投影为负（文本点在首段起点外侧）分支。
+- **I4** Elevation 占位断言 `Assert.Equal(50.0, 50.0)` 替换为 flags 50/54/58 字段对齐实断言；补 flags 前缀截断用例。
+- **M1–M7**：RadiusDim ver≥9 fail-closed / flags=4 空串回落 / 直径+自定义文本优先级 / flags&2 自定义点旋转与侧车合成路径；Section V8 flag=0 极距、`tailAngle` 与 d210 区分、legacy V6 流；Arrow type3 零哨兵、退化折线、流路 show2=false（text2 旋转复用 text1 记为已知简化，写入 arrow spec）；Elevation/Arrow/Section legacy 读位失败改为显式 fail-closed + 定向截断用例；零分母标本计数断言（Elevation/MText/Arrow/Section/RadiusDim）；DrawingName version=2、中心点非有限、流文本 NUL；StoreTests Section `4D24#2` 双记录往返；`MTextV5` 合成夹具支持布局旋转 + CRLF 用例。
+- **门禁**（ISTQB 修复后）：`dotnet test CadAgent.sln` **4779 通过 / 0 失败 / 47 跳过**（Core 921、Data 1727、View 849、Cli 615 等 11 项目全绿）。

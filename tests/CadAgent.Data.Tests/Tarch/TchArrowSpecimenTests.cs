@@ -149,4 +149,17 @@ public class TchArrowSpecimenTests
         Assert.Equal(Math.PI, c.RotationRad, 3);
         Assert.Equal("block:A$C6D8E7A41", c.Space);
     }
+
+    [SkippableFact]
+    public void ZeroDenominatorSpecimens_HaveNoArrowPayloadOrOverlayRecords()
+    {
+        var zero = new (string? Path, string Label)[]
+        {
+            (TarchSpecimens.ElecTdbe01(), "elec-tdbe-01"),
+            (TarchSpecimens.ElecTdbe02(), "elec-tdbe-02"),
+        };
+        Skip.If(zero.Any(z => z.Path is null), "零分母标本不在场");
+        foreach (var (path, label) in zero)
+            TarchSpecimenZeroAssert.AssertNone(path!, label, "TCH_ARROW");
+    }
 }
