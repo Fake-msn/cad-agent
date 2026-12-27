@@ -18,7 +18,8 @@ public static class TchOverlayStore
         IReadOnlyList<PolylineDto> Polylines);
     private sealed record Sidecar(string SourcePath, string SourceHash,
         IReadOnlyList<WallDto> Walls, IReadOnlyList<TarchDecodedRecord> DimRecords,
-        string? Producer = null, IReadOnlyList<TchTextRecord>? Texts = null);
+        string? Producer = null, IReadOnlyList<TchTextRecord>? Texts = null,
+        IReadOnlyList<WallDto>? Openings = null);
 
     /// <summary>写入侧车标（"CadAgent/&lt;版本&gt;"）：仅可观测；载入忽略，不参与信任判定。</summary>
     private static readonly string ProducerId =
@@ -50,21 +51,7 @@ public static class TchOverlayStore
                 || sc.SourceHash != HashOf(sourcePath)
                 || sc.Walls == null || sc.DimRecords == null)
                 return TchOverlay.Empty;
-            var walls = sc.Walls.Select(w =>
-            {
-                if (w is null || string.IsNullOrEmpty(w.Handle) || string.IsNullOrEmpty(w.DxfClass)
-                    || w.Polylines is null)
-                    throw new InvalidOperationException("Invalid tch-overlay wall entry");
-                var polylines = w.Polylines.Select(pl =>
-                {
-                    if (pl is null || pl.Points is null)
-                        throw new InvalidOperationException("Invalid tch-overlay polyline entry");
-                    return new TchGeomPolyline(pl.Points.Select(pt =>
-                        pt is null ? throw new InvalidOperationException("Invalid tch-overlay point")
-                        : (pt.X, pt.Y)).ToList(), pl.Closed);
-                }).ToList();
-                return new TchGeomRecord(w.Handle, w.DxfClass, w.Layer, w.Space, polylines);
-            }).ToList();
+            var walls = sc.Walls.Select(ToGeomRecord).ToList();
             // 镜像 TarchDecodeStore.ValidateRecords：null 元素/必填缺失/列表字段 null → 判损坏降级 Empty，
             // 绝不把坏记录递给下游（T3/T4 消费 DimRecords 时会直接取字段）。
             foreach (TarchDecodedRecord r in sc.DimRecords)
@@ -86,10 +73,37 @@ public static class TchOverlayStore
                     texts.Add(t);
                 }
             }
-            return new TchOverlay(walls, sc.DimRecords) { Texts = texts };
+            // 旧侧车缺 openings → 空数组兼容；出现元素则逐项校验（与墙几何同口径）。
+            var openings = new List<TchGeomRecord>();
+            if (sc.Openings is not null)
+            {
+                foreach (WallDto o in sc.Openings) openings.Add(ToGeomRecord(o));
+            }
+            return new TchOverlay(walls, sc.DimRecords) { Texts = texts, Openings = openings };
         }
         catch { return TchOverlay.Empty; }
     }
+
+    private static TchGeomRecord ToGeomRecord(WallDto w)
+    {
+        if (w is null || string.IsNullOrWhiteSpace(w.Handle) || string.IsNullOrWhiteSpace(w.DxfClass)
+            || w.Polylines is null)
+            throw new InvalidOperationException("Invalid tch-overlay wall entry");
+        var polylines = w.Polylines.Select(pl =>
+        {
+            if (pl is null || pl.Points is null)
+                throw new InvalidOperationException("Invalid tch-overlay polyline entry");
+            return new TchGeomPolyline(pl.Points.Select(pt =>
+                pt is null ? throw new InvalidOperationException("Invalid tch-overlay point")
+                : (pt.X, pt.Y)).ToList(), pl.Closed);
+        }).ToList();
+        return new TchGeomRecord(w.Handle, w.DxfClass, w.Layer, w.Space, polylines);
+    }
+
+    private static WallDto ToWallDto(TchGeomRecord w) => new(
+        w.Handle, w.DxfClass, w.Layer, w.Space,
+        w.Polylines.Select(pl => new PolylineDto(
+            pl.Points.Select(pt => new PointDto(pt.X, pt.Y)).ToList(), pl.Closed)).ToList());
 
     /// <summary>
     /// 写 sidecar（幂等复写）：camelCase + 枚举字符串 + WhenWritingNull（同 <see cref="TarchJson.Opts"/>）。
@@ -105,13 +119,11 @@ public static class TchOverlayStore
             var sc = new Sidecar(
                 Path.GetFullPath(sourcePath),
                 HashOf(sourcePath),
-                overlay.Walls.Select(w => new WallDto(
-                    w.Handle, w.DxfClass, w.Layer, w.Space,
-                    w.Polylines.Select(pl => new PolylineDto(
-                        pl.Points.Select(pt => new PointDto(pt.X, pt.Y)).ToList(), pl.Closed)).ToList())).ToList(),
+                overlay.Walls.Select(ToWallDto).ToList(),
                 overlay.DimRecords.ToList(),
                 ProducerId,
-                overlay.Texts.ToList());
+                overlay.Texts.ToList(),
+                overlay.Openings.Select(ToWallDto).ToList());
             string tmp = p + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(sc, TarchJson.Opts));
             File.Move(tmp, p, overwrite: true);

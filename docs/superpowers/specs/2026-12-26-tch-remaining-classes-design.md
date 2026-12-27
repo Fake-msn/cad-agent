@@ -119,6 +119,7 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
 - **TCH_AXIS_LABEL**（s1 20、s3 2 = 22）：**已完成（Batch 11）**，见 `docs/superpowers/specs/2026-12-28-tch-axislabel-design.md`（22/22 全解；74 条标签文本入 overlay 与渲染；几何/精确轴点排布留后续）。
 - **TCH_COORD**（s2 15 = 15）：**已完成（Batch 12）**，见 `docs/superpowers/specs/2026-12-28-tch-coord-design.md`（15/15 全解；X/Y 坐标文本 30 条入 overlay 与渲染；新路/几何留后续）。
 - **TCH_ERRORMSG**（s3 1、elec-02 1 = 2）与 **TCH_NORTHTHUMB**（s1 1、s3 1 = 2）：**已完成（Batch 13）**，见 `docs/superpowers/specs/2026-12-28-tch-nonvisible-text-design.md`（2/2 + 2/2 全解；ERRORMSG 文本 重合的墙体 入 overlay 与渲染；NORTHTHUMB 空文本元数据记录点亮、渲染跳过；几何类留后续）。至此 census 15 个纯标注/文本类全部点亮。
+- **TCH_OPENING**（s1 63、s3 265、elec-01 20 = 348）：**已完成（Batch 14）**，见 `docs/superpowers/specs/2026-12-28-tch-opening-design.md`（348/348 全解；legacy V5/V6 + V8/V10 加密流；`GetOutlinePoly` 线性支路 4 点闭合矩形入 `TchOverlay.Openings` 与渲染；标签文本/链接墙/弧墙/3D/kind4/非零段数留后续）。首个几何类点亮（静态矩阵 16→17）。
 - **其余文本/标注类**与**几何类**：按 §0 清单逐类 RE；几何类沿用 `TCH_WALL`/`TCH_DIMENSION2` 的 Ghidra 字段序 + 合成编码单测路径。
 
 ## 3. 实现设计（Batch 1）

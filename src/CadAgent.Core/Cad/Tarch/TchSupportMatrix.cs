@@ -6,7 +6,7 @@ public sealed record TchSupportEntry(string DxfClassName, string Decoder, string
 /// <summary>
 /// 解析支持矩阵（View 层点亮首个切片）：按 DXF 类名判定「已支持」。
 /// 点亮口径（R-2）：解码器已入库且 5 标本实测解出率 100%、产物进入 View 渲染模型；
-/// 其余天正类（TCH_OPENING/TCH_COLUMN/…）保持未点亮。
+/// 其余天正类（TCH_COLUMN/TCH_CURTAIN_WALL/…）保持未点亮。
 /// 纯静态登记表：零 I/O、零 ACadSharp 依赖。
 /// </summary>
 public sealed class TchSupportMatrix : ISupportMatrix
@@ -46,6 +46,8 @@ public sealed class TchSupportMatrix : ISupportMatrix
             "2 有样标本 2/2（arch-s3 1、elec-tdbe-02 1；其余 0；文本 重合的墙体，均块内）"),
         new("TCH_NORTHTHUMB", "TchNorthThumbDecoder",
             "2 有样标本 2/2（arch-s1 1、arch-s3 1；其余 0；北向符号文本串空，空文本记录点亮）"),
+        new("TCH_OPENING", "TchOpeningDecoder",
+            "3 有样标本 348/348（arch-s1 63、arch-s3 265、elec-tdbe-01 20；其余 0；平面轮廓矩形）"),
     };
 
     public static readonly TchSupportMatrix Instance = new();

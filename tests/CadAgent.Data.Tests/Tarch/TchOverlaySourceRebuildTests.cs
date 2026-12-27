@@ -27,6 +27,7 @@ public class TchOverlaySourceRebuildTests
             Assert.True(File.Exists(DrawingSession.WorkingPathFor(dwgCopy)));
             Assert.Equal(40, first.TchOverlay.Walls.Count);
             Assert.Equal(6, first.TchOverlay.DimRecords.Count);
+            Assert.Equal(20, first.TchOverlay.Openings.Count);
 
             // 模拟侧车缺失/损坏（persistedTch=null）的二次打开：working 已存在 → 从源重建 overlay。
             var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, persistedTch: null);
@@ -34,8 +35,10 @@ public class TchOverlaySourceRebuildTests
             Assert.Equal(DrawingSession.WorkingPathFor(dwgCopy), reopened.SourcePath);
             Assert.Equal(40, reopened.TchOverlay.Walls.Count);
             Assert.Equal(6, reopened.TchOverlay.DimRecords.Count);
+            Assert.Equal(20, reopened.TchOverlay.Openings.Count);
             Assert.True(reopened.TchSupport.IsSupported("TCH_WALL"));
             Assert.True(reopened.TchSupport.IsSupported("TCH_DIMENSION2"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_OPENING"));
         }
         finally
         {
@@ -69,6 +72,38 @@ public class TchOverlaySourceRebuildTests
             Assert.True(reopened.TchSupport.IsSupported("TCH_DRAWINGNAME"));
             Assert.Equal(40, reopened.TchOverlay.Walls.Count);
             Assert.Equal(6, reopened.TchOverlay.DimRecords.Count);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [SkippableFact]
+    public void WorkingBranch_PreviousSidecarWithoutOpenings_RebuildsOverlayFromSource()
+    {
+        string? specimen = TarchSpecimens.ElecTdbe01();
+        Skip.If(specimen is null, "elec-tdbe-01.dwg 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-opening").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "elec-tdbe-01.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+            Assert.Equal(20, first.TchOverlay.Openings.Count);
+
+            // Batch 13 旧侧车：walls/dims/texts 齐全，但缺 openings → 源重建补齐 20 门窗轮廓。
+            var prevOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords)
+            {
+                Texts = first.TchOverlay.Texts.ToList(),
+            };
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, prevOverlay);
+
+            Assert.Equal(20, reopened.TchOverlay.Openings.Count);
+            Assert.Equal(40, reopened.TchOverlay.Walls.Count);
+            Assert.Equal(6, reopened.TchOverlay.DimRecords.Count);
+            Assert.True(reopened.TchSupport.IsSupported("TCH_OPENING"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_WALL"));
         }
         finally
         {

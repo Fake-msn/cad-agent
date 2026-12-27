@@ -36,6 +36,41 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_OpeningInjectedAsLockedClosedPolyline_BlockScopedSkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Openings = new[]
+            {
+                new TchGeomRecord("286", "TCH_OPENING", "WINDOW", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[]
+                        {
+                            (102323.857, 290007.94), (102323.857, 290107.94),
+                            (99623.857, 290107.94), (99623.857, 290007.94),
+                        }, true),
+                        new TchGeomPolyline(new[] { (0.0, 0.0) }, true), // <2 点跳过
+                    }),
+                new TchGeomRecord("288", "TCH_OPENING", "WINDOW", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0), (10.0, 0.0), (5.0, -5.0) }, true) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        RenderItem opening = Assert.Single(items);
+        Assert.Equal(RenderKind.Polyline, opening.Kind);
+        Assert.Equal("tch:286:0", opening.Handle);
+        Assert.Equal("WINDOW", opening.Layer);
+        Assert.True(opening.Locked);
+        Assert.True(opening.Closed);
+        Assert.Equal(4, opening.Points.Count);
+        Assert.Equal((102323.857, 290007.94), opening.Points[0]);
+        Assert.Equal((99623.857, 290007.94), opening.Points[3]);
+    }
+
+    [Fact]
     public void Build_DimSegmentsAndLabels_InjectedLocked()
     {
         var run = new TchDimensionRunView(0, 0, 0, 0, 50.0, null,

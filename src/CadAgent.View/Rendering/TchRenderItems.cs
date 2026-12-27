@@ -10,7 +10,7 @@ namespace CadAgent.View.Rendering;
 
 /// <summary>
 /// 解析支持矩阵点亮（渲染侧）：已解 TCH 几何 → 只读 RenderItem（R-4）。
-/// TCH_WALL 折线（仅模型空间）+ TCH_DIMENSION2 量测段线/标注文本（经 DimGeomAdapter.AdaptTarch，
+/// TCH_WALL 折线 + TCH_OPENING 平面轮廓折线（均仅模型空间）+ TCH_DIMENSION2 量测段线/标注文本（经 DimGeomAdapter.AdaptTarch，
 /// dim-audit 同口径；块内/纸面由 AdaptTarch 排除）+ TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER / TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM / TCH_DRAWINGINDEX / TCH_INDEXPOINTER / TCH_AXIS_LABEL / TCH_COORD / TCH_ERRORMSG / TCH_NORTHTHUMB 文本标注
 /// （仅模型空间、非空文本；MULTILEADER 两行以 \n 保留）。
 /// 句柄命名空间 tch:{handle}:{i} / tch:{handle}:{i}:t / tch:{handle}:t；全部 Locked=true。
@@ -30,22 +30,8 @@ public static class TchRenderItems
         if (overlay.IsEmpty) return Array.Empty<RenderItem>();
         var items = new List<RenderItem>();
 
-        foreach (TchGeomRecord wall in overlay.Walls)
-        {
-            if (wall.Space is not null) continue;
-            string layer = wall.Layer ?? "0";
-            uint color = LayerColor(doc, layer);
-            int i = 0;
-            foreach (TchGeomPolyline poly in wall.Polylines)
-            {
-                if (poly.Points.Count < 2) { i++; continue; }
-                items.Add(new RenderItem(
-                    RenderKind.Polyline,
-                    poly.Points.Select(p => (p.X, p.Y)).ToList(),
-                    layer, color, null, 0, 0,
-                    $"{HandlePrefix}{wall.Handle}:{i++}", Closed: poly.Closed, Locked: true));
-            }
-        }
+        AddGeometry(items, doc, overlay.Walls);
+        AddGeometry(items, doc, overlay.Openings);
 
         var scaleByHandle = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         foreach (TarchDecodedRecord rec in overlay.DimRecords)
@@ -98,6 +84,26 @@ public static class TchRenderItems
                 $"{HandlePrefix}{text.Handle}:t", Locked: true));
         }
         return items;
+    }
+
+    private static void AddGeometry(List<RenderItem> items, CadDocument doc, IReadOnlyList<TchGeomRecord> records)
+    {
+        foreach (TchGeomRecord rec in records)
+        {
+            if (rec.Space is not null) continue;
+            string layer = rec.Layer ?? "0";
+            uint color = LayerColor(doc, layer);
+            int i = 0;
+            foreach (TchGeomPolyline poly in rec.Polylines)
+            {
+                if (poly.Points.Count < 2) { i++; continue; }
+                items.Add(new RenderItem(
+                    RenderKind.Polyline,
+                    poly.Points.Select(p => (p.X, p.Y)).ToList(),
+                    layer, color, null, 0, 0,
+                    $"{HandlePrefix}{rec.Handle}:{i++}", Closed: poly.Closed, Locked: true));
+            }
+        }
     }
 
     private static uint LayerColor(CadDocument doc, string layerName)

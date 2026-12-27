@@ -602,6 +602,65 @@ internal static class TchSyntheticPayloads
             TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
     }
 
+    /// <summary>AC1018 V5 TCH_OPENING 类数据流（legacy own=4：insert/宽厚高/旋转/quad/kind/d198/label/labelPos/flag/4 双+段计数/尾段+d210）。</summary>
+    public static TchRawPayload OpeningV5(
+        ulong handle, ulong? layerHandle,
+        double x, double y, double z = 0.0,
+        double width = 1200.0, double thickness = 100.0, double height = 2100.0, double rotation = 0.0,
+        int quad = 3, int kind = 0, double d198 = 0.0, string label = "",
+        int flag = 512, double d258 = 3.5, double d2e0 = 100.0, double d300 = 40.0, double d308 = 40.0,
+        int segCount = 0, int i208 = 0, int s350 = 7, bool b352 = false, string str358 = "",
+        double d360 = 0.0, double d368 = 0.0, double d370 = 0.0, double d378 = 0.0, double d210 = 100.0,
+        double scale = 100.0, byte entityMode = 2, ulong? ownerBlockHandle = null)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8); // ver（legacy 容器）
+        w.BitDouble(scale);
+        w.BitDouble(0.0);
+        w.Bits(0, 8); // tbf
+        w.BitLongZero(); // fieldCnt
+        w.Bits(4, 8); // own=4
+        w.BitDouble(x); w.BitDouble(y); w.BitDouble(z);
+        w.BitDouble(width); w.BitDouble(thickness); w.BitDouble(height); w.BitDouble(rotation);
+        w.Bits((ulong)quad, 8);
+        w.Bits((ulong)kind, 8);
+        w.BitDouble(d198);
+        w.InlineStr(label);
+        w.BitDouble(x + 50.0); w.BitDouble(y + 100.0); w.BitDouble(0.0);
+        WriteOpeningBitShort(w, flag);
+        if ((flag & 1) != 0 || kind == 10) { w.BitDouble(11.0); w.BitDouble(22.0); }
+        if (kind is 6 or 7 or 10)
+        {
+            w.BitDouble(33.0);
+            if (kind is 6 or 10) w.BitDouble(44.0);
+        }
+        w.BitDouble(d258); w.BitDouble(d2e0); w.BitDouble(d300); w.BitDouble(d308);
+        WriteOpeningBitShort(w, segCount);
+        if (i208 == 0) w.BitLongZero(); else w.BitLong8((byte)i208);
+        WriteOpeningBitShort(w, s350);
+        w.Bits(b352 ? 1UL : 0UL, 1);
+        w.InlineStr(str358);
+        w.BitDouble(d360); w.BitDouble(d368); w.BitDouble(d370); w.BitDouble(d378);
+        w.BitDouble(d210);
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_OPENING", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes,
+            EntityMode: entityMode, OwnerBlockHandle: ownerBlockHandle);
+    }
+
+    private static void WriteOpeningBitShort(TchBitWriter w, long v)
+    {
+        if (v == 0) w.Bits(0b10, 2);
+        else if (v == 256) w.Bits(0b11, 2);
+        else if (v is >= 1 and <= 255) w.BitShort8(v);
+        else
+        {
+            w.Bits(0b00, 2);
+            w.Bits((ulong)(v & 0xff), 8);
+            w.Bits((ulong)((v >> 8) & 0xff), 8);
+        }
+    }
+
     /// <summary>AC1027 V10 TCH_DIMENSION2（layout 0：Y=0x76/xor=0；加密串 + 文本流）。</summary>
     public static TchRawPayload Dim2EncV10(
         ulong handle, ulong? layerHandle, double x, double y,

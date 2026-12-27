@@ -82,15 +82,42 @@ public class TchSessionSupportMatrixTests
         var overlay = new TchOverlay(
             new[]
             {
-                new TchGeomRecord("A1", "TCH_OPENING", "WALL", null,
+                new TchGeomRecord("A1", "TCH_SLAB", "WALL", null,
                     new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false) }),
             },
             Array.Empty<TarchDecodedRecord>());
 
         ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
 
-        Assert.False(matrix.IsSupported("TCH_OPENING"));
+        Assert.False(matrix.IsSupported("TCH_SLAB"));
         Assert.False(matrix.IsSupported("TCH_WALL"));
+    }
+
+    [Fact]
+    public void For_OpeningOverlay_LightsOnlyOpening()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Openings = new[]
+            {
+                new TchGeomRecord("286", "TCH_OPENING", "WINDOW", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[]
+                        {
+                            (102323.86, 290007.94), (102323.86, 290107.94),
+                            (99623.86, 290107.94), (99623.86, 290007.94),
+                        }, true),
+                    }),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_OPENING"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+        Assert.False(matrix.IsSupported("TCH_DIMENSION2"));
+        Assert.False(matrix.IsSupported("TCH_TEXT"));
     }
 
     [Fact]
