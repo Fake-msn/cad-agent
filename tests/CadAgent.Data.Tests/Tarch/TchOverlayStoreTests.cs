@@ -30,6 +30,22 @@ public class TchOverlayStoreTests
                 "液位显示仪", 181201.52, 226204.89, 175.0, 0.0),
             new TchTextRecord("11931", "TCH_MULTILEADER", "TEL_LEAD", null,
                 "第一行\n第二行", 1287.76, 220971.92, 350.0, 0.0),
+            new TchTextRecord("118F1", "TCH_DRAWINGNAME", "TEL_SYMB", null,
+                "地下室A区防火分区一火灾报警及消防联动系统图", 10115.24, 202420.34, 700.0, 0.5),
+            new TchTextRecord("10D1", "TCH_ELEVATION", "A-ANN0-ELEV", null,
+                "12.000", 53870.91, 575290.62, 700.0, 0.0),
+            new TchTextRecord("1020B34", "TCH_MTEXT", "A-Text", null,
+                "说明：\n1.多行说明", -309410.43, 242797.95, 646.66, 0.0),
+            new TchTextRecord("A1", "TCH_ARROW", "DIM_SYMB", null,
+                "0.38%", 1000.0, 2000.0, 350.0, 0.0),
+            new TchTextRecord("A1#2", "TCH_ARROW", "DIM_SYMB", null,
+                "185.21", 990.0, 1990.0, 350.0, 0.25),
+            new TchTextRecord("4D24", "TCH_SYMB_SECTION", "DIM_SYMB", null,
+                "1", -5762.09, 33524.69, 525.0, 0.0),
+            new TchTextRecord("4D24#2", "TCH_SYMB_SECTION", "DIM_SYMB", null,
+                "1", 92158.16, 33517.22, 525.0, 0.0),
+            new TchTextRecord("1651", "TCH_RADIUSDIM", "A-ANNO-DIMS", null,
+                "R9000", 79962.41, 4010.59, 450.0, 5.4369),
         },
     };
 
@@ -73,7 +89,7 @@ public class TchOverlayStoreTests
             Assert.Equal(new[] { "100", "200" }, run.MeasurementLabels);
             Assert.Equal(50.0, run.ObjectScale);
 
-            Assert.Equal(2, loaded.Texts.Count);
+            Assert.Equal(10, loaded.Texts.Count);
             TchTextRecord text = loaded.Texts.Single(t => t.DxfClass == "TCH_TEXT");
             Assert.Equal("1551C", text.Handle);
             Assert.Equal("TEL_TEXT", text.Layer);
@@ -86,6 +102,48 @@ public class TchOverlayStoreTests
             Assert.Equal("11931", ml.Handle);
             Assert.Equal("第一行\n第二行", ml.Text);
             Assert.Equal(350.0, ml.Height, 3);
+            TchTextRecord dn = loaded.Texts.Single(t => t.DxfClass == "TCH_DRAWINGNAME");
+            Assert.Equal("118F1", dn.Handle);
+            Assert.Equal("地下室A区防火分区一火灾报警及消防联动系统图", dn.Text);
+            Assert.Equal(700.0, dn.Height, 3);
+            Assert.Equal(0.5, dn.RotationRad, 6);
+            TchTextRecord elev = loaded.Texts.Single(t => t.DxfClass == "TCH_ELEVATION");
+            Assert.Equal("10D1", elev.Handle);
+            Assert.Equal("A-ANN0-ELEV", elev.Layer);
+            Assert.Null(elev.Space);
+            Assert.Equal("12.000", elev.Text);
+            Assert.Equal(53870.91, elev.X, 2);
+            Assert.Equal(575290.62, elev.Y, 2);
+            Assert.Equal(700.0, elev.Height, 3);
+            Assert.Equal(0.0, elev.RotationRad, 6);
+            TchTextRecord mtext = loaded.Texts.Single(t => t.DxfClass == "TCH_MTEXT");
+            Assert.Equal("1020B34", mtext.Handle);
+            Assert.Equal("A-Text", mtext.Layer);
+            Assert.Equal("说明：\n1.多行说明", mtext.Text);
+            Assert.Equal(-309410.43, mtext.X, 2);
+            Assert.Equal(242797.95, mtext.Y, 2);
+            Assert.Equal(646.66, mtext.Height, 2);
+            TchTextRecord arrow1 = loaded.Texts.Single(t => t.Handle == "A1");
+            Assert.Equal("TCH_ARROW", arrow1.DxfClass);
+            Assert.Equal("0.38%", arrow1.Text);
+            Assert.Equal(350.0, arrow1.Height, 3);
+            TchTextRecord arrow2 = loaded.Texts.Single(t => t.Handle == "A1#2");
+            Assert.Equal("185.21", arrow2.Text);
+            Assert.Equal(0.25, arrow2.RotationRad, 6);
+            TchTextRecord sec = loaded.Texts.Single(t => t.Handle == "4D24");
+            Assert.Equal("TCH_SYMB_SECTION", sec.DxfClass);
+            Assert.Equal("1", sec.Text);
+            Assert.Equal(525.0, sec.Height, 3);
+            TchTextRecord sec2 = loaded.Texts.Single(t => t.Handle == "4D24#2");
+            Assert.Equal("TCH_SYMB_SECTION", sec2.DxfClass);
+            Assert.Equal("1", sec2.Text);
+            Assert.Equal(92158.16, sec2.X, 2);
+            Assert.Equal(33517.22, sec2.Y, 2);
+            Assert.Equal(525.0, sec2.Height, 3);
+            TchTextRecord rd = loaded.Texts.Single(t => t.DxfClass == "TCH_RADIUSDIM");
+            Assert.Equal("R9000", rd.Text);
+            Assert.Equal(450.0, rd.Height, 3);
+            Assert.Equal(5.4369, rd.RotationRad, 4);
         }
         finally { Directory.Delete(projectDir, true); }
     }

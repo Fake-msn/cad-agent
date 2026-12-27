@@ -149,6 +149,143 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_DrawingNameTextRecord_InjectedLocked()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("118F1", "TCH_DRAWINGNAME", "TEL_SYMB", null,
+                    "地下室A区防火分区一火灾报警及消防联动系统图", 10115.24, 202420.34, 700.0, 0.0),
+            },
+        };
+
+        RenderItem item = Assert.Single(TchRenderItems.Build(overlay, new CadDocument()));
+
+        Assert.Equal(RenderKind.Text, item.Kind);
+        Assert.Equal("tch:118F1:t", item.Handle);
+        Assert.Equal("地下室A区防火分区一火灾报警及消防联动系统图", item.Text);
+        Assert.Equal(700.0, item.TextHeight, 1);
+        Assert.Equal("TEL_SYMB", item.Layer);
+        Assert.True(item.Locked);
+    }
+
+    [Fact]
+    public void Build_ElevationTextRecord_InjectedLocked_RotationMapped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("C5C", "TCH_ELEVATION", "HT-A-Anno-Elev", null,
+                    "513.50", 17018198.64, 30190613.71, 1050.0, 5.766721769),
+            },
+        };
+
+        RenderItem item = Assert.Single(TchRenderItems.Build(overlay, new CadDocument()));
+
+        Assert.Equal(RenderKind.Text, item.Kind);
+        Assert.Equal("tch:C5C:t", item.Handle);
+        Assert.Equal("513.50", item.Text);
+        Assert.Equal(1050.0, item.TextHeight, 1);
+        Assert.Equal(330.4, item.RotationDeg, 1);
+        Assert.Equal("HT-A-Anno-Elev", item.Layer);
+        Assert.True(item.Locked);
+    }
+
+    [Fact]
+    public void Build_MTextRecord_InjectedLocked_MultilinePreserved()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("1020B34", "TCH_MTEXT", "A-Text", null,
+                    "说明：\n第一行\n第二行", -309410.43, 242797.95, 646.66, 0.0),
+            },
+        };
+
+        RenderItem item = Assert.Single(TchRenderItems.Build(overlay, new CadDocument()));
+
+        Assert.Equal(RenderKind.Text, item.Kind);
+        Assert.Equal("tch:1020B34:t", item.Handle);
+        Assert.Equal("说明：\n第一行\n第二行", item.Text);
+        Assert.Equal(646.66, item.TextHeight, 2);
+        Assert.Equal("A-Text", item.Layer);
+        Assert.True(item.Locked);
+    }
+
+    [Fact]
+    public void Build_ArrowTextRecords_InjectedLocked_PrimaryAndSecondary()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("C62", "TCH_ARROW", "HT-A-Anno-Mark", null,
+                    "0.38%", 17113975.03, 30288442.33, 1050.0, 6.254152787),
+                new TchTextRecord("C62#2", "TCH_ARROW", "HT-A-Anno-Mark", null,
+                    "185.21", 17113648.16, 30287903.76, 1050.0, 6.254152787),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(2, items.Count);
+        Assert.All(items, i => { Assert.Equal(RenderKind.Text, i.Kind); Assert.True(i.Locked); Assert.Equal("HT-A-Anno-Mark", i.Layer); });
+        RenderItem a1 = items.Single(i => i.Handle == "tch:C62:t");
+        Assert.Equal("0.38%", a1.Text);
+        Assert.Equal(1050.0, a1.TextHeight, 1);
+        Assert.Equal(358.34, a1.RotationDeg, 2);
+        RenderItem a2 = items.Single(i => i.Handle == "tch:C62#2:t");
+        Assert.Equal("185.21", a2.Text);
+    }
+
+    [Fact]
+    public void Build_SectionTextRecords_InjectedLocked_TwoEnds()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("2085", "TCH_SYMB_SECTION", "DIM_SYMB", null,
+                    "2", -145411.81, 213302.92, 250.0, 0.0),
+                new TchTextRecord("2085#2", "TCH_SYMB_SECTION", "DIM_SYMB", null,
+                    "2", -132533.91, 213302.92, 250.0, 0.0),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(2, items.Count);
+        Assert.All(items, i => { Assert.Equal(RenderKind.Text, i.Kind); Assert.Equal("DIM_SYMB", i.Layer); Assert.True(i.Locked); Assert.Equal("2", i.Text); });
+        Assert.Contains(items, i => i.Handle == "tch:2085:t");
+        Assert.Contains(items, i => i.Handle == "tch:2085#2:t");
+    }
+
+    [Fact]
+    public void Build_RadiusDimTextRecord_InjectedLocked_RotationMapped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("1651", "TCH_RADIUSDIM", "A-ANNO-DIMS", null,
+                    "R9000", 79962.41, 4010.59, 450.0, 5.4369),
+            },
+        };
+
+        RenderItem item = Assert.Single(TchRenderItems.Build(overlay, new CadDocument()));
+
+        Assert.Equal(RenderKind.Text, item.Kind);
+        Assert.Equal("tch:1651:t", item.Handle);
+        Assert.Equal("R9000", item.Text);
+        Assert.Equal(450.0, item.TextHeight, 1);
+        Assert.Equal("A-ANNO-DIMS", item.Layer);
+        Assert.True(item.Locked);
+    }
+
+    [Fact]
     public void EditRouting_LockedTchTextHandle_ReasonIsTchReadOnly()
     {
         var vp = new LayoutViewportContext("Q1", (0, 0), 100, 100, 100, (0, 0), 0);

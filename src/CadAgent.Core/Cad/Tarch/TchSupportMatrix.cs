@@ -22,6 +22,18 @@ public sealed class TchSupportMatrix : ISupportMatrix
             "5 标本 882/882（arch-s1 240、arch-s2 43、arch-s3 506、elec-tdbe-01 48、elec-tdbe-02 45）"),
         new("TCH_MULTILEADER", "TchMultiLeaderDecoder",
             "5 标本 741/741（arch-s1 166、arch-s2 17、arch-s3 340、elec-tdbe-01 28、elec-tdbe-02 190）"),
+        new("TCH_DRAWINGNAME", "TchDrawingNameDecoder",
+            "5 标本 81/81（arch-s1 32、arch-s2 1、arch-s3 14、elec-tdbe-01 33、elec-tdbe-02 1）"),
+        new("TCH_ELEVATION", "TchElevationDecoder",
+            "5 标本 601/601（arch-s1 320、arch-s2 23、arch-s3 258；elec-tdbe-01/02 0）"),
+        new("TCH_MTEXT", "TchMTextDecoder",
+            "5 标本 37/37（arch-s1 3、arch-s3 33、elec-tdbe-01 1；arch-s2/elec-tdbe-02 0）"),
+        new("TCH_ARROW", "TchArrowDecoder",
+            "3 有样标本 477/477（arch-s1 142、arch-s2 13（另 text2 13）、arch-s3 322；elec-tdbe-01/02 0）"),
+        new("TCH_SYMB_SECTION", "TchSectionDecoder",
+            "2 有样标本 4/4（arch-s1 3、arch-s3 1；其余 0；每条双端 2 记录）"),
+        new("TCH_RADIUSDIM", "TchRadiusDimDecoder",
+            "1 有样标本 arch-s3 85/85（其余 0；legacy own=1 flags=0 默认文本 R9000）"),
     };
 
     public static readonly TchSupportMatrix Instance = new();
