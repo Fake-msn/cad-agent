@@ -8,10 +8,11 @@ namespace CadAgent.Data.Tarch;
 /// DrawingSession DWG 读取顺带解码（零额外读盘，R-3）：从 DwgReader.TchPayloads 解已点亮类产物——
 /// TCH_WALL 几何（TchGeomService.DecodePayloads）+ TCH_DIMENSION2 量测记录（TarchDecodeService.DecodeOne，
 /// 仅留 DimensionRun 有量测者；供 DimGeomAdapter 渲染）+ TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER /
-/// TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM 文本标注
+/// TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM / TCH_DRAWINGINDEX 文本标注
 /// （TchTextDecoder / TchMTextDecoder / TchMultiLeaderDecoder / TchDrawingNameDecoder /
-/// TchElevationDecoder / TchArrowDecoder / TchSectionDecoder / TchRadiusDimDecoder）。
-/// TCH_ARROW 可含 text1/text2 两条记录、TCH_SYMB_SECTION 双端两条记录，次记录句柄加 `#2` 后缀。
+/// TchElevationDecoder / TchArrowDecoder / TchSectionDecoder / TchRadiusDimDecoder / TchDrawingIndexDecoder）。
+/// TCH_ARROW 可含 text1/text2 两条记录、TCH_SYMB_SECTION 双端两条记录、TCH_DRAWINGINDEX 索引/图号/比例最多三条
+/// （次记录句柄加 `#2`/`#3` 后缀）。
 /// 其余类不产物。
 /// </summary>
 public static class TchOverlayDecoder
@@ -39,7 +40,8 @@ public static class TchOverlayDecoder
             bool isArrow = string.Equals(p.DxfClassName, "TCH_ARROW", StringComparison.OrdinalIgnoreCase);
             bool isSection = string.Equals(p.DxfClassName, "TCH_SYMB_SECTION", StringComparison.OrdinalIgnoreCase);
             bool isRadiusDim = string.Equals(p.DxfClassName, "TCH_RADIUSDIM", StringComparison.OrdinalIgnoreCase);
-            if (!isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow && !isSection && !isRadiusDim) continue;
+            bool isDrawingIndex = string.Equals(p.DxfClassName, "TCH_DRAWINGINDEX", StringComparison.OrdinalIgnoreCase);
+            if (!isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow && !isSection && !isRadiusDim && !isDrawingIndex) continue;
             string? layer = p.LayerHandle is ulong lh && layerNames.TryGetValue(lh, out var name) ? name : null;
             string? space = TchSpaceOwnership.Label(p.EntityMode, p.OwnerBlockHandle, blockNames);
             if (isDim)
@@ -71,6 +73,24 @@ public static class TchOverlayDecoder
                 {
                     texts.Add(new TchTextRecord(h + "#2", "TCH_ARROW", layer, space,
                         a2.Text, a2.X, a2.Y, a2.Height, a2.RotationRad));
+                }
+                continue;
+            }
+            if (isDrawingIndex)
+            {
+                TchDrawingIndexGeom? di = TchDrawingIndexDecoder.Decode(p.ClassBytes, p.TextBytes);
+                if (di is null) continue;
+                string h = p.Handle.ToString("X");
+                foreach (TchDrawingIndexText t in di.Texts)
+                {
+                    string handle = t.Role switch
+                    {
+                        TchDrawingIndexDecoder.RoleIndex => h,
+                        TchDrawingIndexDecoder.RoleDrawing => h + "#2",
+                        _ => h + "#3",
+                    };
+                    texts.Add(new TchTextRecord(handle, "TCH_DRAWINGINDEX", layer, space,
+                        t.Text, t.X, t.Y, t.Height, t.RotationRad));
                 }
                 continue;
             }

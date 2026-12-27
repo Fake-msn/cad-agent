@@ -404,6 +404,42 @@ internal static class TchSyntheticPayloads
             TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
     }
 
+    /// <summary>AC1018 V5 TCH_DRAWINGINDEX 类数据流（legacy own=2：索引/图号/比例串 + 中心点）。</summary>
+    public static TchRawPayload DrawingIndexV5(
+        ulong handle, ulong? layerHandle,
+        string indexLabel, string drawingLabel, string scaleText,
+        double x, double y, double scale = 160.0, double paperHeight = 3.5,
+        bool isDrawScale = false, int oldStyle = 2, double d190 = 3.75,
+        double d1d0 = 3.5, double d1d8 = 9.0, double layoutRotation = 0.0)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(scale);
+        w.BitDouble(layoutRotation);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(3, 8);
+        w.BitDouble(paperHeight);
+        w.BitDouble(0.0);
+        w.BitShort8(7);
+        w.Bits(2, 8); // own=2
+        w.RawDouble(x);
+        w.RawDouble(y);
+        w.BitDouble(d190);
+        w.BitDouble(0.0);
+        w.InlineStr(Encoding.ASCII.GetBytes(indexLabel));
+        w.InlineStr(Encoding.ASCII.GetBytes(drawingLabel));
+        w.InlineStr(Encoding.ASCII.GetBytes(scaleText));
+        w.BitDouble(d1d0);
+        w.BitDouble(d1d8);
+        w.Bits(isDrawScale ? 1UL : 0UL, 8);
+        w.Bits((ulong)oldStyle, 8);
+        w.BitDouble(0.0);
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_DRAWINGINDEX", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
+    }
+
     /// <summary>AC1027 V10 TCH_DIMENSION2（layout 0：Y=0x76/xor=0；加密串 + 文本流）。</summary>
     public static TchRawPayload Dim2EncV10(
         ulong handle, ulong? layerHandle, double x, double y,

@@ -314,6 +314,37 @@ public class TchOverlaySourceRebuildTests
         }
     }
 
+    [SkippableFact]
+    public void WorkingBranch_PreviousSidecarWithoutDrawingIndex_RebuildsOverlayFromSource()
+    {
+        string? specimen = TarchSpecimens.ArchS1();
+        Skip.If(specimen is null, "arch-s1 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-di").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "arch-s1.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+            Assert.Equal(81, first.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_DRAWINGINDEX"));
+
+            // 旧侧车口径：其余齐全但缺 TCH_DRAWINGINDEX → 源重建补齐（73 索引 + 8 比例 #3）。
+            var prevOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords)
+            {
+                Texts = first.TchOverlay.Texts.Where(t => t.DxfClass != "TCH_DRAWINGINDEX").ToList(),
+            };
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, prevOverlay);
+
+            Assert.Equal(81, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_DRAWINGINDEX"));
+            Assert.Equal(8, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_DRAWINGINDEX" && t.Handle.EndsWith("#3")));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_DRAWINGINDEX"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_TEXT"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
     [Fact]
     public void WorkingBranch_PersistedCensus_NoOverlaySidecar_SourceMissing_KeepsEmptyOverlay()
     {

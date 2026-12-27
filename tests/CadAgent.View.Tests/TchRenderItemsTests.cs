@@ -286,6 +286,36 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_DrawingIndexTextRecords_InjectedLocked_IndexDrawingAndScale()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("D1", "TCH_DRAWINGINDEX", "DIM_SYMB", null,
+                    "1", 10.0, 300.0, 560.0, 0.0),
+                new TchTextRecord("D1#2", "TCH_DRAWINGINDEX", "DIM_SYMB", null,
+                    "A20", 10.0, -260.0, 560.0, 0.0),
+                new TchTextRecord("D1#3", "TCH_DRAWINGINDEX", "DIM_SYMB", null,
+                    "1:50", 1450.0, 20.0, 560.0, 0.0),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(3, items.Count);
+        Assert.All(items, i => { Assert.Equal(RenderKind.Text, i.Kind); Assert.Equal("DIM_SYMB", i.Layer); Assert.True(i.Locked); });
+        RenderItem idx = items.Single(i => i.Handle == "tch:D1:t");
+        Assert.Equal("1", idx.Text);
+        Assert.Equal(560.0, idx.TextHeight, 1);
+        RenderItem drw = items.Single(i => i.Handle == "tch:D1#2:t");
+        Assert.Equal("A20", drw.Text);
+        RenderItem scale = items.Single(i => i.Handle == "tch:D1#3:t");
+        Assert.Equal("1:50", scale.Text);
+        Assert.Equal(1450.0, scale.Points[0].X, 2);
+    }
+
+    [Fact]
     public void EditRouting_LockedTchTextHandle_ReasonIsTchReadOnly()
     {
         var vp = new LayoutViewportContext("Q1", (0, 0), 100, 100, 100, (0, 0), 0);

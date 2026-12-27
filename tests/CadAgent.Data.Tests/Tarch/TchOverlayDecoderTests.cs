@@ -260,6 +260,36 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_DrawingIndexV5_ReturnsIndexDrawingAndScaleRecords()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.DrawingIndexV5(0xD5, null, "1", "A20", "1:50",
+                10.0, 20.0, scale: 160.0, paperHeight: 3.5,
+                isDrawScale: true, d190: 3.75, d1d0: 3.5, d1d8: 9.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        Assert.Equal(3, overlay.Texts.Count);
+        TchTextRecord idx = overlay.Texts.Single(r => r.Handle == "D5");
+        Assert.Equal("TCH_DRAWINGINDEX", idx.DxfClass);
+        Assert.Equal("1", idx.Text);
+        Assert.Equal(10.0, idx.X, 3);
+        Assert.Equal(300.0, idx.Y, 3); // 中心 + 0.5*字高(560)
+        Assert.Equal(560.0, idx.Height, 3);
+        TchTextRecord drw = overlay.Texts.Single(r => r.Handle == "D5#2");
+        Assert.Equal("A20", drw.Text);
+        Assert.Equal(-260.0, drw.Y, 3); // 中心 - 0.5*字高
+        Assert.Equal(560.0, drw.Height, 3);
+        TchTextRecord scale = overlay.Texts.Single(r => r.Handle == "D5#3");
+        Assert.Equal("1:50", scale.Text);
+        Assert.Equal(1450.0, scale.X, 3); // 10 + 9*160
+        Assert.Equal(20.0, scale.Y, 3);
+        Assert.Equal(560.0, scale.Height, 3);
+    }
+
+    [Fact]
     public void Decode_NoPayloads_ReturnsEmpty()
     {
         Assert.True(TchOverlayDecoder.Decode(Array.Empty<TchRawPayload>(), new CadDocument()).IsEmpty);
