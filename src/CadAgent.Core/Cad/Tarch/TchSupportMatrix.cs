@@ -34,6 +34,18 @@ public sealed class TchSupportMatrix : ISupportMatrix
             "2 有样标本 4/4（arch-s1 3、arch-s3 1；其余 0；每条双端 2 记录）"),
         new("TCH_RADIUSDIM", "TchRadiusDimDecoder",
             "1 有样标本 arch-s3 85/85（其余 0；legacy own=1 flags=0 默认文本 R9000）"),
+        new("TCH_DRAWINGINDEX", "TchDrawingIndexDecoder",
+            "2 有样标本 79/79（arch-s1 73、arch-s3 6；其余 0；索引/图号/比例多记录）"),
+        new("TCH_INDEXPOINTER", "TchIndexPointerDecoder",
+            "2 有样标本 74/74（arch-s1 29、arch-s3 45；其余 0；Up/Down + 索引/图号 + 子索引对多记录）"),
+        new("TCH_AXIS_LABEL", "TchAxisLabelDecoder",
+            "2 有样标本 22/22（arch-s1 20、arch-s3 2；其余 0；轴号标签 53+21 条文本）"),
+        new("TCH_COORD", "TchCoordDecoder",
+            "1 有样标本 arch-s2 15/15（其余 0；X/Y 坐标文本 15×2 条）"),
+        new("TCH_ERRORMSG", "TchPromptMarkDecoder",
+            "2 有样标本 2/2（arch-s3 1、elec-tdbe-02 1；其余 0；文本 重合的墙体，均块内）"),
+        new("TCH_NORTHTHUMB", "TchNorthThumbDecoder",
+            "2 有样标本 2/2（arch-s1 1、arch-s3 1；其余 0；北向符号文本串空，空文本记录点亮）"),
     };
 
     public static readonly TchSupportMatrix Instance = new();

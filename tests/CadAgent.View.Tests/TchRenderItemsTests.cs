@@ -286,6 +286,138 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_DrawingIndexTextRecords_InjectedLocked_IndexDrawingAndScale()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("D1", "TCH_DRAWINGINDEX", "DIM_SYMB", null,
+                    "1", 10.0, 300.0, 560.0, 0.0),
+                new TchTextRecord("D1#2", "TCH_DRAWINGINDEX", "DIM_SYMB", null,
+                    "A20", 10.0, -260.0, 560.0, 0.0),
+                new TchTextRecord("D1#3", "TCH_DRAWINGINDEX", "DIM_SYMB", null,
+                    "1:50", 1450.0, 20.0, 560.0, 0.0),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(3, items.Count);
+        Assert.All(items, i => { Assert.Equal(RenderKind.Text, i.Kind); Assert.Equal("DIM_SYMB", i.Layer); Assert.True(i.Locked); });
+        RenderItem idx = items.Single(i => i.Handle == "tch:D1:t");
+        Assert.Equal("1", idx.Text);
+        Assert.Equal(560.0, idx.TextHeight, 1);
+        RenderItem drw = items.Single(i => i.Handle == "tch:D1#2:t");
+        Assert.Equal("A20", drw.Text);
+        RenderItem scale = items.Single(i => i.Handle == "tch:D1#3:t");
+        Assert.Equal("1:50", scale.Text);
+        Assert.Equal(1450.0, scale.Points[0].X, 2);
+    }
+
+    [Fact]
+    public void Build_IndexPointerTextRecords_InjectedLocked_PrimaryAndSecondary()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("I1", "TCH_INDEXPOINTER", "DIM_SYMB", null,
+                    "UpText", 100.0, 200.0, 350.0, 0.0),
+                new TchTextRecord("I1#2", "TCH_INDEXPOINTER", "DIM_SYMB", null,
+                    "DownText", 100.0, -200.0, 350.0, 0.5),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(2, items.Count);
+        Assert.All(items, i => { Assert.Equal(RenderKind.Text, i.Kind); Assert.Equal("DIM_SYMB", i.Layer); Assert.True(i.Locked); });
+        RenderItem up = items.Single(i => i.Handle == "tch:I1:t");
+        Assert.Equal("UpText", up.Text);
+        Assert.Equal(350.0, up.TextHeight, 1);
+        RenderItem down = items.Single(i => i.Handle == "tch:I1#2:t");
+        Assert.Equal("DownText", down.Text);
+        Assert.Equal(28.65, down.RotationDeg, 2);
+    }
+
+    [Fact]
+    public void Build_AxisLabelTextRecords_InjectedLocked_PrimaryAndSecondary()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("A1", "TCH_AXIS_LABEL", "AXIS", null,
+                    "1-A", 0.0, 10.0, 350.0, 0.0),
+                new TchTextRecord("A1#2", "TCH_AXIS_LABEL", "AXIS", null,
+                    "1-B", 100.0, 10.0, 350.0, 0.25),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(2, items.Count);
+        Assert.All(items, i => { Assert.Equal(RenderKind.Text, i.Kind); Assert.Equal("AXIS", i.Layer); Assert.True(i.Locked); });
+        RenderItem a = items.Single(i => i.Handle == "tch:A1:t");
+        Assert.Equal("1-A", a.Text);
+        Assert.Equal(350.0, a.TextHeight, 1);
+        RenderItem b = items.Single(i => i.Handle == "tch:A1#2:t");
+        Assert.Equal("1-B", b.Text);
+        Assert.Equal(14.32, b.RotationDeg, 2);
+    }
+
+    [Fact]
+    public void Build_CoordTextRecords_InjectedLocked_PrimaryAndSecondary()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("C1", "TCH_COORD", "COORD", null,
+                    "X=1.000", 10.0, 20.0, 1050.0, 0.0),
+                new TchTextRecord("C1#2", "TCH_COORD", "COORD", null,
+                    "Y=2.000", 10.0, -20.0, 1050.0, 0.0),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(2, items.Count);
+        Assert.All(items, i => { Assert.Equal(RenderKind.Text, i.Kind); Assert.Equal("COORD", i.Layer); Assert.True(i.Locked); });
+        RenderItem x = items.Single(i => i.Handle == "tch:C1:t");
+        Assert.Equal("X=1.000", x.Text);
+        Assert.Equal(1050.0, x.TextHeight, 1);
+        RenderItem y = items.Single(i => i.Handle == "tch:C1#2:t");
+        Assert.Equal("Y=2.000", y.Text);
+    }
+
+    [Fact]
+    public void Build_ErrorMsgAndNorthThumbRecords_ErrorRendered_NorthEmptySkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("E1", "TCH_ERRORMSG", "ERR", null,
+                    "重合的墙体", 15799.69, 41199.69, 525.0, 0.0),
+                new TchTextRecord("N1", "TCH_NORTHTHUMB", "SYMB", null,
+                    "", 58773.5, -24332.6, 700.0, 0.0),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        RenderItem item = Assert.Single(items);
+        Assert.Equal(RenderKind.Text, item.Kind);
+        Assert.Equal("tch:E1:t", item.Handle);
+        Assert.Equal("重合的墙体", item.Text);
+        Assert.Equal(525.0, item.TextHeight, 1);
+        Assert.Equal("ERR", item.Layer);
+        Assert.True(item.Locked);
+    }
+
+    [Fact]
     public void EditRouting_LockedTchTextHandle_ReasonIsTchReadOnly()
     {
         var vp = new LayoutViewportContext("Q1", (0, 0), 100, 100, 100, (0, 0), 0);

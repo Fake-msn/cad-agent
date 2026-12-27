@@ -46,6 +46,28 @@ public class TchOverlayStoreTests
                 "1", 92158.16, 33517.22, 525.0, 0.0),
             new TchTextRecord("1651", "TCH_RADIUSDIM", "A-ANNO-DIMS", null,
                 "R9000", 79962.41, 4010.59, 450.0, 5.4369),
+            new TchTextRecord("D1", "TCH_DRAWINGINDEX", "DIM_SYMB", null,
+                "1", 10.0, 20.0, 560.0, 0.0),
+            new TchTextRecord("D1#2", "TCH_DRAWINGINDEX", "DIM_SYMB", null,
+                "A20", 10.0, 20.0, 560.0, 0.0),
+            new TchTextRecord("D1#3", "TCH_DRAWINGINDEX", "DIM_SYMB", null,
+                "1:50", 1450.0, 20.0, 560.0, 0.0),
+            new TchTextRecord("I1", "TCH_INDEXPOINTER", "DIM_SYMB", null,
+                "UpText", 100.0, 200.0, 350.0, 0.0),
+            new TchTextRecord("I1#2", "TCH_INDEXPOINTER", "DIM_SYMB", null,
+                "DownText", 100.0, -200.0, 350.0, 0.0),
+            new TchTextRecord("X1", "TCH_AXIS_LABEL", "AXIS", null,
+                "1-A", 0.0, 10.0, 350.0, 0.0),
+            new TchTextRecord("X1#2", "TCH_AXIS_LABEL", "AXIS", null,
+                "1-B", 100.0, 10.0, 350.0, 0.0),
+            new TchTextRecord("C1", "TCH_COORD", "COORD", null,
+                "X=1.000", 10.0, 20.0, 1050.0, 0.0),
+            new TchTextRecord("C1#2", "TCH_COORD", "COORD", null,
+                "Y=2.000", 10.0, -20.0, 1050.0, 0.0),
+            new TchTextRecord("E1", "TCH_ERRORMSG", "ERR", "block:B1",
+                "重合的墙体", 15799.69, 41199.69, 525.0, 0.0),
+            new TchTextRecord("N1", "TCH_NORTHTHUMB", "SYMB", null,
+                "", 58773.5, -24332.6, 700.0, 0.0),
         },
     };
 
@@ -89,7 +111,7 @@ public class TchOverlayStoreTests
             Assert.Equal(new[] { "100", "200" }, run.MeasurementLabels);
             Assert.Equal(50.0, run.ObjectScale);
 
-            Assert.Equal(10, loaded.Texts.Count);
+            Assert.Equal(21, loaded.Texts.Count);
             TchTextRecord text = loaded.Texts.Single(t => t.DxfClass == "TCH_TEXT");
             Assert.Equal("1551C", text.Handle);
             Assert.Equal("TEL_TEXT", text.Layer);
@@ -144,6 +166,44 @@ public class TchOverlayStoreTests
             Assert.Equal("R9000", rd.Text);
             Assert.Equal(450.0, rd.Height, 3);
             Assert.Equal(5.4369, rd.RotationRad, 4);
+            TchTextRecord di = loaded.Texts.Single(t => t.Handle == "D1");
+            Assert.Equal("TCH_DRAWINGINDEX", di.DxfClass);
+            Assert.Equal("1", di.Text);
+            Assert.Equal(560.0, di.Height, 3);
+            TchTextRecord di2 = loaded.Texts.Single(t => t.Handle == "D1#2");
+            Assert.Equal("A20", di2.Text);
+            TchTextRecord di3 = loaded.Texts.Single(t => t.Handle == "D1#3");
+            Assert.Equal("1:50", di3.Text);
+            Assert.Equal(1450.0, di3.X, 2);
+            TchTextRecord ip = loaded.Texts.Single(t => t.Handle == "I1");
+            Assert.Equal("TCH_INDEXPOINTER", ip.DxfClass);
+            Assert.Equal("UpText", ip.Text);
+            Assert.Equal(350.0, ip.Height, 3);
+            TchTextRecord ip2 = loaded.Texts.Single(t => t.Handle == "I1#2");
+            Assert.Equal("DownText", ip2.Text);
+            TchTextRecord ax = loaded.Texts.Single(t => t.Handle == "X1");
+            Assert.Equal("TCH_AXIS_LABEL", ax.DxfClass);
+            Assert.Equal("AXIS", ax.Layer);
+            Assert.Equal("1-A", ax.Text);
+            Assert.Equal(350.0, ax.Height, 3);
+            TchTextRecord ax2 = loaded.Texts.Single(t => t.Handle == "X1#2");
+            Assert.Equal("1-B", ax2.Text);
+            TchTextRecord co = loaded.Texts.Single(t => t.Handle == "C1");
+            Assert.Equal("TCH_COORD", co.DxfClass);
+            Assert.Equal("COORD", co.Layer);
+            Assert.Equal("X=1.000", co.Text);
+            Assert.Equal(1050.0, co.Height, 3);
+            TchTextRecord co2 = loaded.Texts.Single(t => t.Handle == "C1#2");
+            Assert.Equal("Y=2.000", co2.Text);
+            TchTextRecord em = loaded.Texts.Single(t => t.Handle == "E1");
+            Assert.Equal("TCH_ERRORMSG", em.DxfClass);
+            Assert.Equal("重合的墙体", em.Text);
+            Assert.Equal("block:B1", em.Space);
+            Assert.Equal(525.0, em.Height, 2);
+            TchTextRecord nt = loaded.Texts.Single(t => t.Handle == "N1");
+            Assert.Equal("TCH_NORTHTHUMB", nt.DxfClass);
+            Assert.Equal("", nt.Text); // 空文本记录可往返（渲染跳过）
+            Assert.Equal(700.0, nt.Height, 2);
         }
         finally { Directory.Delete(projectDir, true); }
     }

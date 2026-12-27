@@ -8,10 +8,14 @@ namespace CadAgent.Data.Tarch;
 /// DrawingSession DWG 读取顺带解码（零额外读盘，R-3）：从 DwgReader.TchPayloads 解已点亮类产物——
 /// TCH_WALL 几何（TchGeomService.DecodePayloads）+ TCH_DIMENSION2 量测记录（TarchDecodeService.DecodeOne，
 /// 仅留 DimensionRun 有量测者；供 DimGeomAdapter 渲染）+ TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER /
-/// TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM 文本标注
+/// TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM / TCH_DRAWINGINDEX /
+/// TCH_INDEXPOINTER / TCH_AXIS_LABEL / TCH_COORD / TCH_ERRORMSG / TCH_NORTHTHUMB 文本标注
 /// （TchTextDecoder / TchMTextDecoder / TchMultiLeaderDecoder / TchDrawingNameDecoder /
-/// TchElevationDecoder / TchArrowDecoder / TchSectionDecoder / TchRadiusDimDecoder）。
-/// TCH_ARROW 可含 text1/text2 两条记录、TCH_SYMB_SECTION 双端两条记录，次记录句柄加 `#2` 后缀。
+/// TchElevationDecoder / TchArrowDecoder / TchSectionDecoder / TchRadiusDimDecoder / TchDrawingIndexDecoder /
+/// TchIndexPointerDecoder / TchAxisLabelDecoder / TchCoordDecoder / TchPromptMarkDecoder / TchNorthThumbDecoder）。
+/// TCH_ARROW 可含 text1/text2 两条记录、TCH_SYMB_SECTION 双端两条记录、TCH_DRAWINGINDEX 索引/图号/比例最多三条（`#2`/`#3`）、
+/// TCH_INDEXPOINTER / TCH_AXIS_LABEL 依次多记录（`#2`..）、TCH_COORD 坐标 X/Y 两条（`#2`）。
+/// TCH_NORTHTHUMB 无可见文本（标本串空）：空文本记录承载锚点参数以点亮矩阵（渲染跳过空文本）。
 /// 其余类不产物。
 /// </summary>
 public static class TchOverlayDecoder
@@ -39,7 +43,13 @@ public static class TchOverlayDecoder
             bool isArrow = string.Equals(p.DxfClassName, "TCH_ARROW", StringComparison.OrdinalIgnoreCase);
             bool isSection = string.Equals(p.DxfClassName, "TCH_SYMB_SECTION", StringComparison.OrdinalIgnoreCase);
             bool isRadiusDim = string.Equals(p.DxfClassName, "TCH_RADIUSDIM", StringComparison.OrdinalIgnoreCase);
-            if (!isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow && !isSection && !isRadiusDim) continue;
+            bool isDrawingIndex = string.Equals(p.DxfClassName, "TCH_DRAWINGINDEX", StringComparison.OrdinalIgnoreCase);
+            bool isIndexPointer = string.Equals(p.DxfClassName, "TCH_INDEXPOINTER", StringComparison.OrdinalIgnoreCase);
+            bool isAxisLabel = string.Equals(p.DxfClassName, "TCH_AXIS_LABEL", StringComparison.OrdinalIgnoreCase);
+            bool isCoord = string.Equals(p.DxfClassName, "TCH_COORD", StringComparison.OrdinalIgnoreCase);
+            bool isErrorMsg = string.Equals(p.DxfClassName, "TCH_ERRORMSG", StringComparison.OrdinalIgnoreCase);
+            bool isNorthThumb = string.Equals(p.DxfClassName, "TCH_NORTHTHUMB", StringComparison.OrdinalIgnoreCase);
+            if (!isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow && !isSection && !isRadiusDim && !isDrawingIndex && !isIndexPointer && !isAxisLabel && !isCoord && !isErrorMsg && !isNorthThumb) continue;
             string? layer = p.LayerHandle is ulong lh && layerNames.TryGetValue(lh, out var name) ? name : null;
             string? space = TchSpaceOwnership.Label(p.EntityMode, p.OwnerBlockHandle, blockNames);
             if (isDim)
@@ -72,6 +82,79 @@ public static class TchOverlayDecoder
                     texts.Add(new TchTextRecord(h + "#2", "TCH_ARROW", layer, space,
                         a2.Text, a2.X, a2.Y, a2.Height, a2.RotationRad));
                 }
+                continue;
+            }
+            if (isDrawingIndex)
+            {
+                TchDrawingIndexGeom? di = TchDrawingIndexDecoder.Decode(p.ClassBytes, p.TextBytes);
+                if (di is null) continue;
+                string h = p.Handle.ToString("X");
+                foreach (TchDrawingIndexText t in di.Texts)
+                {
+                    string handle = t.Role switch
+                    {
+                        TchDrawingIndexDecoder.RoleIndex => h,
+                        TchDrawingIndexDecoder.RoleDrawing => h + "#2",
+                        _ => h + "#3",
+                    };
+                    texts.Add(new TchTextRecord(handle, "TCH_DRAWINGINDEX", layer, space,
+                        t.Text, t.X, t.Y, t.Height, t.RotationRad));
+                }
+                continue;
+            }
+            if (isIndexPointer)
+            {
+                TchIndexPointerGeom? ip = TchIndexPointerDecoder.Decode(p.ClassBytes, p.TextBytes);
+                if (ip is null) continue;
+                string h = p.Handle.ToString("X");
+                for (int i = 0; i < ip.Texts.Count; i++)
+                {
+                    TchIndexPointerText t = ip.Texts[i];
+                    string handle = i == 0 ? h : h + "#" + (i + 1);
+                    texts.Add(new TchTextRecord(handle, "TCH_INDEXPOINTER", layer, space,
+                        t.Text, t.X, t.Y, t.Height, t.RotationRad));
+                }
+                continue;
+            }
+            if (isAxisLabel)
+            {
+                TchAxisLabelGeom? ax = TchAxisLabelDecoder.Decode(p.ClassBytes, p.TextBytes);
+                if (ax is null) continue;
+                string h = p.Handle.ToString("X");
+                for (int i = 0; i < ax.Texts.Count; i++)
+                {
+                    TchAxisLabelText t = ax.Texts[i];
+                    string handle = i == 0 ? h : h + "#" + (i + 1);
+                    texts.Add(new TchTextRecord(handle, "TCH_AXIS_LABEL", layer, space,
+                        t.Text, t.X, t.Y, t.Height, t.RotationRad));
+                }
+                continue;
+            }
+            if (isCoord)
+            {
+                TchCoordGeom? cg = TchCoordDecoder.Decode(p.ClassBytes, p.TextBytes);
+                if (cg is null) continue;
+                string h = p.Handle.ToString("X");
+                texts.Add(new TchTextRecord(h, "TCH_COORD", layer, space,
+                    cg.Text1, cg.Texts[0].X, cg.Texts[0].Y, cg.Texts[0].Height, cg.Texts[0].RotationRad));
+                texts.Add(new TchTextRecord(h + "#2", "TCH_COORD", layer, space,
+                    cg.Text2, cg.Texts[1].X, cg.Texts[1].Y, cg.Texts[1].Height, cg.Texts[1].RotationRad));
+                continue;
+            }
+            if (isErrorMsg)
+            {
+                TchPromptMarkGeom? pm = TchPromptMarkDecoder.Decode(p.ClassBytes, p.TextBytes);
+                if (pm is null) continue;
+                texts.Add(new TchTextRecord(p.Handle.ToString("X"), "TCH_ERRORMSG", layer, space,
+                    pm.Text, pm.X, pm.Y, pm.Height, pm.RotationRad));
+                continue;
+            }
+            if (isNorthThumb)
+            {
+                TchNorthThumbGeom? nt = TchNorthThumbDecoder.Decode(p.ClassBytes, p.TextBytes);
+                if (nt is null) continue;
+                texts.Add(new TchTextRecord(p.Handle.ToString("X"), "TCH_NORTHTHUMB", layer, space,
+                    nt.Text, nt.X, nt.Y, nt.PaperHeight * nt.ScaleFactor, nt.RotationRad));
                 continue;
             }
             TchTextGeom? geom = isText

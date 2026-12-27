@@ -114,6 +114,11 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
 - **TCH_ARROW**（s1 142、s2 13、s3 322 = 477，另 s2 text2 13）：**已完成（Batch 6）**，见 `docs/superpowers/specs/2026-12-26-tch-arrow-design.md`（477/477 全解，text1/text2、存储点位/V8 零哨兵默认点位、GetTextBaseDir 旋转入 overlay 与渲染）。
 - **TCH_SYMB_SECTION**（s1 3、s3 1 = 4）：**已完成（Batch 7）**，见 `docs/superpowers/specs/2026-12-26-tch-section-design.md`（4/4 全解，text1 双端记录、V8 默认点位公式入 overlay 与渲染；索引 text2 标本空未点亮）。
 - **TCH_RADIUSDIM**（s3 85 = 85）：**已完成（Batch 8）**，见 `docs/superpowers/specs/2026-12-26-tch-radiusdim-design.md`（85/85 全解，legacy own=1、flags=0 默认文本 `R<半径>` 重建入 overlay 与渲染）。
+- **TCH_DRAWINGINDEX**（s1 73、s3 6 = 79）：**已完成（Batch 9）**，见 `docs/superpowers/specs/2026-12-27-tch-drawingindex-design.md`（79/79 全解；索引/图号/比例文本入 overlay 与渲染，arch-s1 81 条、arch-s3 12 条记录；XDataMap 图名/数字样式分支标本空留后续）。
+- **TCH_INDEXPOINTER**（s1 29、s3 45 = 74）：**已完成（Batch 10）**，见 `docs/superpowers/specs/2026-12-28-tch-indexpointer-design.md`（74/74 全解；Up/Down + 索引/图号 + 子索引对入 overlay 与渲染，208 条记录；`TEntityFields` 支持 type 208；几何/XDataMap 样式留后续）。
+- **TCH_AXIS_LABEL**（s1 20、s3 2 = 22）：**已完成（Batch 11）**，见 `docs/superpowers/specs/2026-12-28-tch-axislabel-design.md`（22/22 全解；74 条标签文本入 overlay 与渲染；几何/精确轴点排布留后续）。
+- **TCH_COORD**（s2 15 = 15）：**已完成（Batch 12）**，见 `docs/superpowers/specs/2026-12-28-tch-coord-design.md`（15/15 全解；X/Y 坐标文本 30 条入 overlay 与渲染；新路/几何留后续）。
+- **TCH_ERRORMSG**（s3 1、elec-02 1 = 2）与 **TCH_NORTHTHUMB**（s1 1、s3 1 = 2）：**已完成（Batch 13）**，见 `docs/superpowers/specs/2026-12-28-tch-nonvisible-text-design.md`（2/2 + 2/2 全解；ERRORMSG 文本 重合的墙体 入 overlay 与渲染；NORTHTHUMB 空文本元数据记录点亮、渲染跳过；几何类留后续）。至此 census 15 个纯标注/文本类全部点亮。
 - **其余文本/标注类**与**几何类**：按 §0 清单逐类 RE；几何类沿用 `TCH_WALL`/`TCH_DIMENSION2` 的 Ghidra 字段序 + 合成编码单测路径。
 
 ## 3. 实现设计（Batch 1）
