@@ -403,6 +403,35 @@ public class TchOverlaySourceRebuildTests
         }
     }
 
+    [SkippableFact]
+    public void WorkingBranch_PreviousSidecarWithoutCoord_RebuildsOverlayFromSource()
+    {
+        string? specimen = TarchSpecimens.ArchS2();
+        Skip.If(specimen is null, "arch-s2 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-co").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "arch-s2.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+            Assert.Equal(30, first.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_COORD"));
+
+            var prevOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords)
+            {
+                Texts = first.TchOverlay.Texts.Where(t => t.DxfClass != "TCH_COORD").ToList(),
+            };
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, prevOverlay);
+
+            Assert.Equal(30, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_COORD"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_COORD"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_ARROW"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
     [Fact]
     public void WorkingBranch_PersistedCensus_NoOverlaySidecar_SourceMissing_KeepsEmptyOverlay()
     {

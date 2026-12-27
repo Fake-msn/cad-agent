@@ -9,11 +9,11 @@ namespace CadAgent.Data.Tarch;
 /// TCH_WALL 几何（TchGeomService.DecodePayloads）+ TCH_DIMENSION2 量测记录（TarchDecodeService.DecodeOne，
 /// 仅留 DimensionRun 有量测者；供 DimGeomAdapter 渲染）+ TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER /
 /// TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM / TCH_DRAWINGINDEX /
-/// TCH_INDEXPOINTER / TCH_AXIS_LABEL 文本标注（TchTextDecoder / TchMTextDecoder / TchMultiLeaderDecoder /
+/// TCH_INDEXPOINTER / TCH_AXIS_LABEL / TCH_COORD 文本标注（TchTextDecoder / TchMTextDecoder / TchMultiLeaderDecoder /
 /// TchDrawingNameDecoder / TchElevationDecoder / TchArrowDecoder / TchSectionDecoder / TchRadiusDimDecoder /
-/// TchDrawingIndexDecoder / TchIndexPointerDecoder / TchAxisLabelDecoder）。TCH_ARROW 可含 text1/text2 两条记录、
+/// TchDrawingIndexDecoder / TchIndexPointerDecoder / TchAxisLabelDecoder / TchCoordDecoder）。TCH_ARROW 可含 text1/text2 两条记录、
 /// TCH_SYMB_SECTION 双端两条记录、TCH_DRAWINGINDEX 索引/图号/比例最多三条（`#2`/`#3`）、
-/// TCH_INDEXPOINTER / TCH_AXIS_LABEL 依次多记录（`#2`..）。
+/// TCH_INDEXPOINTER / TCH_AXIS_LABEL 依次多记录（`#2`..）、TCH_COORD 坐标 X/Y 两条（`#2`）。
 /// 其余类不产物。
 /// </summary>
 public static class TchOverlayDecoder
@@ -44,7 +44,8 @@ public static class TchOverlayDecoder
             bool isDrawingIndex = string.Equals(p.DxfClassName, "TCH_DRAWINGINDEX", StringComparison.OrdinalIgnoreCase);
             bool isIndexPointer = string.Equals(p.DxfClassName, "TCH_INDEXPOINTER", StringComparison.OrdinalIgnoreCase);
             bool isAxisLabel = string.Equals(p.DxfClassName, "TCH_AXIS_LABEL", StringComparison.OrdinalIgnoreCase);
-            if (!isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow && !isSection && !isRadiusDim && !isDrawingIndex && !isIndexPointer && !isAxisLabel) continue;
+            bool isCoord = string.Equals(p.DxfClassName, "TCH_COORD", StringComparison.OrdinalIgnoreCase);
+            if (!isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow && !isSection && !isRadiusDim && !isDrawingIndex && !isIndexPointer && !isAxisLabel && !isCoord) continue;
             string? layer = p.LayerHandle is ulong lh && layerNames.TryGetValue(lh, out var name) ? name : null;
             string? space = TchSpaceOwnership.Label(p.EntityMode, p.OwnerBlockHandle, blockNames);
             if (isDim)
@@ -123,6 +124,17 @@ public static class TchOverlayDecoder
                     texts.Add(new TchTextRecord(handle, "TCH_AXIS_LABEL", layer, space,
                         t.Text, t.X, t.Y, t.Height, t.RotationRad));
                 }
+                continue;
+            }
+            if (isCoord)
+            {
+                TchCoordGeom? cg = TchCoordDecoder.Decode(p.ClassBytes, p.TextBytes);
+                if (cg is null) continue;
+                string h = p.Handle.ToString("X");
+                texts.Add(new TchTextRecord(h, "TCH_COORD", layer, space,
+                    cg.Text1, cg.Texts[0].X, cg.Texts[0].Y, cg.Texts[0].Height, cg.Texts[0].RotationRad));
+                texts.Add(new TchTextRecord(h + "#2", "TCH_COORD", layer, space,
+                    cg.Text2, cg.Texts[1].X, cg.Texts[1].Y, cg.Texts[1].Height, cg.Texts[1].RotationRad));
                 continue;
             }
             TchTextGeom? geom = isText

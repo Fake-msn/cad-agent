@@ -525,6 +525,36 @@ internal static class TchSyntheticPayloads
             TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
     }
 
+    /// <summary>AC1018 V5 TCH_COORD 类数据流（legacy own=4：坐标文本 X/Y）。</summary>
+    public static TchRawPayload CoordV5(
+        ulong handle, ulong? layerHandle,
+        double x, double y, double bx = 100.0, double by = 200.0,
+        double scale = 300.0, double paperHeight = 3.5, double layoutRotation = 0.0,
+        int b178 = 0x30, int b179 = 0)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(scale);
+        w.BitDouble(layoutRotation);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(3, 8);
+        w.BitDouble(paperHeight);
+        w.BitDouble(0.0);
+        w.BitShort8(7);
+        w.Bits(4, 8); // own=4
+        w.Bits((ulong)b178, 8);
+        w.Bits((ulong)b179, 8);
+        w.RawDouble(x); w.RawDouble(y);       // p180
+        w.RawDouble(x); w.RawDouble(y);       // p198（显示坐标值）
+        w.RawDouble(bx); w.RawDouble(by);     // p1b0
+        w.Bits(0, 8);                         // c8
+        w.BitDouble(-1000.0);                 // d1d0
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_COORD", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
+    }
+
     /// <summary>AC1027 V10 TCH_DIMENSION2（layout 0：Y=0x76/xor=0；加密串 + 文本流）。</summary>
     public static TchRawPayload Dim2EncV10(
         ulong handle, ulong? layerHandle, double x, double y,

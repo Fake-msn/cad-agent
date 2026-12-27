@@ -368,6 +368,31 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_CoordTextRecords_InjectedLocked_PrimaryAndSecondary()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("C1", "TCH_COORD", "COORD", null,
+                    "X=1.000", 10.0, 20.0, 1050.0, 0.0),
+                new TchTextRecord("C1#2", "TCH_COORD", "COORD", null,
+                    "Y=2.000", 10.0, -20.0, 1050.0, 0.0),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(2, items.Count);
+        Assert.All(items, i => { Assert.Equal(RenderKind.Text, i.Kind); Assert.Equal("COORD", i.Layer); Assert.True(i.Locked); });
+        RenderItem x = items.Single(i => i.Handle == "tch:C1:t");
+        Assert.Equal("X=1.000", x.Text);
+        Assert.Equal(1050.0, x.TextHeight, 1);
+        RenderItem y = items.Single(i => i.Handle == "tch:C1#2:t");
+        Assert.Equal("Y=2.000", y.Text);
+    }
+
+    [Fact]
     public void EditRouting_LockedTchTextHandle_ReasonIsTchReadOnly()
     {
         var vp = new LayoutViewportContext("Q1", (0, 0), 100, 100, 100, (0, 0), 0);

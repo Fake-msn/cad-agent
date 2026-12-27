@@ -350,6 +350,28 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_CoordV5_ReturnsXAndYTextRecords()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.CoordV5(0xE9, null, 17065.628988, 30280.211448, bx: 100.0, by: 200.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        Assert.Equal(2, overlay.Texts.Count);
+        TchTextRecord x = overlay.Texts.Single(r => r.Handle == "E9");
+        Assert.Equal("TCH_COORD", x.DxfClass);
+        Assert.Equal("X=17065.629", x.Text);
+        Assert.Equal(100.0, x.X, 3);
+        Assert.Equal(725.0, x.Y, 3);
+        Assert.Equal(1050.0, x.Height, 3);
+        TchTextRecord y = overlay.Texts.Single(r => r.Handle == "E9#2");
+        Assert.Equal("Y=30280.211", y.Text);
+        Assert.Equal(-325.0, y.Y, 3);
+    }
+
+    [Fact]
     public void Decode_NoPayloads_ReturnsEmpty()
     {
         Assert.True(TchOverlayDecoder.Decode(Array.Empty<TchRawPayload>(), new CadDocument()).IsEmpty);
