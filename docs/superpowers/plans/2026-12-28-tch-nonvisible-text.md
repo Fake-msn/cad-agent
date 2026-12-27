@@ -29,4 +29,4 @@
 
 ### Task 5: 文档与门禁
 - [x] 新建 spec（字段序、披露、样本表）与本计划；父 spec §2.2 回填 Batch 13 状态。
-- [x] 全量门禁 `dotnet test CadAgent.sln -v minimal` 绿（4953/0/47）；临时探针删除；提交。
+- [x] 全量门禁 `dotnet test CadAgent.sln -v minimal` 绿（4966/0/47，含 PR #72 审查补强）；临时探针删除；提交。
