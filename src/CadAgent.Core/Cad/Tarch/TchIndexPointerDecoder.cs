@@ -281,7 +281,8 @@ public static class TchIndexPointerDecoder
         AddLabelPair(texts, RoleIndex, RoleDrawing, index, drawing, bx, by, height, rotation);
 
         double spacing = 2.0 * Math.Max(0.0, v1b0) * scale;
-        int n = Math.Min(list1.Count, list2.Count);
+        if (list1.Count != list2.Count) return null;
+        int n = list1.Count;
         for (int i = 1; i <= n; i++)
         {
             double cx = bx + Math.Cos(layoutRotation) * spacing * i;

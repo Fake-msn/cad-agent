@@ -111,5 +111,6 @@ own == 3（V8/V10 新路；arch-s1 实测）：
 
 - **Batch 13 交付**：`TchPromptMarkDecoder`、`TchNorthThumbDecoder`；两类入 overlay/矩阵；旧侧车缺类源重建；`SupportMatrixNotesTests` 告警路径改用矩阵桩。
 - **标本实测**：`TCH_ERRORMSG` 2/2（arch-s3 + elec-02，文本 `重合的墙体`，均块内）、`TCH_NORTHTHUMB` 2/2（arch-s1 V8 + arch-s3 legacy，空文本元数据记录）；样本表断言全绿。
-- **门禁**：`dotnet test CadAgent.sln -v minimal` 全绿——**4953 通过 / 0 失败 / 47 跳过**（总计 5000；Core 994、Data 1760、View 917、Cli 615 等 11 项目全过；上一基线 Batch 12 为 4923/0/47，本批 +30 用例）。
+- **门禁**：`dotnet test CadAgent.sln -v minimal` 全绿——**4966 通过 / 0 失败 / 47 跳过**（总计 5013；Core 1005、Data 1762、View 917、Cli 615 等 11 项目全过；含 PR #72 ISTQB 审查补强 +13 用例）。
+- **PR #72 审查补强**：`TCHOverlayDecoder` 的 NORTHTHUMB 记录字高改用 `nt.PaperHeight * nt.ScaleFactor`（去除重复常量）；会话矩阵两类点亮测试拆分为各自独占用例。
 - **未决/后续**：`TCH_ERRORMSG` 新路、两类符号几何、其余几何类；至此 census 15 个纯标注/文本类全部点亮。

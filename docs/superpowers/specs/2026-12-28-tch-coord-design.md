@@ -69,7 +69,7 @@ own == 7（V8/V10 新路）：TDReadItem 加密流字段序已知，但 5 标本
 | arch-s2 | A23 | X=17078.004 | 17077046.98 | 30287340.19 | 1050 | 5.7667 |
 | arch-s2 | A23#2 | Y=30283.321 | 17077046.98 | 30286290.19 | 1050 | 5.7667 |
 | arch-s2 | 1B4C | X=17065.629 | 13.96 | 8.45 | 1.05 | 5.7667（块内） |
-| arch-s2 | 1B4C#2 | Y=30280.211 | 13.96 | 6.87 | 1.05 | 5.7667（块内） |
+| arch-s2 | 1B4C#2 | Y=30280.211 | 13.96 | 7.40 | 1.05 | 5.7667（块内） |
 
 ## 3. 实现设计
 
@@ -80,7 +80,7 @@ own == 7（V8/V10 新路）：TDReadItem 加密流字段序已知，但 5 标本
 
 ## 4. 验收与测试
 
-- Core 8 例：默认 X/Y 格式化与字段、IsAB+精度+旋转、own=2 默认、own=6 尾字段、字段表未知、全前缀截断、own/非有限、ver7/8/10 fail-closed。
+- Core 12 例（含 ver7/8/10 理论 3 例）：默认 X/Y 格式化与字段、IsAB+精度+旋转、own=2/own=3/own=5/own=6 默认与尾字段、字段表未知、全前缀截断、own/非有限、ver7/8/10 fail-closed。
 - Data：arch-s2 15/15（30 记录，含块内 1B4C）；零分母 4 标本；overlay 合成 `CoordV5` 2 记录；侧车 19 文本往返；会话矩阵独占点亮；arch-s2 旧侧车缺失重建 30 条。
 - View：Coord 文本图元 Locked/层映射；`SupportMatrixNotesTests` 未点亮标注夹具改 `TCH_ERRORMSG`；LightUp elec-01 不受影响（该标本 0 实例）。
 - 全量门禁见 §6 closure。
@@ -100,4 +100,5 @@ own == 7（V8/V10 新路）：TDReadItem 加密流字段序已知，但 5 标本
 - **Batch 12 交付**：`TchCoordDecoder`（legacy own 2..6；X/Y 坐标格式化）；Coord 入 overlay/矩阵/渲染文本；旧侧车缺类源重建。
 - **标本实测**：arch-s2 **15/15** 解出，overlay 30 条记录（15×X/Y）；样本表断言全绿。
 - **门禁**：`dotnet test CadAgent.sln -v minimal` **4923 通过 / 0 失败 / 47 跳过**（Core 975、Data 1750、View 916、Cli 615 等 11 项目全绿）；临时探针已删。
+- **PR #72 审查修正**：样本表 `arch-s2 1B4C#2` Y 值 6.87→7.40（8.45−1.05），标本测试补 `blkY.X/Y/Height` 与相对不变量断言；补 own=3/own=5 用例。
 - **未决/后续**：新路（ver≥7/own=7）解码、引线/箭头几何与精确 MultiLeader 文本排布、`p1e0/TextNumber` 派生重算；非可见标注类 `TCH_ERRORMSG`/`TCH_NORTHTHUMB` 与几何类留后续。

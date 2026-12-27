@@ -73,6 +73,10 @@ public class TchCoordSpecimenTests
         Assert.NotNull(blkX.Space);
         TchTextRecord blkY = Find(records, "1B4C#2");
         Assert.Equal("Y=30280.211", blkY.Text);
+        Assert.Equal(13.96, blkY.X, 2);
+        Assert.Equal(7.40, blkY.Y, 2); // 拐点 7.925 − 0.5×1.05
+        Assert.Equal(1.05, blkY.Height, 3);
+        Assert.Equal(blkX.Y - blkX.Height, blkY.Y, 3);
         Assert.NotNull(blkY.Space);
     }
 

@@ -154,7 +154,7 @@ public static class TchOverlayDecoder
                 TchNorthThumbGeom? nt = TchNorthThumbDecoder.Decode(p.ClassBytes, p.TextBytes);
                 if (nt is null) continue;
                 texts.Add(new TchTextRecord(p.Handle.ToString("X"), "TCH_NORTHTHUMB", layer, space,
-                    nt.Text, nt.X, nt.Y, 3.5 * nt.ScaleFactor, nt.RotationRad));
+                    nt.Text, nt.X, nt.Y, nt.PaperHeight * nt.ScaleFactor, nt.RotationRad));
                 continue;
             }
             TchTextGeom? geom = isText

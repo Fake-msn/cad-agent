@@ -31,6 +31,14 @@ public class TchIndexPointerDecoderTests
         w.BitShort8(201);
     }
 
+    private static void WriteShort(TchTestBitWriter w, int v)
+    {
+        if (v >= 0 && v <= 255) { w.BitShort8(v); return; }
+        w.Bits(0, 2);
+        w.Bits((ulong)(v & 0xff), 8);
+        w.Bits((ulong)((v >> 8) & 0xff), 8);
+    }
+
     private static byte[] BuildLegacy(
         int ver = 5, int own = 3, double scale = 100.0, double layoutRotation = 0.0,
         double paperHeight = 3.5, double textRotation = 0.0,
@@ -39,7 +47,7 @@ public class TchIndexPointerDecoderTests
         string index = "1", string drawing = "DT01", string up = "UpText", string down = "DownText",
         string[]? list1 = null, string[]? list2 = null,
         double v268 = -1000.0, double v278 = 0.0, int v270 = 3, double v310 = 0.0, string text3 = "",
-        int fieldMode = 0)
+        int fieldMode = 0, int polyCount = 0)
     {
         list1 ??= new[] { "4" };
         list2 ??= new[] { "5a" };
@@ -77,7 +85,7 @@ public class TchIndexPointerDecoderTests
             w.BitDouble(v278);
             w.Bits((ulong)v270, 8);
             w.Bits(0, 8); // poly flag
-            w.BitShort8(0); // point count
+            WriteShort(w, polyCount); // point count
             w.BitDouble(v310);
             w.InlineStr(Encoding.ASCII.GetBytes(text3));
         }
@@ -166,6 +174,46 @@ public class TchIndexPointerDecoderTests
         Assert.Equal(3, g.Style270);
         Assert.Equal("", g.Text3);
         Assert.Equal(2, g.Texts.Count);
+    }
+
+    [Fact]
+    public void Decode_LegacyOwn2_DecodesListsWithDefaults()
+    {
+        TchIndexPointerGeom? g = TchIndexPointerDecoder.Decode(
+            BuildLegacy(own: 2, text3: "ignored", v268: 12.0, v270: 9, v310: 5.0), null);
+
+        Assert.NotNull(g);
+        Assert.Equal(3, g!.Style270);
+        Assert.Equal("", g.Text3);
+        Assert.Equal(0.0, g.BaseLen2Raw, 6);
+        Assert.Equal(new[] { "4" }, g.SubDrawings);
+        Assert.Equal(new[] { "5a" }, g.SubIndexes);
+        Assert.Equal(6, g.Texts.Count);
+    }
+
+    [Fact]
+    public void Decode_LegacyMismatchedListLengths_ReturnsNull()
+    {
+        Assert.Null(TchIndexPointerDecoder.Decode(
+            BuildLegacy(own: 3, list1: new[] { "4", "4b" }, list2: new[] { "5a" }), null));
+        Assert.Null(TchIndexPointerDecoder.Decode(
+            BuildLegacy(own: 3, list1: new[] { "4" }, list2: new[] { "5a", "5b" }), null));
+    }
+
+    [Fact]
+    public void Decode_LegacyPolyCountOverCap_ReturnsNull()
+    {
+        Assert.Null(TchIndexPointerDecoder.Decode(BuildLegacy(own: 4, polyCount: 2049), null));
+    }
+
+    [Fact]
+    public void Decode_V8Stream_ListCountOverByte_ReturnsNull()
+    {
+        var many = new string[256];
+        Array.Fill(many, "x");
+        var (main, text) = BuildStream(list1: many, list2: Array.Empty<string>());
+
+        Assert.Null(TchIndexPointerDecoder.Decode(main, text));
     }
 
     [Fact]

@@ -271,6 +271,7 @@ public static class TchAxisLabelDecoder
             double x = a.X + (b.X - a.X) * t;
             double y = a.Y + (b.Y - a.Y) * t;
             if (!double.IsFinite(x) || !double.IsFinite(y)) return null;
+            if (string.IsNullOrWhiteSpace(labels[i].Text)) continue;
             texts.Add(new TchAxisLabelText(labels[i].Text, x, y, height, rotation));
         }
         return new TchAxisLabelGeom(own, f150, a.X, a.Y, b.X, b.Y, bulge, labels,

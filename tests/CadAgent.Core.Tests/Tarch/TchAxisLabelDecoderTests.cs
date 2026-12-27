@@ -159,6 +159,82 @@ public class TchAxisLabelDecoderTests
     }
 
     [Fact]
+    public void Decode_LegacyOwn1_AppliesDefaults()
+    {
+        TchAxisLabelGeom? g = TchAxisLabelDecoder.Decode(
+            BuildLegacy(own: 1, f150: 12, v1e8: 33.0, labels: new[] { new LabelSpec("A") }), null);
+
+        Assert.NotNull(g);
+        Assert.Equal(1, g!.OwnVersion);
+        Assert.Equal(12, g.F150);
+        Assert.Equal(33.0, g.V1F0, 6);
+        Assert.Equal(0, g.U210);
+        Assert.Equal(0, g.U212);
+        Assert.Equal(60.0, Assert.Single(g.Texts).X, 3);
+    }
+
+    [Fact]
+    public void Decode_LegacyOwn3_ReadsShortF150AndFlagsWithDefaults()
+    {
+        var labels = new[]
+        {
+            new LabelSpec("1-A", 0x80, 1.0, D1: 5.0),
+            new LabelSpec("1-B", 0, 2.0),
+        };
+        TchAxisLabelGeom? g = TchAxisLabelDecoder.Decode(
+            BuildLegacy(own: 3, f150: 300, labels: labels, v1f0: 77.0, u210: 9, u212: 9), null);
+
+        Assert.NotNull(g);
+        Assert.Equal(300, g!.F150);
+        Assert.Equal(5.0, g.Labels[0].D1!.Value, 6);
+        Assert.Equal(77.0, g.V1F0, 6);
+        Assert.Equal(0, g.U210);
+        Assert.Equal(0, g.U212);
+        Assert.Equal(2, g.Texts.Count);
+    }
+
+    [Fact]
+    public void Decode_LegacyEmptyLabels_SkipsEmptyTextsAndKeepsLayoutPositions()
+    {
+        var labels = new[]
+        {
+            new LabelSpec("A"),
+            new LabelSpec(""),
+            new LabelSpec(" "),
+            new LabelSpec("B"),
+        };
+        TchAxisLabelGeom? g = TchAxisLabelDecoder.Decode(BuildLegacy(own: 4, labels: labels), null);
+
+        Assert.NotNull(g);
+        Assert.Equal(4, g!.Labels.Count);
+        Assert.Equal(2, g.Texts.Count);
+        Assert.Equal("A", g.Texts[0].Text);
+        Assert.Equal(10.0, g.Texts[0].X, 3);
+        Assert.Equal("B", g.Texts[1].Text);
+        Assert.Equal(110.0, g.Texts[1].X, 3);
+        Assert.All(g.Texts, t => Assert.False(string.IsNullOrWhiteSpace(t.Text)));
+    }
+
+    [Fact]
+    public void Decode_LegacyCountOverCap_ReturnsNull()
+    {
+        var w = new TchTestBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(100.0);
+        w.BitDouble(0.0);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(6, 8); // own=6：count 走 BitShort
+        WriteShort(w, 0);
+        w.RawDouble(0.0); w.RawDouble(0.0);
+        w.RawDouble(100.0); w.RawDouble(0.0);
+        w.BitDouble(0.0);
+        WriteShort(w, 2049);
+
+        Assert.Null(TchAxisLabelDecoder.Decode(w.ToArray(), null));
+    }
+
+    [Fact]
     public void Decode_LegacyFieldTable_ObservedAndUnknown()
     {
         TchAxisLabelGeom? ok = TchAxisLabelDecoder.Decode(BuildLegacy(fieldMode: 1), null);

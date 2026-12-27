@@ -114,6 +114,39 @@ public class TchCoordDecoderTests
     }
 
     [Fact]
+    public void Decode_LegacyOwn3_ReadsC8WithDefaults()
+    {
+        TchCoordGeom? g = TchCoordDecoder.Decode(
+            BuildLegacy(own: 3, c8: 6, d1d0: -500.0, d1d8: 123.0), null);
+
+        Assert.NotNull(g);
+        Assert.Equal(3, g!.OwnVersion);
+        Assert.Equal(6, g.C8);
+        Assert.Equal(-1000.0, g.D1D0, 6);
+        Assert.Equal(100000.0, g.D1D8, 6);
+        Assert.Equal(0, g.F8);
+        Assert.Null(g.P1E0X);
+        Assert.Equal("", g.TextNumber);
+    }
+
+    [Fact]
+    public void Decode_LegacyOwn5_ReadsD1D0AndD1D8WithoutTrailingFields()
+    {
+        TchCoordGeom? g = TchCoordDecoder.Decode(
+            BuildLegacy(own: 5, c8: 2, d1d0: -500.0, d1d8: 123.0,
+                f8: 5, p1e0x: 77.0, textNumber: "ignored"), null);
+
+        Assert.NotNull(g);
+        Assert.Equal(5, g!.OwnVersion);
+        Assert.Equal(2, g.C8);
+        Assert.Equal(-500.0, g.D1D0, 6);
+        Assert.Equal(123.0, g.D1D8, 6);
+        Assert.Equal(0, g.F8);
+        Assert.Null(g.P1E0X);
+        Assert.Equal("", g.TextNumber);
+    }
+
+    [Fact]
     public void Decode_LegacyOwn6_DecodesTrailingFields()
     {
         TchCoordGeom? g = TchCoordDecoder.Decode(

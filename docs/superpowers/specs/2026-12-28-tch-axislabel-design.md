@@ -83,7 +83,7 @@ own == 7（V8/V10 新路；实测 arch-s1）：
 
 ### 2.3 渲染语义（含简化披露）
 
-- **文本记录**：每个非空标签文本生成一条 `TchTextRecord`（`DxfClass="TCH_AXIS_LABEL"`）；按列表顺序句柄为 `handle`、`handle#2`、`handle#3`…（同 IndexPointer 约定）。
+- **文本记录**：每个非空标签文本（`string.IsNullOrWhiteSpace` 过滤）生成一条 `TchTextRecord`（`DxfClass="TCH_AXIS_LABEL"`）；位置仍按完整标签列表下标均匀排布，句柄按输出顺序为 `handle`、`handle#2`、`handle#3`…（同 IndexPointer 约定）。
 - **字高**：类无纸面字高字段，按同族默认纸面 3.5mm × `TEntityBase d8`：arch-s1 175、arch-s3 700。
 - **旋转**：`归一化(layoutRotation)`（`TEntityBase +0x10`；5 标本实测 ≈0）。
 - **锚点（简化布局）**：沿轴段 `p160 → p178` 均匀排布：第 i 个（共 n 个）取 `t = n==1 ? 0.5 : i/(n-1)`，位置 `p160 + (p178−p160)×t`（单标签取中点，多标签首尾落在轴段端点）。
@@ -115,7 +115,7 @@ own == 7（V8/V10 新路；实测 arch-s1）：
 
 ## 4. 验收与测试
 
-- Core 13 例：legacy 基础/可选 flags 0x80/0x100/0x400/0x800、own6 BitShort 计数/flags、own2 默认、字段表 bool/未知、全前缀截断、own 越界/非有限；V8 流、V10 流（flags 双值 + 旋转）、流错误路径/截断、非有限、ver7/8。
+- Core 17 例（含 ver7/8 理论 2 例）：legacy 基础/可选 flags 0x80/0x100/0x400/0x800、own1/own2/own3 默认与短格式、own6 BitShort 计数/flags、计数超 2048 fail-closed、空标签过滤并保留下标位置、字段表 bool/未知、全前缀截断、own 越界/非有限；V8 流、V10 流（flags 双值 + 旋转）、流错误路径/截断、非有限、ver7/8。
 - Data：arch-s1 20/20（53 记录）、arch-s3 2/2（21 记录，块内）；零分母 3 标本；overlay 合成 `AxisLabelV5` 2 记录；侧车 17 文本往返；会话矩阵独占点亮；arch-s3 旧侧车缺失重建 21 条。
 - View：AxisLabel 文本图元 Locked/层/旋转映射；`SupportMatrixNotesTests` 未点亮标注夹具改 `TCH_COORD`；LightUp elec-01 不受影响（该标本 0 实例）。
 - 全量门禁见 §6 closure。
@@ -135,4 +135,5 @@ own == 7（V8/V10 新路；实测 arch-s1）：
 - **Batch 11 交付**：`TchAxisLabelDecoder`（legacy own≤6 + V8/V10 own=7；标签项完整解码 flags/d0/d1..d4）；AxisLabel 入 overlay/矩阵/渲染文本；旧侧车缺类源重建。
 - **标本实测**：2 有样标本 **22/22** 解出（arch-s1 20、arch-s3 2），标签文本 74 条（53+21）；样本表断言全绿。
 - **门禁**：`dotnet test CadAgent.sln -v minimal` **4906 通过 / 0 失败 / 47 跳过**（Core 964、Data 1745、View 915、Cli 615 等 11 项目全绿）；临时探针已删。
+- **PR #72 审查补强**：非空标签过滤实现（Core + overlay 用例）；补 own=1/own=3/计数超 2048 用例。
 - **未决/后续**：轴线段/圆圈等符号几何、精确 `GetLabelCenter` 排布、`TCH_COORD`（15）与 `TCH_ERRORMSG`/`TCH_NORTHTHUMB` 及几何类留后续。

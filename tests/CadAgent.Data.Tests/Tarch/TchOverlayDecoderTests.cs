@@ -350,6 +350,26 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_AxisLabelV5_EmptyLabelsSkippedWithCompactHandles()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.AxisLabelV5(0xEB, null, new[] { "A", "", "C" },
+                x1: 0.0, y1: 10.0, x2: 100.0, y2: 10.0, scale: 100.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        Assert.Equal(2, overlay.Texts.Count);
+        TchTextRecord a = overlay.Texts.Single(r => r.Handle == "EB");
+        Assert.Equal("A", a.Text);
+        Assert.Equal(0.0, a.X, 3);
+        TchTextRecord c = overlay.Texts.Single(r => r.Handle == "EB#2");
+        Assert.Equal("C", c.Text);
+        Assert.Equal(100.0, c.X, 3);
+    }
+
+    [Fact]
     public void Decode_CoordV5_ReturnsXAndYTextRecords()
     {
         var payloads = new[]

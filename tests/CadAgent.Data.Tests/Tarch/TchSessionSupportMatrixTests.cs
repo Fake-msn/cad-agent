@@ -140,7 +140,7 @@ public class TchSessionSupportMatrixTests
     }
 
     [Fact]
-    public void For_ErrorMsgAndNorthThumbOverlay_LightsOnlyThoseClasses()
+    public void For_ErrorMsgOverlay_LightsOnlyErrorMsg()
     {
         var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
         {
@@ -148,6 +148,25 @@ public class TchSessionSupportMatrixTests
             {
                 new TchTextRecord("E1", "TCH_ERRORMSG", "ERR", "block:B1",
                     "重合的墙体", 0, 0, 525.0, 0.0),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_ERRORMSG"));
+        Assert.False(matrix.IsSupported("TCH_NORTHTHUMB"));
+        Assert.False(matrix.IsSupported("TCH_COORD"));
+        Assert.False(matrix.IsSupported("TCH_TEXT"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+    }
+
+    [Fact]
+    public void For_NorthThumbOverlay_LightsOnlyNorthThumb()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
                 new TchTextRecord("N1", "TCH_NORTHTHUMB", "SYMB", null,
                     "", 0, 0, 700.0, 0.0),
             },
@@ -155,8 +174,8 @@ public class TchSessionSupportMatrixTests
 
         ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
 
-        Assert.True(matrix.IsSupported("TCH_ERRORMSG"));
         Assert.True(matrix.IsSupported("TCH_NORTHTHUMB"));
+        Assert.False(matrix.IsSupported("TCH_ERRORMSG"));
         Assert.False(matrix.IsSupported("TCH_COORD"));
         Assert.False(matrix.IsSupported("TCH_TEXT"));
         Assert.False(matrix.IsSupported("TCH_WALL"));

@@ -139,6 +139,26 @@ public class TchDrawingIndexDecoderTests
     }
 
     [Fact]
+    public void Decode_LegacyVer1Own0_AppliesAllDefaults()
+    {
+        TchDrawingIndexGeom? g = TchDrawingIndexDecoder.Decode(
+            BuildLegacy(ver: 1, ownVer: 0, index: "A", drawing: "B"), null);
+
+        Assert.NotNull(g);
+        Assert.Equal("1:100", g!.ScaleText);
+        Assert.Equal(1.0, g.ScaleFactor, 6);
+        Assert.Equal(3.5, g.PaperHeight, 6);
+        Assert.False(g.IsDrawScale);
+        Assert.Equal(2, g.OldStyle);
+        Assert.Equal(0.0, g.D1E0, 6);
+        Assert.Equal(2, g.Texts.Count);
+        Assert.Equal(TchDrawingIndexDecoder.RoleIndex, g.Texts[0].Role);
+        Assert.Equal("A", g.Texts[0].Text);
+        Assert.Equal(3.5, g.Texts[0].Height, 3);
+        Assert.Equal("B", g.Texts[1].Text);
+    }
+
+    [Fact]
     public void Decode_LegacyFieldTable_ObservedAndUnknown()
     {
         TchDrawingIndexGeom? ok = TchDrawingIndexDecoder.Decode(BuildLegacy(fieldMode: 1), null);

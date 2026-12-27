@@ -88,6 +88,7 @@ ver == 5（V8/V10 新路；5 标本 arch-s1 实测）：
 - **取用顺序 / 句柄**：按 `UP → DOWN → INDEX → DRAWING → (每个列表对) SUB_INDEX → SUB_DRAWING → TEXT3` 顺序输出；`TchOverlayDecoder` 对多记录依次赋 `handle`、`handle#2`、`handle#3`…
   - 文本非空才输出（Up/Down 可为空；INDEX/DRAWING 标本全非空；Text3 标本全空）。
   - 列表对语义（`GetText`）：`list2[i-1] → IndexLabel`、`list1[i-1] → DrawingLabel`（各生成一行/一条 TDbText，与嵌入 DrawingIndex 的 INDEX/DRAWING 对应）。
+  - 列表长度不一致（`list1.Count != list2.Count`）fail-closed 返回 null（不再静默丢弃多余项）。
 - **字高**：`paperHeight × scale`（arch-s1 `3.5×50=175`；arch-s3 模型 `3.5×100=350`、块内 `3.5×200=700`）。
 - **旋转**：`归一化(layoutRotation + textRotation)`（5 标本实测 0/1.6e-15）。
 - **锚点（简化布局，按 RE GetTextBasePoint/GetIndexCenter 骨架）**：
@@ -129,7 +130,7 @@ ver == 5（V8/V10 新路；5 标本 arch-s1 实测）：
 
 ## 4. 验收与测试
 
-- Core 13 例：legacy 全字段/文本位置、无 Up/Down、own=1 默认、Poly2D/Text3、字段表 type2/type208 与未知类型、全前缀截断、own 越界/非有限；V8 流、V10 流（子索引 + 旋转）、流错误路径/截断、非有限、ver7/8。
+- Core 17 例（含 ver7/8 理论 2 例）：legacy 全字段/文本位置、无 Up/Down、own=1/own=2 默认、列表长度不一致 fail-closed、poly 计数超 2048、Poly2D/Text3、字段表 type2/type208 与未知类型、全前缀截断、own 越界/非有限；V8 流、V10 流（子索引 + 旋转）、流列表计数超 255、流错误路径/截断、非有限、ver7/8。
 - Data：arch-s1 29/29（82 记录）、arch-s3 45/45（126 记录，含 4 条子索引对、块内 692A）；零分母 3 标本；overlay 合成 `IndexPointerV5` 6 记录；侧车 15 文本往返；会话矩阵独占点亮；arch-s3 旧侧车缺失重建 126 条。
 - View：IndexPointer 文本图元 Locked/层/旋转映射；`SupportMatrixNotesTests` 未点亮标注夹具改 `TCH_AXIS_LABEL`；LightUp elec-01 不受影响（该标本 0 实例）。
 - 全量门禁见 §6 closure。
@@ -150,4 +151,5 @@ ver == 5（V8/V10 新路；5 标本 arch-s1 实测）：
 - **Batch 10 交付**：`TchIndexPointerDecoder`（legacy own≤4 + V8/V10 own=5）；`TchPayloadCodec` 支持 TEntityField type 208；IndexPointer 入 overlay/矩阵/渲染文本；旧侧车缺类源重建。
 - **标本实测**：2 有样标本 **74/74** 解出（arch-s1 29、arch-s3 45），overlay 208 条记录（82+126）；样本表断言全绿。
 - **门禁**：`dotnet test CadAgent.sln -v minimal` **4885 通过 / 0 失败 / 47 跳过**（Core 950、Data 1739、View 914、Cli 615 等 11 项目全绿）；临时探针已删。
+- **PR #72 审查补强**：列表长度不一致改为 fail-closed（返回 null）；补 own=2、列表超 255、poly 超 2048 用例。
 - **未决/后续**：引线/圆等符号几何、XDataMap `T20d10` 样式分支、精确字体度量对齐；其余文本类（`TCH_AXIS_LABEL` 22、`TCH_COORD` 15）与几何类留后续。

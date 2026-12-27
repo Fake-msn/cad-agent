@@ -111,7 +111,7 @@ ver == 3（V8/V10 新路；5 标本 arch-s1 实测）：
 
 ## 4. 验收与测试
 
-- Core 14 例：legacy own=2/own=1 默认、多角色布局、比例文本 XDist/旋转、字段表、V6 文本流（NUL 修剪）、全前缀截断、own 越界/非有限、V8/V10 加密路、流路径截断/非有限/版本越界。
+- Core 15 例（含 ver7/8 理论 2 例）：legacy own=2/own=1 默认、ver=1/own=0 全默认、多角色布局、比例文本 XDist/旋转、字段表、V6 文本流（NUL 修剪）、全前缀截断、own 越界/非有限、V8/V10 加密路、流路径截断/非有限/版本越界。
 - Data：arch-s1 73/73（81 记录：73 INDEX + 8 #3）、arch-s3 6/6（12 记录：6 INDEX + 6 #2）、零分母 3 标本；overlay 合成 `DrawingIndexV5` 3 记录；侧车往返 13 文本；会话矩阵独占点亮；arch-s1 旧侧车缺失 DrawingIndex 源重建 81 条。
 - View：DrawingIndex 文本图元 Locked/层/句柄映射；`SupportMatrixNotesTests` 未点亮夹具改用 `TCH_INDEXPOINTER`；LightUp elec-01 不受影响（该标本 0 实例）。
 - 全量门禁见 §6 closure。
@@ -131,4 +131,5 @@ ver == 3（V8/V10 新路；5 标本 arch-s1 实测）：
 - **Batch 9 交付**：`TchDrawingIndexDecoder`（legacy own≤2 + V8/V10 own=3）；DrawingIndex 入 overlay/矩阵/渲染文本；旧侧车缺类源重建。
 - **标本实测**：2 有样标本 **79/79** 解出（arch-s1 73、arch-s3 6），空索引串 0；overlay 93 条记录（arch-s1 81、arch-s3 12）；样本表断言全绿。
 - **门禁**：`dotnet test CadAgent.sln -v minimal` **4864 通过 / 0 失败 / 47 跳过**（Core 936、Data 1733、View 913、Cli 615 等 11 项目全绿）；临时探针已删。
+- **PR #72 审查补强**：补 legacy ver=1/own=0 默认路径用例；未改 golden/标本数字。
 - **未决/后续**：圆圈/引线等符号几何、XDataMap 图名/数字样式分支（标本 XDataMap 全空）、比例文本 Y 偏移字体度量；其余文本类（`TCH_INDEXPOINTER` 74、`TCH_AXIS_LABEL` 22、`TCH_COORD` 15）与几何类留后续。
