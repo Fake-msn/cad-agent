@@ -115,6 +115,7 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
 - **TCH_SYMB_SECTION**（s1 3、s3 1 = 4）：**已完成（Batch 7）**，见 `docs/superpowers/specs/2026-12-26-tch-section-design.md`（4/4 全解，text1 双端记录、V8 默认点位公式入 overlay 与渲染；索引 text2 标本空未点亮）。
 - **TCH_RADIUSDIM**（s3 85 = 85）：**已完成（Batch 8）**，见 `docs/superpowers/specs/2026-12-26-tch-radiusdim-design.md`（85/85 全解，legacy own=1、flags=0 默认文本 `R<半径>` 重建入 overlay 与渲染）。
 - **TCH_DRAWINGINDEX**（s1 73、s3 6 = 79）：**已完成（Batch 9）**，见 `docs/superpowers/specs/2026-12-27-tch-drawingindex-design.md`（79/79 全解；索引/图号/比例文本入 overlay 与渲染，arch-s1 81 条、arch-s3 12 条记录；XDataMap 图名/数字样式分支标本空留后续）。
+- **TCH_INDEXPOINTER**（s1 29、s3 45 = 74）：**已完成（Batch 10）**，见 `docs/superpowers/specs/2026-12-28-tch-indexpointer-design.md`（74/74 全解；Up/Down + 索引/图号 + 子索引对入 overlay 与渲染，208 条记录；`TEntityFields` 支持 type 208；几何/XDataMap 样式留后续）。
 - **其余文本/标注类**与**几何类**：按 §0 清单逐类 RE；几何类沿用 `TCH_WALL`/`TCH_DIMENSION2` 的 Ghidra 字段序 + 合成编码单测路径。
 
 ## 3. 实现设计（Batch 1）

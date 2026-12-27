@@ -345,6 +345,35 @@ public class TchOverlaySourceRebuildTests
         }
     }
 
+    [SkippableFact]
+    public void WorkingBranch_PreviousSidecarWithoutIndexPointer_RebuildsOverlayFromSource()
+    {
+        string? specimen = TarchSpecimens.ArchS3();
+        Skip.If(specimen is null, "arch-s3 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-ip").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "arch-s3.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+            Assert.Equal(126, first.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_INDEXPOINTER"));
+
+            var prevOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords)
+            {
+                Texts = first.TchOverlay.Texts.Where(t => t.DxfClass != "TCH_INDEXPOINTER").ToList(),
+            };
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, prevOverlay);
+
+            Assert.Equal(126, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_INDEXPOINTER"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_INDEXPOINTER"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_DRAWINGINDEX"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
     [Fact]
     public void WorkingBranch_PersistedCensus_NoOverlaySidecar_SourceMissing_KeepsEmptyOverlay()
     {

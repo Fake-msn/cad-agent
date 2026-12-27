@@ -290,6 +290,42 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_IndexPointerV5_ReturnsSequentialUpDownIndexDrawingAndSubRecords()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.IndexPointerV5(0xE7, null, "1", "DT01", "UpText", "DownText",
+                p1x: 0.0, p1y: 0.0, p2x: 10.0, p2y: 20.0, scale: 100.0,
+                v1b0: 5.0, v1b8: 2.0, list1: new[] { "4" }, list2: new[] { "5a" }),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        Assert.Equal(6, overlay.Texts.Count);
+        Assert.All(overlay.Texts, r => Assert.Equal("TCH_INDEXPOINTER", r.DxfClass));
+        Assert.All(overlay.Texts, r => Assert.Equal(350.0, r.Height, 3));
+        TchTextRecord up = overlay.Texts.Single(r => r.Handle == "E7");
+        Assert.Equal("UpText", up.Text);
+        Assert.Equal(210.0, up.X, 3);
+        Assert.Equal(370.0, up.Y, 3);
+        TchTextRecord down = overlay.Texts.Single(r => r.Handle == "E7#2");
+        Assert.Equal("DownText", down.Text);
+        Assert.Equal(-330.0, down.Y, 3);
+        TchTextRecord idx = overlay.Texts.Single(r => r.Handle == "E7#3");
+        Assert.Equal("1", idx.Text);
+        Assert.Equal(195.0, idx.Y, 3);
+        TchTextRecord drw = overlay.Texts.Single(r => r.Handle == "E7#4");
+        Assert.Equal("DT01", drw.Text);
+        Assert.Equal(-155.0, drw.Y, 3);
+        TchTextRecord subIdx = overlay.Texts.Single(r => r.Handle == "E7#5");
+        Assert.Equal("5a", subIdx.Text);
+        Assert.Equal(1210.0, subIdx.X, 3);
+        TchTextRecord subDrw = overlay.Texts.Single(r => r.Handle == "E7#6");
+        Assert.Equal("4", subDrw.Text);
+        Assert.Equal(1210.0, subDrw.X, 3);
+    }
+
+    [Fact]
     public void Decode_NoPayloads_ReturnsEmpty()
     {
         Assert.True(TchOverlayDecoder.Decode(Array.Empty<TchRawPayload>(), new CadDocument()).IsEmpty);

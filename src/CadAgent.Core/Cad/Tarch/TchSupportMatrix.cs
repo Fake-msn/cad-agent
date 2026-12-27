@@ -36,6 +36,8 @@ public sealed class TchSupportMatrix : ISupportMatrix
             "1 有样标本 arch-s3 85/85（其余 0；legacy own=1 flags=0 默认文本 R9000）"),
         new("TCH_DRAWINGINDEX", "TchDrawingIndexDecoder",
             "2 有样标本 79/79（arch-s1 73、arch-s3 6；其余 0；索引/图号/比例多记录）"),
+        new("TCH_INDEXPOINTER", "TchIndexPointerDecoder",
+            "2 有样标本 74/74（arch-s1 29、arch-s3 45；其余 0；Up/Down + 索引/图号 + 子索引对多记录）"),
     };
 
     public static readonly TchSupportMatrix Instance = new();

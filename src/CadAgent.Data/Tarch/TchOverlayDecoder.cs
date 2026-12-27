@@ -8,11 +8,11 @@ namespace CadAgent.Data.Tarch;
 /// DrawingSession DWG 读取顺带解码（零额外读盘，R-3）：从 DwgReader.TchPayloads 解已点亮类产物——
 /// TCH_WALL 几何（TchGeomService.DecodePayloads）+ TCH_DIMENSION2 量测记录（TarchDecodeService.DecodeOne，
 /// 仅留 DimensionRun 有量测者；供 DimGeomAdapter 渲染）+ TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER /
-/// TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM / TCH_DRAWINGINDEX 文本标注
-/// （TchTextDecoder / TchMTextDecoder / TchMultiLeaderDecoder / TchDrawingNameDecoder /
-/// TchElevationDecoder / TchArrowDecoder / TchSectionDecoder / TchRadiusDimDecoder / TchDrawingIndexDecoder）。
-/// TCH_ARROW 可含 text1/text2 两条记录、TCH_SYMB_SECTION 双端两条记录、TCH_DRAWINGINDEX 索引/图号/比例最多三条
-/// （次记录句柄加 `#2`/`#3` 后缀）。
+/// TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM / TCH_DRAWINGINDEX /
+/// TCH_INDEXPOINTER 文本标注（TchTextDecoder / TchMTextDecoder / TchMultiLeaderDecoder / TchDrawingNameDecoder /
+/// TchElevationDecoder / TchArrowDecoder / TchSectionDecoder / TchRadiusDimDecoder / TchDrawingIndexDecoder /
+/// TchIndexPointerDecoder）。TCH_ARROW 可含 text1/text2 两条记录、TCH_SYMB_SECTION 双端两条记录、
+/// TCH_DRAWINGINDEX 索引/图号/比例最多三条（`#2`/`#3`）、TCH_INDEXPOINTER 依次多记录（`#2`..）。
 /// 其余类不产物。
 /// </summary>
 public static class TchOverlayDecoder
@@ -41,7 +41,8 @@ public static class TchOverlayDecoder
             bool isSection = string.Equals(p.DxfClassName, "TCH_SYMB_SECTION", StringComparison.OrdinalIgnoreCase);
             bool isRadiusDim = string.Equals(p.DxfClassName, "TCH_RADIUSDIM", StringComparison.OrdinalIgnoreCase);
             bool isDrawingIndex = string.Equals(p.DxfClassName, "TCH_DRAWINGINDEX", StringComparison.OrdinalIgnoreCase);
-            if (!isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow && !isSection && !isRadiusDim && !isDrawingIndex) continue;
+            bool isIndexPointer = string.Equals(p.DxfClassName, "TCH_INDEXPOINTER", StringComparison.OrdinalIgnoreCase);
+            if (!isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow && !isSection && !isRadiusDim && !isDrawingIndex && !isIndexPointer) continue;
             string? layer = p.LayerHandle is ulong lh && layerNames.TryGetValue(lh, out var name) ? name : null;
             string? space = TchSpaceOwnership.Label(p.EntityMode, p.OwnerBlockHandle, blockNames);
             if (isDim)
@@ -90,6 +91,20 @@ public static class TchOverlayDecoder
                         _ => h + "#3",
                     };
                     texts.Add(new TchTextRecord(handle, "TCH_DRAWINGINDEX", layer, space,
+                        t.Text, t.X, t.Y, t.Height, t.RotationRad));
+                }
+                continue;
+            }
+            if (isIndexPointer)
+            {
+                TchIndexPointerGeom? ip = TchIndexPointerDecoder.Decode(p.ClassBytes, p.TextBytes);
+                if (ip is null) continue;
+                string h = p.Handle.ToString("X");
+                for (int i = 0; i < ip.Texts.Count; i++)
+                {
+                    TchIndexPointerText t = ip.Texts[i];
+                    string handle = i == 0 ? h : h + "#" + (i + 1);
+                    texts.Add(new TchTextRecord(handle, "TCH_INDEXPOINTER", layer, space,
                         t.Text, t.X, t.Y, t.Height, t.RotationRad));
                 }
                 continue;

@@ -440,6 +440,54 @@ internal static class TchSyntheticPayloads
             TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
     }
 
+    /// <summary>AC1018 V5 TCH_INDEXPOINTER 类数据流（legacy own=3：Up/Down + 索引/图号 + 子索引对）。</summary>
+    public static TchRawPayload IndexPointerV5(
+        ulong handle, ulong? layerHandle,
+        string index, string drawing, string up = "", string down = "",
+        double p1x = 0.0, double p1y = 0.0, double p2x = 10.0, double p2y = 20.0,
+        double scale = 100.0, double paperHeight = 3.5,
+        double v1b0 = 5.0, double v1b8 = 2.0, double layoutRotation = 0.0,
+        int pidx = 0, string[]? list1 = null, string[]? list2 = null)
+    {
+        list1 ??= Array.Empty<string>();
+        list2 ??= Array.Empty<string>();
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(scale);
+        w.BitDouble(layoutRotation);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(3, 8);
+        w.BitDouble(paperHeight);
+        w.BitDouble(0.0);
+        w.BitShort8(7);
+        w.Bits(3, 8); // own=3
+        w.Bits((ulong)pidx, 8);
+        w.RawDouble(p1x); w.RawDouble(p1y);
+        w.RawDouble(p2x); w.RawDouble(p2y);
+        w.BitDouble(v1b0);
+        w.BitDouble(v1b8);
+        w.BitDouble(7.0);
+        w.InlineStr(Encoding.ASCII.GetBytes(index));
+        w.InlineStr(Encoding.ASCII.GetBytes(drawing));
+        w.InlineStr(Encoding.ASCII.GetBytes(up));
+        w.InlineStr(Encoding.ASCII.GetBytes(down));
+        w.Bits((ulong)list1.Length, 8);
+        foreach (string s in list1) w.InlineStr(Encoding.ASCII.GetBytes(s));
+        w.Bits((ulong)list2.Length, 8);
+        foreach (string s in list2) w.InlineStr(Encoding.ASCII.GetBytes(s));
+        w.BitDouble(-1000.0);
+        w.BitDouble(0.0);
+        w.Bits(3, 8);
+        w.Bits(0, 8);
+        w.BitShort8(0);
+        w.BitDouble(0.0);
+        w.InlineStr(Array.Empty<byte>());
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_INDEXPOINTER", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
+    }
+
     /// <summary>AC1027 V10 TCH_DIMENSION2（layout 0：Y=0x76/xor=0；加密串 + 文本流）。</summary>
     public static TchRawPayload Dim2EncV10(
         ulong handle, ulong? layerHandle, double x, double y,

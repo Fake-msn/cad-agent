@@ -71,7 +71,8 @@ internal static class TchPayloadCodec
 
     /// <summary>
     /// TEntityFields 动态字段表（TEntityField::DwgIn 实绩类型：0 bool、1/2 char、3 uchar、
-    /// 4/5 short、6/7 int、100 嵌套表、101 字符串、200 double；其余 fail-closed）。
+    /// 4/5 short、6/7 int、100 嵌套表、101 字符串、200 double、208 AcDbHardPointerId（句柄流，不占主/文本流）；
+    /// 其余 fail-closed）。
     /// 嵌套表递归深度上限 8（超限 fail-closed，防不可信输入栈溢出）。
     /// </summary>
     internal static bool ReadEntityFields(TchBitReader r, Func<string?> readStr, int depth = 0)
@@ -108,6 +109,9 @@ internal static class TchPayloadCodec
                     break;
                 case 200:
                     if (ReadBitDouble(r) is null) return false;
+                    break;
+                case 208:
+                    // AcDbHardPointerId：句柄流独立承载，不在主/文本数据流消费位（TdbSymbIndexPointer 实测）。
                     break;
                 default:
                     return false;

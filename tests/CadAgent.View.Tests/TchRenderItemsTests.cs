@@ -316,6 +316,32 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_IndexPointerTextRecords_InjectedLocked_PrimaryAndSecondary()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("I1", "TCH_INDEXPOINTER", "DIM_SYMB", null,
+                    "UpText", 100.0, 200.0, 350.0, 0.0),
+                new TchTextRecord("I1#2", "TCH_INDEXPOINTER", "DIM_SYMB", null,
+                    "DownText", 100.0, -200.0, 350.0, 0.5),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(2, items.Count);
+        Assert.All(items, i => { Assert.Equal(RenderKind.Text, i.Kind); Assert.Equal("DIM_SYMB", i.Layer); Assert.True(i.Locked); });
+        RenderItem up = items.Single(i => i.Handle == "tch:I1:t");
+        Assert.Equal("UpText", up.Text);
+        Assert.Equal(350.0, up.TextHeight, 1);
+        RenderItem down = items.Single(i => i.Handle == "tch:I1#2:t");
+        Assert.Equal("DownText", down.Text);
+        Assert.Equal(28.65, down.RotationDeg, 2);
+    }
+
+    [Fact]
     public void EditRouting_LockedTchTextHandle_ReasonIsTchReadOnly()
     {
         var vp = new LayoutViewportContext("Q1", (0, 0), 100, 100, 100, (0, 0), 0);
