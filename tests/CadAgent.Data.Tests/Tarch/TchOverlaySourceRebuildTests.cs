@@ -61,8 +61,12 @@ public class TchOverlaySourceRebuildTests
 
             Assert.Equal(48, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_TEXT"));
             Assert.Equal(28, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_MULTILEADER"));
+            Assert.Equal(33, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_DRAWINGNAME"));
+            Assert.Equal(1, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_MTEXT"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_MTEXT"));
             Assert.True(reopened.TchSupport.IsSupported("TCH_TEXT"));
             Assert.True(reopened.TchSupport.IsSupported("TCH_MULTILEADER"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_DRAWINGNAME"));
             Assert.Equal(40, reopened.TchOverlay.Walls.Count);
             Assert.Equal(6, reopened.TchOverlay.DimRecords.Count);
         }
@@ -150,6 +154,159 @@ public class TchOverlaySourceRebuildTests
 
             Assert.Same(noWalls, reopened.TchOverlay);
             Assert.False(reopened.TchSupport.IsSupported("TCH_WALL"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [SkippableFact]
+    public void WorkingBranch_PreviousSidecarWithoutDrawingName_RebuildsOverlayFromSource()
+    {
+        string? specimen = TarchSpecimens.ElecTdbe01();
+        Skip.If(specimen is null, "elec-tdbe-01.dwg 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-dn").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "elec-tdbe-01.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+            // PR #69 旧侧车：walls/dims/TEXT/ML 齐全，但缺 TCH_DRAWINGNAME → 源重建补齐。
+            var prevOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords)
+            {
+                Texts = first.TchOverlay.Texts.Where(t => t.DxfClass != "TCH_DRAWINGNAME").ToList(),
+            };
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, prevOverlay);
+
+            Assert.Equal(33, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_DRAWINGNAME"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_DRAWINGNAME"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_MULTILEADER"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_TEXT"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [SkippableFact]
+    public void WorkingBranch_PreviousSidecarWithoutElevation_RebuildsOverlayFromSource()
+    {
+        string? specimen = TarchSpecimens.ArchS1();
+        Skip.If(specimen is null, "arch-s1 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-elev").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "arch-s1.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+            Assert.Equal(320, first.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_ELEVATION"));
+
+            // 旧侧车（Batch 3 口径）：walls/dims/TEXT/ML/DN 齐全，但缺 TCH_ELEVATION → 源重建补齐。
+            var prevOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords)
+            {
+                Texts = first.TchOverlay.Texts.Where(t => t.DxfClass != "TCH_ELEVATION").ToList(),
+            };
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, prevOverlay);
+
+            Assert.Equal(320, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_ELEVATION"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_ELEVATION"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_WALL"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_DIMENSION2"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [SkippableFact]
+    public void WorkingBranch_PreviousSidecarWithoutMText_RebuildsOverlayFromSource()
+    {
+        string? specimen = TarchSpecimens.ElecTdbe01();
+        Skip.If(specimen is null, "elec-tdbe-01.dwg 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-mtext").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "elec-tdbe-01.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+            Assert.Equal(1, first.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_MTEXT"));
+
+            // Batch 4 旧侧车：walls/dims/TEXT/ML/DN/Elevation 口径，但缺 TCH_MTEXT → 源重建补齐。
+            var prevOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords)
+            {
+                Texts = first.TchOverlay.Texts.Where(t => t.DxfClass != "TCH_MTEXT").ToList(),
+            };
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, prevOverlay);
+
+            Assert.Equal(1, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_MTEXT"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_MTEXT"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_TEXT"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_DRAWINGNAME"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [SkippableFact]
+    public void WorkingBranch_PreviousSidecarWithoutArrow_RebuildsOverlayFromSource()
+    {
+        string? specimen = TarchSpecimens.ArchS2();
+        Skip.If(specimen is null, "arch-s2 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-arrow").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "arch-s2.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+            Assert.Equal(26, first.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_ARROW"));
+
+            // Batch 5 旧侧车：其余齐全但缺 TCH_ARROW → 源重建补齐（13 条 text1 + 13 条 text2#2）。
+            var prevOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords)
+            {
+                Texts = first.TchOverlay.Texts.Where(t => t.DxfClass != "TCH_ARROW").ToList(),
+            };
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, prevOverlay);
+
+            Assert.Equal(26, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_ARROW"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_ARROW"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_TEXT"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [SkippableFact]
+    public void WorkingBranch_PreviousSidecarWithoutSectionAndRadiusDim_RebuildsOverlayFromSource()
+    {
+        string? specimen = TarchSpecimens.ArchS3();
+        Skip.If(specimen is null, "arch-s3 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-sec").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "arch-s3.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+            Assert.Equal(2, first.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_SYMB_SECTION"));
+            Assert.Equal(85, first.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_RADIUSDIM"));
+
+            var prevOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords)
+            {
+                Texts = first.TchOverlay.Texts.Where(t =>
+                    t.DxfClass != "TCH_SYMB_SECTION" && t.DxfClass != "TCH_RADIUSDIM").ToList(),
+            };
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, prevOverlay);
+
+            Assert.Equal(2, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_SYMB_SECTION"));
+            Assert.Equal(85, reopened.TchOverlay.Texts.Count(t => t.DxfClass == "TCH_RADIUSDIM"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_SYMB_SECTION"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_RADIUSDIM"));
         }
         finally
         {

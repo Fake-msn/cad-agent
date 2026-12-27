@@ -73,6 +73,193 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_DrawingNameV5_ReturnsTextRecordWithCenterAndRotation()
+    {
+        var doc = new CadDocument();
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.DrawingNameV5(0xD1, null, "Plan", 10115.25, 202420.5, 7.0, 100.0, 0.5),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, doc);
+
+        TchTextRecord rec = Assert.Single(overlay.Texts);
+        Assert.Equal("D1", rec.Handle);
+        Assert.Equal("TCH_DRAWINGNAME", rec.DxfClass);
+        Assert.Equal("Plan", rec.Text);
+        Assert.Equal(10115.25, rec.X, 3);
+        Assert.Equal(202420.5, rec.Y, 3);
+        Assert.Equal(700.0, rec.Height, 3);
+        Assert.Equal(0.5, rec.RotationRad, 6);
+    }
+
+    [Fact]
+    public void Decode_ElevationV5_ReturnsTextRecordWithScaledHeightAndRotation()
+    {
+        var doc = new CadDocument();
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.ElevationV5(0xE2, null, "12.000", 53870.9, 575290.6, 3.5, 200.0, 0.25),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, doc);
+
+        TchTextRecord rec = Assert.Single(overlay.Texts);
+        Assert.Equal("E2", rec.Handle);
+        Assert.Equal("TCH_ELEVATION", rec.DxfClass);
+        Assert.Equal("12.000", rec.Text);
+        Assert.Equal(53870.9, rec.X, 3);
+        Assert.Equal(575290.6, rec.Y, 3);
+        Assert.Equal(700.0, rec.Height, 3);
+        Assert.Equal(0.25, rec.RotationRad, 6);
+    }
+
+    [Fact]
+    public void Decode_MTextV5_ReturnsMultilineTextRecord()
+    {
+        var doc = new CadDocument();
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.MTextV5(0xE3, null, "Line1\nLine2", 14594.8, 36467.2, 3.5, 0.25, 200.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, doc);
+
+        TchTextRecord rec = Assert.Single(overlay.Texts);
+        Assert.Equal("E3", rec.Handle);
+        Assert.Equal("TCH_MTEXT", rec.DxfClass);
+        Assert.Equal("Line1\nLine2", rec.Text);
+        Assert.Equal(14594.8, rec.X, 3);
+        Assert.Equal(36467.2, rec.Y, 3);
+        Assert.Equal(700.0, rec.Height, 3);
+        Assert.Equal(0.25, rec.RotationRad, 6);
+    }
+
+    [Fact]
+    public void Decode_MTextV5_CrlfPreservedAndRotationUsesTextFieldOnly()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.MTextV5(0xE3, null, "Line1\r\nLine2", 14594.8, 36467.2,
+                height: 3.5, rotation: 0.25, scale: 200.0, layoutRotation: 0.5),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        TchTextRecord rec = Assert.Single(overlay.Texts);
+        Assert.Equal("TCH_MTEXT", rec.DxfClass);
+        Assert.Equal("Line1\r\nLine2", rec.Text);
+        Assert.Equal(0.25, rec.RotationRad, 6); // 与 TCH_TEXT 口径一致：只用 TDbText 自带旋转角
+    }
+
+    [Fact]
+    public void Decode_ArrowV5_ReturnsPrimaryAndSecondaryTextRecords()
+    {
+        var doc = new CadDocument();
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.ArrowV5(0xA2, null, "0.38%", 1100.0, 2030.0,
+                "185.21", show2: true, x2: 1000.0, y2: 1970.0, scale: 300.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, doc);
+
+        Assert.Equal(2, overlay.Texts.Count);
+        TchTextRecord t1 = overlay.Texts.Single(r => r.Handle == "A2");
+        Assert.Equal("TCH_ARROW", t1.DxfClass);
+        Assert.Equal("0.38%", t1.Text);
+        Assert.Equal(1100.0, t1.X, 3);
+        Assert.Equal(2030.0, t1.Y, 3);
+        Assert.Equal(1050.0, t1.Height, 3);
+        Assert.Equal(0.0, t1.RotationRad, 6);
+        TchTextRecord t2 = overlay.Texts.Single(r => r.Handle == "A2#2");
+        Assert.Equal("TCH_ARROW", t2.DxfClass);
+        Assert.Equal("185.21", t2.Text);
+        Assert.Equal(1000.0, t2.X, 3);
+        Assert.Equal(1970.0, t2.Y, 3);
+        Assert.Equal(1050.0, t2.Height, 3);
+    }
+
+    [Fact]
+    public void Decode_ArrowV5_Show2FalseOnlyPrimaryRecord()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.ArrowV5(0xA3, null, "1:20", 500.0, 600.0, "unused", show2: false),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        TchTextRecord rec = Assert.Single(overlay.Texts);
+        Assert.Equal("A3", rec.Handle);
+        Assert.Equal("1:20", rec.Text);
+    }
+
+    [Fact]
+    public void Decode_SectionV5_ReturnsTwoEndTextRecords()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.SectionV5(0xE4, null, "2", 10.0, 20.0, 110.0, 20.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        Assert.Equal(2, overlay.Texts.Count);
+        TchTextRecord a = overlay.Texts.Single(r => r.Handle == "E4");
+        Assert.Equal("TCH_SYMB_SECTION", a.DxfClass);
+        Assert.Equal("2", a.Text);
+        Assert.Equal(10.0, a.X, 3);
+        Assert.Equal(20.0, a.Y, 3);
+        Assert.Equal(525.0, a.Height, 3);
+        TchTextRecord b = overlay.Texts.Single(r => r.Handle == "E4#2");
+        Assert.Equal("2", b.Text);
+        Assert.Equal(110.0, b.X, 3);
+    }
+
+    [Fact]
+    public void Decode_RadiusDimV5_ReturnsGeneratedRadiusTextRecord()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.RadiusDimV5(0xE5, null, 0.0, 0.0, 100.0, 0.0, 150.0, 10.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        TchTextRecord rec = Assert.Single(overlay.Texts);
+        Assert.Equal("E5", rec.Handle);
+        Assert.Equal("TCH_RADIUSDIM", rec.DxfClass);
+        Assert.Equal("R100", rec.Text);
+        Assert.Equal(-1400.0, rec.X, 3);
+        Assert.Equal(225.0, rec.Y, 3);
+        Assert.Equal(450.0, rec.Height, 3);
+        Assert.Equal(0.0, rec.RotationRad, 6);
+    }
+
+    [Fact]
+    public void Decode_RadiusDimV5_CustomTextAndPosition_RespectsFlags()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.RadiusDimV5(0xE6, null, 0.0, 0.0, 100.0, 0.0,
+                scale: 150.0, d188: 10.0, flags: 4 | 2,
+                customText: "R50", layoutRotation: 0.25, customX: 7.0, customY: 8.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        TchTextRecord rec = Assert.Single(overlay.Texts);
+        Assert.Equal("E6", rec.Handle);
+        Assert.Equal("TCH_RADIUSDIM", rec.DxfClass);
+        Assert.Equal("R50", rec.Text);
+        Assert.Equal(7.0, rec.X, 3);
+        Assert.Equal(8.0, rec.Y, 3);
+        Assert.Equal(450.0, rec.Height, 3);
+        Assert.Equal(2.0 * Math.PI - 0.25, rec.RotationRad, 6);
+    }
+
+    [Fact]
     public void Decode_NoPayloads_ReturnsEmpty()
     {
         Assert.True(TchOverlayDecoder.Decode(Array.Empty<TchRawPayload>(), new CadDocument()).IsEmpty);

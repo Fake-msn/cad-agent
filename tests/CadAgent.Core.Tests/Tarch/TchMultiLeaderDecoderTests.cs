@@ -170,7 +170,7 @@ public class TchMultiLeaderDecoderTests
         w.Bits(0, 8);
         w.BitLong8(1);
         w.InlineStr(FieldNameGbk);
-        w.BitShort8(5); // 未支持的字段值类型
+        w.BitShort8(201); // 未支持的字段值类型
 
         Assert.Null(TchMultiLeaderDecoder.Decode(w.ToArray(), null));
     }
@@ -500,7 +500,7 @@ public class TchMultiLeaderDecoderTests
     [Fact]
     public void Decode_V8UnknownFieldTypeOrNonIntegerByte_ReturnsNull()
     {
-        var (main, text) = BuildV8(fieldType: 5);
+        var (main, text) = BuildV8(fieldType: 201);
         Assert.Null(TchMultiLeaderDecoder.Decode(main, text));
 
         var (main2, text2) = BuildV8(b178: "1.5");

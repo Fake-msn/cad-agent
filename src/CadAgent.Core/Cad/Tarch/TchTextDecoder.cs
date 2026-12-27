@@ -27,10 +27,17 @@ public sealed record TchTextRecord(
     double Height,
     double RotationRad);
 
+/// <summary>TDbText 基础层解码游标（供 TCH_TEXT 与子类 TCH_MTEXT 复用）：Geom 之外的流位置/代际信息。</summary>
+internal sealed record TchTextDecodeState(
+    TchTextGeom Geom, TchBitReader Main, TchBitReader? Text, bool HasTextStream, int Ver, int Layout);
+
 /// <summary>TCH_TEXT 解码器：单对象纯函数，结构不符/截断/非有限数 → null（fail-closed）。</summary>
 public static class TchTextDecoder
 {
-    public static TchTextGeom? Decode(byte[]? main, byte[]? textStream)
+    public static TchTextGeom? Decode(byte[]? main, byte[]? textStream) =>
+        DecodeWithState(main, textStream)?.Geom;
+
+    internal static TchTextDecodeState? DecodeWithState(byte[]? main, byte[]? textStream)
     {
         if (main is null || main.Length == 0)
         {
@@ -58,7 +65,7 @@ public static class TchTextDecoder
 
     // 旧路（ver<7，AC1018 内联或 AC1027 容器内 TArch ver=5/6）：字符串在主流（内联 GBK）
     // 或文本流（R2010+ 容器 UTF-16）；句柄在句柄流，不占主流。
-    private static TchTextGeom? DecodeLegacy(int ver, TchBitReader r, byte[]? textStream)
+    private static TchTextDecodeState? DecodeLegacy(int ver, TchBitReader r, byte[]? textStream)
     {
         double? d8 = ver > 1 ? TchPayloadCodec.ReadBitDouble(r) : null;
         if (ver > 1 && d8 is null) return null;
@@ -128,11 +135,12 @@ public static class TchTextDecoder
         if (ver2 > 1 && r.ReadBits(8) is null) return null;
 
         double scale = TchPayloadCodec.ScaleOf(d8);
-        return Build(text, pt[0]!.Value, pt[1]!.Value, paperHeight.Value, rot.Value, scale);
+        TchTextGeom? g = Build(text, pt[0]!.Value, pt[1]!.Value, paperHeight.Value, rot.Value, scale);
+        return g is null ? null : new TchTextDecodeState(g, r, tr, hasTextStream, ver, -1);
     }
 
     // 新路（ver>=9：V8 ver18=0x11 / V10 0x12）：主数据流位读 + 文本流加密串（TDReadItem）。
-    private static TchTextGeom? DecodeStreamGeneration(int ver, TchBitReader r, byte[]? textStream)
+    private static TchTextDecodeState? DecodeStreamGeneration(int ver, TchBitReader r, byte[]? textStream)
     {
         if (textStream is not { Length: > 0 })
         {
@@ -242,7 +250,8 @@ public static class TchTextDecoder
             double? b2 = TchEncDim2Decoder.Dec(s4, Y2, xor2, v10b);
             if (h is null || rot is null || b1 is null || b2 is null) return null;
             // 加密路 Point3d 流内顺序为 (Y, Z, X)：pt[0]=Y、pt[2]=X。
-            return Build(text, pt[2]!.Value, pt[0]!.Value, h.Value, rot.Value, scale);
+            TchTextGeom? g = Build(text, pt[2]!.Value, pt[0]!.Value, h.Value, rot.Value, scale);
+            return g is null ? null : new TchTextDecodeState(g, r, tr, HasTextStream: true, ver, layout);
         }
 
         return null; // ver2<3 的 V8/V10 legacy own 路未观测：fail-closed 不猜

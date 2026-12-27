@@ -31,58 +31,6 @@ public static class TchMultiLeaderDecoder
         }
     }
 
-    private static bool ReadEntityFields(TchBitReader r, Func<string?> readStr)
-    {
-        if (r.ReadBitLong() is not long count || count < 0 || count > 1024) return false;
-        for (int i = 0; i < count; i++)
-        {
-            if (readStr() is null) return false;
-            if (r.ReadBitShort() is not long ty) return false;
-            // 实测 ML 字段表仅出现 type=200 double（线下文字页宽=0.0）；其余类型未观测，fail-closed。
-            if (ty != 200 || TchPayloadCodec.ReadBitDouble(r) is null) return false;
-        }
-        return true;
-    }
-
-    private static bool SkipXDataMap(TchBitReader r, Func<string?> readStr)
-    {
-        string? begin = readStr();
-        if (begin is null || !begin.StartsWith("TDBXDATAMAP_BLOCK_BEGIN_", StringComparison.Ordinal))
-            return false;
-        while (true)
-        {
-            string? key = readStr();
-            if (key is null) return false;
-            if (key.StartsWith("TDBXDATAMAP_BLOCK_END_", StringComparison.Ordinal)) return true;
-            long? ty = r.ReadBitLong();
-            if (ty is null) return false;
-            switch (ty.Value)
-            {
-                case 3:
-                    if (r.ReadBitLong() is null) return false;
-                    break;
-                case 5:
-                    if (TchPayloadCodec.ReadBitDouble(r) is null) return false;
-                    break;
-                case 8:
-                    if (readStr() is null) return false;
-                    break;
-                case 0x4005:
-                case 0x4006:
-                case 0x4007:
-                case 0x4008:
-                    for (int i = 0; i < 3; i++)
-                        if (TchPayloadCodec.ReadBitDouble(r) is null) return false;
-                    break;
-                case 0x4009:
-                    if (readStr() is null) return false;
-                    break;
-                default:
-                    return false;
-            }
-        }
-    }
-
     private static TchTextGeom? DecodeLegacy(int ver, TchBitReader r, byte[]? textStream)
     {
         double? d8 = ver > 1 ? TchPayloadCodec.ReadBitDouble(r) : null;
@@ -100,22 +48,11 @@ public static class TchMultiLeaderDecoder
         TchBitReader? tr = hasStream ? new TchBitReader(textStream!) : null;
         string? ReadStr() => hasStream ? TchPayloadCodec.ReadUtf16String(tr!) : TchPayloadCodec.ReadInlineAnsi(r);
 
-        if (ver > 4 && !ReadEntityFields(r, ReadStr)) return null;
-        if (ver > 5 && !SkipXDataMap(r, ReadStr)) return null;
+        if (ver > 4 && !TchPayloadCodec.ReadEntityFields(r, ReadStr)) return null;
+        if (ver > 5 && !TchPayloadCodec.SkipXDataMap(r, ReadStr)) return null;
 
         // TDbSymbWithText own（legacy ver 0..3）
-        if (r.ReadBits(8) is not ulong vwRaw || vwRaw > 3) return null;
-        int vw = (int)vwRaw;
-        double? paperHeight = TchPayloadCodec.ReadBitDouble(r);
-        if (paperHeight is null) return null;
-        double rotation = 0.0;
-        if (vw >= 2)
-        {
-            double? d160 = TchPayloadCodec.ReadBitDouble(r);
-            if (d160 is null) return null;
-            rotation = d160.Value;
-        }
-        if (vw >= 3 && r.ReadBitShort() is null) return null;
+        if (!TchSymbWithTextCodec.TryReadLegacy(r, out double paperHeight, out double rotation)) return null;
 
         // TDbSymbMultiLeader own（legacy ver2 0..6）
         if (r.ReadBits(8) is not ulong v2Raw || v2Raw > 6) return null;
@@ -153,7 +90,7 @@ public static class TchMultiLeaderDecoder
         {
             if (ReadStr() is null || ReadStr() is null) return null;
         }
-        return Build(JoinLines(s1, s2), anchor.Value.X, anchor.Value.Y, paperHeight.Value, d8,
+        return Build(JoinLines(s1, s2), anchor.Value.X, anchor.Value.Y, paperHeight, d8,
             layoutRotation, rotation);
     }
 
@@ -177,24 +114,14 @@ public static class TchMultiLeaderDecoder
         if (d8 is null || d10 is null || tbf is null || tbf.Value != 0) return null;
         double layoutRotation = d10.Value;
 
-        if (!ReadEntityFields(r, () => TchPayloadCodec.ReadUtf16String(tr))) return null;
-        if (!SkipXDataMap(r, () => TchPayloadCodec.ReadUtf16String(tr))) return null;
+        if (!TchPayloadCodec.ReadEntityFields(r, () => TchPayloadCodec.ReadUtf16String(tr))) return null;
+        if (!TchPayloadCodec.SkipXDataMap(r, () => TchPayloadCodec.ReadUtf16String(tr))) return null;
         string? guid2 = TchPayloadCodec.ReadUtf16String(tr);
         if (guid2 is null || !guid2.StartsWith("{", StringComparison.Ordinal)) return null;
         if (TchPayloadCodec.ReadUtf16String(tr) is null) return null; // layout 串（消费）
 
         // TDbSymbWithText own：实测 V8 走 ver>=4 新路（own ver18 + TDReadItem）。
-        if (r.ReadBits(8) is not ulong vwRaw || vwRaw != 4) return null;
-        int own18 = (int)(r.ReadBits(8) ?? 0);
-        if (own18 != 0x11 && own18 != 0x12) return null;
-        (int Xw, int Yw) = TchEncDim2Decoder.Keys(own18, layout);
-        int xorW = (Xw >> 8) & 0xff;
-        bool v10W = own18 == 0x12;
-        double? paperHeight = DecNext(tr, Yw, xorW, v10W);
-        if (paperHeight is null) return null;
-        double? rotation = DecNext(tr, Yw, xorW, v10W); // +0x160 SetTextRotation
-        if (rotation is null) return null;
-        if (DecNext(tr, Yw, xorW, v10W) is null) return null; // +0x170 ushort
+        if (!TchSymbWithTextCodec.TryReadStreamNew(r, tr, layout, out double paperHeight, out double rotation)) return null;
 
         // TDbSymbMultiLeader own：实测 V8 走 ver2=7 新路（own ver18 + TDReadItem）。
         if (r.ReadBits(8) is not ulong v2Raw || v2Raw != 7) return null;
@@ -225,8 +152,8 @@ public static class TchMultiLeaderDecoder
         if (TchPayloadCodec.ReadBitDoublePoint3d(r) is null) return null; // +0x240
         if (TchPayloadCodec.ReadBitDoublePoint3d(r) is null) return null; // +0x258
 
-        return Build(JoinLines(s1, s2), anchor.Value.X, anchor.Value.Y, paperHeight.Value, d8,
-            layoutRotation, rotation.Value);
+        return Build(JoinLines(s1, s2), anchor.Value.X, anchor.Value.Y, paperHeight, d8,
+            layoutRotation, rotation);
     }
 
     private static double? DecNext(TchBitReader tr, int y, int xor, bool v10)
