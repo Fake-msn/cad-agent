@@ -393,6 +393,31 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_ErrorMsgAndNorthThumbRecords_ErrorRendered_NorthEmptySkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("E1", "TCH_ERRORMSG", "ERR", null,
+                    "重合的墙体", 15799.69, 41199.69, 525.0, 0.0),
+                new TchTextRecord("N1", "TCH_NORTHTHUMB", "SYMB", null,
+                    "", 58773.5, -24332.6, 700.0, 0.0),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        RenderItem item = Assert.Single(items);
+        Assert.Equal(RenderKind.Text, item.Kind);
+        Assert.Equal("tch:E1:t", item.Handle);
+        Assert.Equal("重合的墙体", item.Text);
+        Assert.Equal(525.0, item.TextHeight, 1);
+        Assert.Equal("ERR", item.Layer);
+        Assert.True(item.Locked);
+    }
+
+    [Fact]
     public void EditRouting_LockedTchTextHandle_ReasonIsTchReadOnly()
     {
         var vp = new LayoutViewportContext("Q1", (0, 0), 100, 100, 100, (0, 0), 0);

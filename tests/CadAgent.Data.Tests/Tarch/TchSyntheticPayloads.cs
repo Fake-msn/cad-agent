@@ -555,6 +555,53 @@ internal static class TchSyntheticPayloads
             TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
     }
 
+    /// <summary>AC1018 V5 TCH_ERRORMSG 类数据流（legacy own=3：提示文本 + 位置 + 参数字段）。</summary>
+    public static TchRawPayload PromptMarkV5(
+        ulong handle, ulong? layerHandle, string text, double x, double y,
+        double scale = 150.0, int v158 = 0, int v15c = 0,
+        double d180 = 40.0, double d188 = 40.0, double d190 = 0.0, int u198 = 14694,
+        double layoutRotation = 0.0)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(scale);
+        w.BitDouble(layoutRotation);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(3, 8); // own=3
+        w.BitLong8((byte)v158);
+        w.Bits((ulong)v15c, 8);
+        w.InlineStr(Encoding.ASCII.GetBytes(text));
+        w.RawDouble(x); w.RawDouble(y);
+        w.BitDouble(d180);
+        w.BitDouble(d188);
+        w.BitDouble(d190);
+        w.BitShort8(u198);
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_ERRORMSG", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
+    }
+
+    /// <summary>AC1018 V5 TCH_NORTHTHUMB 类数据流（legacy own=1：锚点 + 北向角参数，文本空）。</summary>
+    public static TchRawPayload NorthThumbV5(
+        ulong handle, ulong? layerHandle, double x, double y,
+        double scale = 200.0, double d168 = 12.0, double d170 = 1.55, double layoutRotation = 0.0)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(scale);
+        w.BitDouble(layoutRotation);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(1, 8); // own=1
+        w.RawDouble(x); w.RawDouble(y);
+        w.BitDouble(d168);
+        w.BitDouble(d170);
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_NORTHTHUMB", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
+    }
+
     /// <summary>AC1027 V10 TCH_DIMENSION2（layout 0：Y=0x76/xor=0；加密串 + 文本流）。</summary>
     public static TchRawPayload Dim2EncV10(
         ulong handle, ulong? layerHandle, double x, double y,

@@ -49,6 +49,8 @@ public class TchSessionSupportMatrixTests
         Assert.False(matrix.IsSupported("TCH_INDEXPOINTER"));
         Assert.False(matrix.IsSupported("TCH_AXIS_LABEL"));
         Assert.False(matrix.IsSupported("TCH_COORD"));
+        Assert.False(matrix.IsSupported("TCH_ERRORMSG"));
+        Assert.False(matrix.IsSupported("TCH_NORTHTHUMB"));
         Assert.False(matrix.IsSupported("TCH_OPENING"));
         Assert.False(matrix.IsSupported(null!));
     }
@@ -112,6 +114,8 @@ public class TchSessionSupportMatrixTests
         Assert.False(matrix.IsSupported("TCH_INDEXPOINTER"));
         Assert.False(matrix.IsSupported("TCH_AXIS_LABEL"));
         Assert.False(matrix.IsSupported("TCH_COORD"));
+        Assert.False(matrix.IsSupported("TCH_ERRORMSG"));
+        Assert.False(matrix.IsSupported("TCH_NORTHTHUMB"));
         Assert.False(matrix.IsSupported("TCH_OPENING"));
     }
 
@@ -131,6 +135,29 @@ public class TchSessionSupportMatrixTests
 
         Assert.True(matrix.IsSupported("TCH_RADIUSDIM"));
         Assert.False(matrix.IsSupported("TCH_SYMB_SECTION"));
+        Assert.False(matrix.IsSupported("TCH_TEXT"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+    }
+
+    [Fact]
+    public void For_ErrorMsgAndNorthThumbOverlay_LightsOnlyThoseClasses()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("E1", "TCH_ERRORMSG", "ERR", "block:B1",
+                    "重合的墙体", 0, 0, 525.0, 0.0),
+                new TchTextRecord("N1", "TCH_NORTHTHUMB", "SYMB", null,
+                    "", 0, 0, 700.0, 0.0),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_ERRORMSG"));
+        Assert.True(matrix.IsSupported("TCH_NORTHTHUMB"));
+        Assert.False(matrix.IsSupported("TCH_COORD"));
         Assert.False(matrix.IsSupported("TCH_TEXT"));
         Assert.False(matrix.IsSupported("TCH_WALL"));
     }

@@ -372,6 +372,44 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_PromptMarkV5_ReturnsErrorTextRecord()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.PromptMarkV5(0xEA, null, "DuplicateWall", 15799.69, 41199.69, scale: 150.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        TchTextRecord rec = Assert.Single(overlay.Texts);
+        Assert.Equal("EA", rec.Handle);
+        Assert.Equal("TCH_ERRORMSG", rec.DxfClass);
+        Assert.Equal("DuplicateWall", rec.Text);
+        Assert.Equal(15799.69, rec.X, 2);
+        Assert.Equal(41199.69, rec.Y, 2);
+        Assert.Equal(525.0, rec.Height, 2);
+    }
+
+    [Fact]
+    public void Decode_NorthThumbV5_ReturnsEmptyTextMetadataRecord()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.NorthThumbV5(0xEB, null, 58773.5, -24332.6, scale: 200.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        TchTextRecord rec = Assert.Single(overlay.Texts);
+        Assert.Equal("EB", rec.Handle);
+        Assert.Equal("TCH_NORTHTHUMB", rec.DxfClass);
+        Assert.Equal("", rec.Text);
+        Assert.Equal(58773.5, rec.X, 2);
+        Assert.Equal(-24332.6, rec.Y, 2);
+        Assert.Equal(700.0, rec.Height, 2);
+    }
+
+    [Fact]
     public void Decode_NoPayloads_ReturnsEmpty()
     {
         Assert.True(TchOverlayDecoder.Decode(Array.Empty<TchRawPayload>(), new CadDocument()).IsEmpty);

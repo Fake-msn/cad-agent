@@ -64,6 +64,10 @@ public class TchOverlayStoreTests
                 "X=1.000", 10.0, 20.0, 1050.0, 0.0),
             new TchTextRecord("C1#2", "TCH_COORD", "COORD", null,
                 "Y=2.000", 10.0, -20.0, 1050.0, 0.0),
+            new TchTextRecord("E1", "TCH_ERRORMSG", "ERR", "block:B1",
+                "重合的墙体", 15799.69, 41199.69, 525.0, 0.0),
+            new TchTextRecord("N1", "TCH_NORTHTHUMB", "SYMB", null,
+                "", 58773.5, -24332.6, 700.0, 0.0),
         },
     };
 
@@ -107,7 +111,7 @@ public class TchOverlayStoreTests
             Assert.Equal(new[] { "100", "200" }, run.MeasurementLabels);
             Assert.Equal(50.0, run.ObjectScale);
 
-            Assert.Equal(19, loaded.Texts.Count);
+            Assert.Equal(21, loaded.Texts.Count);
             TchTextRecord text = loaded.Texts.Single(t => t.DxfClass == "TCH_TEXT");
             Assert.Equal("1551C", text.Handle);
             Assert.Equal("TEL_TEXT", text.Layer);
@@ -191,6 +195,15 @@ public class TchOverlayStoreTests
             Assert.Equal(1050.0, co.Height, 3);
             TchTextRecord co2 = loaded.Texts.Single(t => t.Handle == "C1#2");
             Assert.Equal("Y=2.000", co2.Text);
+            TchTextRecord em = loaded.Texts.Single(t => t.Handle == "E1");
+            Assert.Equal("TCH_ERRORMSG", em.DxfClass);
+            Assert.Equal("重合的墙体", em.Text);
+            Assert.Equal("block:B1", em.Space);
+            Assert.Equal(525.0, em.Height, 2);
+            TchTextRecord nt = loaded.Texts.Single(t => t.Handle == "N1");
+            Assert.Equal("TCH_NORTHTHUMB", nt.DxfClass);
+            Assert.Equal("", nt.Text); // 空文本记录可往返（渲染跳过）
+            Assert.Equal(700.0, nt.Height, 2);
         }
         finally { Directory.Delete(projectDir, true); }
     }

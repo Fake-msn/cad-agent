@@ -42,6 +42,10 @@ public sealed class TchSupportMatrix : ISupportMatrix
             "2 有样标本 22/22（arch-s1 20、arch-s3 2；其余 0；轴号标签 53+21 条文本）"),
         new("TCH_COORD", "TchCoordDecoder",
             "1 有样标本 arch-s2 15/15（其余 0；X/Y 坐标文本 15×2 条）"),
+        new("TCH_ERRORMSG", "TchPromptMarkDecoder",
+            "2 有样标本 2/2（arch-s3 1、elec-tdbe-02 1；其余 0；文本 重合的墙体，均块内）"),
+        new("TCH_NORTHTHUMB", "TchNorthThumbDecoder",
+            "2 有样标本 2/2（arch-s1 1、arch-s3 1；其余 0；北向符号文本串空，空文本记录点亮）"),
     };
 
     public static readonly TchSupportMatrix Instance = new();
