@@ -56,6 +56,10 @@ public class TchOverlayStoreTests
                 "UpText", 100.0, 200.0, 350.0, 0.0),
             new TchTextRecord("I1#2", "TCH_INDEXPOINTER", "DIM_SYMB", null,
                 "DownText", 100.0, -200.0, 350.0, 0.0),
+            new TchTextRecord("X1", "TCH_AXIS_LABEL", "AXIS", null,
+                "1-A", 0.0, 10.0, 350.0, 0.0),
+            new TchTextRecord("X1#2", "TCH_AXIS_LABEL", "AXIS", null,
+                "1-B", 100.0, 10.0, 350.0, 0.0),
         },
     };
 
@@ -99,7 +103,7 @@ public class TchOverlayStoreTests
             Assert.Equal(new[] { "100", "200" }, run.MeasurementLabels);
             Assert.Equal(50.0, run.ObjectScale);
 
-            Assert.Equal(15, loaded.Texts.Count);
+            Assert.Equal(17, loaded.Texts.Count);
             TchTextRecord text = loaded.Texts.Single(t => t.DxfClass == "TCH_TEXT");
             Assert.Equal("1551C", text.Handle);
             Assert.Equal("TEL_TEXT", text.Layer);
@@ -169,6 +173,13 @@ public class TchOverlayStoreTests
             Assert.Equal(350.0, ip.Height, 3);
             TchTextRecord ip2 = loaded.Texts.Single(t => t.Handle == "I1#2");
             Assert.Equal("DownText", ip2.Text);
+            TchTextRecord ax = loaded.Texts.Single(t => t.Handle == "X1");
+            Assert.Equal("TCH_AXIS_LABEL", ax.DxfClass);
+            Assert.Equal("AXIS", ax.Layer);
+            Assert.Equal("1-A", ax.Text);
+            Assert.Equal(350.0, ax.Height, 3);
+            TchTextRecord ax2 = loaded.Texts.Single(t => t.Handle == "X1#2");
+            Assert.Equal("1-B", ax2.Text);
         }
         finally { Directory.Delete(projectDir, true); }
     }

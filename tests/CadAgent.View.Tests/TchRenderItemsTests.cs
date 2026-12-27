@@ -342,6 +342,32 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_AxisLabelTextRecords_InjectedLocked_PrimaryAndSecondary()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("A1", "TCH_AXIS_LABEL", "AXIS", null,
+                    "1-A", 0.0, 10.0, 350.0, 0.0),
+                new TchTextRecord("A1#2", "TCH_AXIS_LABEL", "AXIS", null,
+                    "1-B", 100.0, 10.0, 350.0, 0.25),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(2, items.Count);
+        Assert.All(items, i => { Assert.Equal(RenderKind.Text, i.Kind); Assert.Equal("AXIS", i.Layer); Assert.True(i.Locked); });
+        RenderItem a = items.Single(i => i.Handle == "tch:A1:t");
+        Assert.Equal("1-A", a.Text);
+        Assert.Equal(350.0, a.TextHeight, 1);
+        RenderItem b = items.Single(i => i.Handle == "tch:A1#2:t");
+        Assert.Equal("1-B", b.Text);
+        Assert.Equal(14.32, b.RotationDeg, 2);
+    }
+
+    [Fact]
     public void EditRouting_LockedTchTextHandle_ReasonIsTchReadOnly()
     {
         var vp = new LayoutViewportContext("Q1", (0, 0), 100, 100, 100, (0, 0), 0);

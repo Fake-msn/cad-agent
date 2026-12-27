@@ -326,6 +326,30 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_AxisLabelV5_ReturnsSequentialLabelRecords()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.AxisLabelV5(0xE8, null, new[] { "1-A", "1-B" },
+                x1: 0.0, y1: 10.0, x2: 100.0, y2: 10.0, scale: 100.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        Assert.Equal(2, overlay.Texts.Count);
+        TchTextRecord a = overlay.Texts.Single(r => r.Handle == "E8");
+        Assert.Equal("TCH_AXIS_LABEL", a.DxfClass);
+        Assert.Equal("1-A", a.Text);
+        Assert.Equal(0.0, a.X, 3);
+        Assert.Equal(10.0, a.Y, 3);
+        Assert.Equal(350.0, a.Height, 3);
+        TchTextRecord b = overlay.Texts.Single(r => r.Handle == "E8#2");
+        Assert.Equal("1-B", b.Text);
+        Assert.Equal(100.0, b.X, 3);
+        Assert.Equal(10.0, b.Y, 3);
+    }
+
+    [Fact]
     public void Decode_NoPayloads_ReturnsEmpty()
     {
         Assert.True(TchOverlayDecoder.Decode(Array.Empty<TchRawPayload>(), new CadDocument()).IsEmpty);

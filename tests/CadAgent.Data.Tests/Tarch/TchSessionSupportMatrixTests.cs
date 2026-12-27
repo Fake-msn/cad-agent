@@ -47,6 +47,7 @@ public class TchSessionSupportMatrixTests
         Assert.False(matrix.IsSupported("TCH_RADIUSDIM"));
         Assert.False(matrix.IsSupported("TCH_DRAWINGINDEX"));
         Assert.False(matrix.IsSupported("TCH_INDEXPOINTER"));
+        Assert.False(matrix.IsSupported("TCH_AXIS_LABEL"));
         Assert.False(matrix.IsSupported("TCH_OPENING"));
         Assert.False(matrix.IsSupported(null!));
     }
@@ -108,6 +109,7 @@ public class TchSessionSupportMatrixTests
         Assert.False(matrix.IsSupported("TCH_RADIUSDIM"));
         Assert.False(matrix.IsSupported("TCH_DRAWINGINDEX"));
         Assert.False(matrix.IsSupported("TCH_INDEXPOINTER"));
+        Assert.False(matrix.IsSupported("TCH_AXIS_LABEL"));
         Assert.False(matrix.IsSupported("TCH_OPENING"));
     }
 
@@ -127,6 +129,26 @@ public class TchSessionSupportMatrixTests
 
         Assert.True(matrix.IsSupported("TCH_RADIUSDIM"));
         Assert.False(matrix.IsSupported("TCH_SYMB_SECTION"));
+        Assert.False(matrix.IsSupported("TCH_TEXT"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+    }
+
+    [Fact]
+    public void For_AxisLabelOverlay_LightsOnlyAxisLabel()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Texts = new[]
+            {
+                new TchTextRecord("A1", "TCH_AXIS_LABEL", "AXIS", null,
+                    "1-A", 0, 0, 350.0, 0.0),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_AXIS_LABEL"));
+        Assert.False(matrix.IsSupported("TCH_INDEXPOINTER"));
         Assert.False(matrix.IsSupported("TCH_TEXT"));
         Assert.False(matrix.IsSupported("TCH_WALL"));
     }

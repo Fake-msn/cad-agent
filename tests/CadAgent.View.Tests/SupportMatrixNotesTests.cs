@@ -68,7 +68,7 @@ public class SupportMatrixNotesTests
     [Fact]
     public void Build_AnnotationOnlyUnsupported_OnlyAnnotationWarning()
     {
-        var census = new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_AXIS_LABEL", 5) });
+        var census = new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_COORD", 5) });
 
         IReadOnlyList<string> notes = SupportMatrixNotes.Build(census, TchSupportMatrix.Instance);
 
@@ -81,7 +81,7 @@ public class SupportMatrixNotesTests
         var census = new UnparsedCensus(new[]
         {
             new UnparsedClassBrief("TCH_OPENING", 20),
-            new UnparsedClassBrief("TCH_AXIS_LABEL", 5),
+            new UnparsedClassBrief("TCH_COORD", 5),
             new UnparsedClassBrief("TCH_WALL", 40),
         });
 

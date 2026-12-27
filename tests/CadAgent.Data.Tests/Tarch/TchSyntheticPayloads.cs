@@ -488,6 +488,43 @@ internal static class TchSyntheticPayloads
             TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
     }
 
+    /// <summary>AC1018 V5 TCH_AXIS_LABEL 类数据流（legacy own=4：轴段 + 标签列表）。</summary>
+    public static TchRawPayload AxisLabelV5(
+        ulong handle, ulong? layerHandle,
+        string[] labels, double x1 = 0.0, double y1 = 0.0, double x2 = 100.0, double y2 = 0.0,
+        double scale = 100.0, double layoutRotation = 0.0, int[]? flags = null)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(scale);
+        w.BitDouble(layoutRotation);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(4, 8); // own=4
+        w.BitShort8(0); // f150
+        w.RawDouble(x1); w.RawDouble(y1);
+        w.RawDouble(x2); w.RawDouble(y2);
+        w.BitDouble(0.0); // bulge
+        w.Bits((ulong)labels.Length, 8);
+        for (int i = 0; i < labels.Length; i++)
+        {
+            int fl = flags is not null && i < flags.Length ? flags[i] : 0;
+            w.BitShort8(fl);
+            w.InlineStr(Encoding.ASCII.GetBytes(labels[i]));
+            w.BitDouble(i == 0 ? 1.0 : 0.0);
+            if ((fl & 0x80) != 0) w.BitDouble(1.0);
+            if ((fl & 0x100) != 0) w.BitDouble(2.0);
+        }
+        w.BitDouble(0.0); // v1e0
+        w.BitDouble(40.0); // v1e8
+        w.BitDouble(40.0); // v1f0
+        w.BitDouble(4.0); // v1f8
+        w.BitShort8(7); // u210
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_AXIS_LABEL", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes);
+    }
+
     /// <summary>AC1027 V10 TCH_DIMENSION2（layout 0：Y=0x76/xor=0；加密串 + 文本流）。</summary>
     public static TchRawPayload Dim2EncV10(
         ulong handle, ulong? layerHandle, double x, double y,
