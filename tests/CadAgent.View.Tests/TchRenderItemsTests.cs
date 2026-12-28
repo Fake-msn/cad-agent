@@ -71,6 +71,43 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_ColumnInjectedAsLockedClosedPolyline_BlockScopedAndShortSkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Columns = new[]
+            {
+                new TchGeomRecord("1169", "TCH_COLUMN", "COLUMN", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[]
+                        {
+                            (-43131.688, 71307.94), (-42431.688, 71307.94),
+                            (-42431.688, 72007.94), (-43131.688, 72007.94),
+                        }, true),
+                        new TchGeomPolyline(new[] { (0.0, 0.0) }, true), // <2 点跳过
+                    }),
+                new TchGeomRecord("160D", "TCH_COLUMN", "COLUMN", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0), (10.0, 0.0), (5.0, -5.0) }, true) }),
+                new TchGeomRecord("A1", "TCH_COLUMN", "COLUMN", "paper",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0) }, true) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        RenderItem column = Assert.Single(items);
+        Assert.Equal(RenderKind.Polyline, column.Kind);
+        Assert.Equal("tch:1169:0", column.Handle);
+        Assert.Equal("COLUMN", column.Layer);
+        Assert.True(column.Locked);
+        Assert.True(column.Closed);
+        Assert.Equal(4, column.Points.Count);
+        Assert.Equal((-43131.688, 71307.94), column.Points[0]);
+        Assert.Equal((-43131.688, 72007.94), column.Points[3]);
+    }
+
+    [Fact]
     public void Build_DimSegmentsAndLabels_InjectedLocked()
     {
         var run = new TchDimensionRunView(0, 0, 0, 0, 50.0, null,

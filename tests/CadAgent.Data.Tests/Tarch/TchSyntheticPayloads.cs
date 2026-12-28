@@ -648,6 +648,53 @@ internal static class TchSyntheticPayloads
             EntityMode: entityMode, OwnerBlockHandle: ownerBlockHandle);
     }
 
+    /// <summary>AC1018 legacy V5/V6 TCH_COLUMN（own=6：insert + ReadPoly2D + 截面参数）。</summary>
+    public static TchRawPayload ColumnV5(
+        ulong handle, ulong? layerHandle,
+        double x, double y, double z = 0.0,
+        int flags = 1, double[]? xy = null, double[]? bulges = null,
+        double elevation = 3000.0, int shape = 1, int list1 = 2, int material = 60, int flag = 0,
+        string label = "", double labelX = 0.0, double labelY = 0.0, double textHeight = 0.0,
+        int list2 = 0, double insulate = 80.0,
+        double scale = 100.0, byte entityMode = 2, ulong? ownerBlockHandle = null)
+    {
+        xy ??= new[] { x - 200.0, y - 200.0, x + 200.0, y - 200.0, x + 200.0, y + 200.0, x - 200.0, y + 200.0 };
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(scale);
+        w.BitDouble(0.0);
+        w.Bits(0, 8);
+        w.BitLongZero();
+        w.Bits(6, 8); // own=6
+        w.BitDouble(x); w.BitDouble(y); w.BitDouble(z);
+        w.Bits((ulong)flags, 8);
+        WriteOpeningBitShort(w, xy.Length / 2);
+        for (int i = 0; i < xy.Length / 2; i++)
+        {
+            w.RawDouble(xy[i * 2]);
+            w.RawDouble(xy[(i * 2) + 1]);
+            w.BitDouble(bulges is not null && i < bulges.Length ? bulges[i] : 0.0);
+        }
+        w.BitDouble(elevation);
+        w.Bits((ulong)shape, 8);
+        w.Bits((ulong)list1, 8);
+        w.Bits((ulong)material, 8);
+        WriteOpeningBitShort(w, flag);
+        if (((flag >> 3) & 1) != 0)
+        {
+            w.InlineStr(label);
+            w.RawDouble(labelX);
+            w.RawDouble(labelY);
+            w.BitDouble(textHeight);
+        }
+        w.Bits((ulong)list2, 8);
+        w.BitDouble(insulate);
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_COLUMN", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes,
+            EntityMode: entityMode, OwnerBlockHandle: ownerBlockHandle);
+    }
+
     private static void WriteOpeningBitShort(TchBitWriter w, long v)
     {
         if (v == 0) w.Bits(0b10, 2);

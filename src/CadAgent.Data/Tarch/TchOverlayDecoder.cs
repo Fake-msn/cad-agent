@@ -7,7 +7,8 @@ namespace CadAgent.Data.Tarch;
 /// <summary>
 /// DrawingSession DWG 读取顺带解码（零额外读盘，R-3）：从 DwgReader.TchPayloads 解已点亮类产物——
 /// TCH_WALL 几何（TchGeomService.DecodePayloads）+ TCH_OPENING 平面轮廓几何（TchOpeningDecoder，
-/// 闭合矩形入 Overlay.Openings）+ TCH_DIMENSION2 量测记录（TarchDecodeService.DecodeOne，
+/// 闭合矩形入 Overlay.Openings）+ TCH_COLUMN 截面轮廓几何（TchColumnDecoder，闭合/开口折线入 Overlay.Columns）
+/// + TCH_DIMENSION2 量测记录（TarchDecodeService.DecodeOne，
 /// 仅留 DimensionRun 有量测者；供 DimGeomAdapter 渲染）+ TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER /
 /// TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM / TCH_DRAWINGINDEX /
 /// TCH_INDEXPOINTER / TCH_AXIS_LABEL / TCH_COORD / TCH_ERRORMSG / TCH_NORTHTHUMB 文本标注
@@ -34,9 +35,11 @@ public static class TchOverlayDecoder
         var dims = new List<TarchDecodedRecord>();
         var texts = new List<TchTextRecord>();
         var openings = new List<TchGeomRecord>();
+        var columns = new List<TchGeomRecord>();
         foreach (TchRawPayload p in payloads)
         {
             bool isOpening = string.Equals(p.DxfClassName, "TCH_OPENING", StringComparison.OrdinalIgnoreCase);
+            bool isColumn = string.Equals(p.DxfClassName, "TCH_COLUMN", StringComparison.OrdinalIgnoreCase);
             bool isDim = string.Equals(p.DxfClassName, "TCH_DIMENSION2", StringComparison.OrdinalIgnoreCase);
             bool isText = string.Equals(p.DxfClassName, "TCH_TEXT", StringComparison.OrdinalIgnoreCase);
             bool isMLeader = string.Equals(p.DxfClassName, "TCH_MULTILEADER", StringComparison.OrdinalIgnoreCase);
@@ -52,7 +55,7 @@ public static class TchOverlayDecoder
             bool isCoord = string.Equals(p.DxfClassName, "TCH_COORD", StringComparison.OrdinalIgnoreCase);
             bool isErrorMsg = string.Equals(p.DxfClassName, "TCH_ERRORMSG", StringComparison.OrdinalIgnoreCase);
             bool isNorthThumb = string.Equals(p.DxfClassName, "TCH_NORTHTHUMB", StringComparison.OrdinalIgnoreCase);
-            if (!isOpening && !isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow && !isSection && !isRadiusDim && !isDrawingIndex && !isIndexPointer && !isAxisLabel && !isCoord && !isErrorMsg && !isNorthThumb) continue;
+            if (!isOpening && !isColumn && !isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow && !isSection && !isRadiusDim && !isDrawingIndex && !isIndexPointer && !isAxisLabel && !isCoord && !isErrorMsg && !isNorthThumb) continue;
             string? layer = p.LayerHandle is ulong lh && layerNames.TryGetValue(lh, out var name) ? name : null;
             string? space = TchSpaceOwnership.Label(p.EntityMode, p.OwnerBlockHandle, blockNames);
             if (isOpening)
@@ -61,6 +64,14 @@ public static class TchOverlayDecoder
                 if (og is null) continue;
                 openings.Add(new TchGeomRecord(p.Handle.ToString("X"), "TCH_OPENING", layer, space,
                     new[] { new TchGeomPolyline(og.Outline, true) }));
+                continue;
+            }
+            if (isColumn)
+            {
+                TchColumnGeom? cg = TchColumnDecoder.Decode(p.ClassBytes, p.TextBytes);
+                if (cg is null) continue;
+                columns.Add(new TchGeomRecord(p.Handle.ToString("X"), "TCH_COLUMN", layer, space,
+                    new[] { new TchGeomPolyline(cg.Outline, cg.Closed) }));
                 continue;
             }
             if (isDim)
@@ -190,6 +201,6 @@ public static class TchOverlayDecoder
                 p.Handle.ToString("X"), dxfClass, layer, space,
                 geom.Text, geom.X, geom.Y, geom.Height, geom.RotationRad));
         }
-        return new TchOverlay(walls, dims) { Texts = texts, Openings = openings };
+        return new TchOverlay(walls, dims) { Texts = texts, Openings = openings, Columns = columns };
     }
 }

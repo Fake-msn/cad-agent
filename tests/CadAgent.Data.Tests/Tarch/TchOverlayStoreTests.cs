@@ -428,6 +428,122 @@ public class TchOverlayStoreTests
         finally { Directory.Delete(projectDir, true); }
     }
 
+    private static TchOverlay OverlayWithColumn() => new(
+        Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+    {
+        Columns = new[]
+        {
+            new TchGeomRecord("1169", "TCH_COLUMN", "COLUMN", null,
+                new[]
+                {
+                    new TchGeomPolyline(new[]
+                    {
+                        (-43131.69, 71307.94), (-42431.69, 71307.94),
+                        (-42431.69, 72007.94), (-43131.69, 72007.94),
+                    }, true),
+                    new TchGeomPolyline(new[] { (0.0, 0.0), (1.0, 1.0), (2.0, 2.0) }, false),
+                }),
+        },
+    };
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsColumns()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithColumn()));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.Walls);
+            Assert.Empty(loaded.DimRecords);
+            Assert.Empty(loaded.Texts);
+            Assert.Empty(loaded.Openings);
+            TchGeomRecord column = Assert.Single(loaded.Columns);
+            Assert.Equal("1169", column.Handle);
+            Assert.Equal("TCH_COLUMN", column.DxfClass);
+            Assert.Equal("COLUMN", column.Layer);
+            Assert.Null(column.Space);
+            Assert.Equal(2, column.Polylines.Count);
+            Assert.True(column.Polylines[0].Closed);
+            Assert.Equal(4, column.Polylines[0].Points.Count);
+            Assert.Equal(-43131.69, column.Polylines[0].Points[0].X, 2);
+            Assert.Equal(72007.94, column.Polylines[0].Points[3].Y, 2);
+            Assert.False(column.Polylines[1].Closed);
+            Assert.Equal(3, column.Polylines[1].Points.Count);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutColumns_LoadsEmptyColumns()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithColumn()));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("columns"); // 模拟 Batch 14 旧侧车
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.Columns);
+            Assert.Empty(loaded.Walls);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_ExplicitNullColumns_TreatedAsEmptyColumns()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithColumn()));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["columns"] = null;
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.Columns);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_InvalidColumnEntries_ReturnsEmpty()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var corruptions = new (string Name, Action<JsonNode> Mutate)[]
+            {
+                ("null-element", root => root["columns"] = new JsonArray { null }),
+                ("blank-handle", root => root["columns"]![0]!["handle"] = "  "),
+                ("blank-class", root => root["columns"]![0]!["dxfClass"] = " "),
+                ("null-polylines", root => root["columns"]![0]!["polylines"] = null),
+                ("null-polyline", root => root["columns"]![0]!["polylines"] = new JsonArray { null }),
+            };
+            foreach (var (name, mutate) in corruptions)
+            {
+                Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithColumn()), name);
+                var root = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+                mutate(root);
+                File.WriteAllText(sidecarPath, root.ToJsonString());
+                Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty, name);
+            }
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
     [Fact]
     public void Load_ExplicitNullTexts_TreatedAsEmptyTexts()
     {

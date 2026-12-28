@@ -5,7 +5,7 @@ namespace CadAgent.Data.Tarch;
 /// <summary>
 /// DrawingSession 携带的已解 TCH 产物（点亮类）：TCH_WALL 几何 + TCH_DIMENSION2 量测记录
 /// + TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER / TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM 文本标注记录
-/// + TCH_OPENING 平面轮廓几何。只含已点亮类；其余天正类不进 overlay
+/// + TCH_OPENING 平面轮廓几何 + TCH_COLUMN 截面轮廓几何。只含已点亮类；其余天正类不进 overlay
 /// （仍按 census 未解析披露）。不可变。
 /// </summary>
 public sealed record TchOverlay(
@@ -18,8 +18,11 @@ public sealed record TchOverlay(
     /// <summary>TCH_OPENING 平面轮廓几何记录（init 默认空，位置构造兼容既有调用；句柄与 DxfClass="TCH_OPENING"）。</summary>
     public IReadOnlyList<TchGeomRecord> Openings { get; init; } = Array.Empty<TchGeomRecord>();
 
+    /// <summary>TCH_COLUMN 截面轮廓几何记录（init 默认空，位置构造兼容既有调用；句柄与 DxfClass="TCH_COLUMN"）。</summary>
+    public IReadOnlyList<TchGeomRecord> Columns { get; init; } = Array.Empty<TchGeomRecord>();
+
     public static readonly TchOverlay Empty =
         new(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>());
 
-    public bool IsEmpty => Walls.Count == 0 && DimRecords.Count == 0 && Texts.Count == 0 && Openings.Count == 0;
+    public bool IsEmpty => Walls.Count == 0 && DimRecords.Count == 0 && Texts.Count == 0 && Openings.Count == 0 && Columns.Count == 0;
 }

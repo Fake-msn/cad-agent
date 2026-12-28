@@ -52,6 +52,7 @@ public class TchSessionSupportMatrixTests
         Assert.False(matrix.IsSupported("TCH_ERRORMSG"));
         Assert.False(matrix.IsSupported("TCH_NORTHTHUMB"));
         Assert.False(matrix.IsSupported("TCH_OPENING"));
+        Assert.False(matrix.IsSupported("TCH_COLUMN"));
         Assert.False(matrix.IsSupported(null!));
     }
 
@@ -115,6 +116,35 @@ public class TchSessionSupportMatrixTests
         ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
 
         Assert.True(matrix.IsSupported("TCH_OPENING"));
+        Assert.False(matrix.IsSupported("TCH_COLUMN"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+        Assert.False(matrix.IsSupported("TCH_DIMENSION2"));
+        Assert.False(matrix.IsSupported("TCH_TEXT"));
+    }
+
+    [Fact]
+    public void For_ColumnOverlay_LightsOnlyColumn()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Columns = new[]
+            {
+                new TchGeomRecord("1169", "TCH_COLUMN", "COLUMN", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[]
+                        {
+                            (-43131.69, 71307.94), (-42431.69, 71307.94),
+                            (-42431.69, 72007.94), (-43131.69, 72007.94),
+                        }, true),
+                    }),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_COLUMN"));
+        Assert.False(matrix.IsSupported("TCH_OPENING"));
         Assert.False(matrix.IsSupported("TCH_WALL"));
         Assert.False(matrix.IsSupported("TCH_DIMENSION2"));
         Assert.False(matrix.IsSupported("TCH_TEXT"));

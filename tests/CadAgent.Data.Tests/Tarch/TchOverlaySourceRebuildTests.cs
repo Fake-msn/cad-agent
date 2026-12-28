@@ -112,6 +112,41 @@ public class TchOverlaySourceRebuildTests
     }
 
     [SkippableFact]
+    public void WorkingBranch_PreviousSidecarWithoutColumns_RebuildsOverlayFromSource()
+    {
+        string? specimen = TarchSpecimens.ElecTdbe01();
+        Skip.If(specimen is null, "elec-tdbe-01.dwg 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-column").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "elec-tdbe-01.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+            Assert.Equal(18, first.TchOverlay.Columns.Count);
+
+            // Batch 14 旧侧车：walls/dims/texts/openings 齐全，但缺 columns → 源重建补齐 18 柱截面。
+            var prevOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords)
+            {
+                Texts = first.TchOverlay.Texts.ToList(),
+                Openings = first.TchOverlay.Openings.ToList(),
+            };
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, prevOverlay);
+
+            Assert.Equal(18, reopened.TchOverlay.Columns.Count);
+            Assert.Equal(20, reopened.TchOverlay.Openings.Count);
+            Assert.Equal(40, reopened.TchOverlay.Walls.Count);
+            Assert.Equal(6, reopened.TchOverlay.DimRecords.Count);
+            Assert.True(reopened.TchSupport.IsSupported("TCH_COLUMN"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_OPENING"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_WALL"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [SkippableFact]
     public void WorkingBranch_PreviousSidecarWithoutMultiLeaderTexts_RebuildsOverlayFromSource()
     {
         string? specimen = TarchSpecimens.ElecTdbe01();

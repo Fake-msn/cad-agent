@@ -133,6 +133,71 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_ColumnV5_ReturnsClosedSectionOutlineInColumnsOnly()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.ColumnV5(0x1169, null, 1000.0, 2000.0,
+                elevation: 3000.0, shape: 1, material: 60, insulate: 80.0),
+            TchSyntheticPayloads.WallV5(0xA1, null, 0, 0, 10, 0),
+            TchSyntheticPayloads.OpeningV5(0x286, null, 1000.0, 2000.0),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        TchGeomRecord column = Assert.Single(overlay.Columns);
+        Assert.Equal("1169", column.Handle);
+        Assert.Equal("TCH_COLUMN", column.DxfClass);
+        Assert.Null(column.Space);
+        TchGeomPolyline poly = Assert.Single(column.Polylines);
+        Assert.True(poly.Closed);
+        Assert.Equal(4, poly.Points.Count);
+        Assert.Equal((800.0, 1800.0), poly.Points[0]);
+        Assert.Equal((1200.0, 1800.0), poly.Points[1]);
+        Assert.Equal((1200.0, 2200.0), poly.Points[2]);
+        Assert.Equal((800.0, 2200.0), poly.Points[3]);
+        Assert.Single(overlay.Walls);
+        Assert.Single(overlay.Openings);
+        Assert.Equal("A1", overlay.Walls[0].Handle); // 柱截面不混入 Walls
+        Assert.Equal("286", overlay.Openings[0].Handle);
+    }
+
+    [Fact]
+    public void Decode_ColumnV5_BlockAndPaperSpaces_Labeled()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.ColumnV5(0xA1, null, 0, 0, entityMode: 0, ownerBlockHandle: 0x99),
+            TchSyntheticPayloads.ColumnV5(0xA2, null, 0, 0, entityMode: 1),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        Assert.Equal(2, overlay.Columns.Count);
+        Assert.Equal("block:99", overlay.Columns.Single(o => o.Handle == "A1").Space);
+        Assert.Equal("paper", overlay.Columns.Single(o => o.Handle == "A2").Space);
+    }
+
+    [Fact]
+    public void Decode_ColumnV5_InvalidShapeOrGeometry_SkippedWithValidNeighborKept()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.ColumnV5(0xB1, null, 0, 0, shape: 9),
+            TchSyntheticPayloads.ColumnV5(0xB2, null, 0, 0, xy: new[] { 0.0, 0.0, 1.0, 0.0 }),
+            TchSyntheticPayloads.ColumnV5(0xB3, null, 0, 0, flags: 0, xy: new[] { 0.0, 0.0, 1.0, 0.0, 2.0, 1.0 }, bulges: new[] { 0.0, 0.0, 0.5 }),
+            TchSyntheticPayloads.ColumnV5(0xB4, null, 10, 20),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        TchGeomRecord only = Assert.Single(overlay.Columns);
+        Assert.Equal("B4", only.Handle);
+        Assert.Empty(overlay.Walls);
+        Assert.Empty(overlay.Openings);
+    }
+
+    [Fact]
     public void Decode_MultiLeaderV5_ReturnsMultilineTextRecord()
     {
         var doc = new CadDocument();
