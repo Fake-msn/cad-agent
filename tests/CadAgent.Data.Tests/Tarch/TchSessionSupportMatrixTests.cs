@@ -556,6 +556,28 @@ public class TchSessionSupportMatrixTests
     }
 
     [Fact]
+    public void For_LineStairOverlay_LightsOnlyLineStair()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            LineStairs = new[]
+            {
+                new TchGeomRecord("2D08", "TCH_LINESTAIR", "STAIR", null,
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 100.0) }, false) }),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_LINESTAIR"));
+        Assert.False(matrix.IsSupported("TCH_SLAB"));
+        Assert.False(matrix.IsSupported("TCH_RUPTURE"));
+        Assert.False(matrix.IsSupported("TCH_SPACE"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+        Assert.False(matrix.IsSupported("TCH_TEXT"));
+    }
+
+    [Fact]
     public void For_SlabOverlay_LightsOnlySlab()
     {
         var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())

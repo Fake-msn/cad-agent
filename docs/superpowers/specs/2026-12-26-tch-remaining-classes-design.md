@@ -127,6 +127,7 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
 - **TCH_SPACE 全局配置/句柄流/孔守卫（Batch 19）**：**已完成**，见 `docs/superpowers/specs/2026-12-29-tch-space-config-handles-holes-design.md`（TDbConfig 显示方式 19/精度 2 实测；硬指针句柄流样式/填充图层/面积图层；孔拓扑守卫 fail-closed；纯面积分支符号与 stream tbf 计数修正；真实配置下房间文本修正为 138 条 Area + `m²`）。静态矩阵仍 20 条。
 - **TCH_RUPTURE**（s1 62、s3 12 = 74）：**已完成（Batch 20）**，见 `docs/superpowers/specs/2026-12-29-tch-rupture-design.md`（74/74 全解；legacy V5 own1 + V8 加密流 ver10 own2；原生 ExplodeOrDraw2d/FUN_1c35aa00 折断符号 6 点锯齿/短段直线分段几何入 `TchOverlay.Ruptures` 与渲染）。几何类点亮第 5 个（静态矩阵 20→21）。
 - **TCH_SLAB**（s3 5 = 5）：**已完成（Batch 21）**，见 `docs/superpowers/specs/2026-12-29-tch-slab-design.md`（5/5 全解；legacy V5 own2 板厚/可见性位图/标高/ReadPoly2D 主边界+孔/法向；主边界+孔闭合折线入 `TchOverlay.Slabs` 与渲染；own==3/stream/非 (0,0,1) 法向/非零可见性位图/hatch 图案留后续并 fail-closed 披露）。几何类点亮第 6 个（静态矩阵 21→22）。
+- **TCH_LINESTAIR**（s1 8、s3 45 = 53）：**已完成（Batch 22）**，见 `docs/superpowers/specs/2026-12-29-tch-linestair-design.md`（53/53 全解；TDbStair own3/4 + TDbLineStair own2/3 两容器；TDbLineStair::GetSideCurve2d 双侧边 + TDbStair::ExplodeOrDraw2d 踏步线，2DFlag=3 走 GetSectionPoly+PolyClip 折断符号 7 线；分段开放折线入 `TchOverlay.LineStairs` 与渲染；侧梁/箭头/XData T20d1/关联栏杆裁剪/2DFlag 2、4 留后续并 fail-closed 披露）。几何类点亮第 7 个（静态矩阵 22→23）。
 - **其余文本/标注类**与**几何类**：按 §0 清单逐类 RE；几何类沿用 `TCH_WALL`/`TCH_DIMENSION2` 的 Ghidra 字段序 + 合成编码单测路径。
 
 ## 3. 实现设计（Batch 1）

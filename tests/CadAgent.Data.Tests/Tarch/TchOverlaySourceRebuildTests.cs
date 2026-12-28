@@ -727,4 +727,40 @@ public class TchOverlaySourceRebuildTests
             try { Directory.Delete(dir, true); } catch { }
         }
     }
+
+    [SkippableFact]
+    public void WorkingBranch_PreviousSidecarWithoutLineStairs_RebuildsOverlayFromSource()
+    {
+        string? specimen = TarchSpecimens.ArchS1();
+        Skip.If(specimen is null, "arch-s1.dwg 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-stair").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "arch-s1.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+            Assert.Equal(8, first.TchOverlay.LineStairs.Count);
+
+            var prevOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords)
+            {
+                Texts = first.TchOverlay.Texts.ToList(),
+                Openings = first.TchOverlay.Openings.ToList(),
+                Columns = first.TchOverlay.Columns.ToList(),
+                CurtainWalls = first.TchOverlay.CurtainWalls.ToList(),
+                Spaces = first.TchOverlay.Spaces.ToList(),
+                Ruptures = first.TchOverlay.Ruptures.ToList(),
+                Slabs = first.TchOverlay.Slabs.ToList(),
+            };
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, prevOverlay);
+
+            Assert.Equal(8, reopened.TchOverlay.LineStairs.Count);
+            Assert.Empty(prevOverlay.LineStairs);
+            Assert.True(reopened.TchSupport.IsSupported("TCH_LINESTAIR"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_SPACE"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
 }

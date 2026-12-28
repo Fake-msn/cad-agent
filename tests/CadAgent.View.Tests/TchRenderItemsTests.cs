@@ -144,6 +144,41 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_LineStairInjectedAsLockedOpenPolylines_BlockScopedAndShortSkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            LineStairs = new[]
+            {
+                new TchGeomRecord("2D08", "TCH_LINESTAIR", "STAIR", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 2340.0) }, false),
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (1300.0, 0.0) }, false),
+                        new TchGeomPolyline(new[] { (0.0, 0.0) }, false), // <2 点跳过
+                    }),
+                new TchGeomRecord("2D09", "TCH_LINESTAIR", "STAIR", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0) }, false) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(2, items.Count);
+        Assert.Equal("tch:2D08:0", items[0].Handle);
+        Assert.Equal("tch:2D08:1", items[1].Handle);
+        Assert.All(items, i =>
+        {
+            Assert.Equal(RenderKind.Polyline, i.Kind);
+            Assert.Equal("STAIR", i.Layer);
+            Assert.False(i.Closed);
+            Assert.True(i.Locked);
+        });
+        Assert.Equal((0.0, 2340.0), items[0].Points[1]);
+        Assert.Equal((1300.0, 0.0), items[1].Points[1]);
+    }
+
+    [Fact]
     public void Build_SlabInjectedAsLockedClosedPolylines_BlockScopedAndShortSkipped()
     {
         var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())

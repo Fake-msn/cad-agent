@@ -938,6 +938,42 @@ internal static class TchSyntheticPayloads
             EntityMode: entityMode, OwnerBlockHandle: ownerBlockHandle);
     }
 
+    /// <summary>AC1018 V5 TCH_LINESTAIR（TDbStair own=3 + TDbLineStair own=2：直线楼梯字段）。</summary>
+    public static TchRawPayload LineStairV5(
+        ulong handle, ulong? layerHandle,
+        int steps = 10, int flags170 = 1, uint flags190 = 5,
+        double breakStart = 0.4, double breakEnd = 0.6,
+        double stepWidth = 260.0, double stairWidth = 1300.0,
+        double ox = 0.0, double oy = 0.0, double oz = 0.0, double rotation = 0.0,
+        byte entityMode = 2, ulong? ownerBlockHandle = null)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(50.0);
+        w.BitDouble(0.0);
+        w.Bits(1, 8); // tbf=1
+        w.Bits(0, 8);
+        w.BitLongZero(); // fields=0
+        w.Bits(3, 8); // stairOwn=3
+        WriteOpeningBitShort(w, steps);
+        w.BitDouble(150.0);
+        w.Bits((ulong)(flags170 & 0xFF), 8);
+        w.BitDouble(breakStart);
+        w.BitDouble(breakEnd);
+        w.BitLong8((byte)flags190);
+        w.BitDouble(200.0); w.BitDouble(120.0); w.BitDouble(120.0);
+        w.Bits(2, 8); // subOwn=2
+        w.BitDouble(stepWidth);
+        w.BitDouble(stairWidth);
+        w.BitDouble(ox); w.BitDouble(oy); w.BitDouble(oz);
+        w.BitDouble(rotation);
+        w.BitDouble(0.0);
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_LINESTAIR", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes,
+            EntityMode: entityMode, OwnerBlockHandle: ownerBlockHandle);
+    }
+
     /// <summary>AC1018 V5 TCH_SLAB（TDbSlab legacy own=2：板厚/可见性位图/标高/主边界/孔/法向）。</summary>
     public static TchRawPayload SlabV5(
         ulong handle, ulong? layerHandle,

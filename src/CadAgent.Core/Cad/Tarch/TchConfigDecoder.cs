@@ -7,9 +7,13 @@
 
 namespace CadAgent.Core.Cad.Tarch;
 
-public sealed record TchGlobalConfig(int Version, int RoomDisplayFlag, int AreaPrecision)
+public sealed record TchGlobalConfig(
+    int Version, int RoomDisplayFlag, int AreaPrecision, uint ConfigFlags = 0)
 {
     public static readonly TchGlobalConfig Default = new(0, 1, 2);
+
+    /// <summary>TDbConfig +0x4c bit5：单剖切控制（TDbStair::ExplodeOrDraw2d 2DFlag=3 分支）。</summary>
+    public bool SingleSectionControl => ((ConfigFlags >> 5) & 1u) != 0;
 }
 
 public static class TchConfigDecoder
@@ -35,7 +39,8 @@ public static class TchConfigDecoder
 
             if (TchPayloadCodec.ReadBitDouble(r) is null || TchPayloadCodec.ReadBitDouble(r) is null) return null;
             if (r.ReadBits(8) is null || r.ReadBits(8) is null) return null;
-            if (r.ReadBitLong() is null) return null;
+            if (r.ReadBitLong() is not long flagsRaw) return null;
+            uint configFlags = unchecked((uint)flagsRaw);
             if (TchPayloadCodec.ReadBitDouble(r) is null || TchPayloadCodec.ReadBitDouble(r) is null) return null;
             for (int i = 0; i < 12; i++) if (ReadStr() is null) return null;
             for (int i = 0; i < 12; i++) if (TchPayloadCodec.ReadBitDouble(r) is null) return null;
@@ -49,7 +54,7 @@ public static class TchConfigDecoder
             for (int i = 0; i < 8; i++) if (r.ReadBitShort() is null) return null;
             if (TchPayloadCodec.ReadBitDouble(r) is null) return null; // +0x1f0
             if (r.ReadBits(8) is not ulong precisionRaw || precisionRaw > 8) return null;
-            return new TchGlobalConfig(ver, displayFlag, (int)precisionRaw);
+            return new TchGlobalConfig(ver, displayFlag, (int)precisionRaw, configFlags);
         }
         catch
         {

@@ -23,7 +23,8 @@ public static class TchOverlayStore
         string? Producer = null, IReadOnlyList<TchTextRecord>? Texts = null,
         IReadOnlyList<WallDto>? Openings = null, IReadOnlyList<WallDto>? Columns = null,
         IReadOnlyList<WallDto>? CurtainWalls = null, IReadOnlyList<WallDto>? Spaces = null,
-        IReadOnlyList<WallDto>? Ruptures = null, IReadOnlyList<WallDto>? Slabs = null);
+        IReadOnlyList<WallDto>? Ruptures = null, IReadOnlyList<WallDto>? Slabs = null,
+        IReadOnlyList<WallDto>? LineStairs = null);
 
     /// <summary>写入侧车标（"CadAgent/&lt;版本&gt;"）：仅可观测；载入忽略，不参与信任判定。</summary>
     private static readonly string ProducerId =
@@ -108,10 +109,15 @@ public static class TchOverlayStore
             {
                 foreach (WallDto sl in sc.Slabs) slabs.Add(ToGeomRecord(sl));
             }
+            var lineStairs = new List<TchGeomRecord>();
+            if (sc.LineStairs is not null)
+            {
+                foreach (WallDto ls in sc.LineStairs) lineStairs.Add(ToGeomRecord(ls));
+            }
             return new TchOverlay(walls, sc.DimRecords)
             {
                 Texts = texts, Openings = openings, Columns = columns, CurtainWalls = curtainWalls,
-                Spaces = spaces, Ruptures = ruptures, Slabs = slabs,
+                Spaces = spaces, Ruptures = ruptures, Slabs = slabs, LineStairs = lineStairs,
             };
         }
         catch { return TchOverlay.Empty; }
@@ -174,7 +180,8 @@ public static class TchOverlayStore
                 overlay.CurtainWalls.Select(ToWallDto).ToList(),
                 overlay.Spaces.Select(ToWallDto).ToList(),
                 overlay.Ruptures.Select(ToWallDto).ToList(),
-                overlay.Slabs.Select(ToWallDto).ToList());
+                overlay.Slabs.Select(ToWallDto).ToList(),
+                overlay.LineStairs.Select(ToWallDto).ToList());
             string tmp = p + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(sc, TarchJson.Opts));
             File.Move(tmp, p, overwrite: true);

@@ -795,6 +795,68 @@ public class TchOverlayStoreTests
     }
 
     [Fact]
+    public void SaveThenLoad_RoundTripsLineStairs()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                LineStairs = new[]
+                {
+                    new TchGeomRecord("2D08", "TCH_LINESTAIR", "STAIR", null,
+                        new[]
+                        {
+                            new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 2340.0) }, false),
+                            new TchGeomPolyline(new[] { (0.0, 0.0), (1300.0, 0.0) }, false),
+                        }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord stair = Assert.Single(loaded.LineStairs);
+            Assert.Equal("2D08", stair.Handle);
+            Assert.Equal("TCH_LINESTAIR", stair.DxfClass);
+            Assert.Equal("STAIR", stair.Layer);
+            Assert.Equal(2, stair.Polylines.Count);
+            Assert.False(stair.Polylines[0].Closed);
+            Assert.Equal(2340.0, stair.Polylines[0].Points[1].Y, 6);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutLineStairs_LoadsEmptyLineStairs()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                LineStairs = new[]
+                {
+                    new TchGeomRecord("2D08", "TCH_LINESTAIR", "STAIR", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("lineStairs");
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.LineStairs);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
     public void SaveThenLoad_RoundTripsSlabs()
     {
         var (projectDir, source) = MakeSource();

@@ -805,6 +805,39 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_LineStairV5_ReturnsSegmentsInLineStairsOnly()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.LineStairV5(0x2D08, null, steps: 10, flags170: 1),
+            TchSyntheticPayloads.LineStairV5(0x2D09, null, steps: 9, flags170: 19,
+                breakStart: 0.3427090612784673, breakEnd: 0.6572909387215327,
+                entityMode: 0, ownerBlockHandle: 0x147C),
+            new TchRawPayload(0xBAD, "TCH_LINESTAIR", new byte[] { 5, 0 }, null),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        Assert.Equal(2, overlay.LineStairs.Count);
+        Assert.Empty(overlay.Walls);
+        Assert.Empty(overlay.Slabs);
+        Assert.Empty(overlay.Texts);
+        TchGeomRecord model = overlay.LineStairs.Single(s => s.Handle == "2D08");
+        Assert.Equal("TCH_LINESTAIR", model.DxfClass);
+        Assert.Null(model.Space);
+        Assert.Equal(12, model.Polylines.Count);
+        TchGeomPolyline side0 = model.Polylines[0];
+        Assert.False(side0.Closed);
+        Assert.Equal(2, side0.Points.Count);
+        Assert.Equal(0.0, side0.Points[0].X, 6);
+        Assert.Equal(2340.0, side0.Points[1].Y, 6);
+        TchGeomRecord block = overlay.LineStairs.Single(s => s.Handle == "2D09");
+        Assert.NotNull(block.Space);
+        Assert.StartsWith("block:", block.Space, StringComparison.Ordinal);
+        Assert.True(block.Polylines.Count > 7);
+    }
+
+    [Fact]
     public void Decode_SlabV5_ReturnsBoundaryInSlabsOnly()
     {
         var payloads = new[]
