@@ -585,4 +585,38 @@ public class TchOverlaySourceRebuildTests
             if (File.Exists(working)) File.Delete(working);
         }
     }
+
+    [SkippableFact]
+    public void WorkingBranch_PreviousSidecarWithoutCurtainWalls_RebuildsOverlayFromSource()
+    {
+        string? specimen = TarchSpecimens.ArchS1();
+        Skip.If(specimen is null, "arch-s1.dwg 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-curtain").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "arch-s1.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+            Assert.Equal(57, first.TchOverlay.CurtainWalls.Count);
+
+            // Batch 15 旧侧车：walls/dims/texts/openings/columns 齐全，但缺 curtainWalls → 源重建补齐 57 条。
+            var prevOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords)
+            {
+                Texts = first.TchOverlay.Texts.ToList(),
+                Openings = first.TchOverlay.Openings.ToList(),
+                Columns = first.TchOverlay.Columns.ToList(),
+            };
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, prevOverlay);
+
+            Assert.Equal(57, reopened.TchOverlay.CurtainWalls.Count);
+            Assert.Empty(prevOverlay.CurtainWalls);
+            Assert.True(reopened.TchSupport.IsSupported("TCH_CURTAIN_WALL"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_WALL"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_COLUMN"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
 }

@@ -695,6 +695,89 @@ internal static class TchSyntheticPayloads
             EntityMode: entityMode, OwnerBlockHandle: ownerBlockHandle);
     }
 
+    /// <summary>AC1018 V5 TCH_CURTAIN_WALL（TDbWall own7 blob + TDbCurtainWall own2 直读字段）。</summary>
+    public static TchRawPayload CurtainWallV5(
+        ulong handle, ulong? layerHandle,
+        double x1, double y1, double x2, double y2, double bulge = 0.0,
+        uint flag = 0x1810Fu, int colAlign = 1,
+        double colU = 100.0, double colV = 100.0, double rowU = 100.0, double rowV = 100.0,
+        double glaze = 0.0, double rowDist = 0.0,
+        int rowNum = 1, int colNum = 1, double[]? rowValues = null, double[]? colValues = null,
+        bool wallPoly = false,
+        byte entityMode = 2, ulong? ownerBlockHandle = null)
+    {
+        var plain = new byte[0x55];
+        WriteDouble(plain, 0x01, x1);
+        WriteDouble(plain, 0x09, y1);
+        WriteDouble(plain, 0x11, 0.0);
+        WriteDouble(plain, 0x19, x2);
+        WriteDouble(plain, 0x21, y2);
+        WriteDouble(plain, 0x29, 0.0);
+        WriteDouble(plain, 0x31, bulge);
+        plain[0x39] = (byte)flag;
+        plain[0x3A] = (byte)(flag >> 8);
+        plain[0x3B] = (byte)(flag >> 16);
+        plain[0x3C] = (byte)(flag >> 24);
+        byte key = 0x0A;
+        var enc = new byte[0x55];
+        enc[0] = key;
+        for (int i = 1; i < enc.Length; i++)
+        {
+            byte d = (byte)(plain[i] ^ key);
+            enc[i] = (byte)((d >> 4) | (d << 4));
+        }
+
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(100.0);
+        w.BitDouble(0.0);
+        w.Bits(0, 8); // tbf
+        w.BitLongZero(); // fieldCnt
+        w.Bits(7, 8); // own 闸 7
+        foreach (byte b in enc) w.Bits(b, 8);
+        w.Bits(0, 8); // +0x19c
+        if ((flag & 0x10) != 0)
+        {
+            w.Bits(1, 8);
+            WriteOpeningBitShort(w, 2);
+            for (int i = 0; i < 2; i++)
+            {
+                w.RawDouble(i);
+                w.RawDouble(i);
+                w.BitDouble(0.0);
+            }
+        }
+        WriteOpeningBitShort(w, 0); // c308
+        w.Bits(20, 8); // style198
+        w.Bits(0, 8); // c348
+        w.BitDouble(80.08); // d1a8
+        for (int i = 0; i < 4; i++) w.BitDouble(0.0); // d1c8..d1e0
+        w.Bits(0, 8); // c240
+        w.Bits(0, 1); // bool2f0
+        w.InlineStr(""); // s2f8
+        w.BitDouble(0.0); // d300
+        w.Bits(2, 8); // TDbCurtainWall own=2 直读分支
+        w.Bits((ulong)colAlign, 8);
+        w.BitDouble(colU); w.BitDouble(colV); w.BitDouble(rowU);
+        w.BitDouble(rowV); w.BitDouble(glaze); w.BitDouble(rowDist);
+        w.Bits((ulong)rowNum, 8);
+        w.Bits((ulong)colNum, 8);
+        if ((flag & 0x100) == 0 && rowNum != 0)
+        {
+            for (int i = 0; i < rowNum; i++)
+                w.BitDouble(rowValues is not null && i < rowValues.Length ? rowValues[i] : 10.0 + i);
+        }
+        if ((flag & 0x10000) == 0 && colNum != 0)
+        {
+            for (int i = 0; i < colNum; i++)
+                w.BitDouble(colValues is not null && i < colValues.Length ? colValues[i] : 20.0 + i);
+        }
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_CURTAIN_WALL", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes,
+            EntityMode: entityMode, OwnerBlockHandle: ownerBlockHandle);
+    }
+
     private static void WriteOpeningBitShort(TchBitWriter w, long v)
     {
         if (v == 0) w.Bits(0b10, 2);

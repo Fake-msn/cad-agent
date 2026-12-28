@@ -53,6 +53,7 @@ public class TchSessionSupportMatrixTests
         Assert.False(matrix.IsSupported("TCH_NORTHTHUMB"));
         Assert.False(matrix.IsSupported("TCH_OPENING"));
         Assert.False(matrix.IsSupported("TCH_COLUMN"));
+        Assert.False(matrix.IsSupported("TCH_CURTAIN_WALL"));
         Assert.False(matrix.IsSupported(null!));
     }
 
@@ -477,5 +478,51 @@ public class TchSessionSupportMatrixTests
             Assert.Equal(GateLevel.Yellow, GateDetector.Inspect(session.Summarize(), session.TchSupport).Level);
         }
         finally { File.Delete(dxf); }
+    }
+
+    [Fact]
+    public void For_CurtainWallOverlay_LightsOnlyCurtainWall()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            CurtainWalls = new[]
+            {
+                new TchGeomRecord("1299", "TCH_CURTAIN_WALL", "WALL", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[]
+                        {
+                            (-49431.69, 62314.85), (-49400.0, 62280.0), (-49231.69, 62307.94),
+                        }, false),
+                    }),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_CURTAIN_WALL"));
+        Assert.False(matrix.IsSupported("TCH_COLUMN"));
+        Assert.False(matrix.IsSupported("TCH_OPENING"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+        Assert.False(matrix.IsSupported("TCH_DIMENSION2"));
+        Assert.False(matrix.IsSupported("TCH_TEXT"));
+    }
+
+    [Fact]
+    public void For_WallOrColumnOverlay_DoesNotLightCurtainWall()
+    {
+        Assert.False(TchSessionSupportMatrix.For(WallOverlay()).IsSupported("TCH_CURTAIN_WALL"));
+        var columnOverlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Columns = new[]
+            {
+                new TchGeomRecord("1169", "TCH_COLUMN", "COLUMN", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (1.0, 0.0), (1.0, 1.0) }, true),
+                    }),
+            },
+        };
+        Assert.False(TchSessionSupportMatrix.For(columnOverlay).IsSupported("TCH_CURTAIN_WALL"));
     }
 }

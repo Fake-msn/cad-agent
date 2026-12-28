@@ -108,6 +108,42 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_CurtainWallInjectedAsLockedOpenPolyline_BlockScopedAndShortSkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            CurtainWalls = new[]
+            {
+                new TchGeomRecord("1299", "TCH_CURTAIN_WALL", "WALL", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[]
+                        {
+                            (-49431.688, 62314.845), (-49400.0, 62280.0), (-49231.688, 62307.94),
+                        }, false),
+                        new TchGeomPolyline(new[] { (0.0, 0.0) }, false), // <2 点跳过
+                    }),
+                new TchGeomRecord("23B", "TCH_CURTAIN_WALL", "WALL", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0) }, false) }),
+                new TchGeomRecord("284", "TCH_CURTAIN_WALL", "WALL", "paper",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0) }, false) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        RenderItem curtain = Assert.Single(items);
+        Assert.Equal(RenderKind.Polyline, curtain.Kind);
+        Assert.Equal("tch:1299:0", curtain.Handle);
+        Assert.Equal("WALL", curtain.Layer);
+        Assert.True(curtain.Locked);
+        Assert.False(curtain.Closed);
+        Assert.Equal(3, curtain.Points.Count);
+        Assert.Equal((-49431.688, 62314.845), curtain.Points[0]);
+        Assert.Equal((-49231.688, 62307.94), curtain.Points[2]);
+    }
+
+    [Fact]
     public void Build_DimSegmentsAndLabels_InjectedLocked()
     {
         var run = new TchDimensionRunView(0, 0, 0, 0, 50.0, null,

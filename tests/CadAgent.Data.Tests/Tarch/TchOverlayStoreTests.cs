@@ -563,4 +563,118 @@ public class TchOverlayStoreTests
         }
         finally { Directory.Delete(projectDir, true); }
     }
+
+    private static TchOverlay OverlayWithCurtainWall() => new(
+        Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+    {
+        CurtainWalls = new[]
+        {
+            new TchGeomRecord("1299", "TCH_CURTAIN_WALL", "WALL", null,
+                new[]
+                {
+                    new TchGeomPolyline(new[]
+                    {
+                        (-49431.69, 62314.85), (-49400.0, 62280.0), (-49231.69, 62307.94),
+                    }, false),
+                    new TchGeomPolyline(new[] { (0.0, 0.0), (1.0, 1.0) }, false),
+                }),
+        },
+    };
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsCurtainWalls()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithCurtainWall()));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.Walls);
+            Assert.Empty(loaded.DimRecords);
+            Assert.Empty(loaded.Texts);
+            Assert.Empty(loaded.Openings);
+            Assert.Empty(loaded.Columns);
+            TchGeomRecord curtain = Assert.Single(loaded.CurtainWalls);
+            Assert.Equal("1299", curtain.Handle);
+            Assert.Equal("TCH_CURTAIN_WALL", curtain.DxfClass);
+            Assert.Equal("WALL", curtain.Layer);
+            Assert.Null(curtain.Space);
+            Assert.Equal(2, curtain.Polylines.Count);
+            Assert.False(curtain.Polylines[0].Closed);
+            Assert.Equal(3, curtain.Polylines[0].Points.Count);
+            Assert.Equal(-49431.69, curtain.Polylines[0].Points[0].X, 2);
+            Assert.Equal(62307.94, curtain.Polylines[0].Points[2].Y, 2);
+            Assert.Equal(2, curtain.Polylines[1].Points.Count);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutCurtainWalls_LoadsEmptyCurtainWalls()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithCurtainWall()));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("curtainWalls"); // 模拟 Batch 15 旧侧车
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.CurtainWalls);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_ExplicitNullCurtainWalls_TreatedAsEmptyCurtainWalls()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithCurtainWall()));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["curtainWalls"] = null;
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.CurtainWalls);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_InvalidCurtainWallEntries_ReturnsEmpty()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var corruptions = new (string Name, Action<JsonNode> Mutate)[]
+            {
+                ("null-element", root => root["curtainWalls"] = new JsonArray { null }),
+                ("blank-handle", root => root["curtainWalls"]![0]!["handle"] = "  "),
+                ("blank-class", root => root["curtainWalls"]![0]!["dxfClass"] = " "),
+                ("null-polylines", root => root["curtainWalls"]![0]!["polylines"] = null),
+                ("null-polyline", root => root["curtainWalls"]![0]!["polylines"] = new JsonArray { null }),
+            };
+            foreach (var (name, mutate) in corruptions)
+            {
+                Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithCurtainWall()), name);
+                var root = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+                mutate(root);
+                File.WriteAllText(sidecarPath, root.ToJsonString());
+                Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty, name);
+            }
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
 }

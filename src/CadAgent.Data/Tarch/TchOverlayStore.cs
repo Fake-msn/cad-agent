@@ -19,7 +19,8 @@ public static class TchOverlayStore
     private sealed record Sidecar(string SourcePath, string SourceHash,
         IReadOnlyList<WallDto> Walls, IReadOnlyList<TarchDecodedRecord> DimRecords,
         string? Producer = null, IReadOnlyList<TchTextRecord>? Texts = null,
-        IReadOnlyList<WallDto>? Openings = null, IReadOnlyList<WallDto>? Columns = null);
+        IReadOnlyList<WallDto>? Openings = null, IReadOnlyList<WallDto>? Columns = null,
+        IReadOnlyList<WallDto>? CurtainWalls = null);
 
     /// <summary>写入侧车标（"CadAgent/&lt;版本&gt;"）：仅可观测；载入忽略，不参与信任判定。</summary>
     private static readonly string ProducerId =
@@ -73,7 +74,7 @@ public static class TchOverlayStore
                     texts.Add(t);
                 }
             }
-            // 旧侧车缺 openings/columns → 空数组兼容；出现元素则逐项校验（与墙几何同口径）。
+            // 旧侧车缺 openings/columns/curtainWalls → 空数组兼容；出现元素则逐项校验（与墙几何同口径）。
             var openings = new List<TchGeomRecord>();
             if (sc.Openings is not null)
             {
@@ -84,7 +85,15 @@ public static class TchOverlayStore
             {
                 foreach (WallDto c in sc.Columns) columns.Add(ToGeomRecord(c));
             }
-            return new TchOverlay(walls, sc.DimRecords) { Texts = texts, Openings = openings, Columns = columns };
+            var curtainWalls = new List<TchGeomRecord>();
+            if (sc.CurtainWalls is not null)
+            {
+                foreach (WallDto cw in sc.CurtainWalls) curtainWalls.Add(ToGeomRecord(cw));
+            }
+            return new TchOverlay(walls, sc.DimRecords)
+            {
+                Texts = texts, Openings = openings, Columns = columns, CurtainWalls = curtainWalls,
+            };
         }
         catch { return TchOverlay.Empty; }
     }
@@ -129,7 +138,8 @@ public static class TchOverlayStore
                 ProducerId,
                 overlay.Texts.ToList(),
                 overlay.Openings.Select(ToWallDto).ToList(),
-                overlay.Columns.Select(ToWallDto).ToList());
+                overlay.Columns.Select(ToWallDto).ToList(),
+                overlay.CurtainWalls.Select(ToWallDto).ToList());
             string tmp = p + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(sc, TarchJson.Opts));
             File.Move(tmp, p, overwrite: true);
