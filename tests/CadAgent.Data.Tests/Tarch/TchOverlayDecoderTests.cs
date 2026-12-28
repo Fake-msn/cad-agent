@@ -805,6 +805,39 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_RuptureV5_ReturnsSegmentsInRupturesOnly()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.RuptureV5(0x1106, null, 0.0, 0.0, 1000.0, 0.0, count: 1, scale: 100.0),
+            TchSyntheticPayloads.RuptureV5(0x148C, null, 0.0, 0.0, 100.0, 0.0, count: 2, scale: 100.0,
+                entityMode: 0, ownerBlockHandle: 0x147C),
+            new TchRawPayload(0xBAD, "TCH_RUPTURE", new byte[] { 5, 0 }, null),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        Assert.Equal(2, overlay.Ruptures.Count);
+        Assert.Empty(overlay.Walls);
+        Assert.Empty(overlay.Spaces);
+        Assert.Empty(overlay.Texts);
+        TchGeomRecord model = overlay.Ruptures.Single(r => r.Handle == "1106");
+        Assert.Equal("TCH_RUPTURE", model.DxfClass);
+        Assert.Null(model.Space);
+        TchGeomPolyline poly = Assert.Single(model.Polylines);
+        Assert.False(poly.Closed);
+        Assert.Equal(6, poly.Points.Count);
+        Assert.Equal((0.0, 0.0), poly.Points[0]);
+        Assert.Equal(387.5, poly.Points[1].X, 6);
+        Assert.Equal(1000.0, poly.Points[5].X, 6);
+        TchGeomRecord block = overlay.Ruptures.Single(r => r.Handle == "148C");
+        Assert.NotNull(block.Space);
+        Assert.StartsWith("block:", block.Space, StringComparison.Ordinal);
+        Assert.Equal(2, block.Polylines.Count);
+        Assert.All(block.Polylines, pl => Assert.Equal(2, pl.Points.Count)); // 短段直线
+    }
+
+    [Fact]
     public void Decode_SpaceV5_GlobalConfigAreaOnlyFlag_ProducesAreaTextWithUnit()
     {
         var payloads = new[]

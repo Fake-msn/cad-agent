@@ -795,6 +795,69 @@ public class TchOverlayStoreTests
     }
 
     [Fact]
+    public void SaveThenLoad_RoundTripsRuptures()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                Ruptures = new[]
+                {
+                    new TchGeomRecord("1106", "TCH_RUPTURE", "RUPTURE", null,
+                        new[]
+                        {
+                            new TchGeomPolyline(new[] { (0.0, 0.0), (37.5, 0.0), (463.93, 210.0) }, false),
+                            new TchGeomPolyline(new[] { (10.0, 10.0), (20.0, 20.0) }, false),
+                        }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord rupture = Assert.Single(loaded.Ruptures);
+            Assert.Equal("1106", rupture.Handle);
+            Assert.Equal("TCH_RUPTURE", rupture.DxfClass);
+            Assert.Equal("RUPTURE", rupture.Layer);
+            Assert.Equal(2, rupture.Polylines.Count);
+            Assert.False(rupture.Polylines[0].Closed);
+            Assert.Equal(3, rupture.Polylines[0].Points.Count);
+            Assert.Equal(463.93, rupture.Polylines[0].Points[2].X, 2);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutRuptures_LoadsEmptyRuptures()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                Ruptures = new[]
+                {
+                    new TchGeomRecord("1106", "TCH_RUPTURE", "RUPTURE", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("ruptures");
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.Ruptures);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
     public void SaveThenLoad_RoundTripsSpaceHatchMetadata()
     {
         var (projectDir, source) = MakeSource();

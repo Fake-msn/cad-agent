@@ -938,6 +938,28 @@ internal static class TchSyntheticPayloads
             EntityMode: entityMode, OwnerBlockHandle: ownerBlockHandle);
     }
 
+    /// <summary>AC1018 V5 TCH_RUPTURE（TDbSymbRupture legacy own=1：TEntityBase ver5 + 原始两点 + 段数）。</summary>
+    public static TchRawPayload RuptureV5(
+        ulong handle, ulong? layerHandle,
+        double x1, double y1, double x2, double y2,
+        int count = 1, double scale = 50.0,
+        byte entityMode = 2, ulong? ownerBlockHandle = null)
+    {
+        var w = new TchBitWriter();
+        w.Bits(5, 8); // TEntityBase ver
+        w.BitDouble(scale);
+        w.BitDouble(0.0);
+        w.Bits(0, 8); // tbf=0
+        w.BitLongZero(); // fieldCnt=0
+        w.Bits(1, 8); // own=1（直读分支）
+        w.RawDouble(x1); w.RawDouble(y1); w.RawDouble(x2); w.RawDouble(y2);
+        w.Bits((ulong)count, 8);
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_RUPTURE", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes,
+            EntityMode: entityMode, OwnerBlockHandle: ownerBlockHandle);
+    }
+
     private static void WriteDouble(byte[] buf, int off, double v)
     {
         long bits = BitConverter.DoubleToInt64Bits(v);

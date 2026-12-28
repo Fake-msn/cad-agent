@@ -410,7 +410,7 @@ public static class TchSpaceDecoder
 
     // —— 公共组装/文本/面积 ——
 
-    private static TchSpaceGeom Build(
+    private static TchSpaceGeom? Build(
         int kind, double lx, double ly, double lz,
         string str170, string str178, int propertyFlags, double areaRatio,
         double textHeight, double rotation, double floorThickness,

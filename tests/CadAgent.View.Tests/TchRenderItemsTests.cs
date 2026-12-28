@@ -144,6 +144,45 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_RuptureInjectedAsLockedOpenPolylines_BlockScopedAndShortSkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Ruptures = new[]
+            {
+                new TchGeomRecord("1106", "TCH_RUPTURE", "RUPTURE", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[]
+                        {
+                            (131323.17, 19988.67), (137897.74, 19988.67), (137935.96, 20093.67),
+                        }, false),
+                        new TchGeomPolyline(new[] { (144584.81, 19988.67), (145000.0, 19988.67) }, false),
+                        new TchGeomPolyline(new[] { (145000.0, 19988.67) }, false), // <2 点跳过
+                    }),
+                new TchGeomRecord("148C", "TCH_RUPTURE", "RUPTURE", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0) }, false) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(2, items.Count);
+        Assert.Equal("tch:1106:0", items[0].Handle);
+        Assert.Equal("tch:1106:1", items[1].Handle);
+        Assert.All(items, i =>
+        {
+            Assert.Equal(RenderKind.Polyline, i.Kind);
+            Assert.Equal("RUPTURE", i.Layer);
+            Assert.False(i.Closed);
+            Assert.True(i.Locked);
+        });
+        Assert.Equal(3, items[0].Points.Count);
+        Assert.Equal((131323.17, 19988.67), items[0].Points[0]);
+        Assert.Equal((137935.96, 20093.67), items[0].Points[2]);
+    }
+
+    [Fact]
     public void Build_DimSegmentsAndLabels_InjectedLocked()
     {
         var run = new TchDimensionRunView(0, 0, 0, 0, 50.0, null,

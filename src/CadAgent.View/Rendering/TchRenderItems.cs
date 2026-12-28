@@ -35,6 +35,7 @@ public static class TchRenderItems
         AddGeometry(items, doc, overlay.Columns);
         AddGeometry(items, doc, overlay.CurtainWalls);
         AddGeometry(items, doc, overlay.Spaces);
+        AddGeometry(items, doc, overlay.Ruptures);
 
         var scaleByHandle = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         foreach (TarchDecodedRecord rec in overlay.DimRecords)

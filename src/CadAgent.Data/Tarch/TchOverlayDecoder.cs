@@ -10,6 +10,7 @@ namespace CadAgent.Data.Tarch;
 /// 闭合矩形入 Overlay.Openings）+ TCH_COLUMN 截面轮廓几何（TchColumnDecoder，闭合/开口折线入 Overlay.Columns）
 /// + TCH_CURTAIN_WALL 中心线几何（TchCurtainWallDecoder，bulge 弧已采样折线入 Overlay.CurtainWalls）
 /// + TCH_SPACE 房间边界几何（TchSpaceDecoder，主边界+孔闭合折线入 Overlay.Spaces）
+/// + TCH_RUPTURE 折断符号几何（TchRuptureDecoder，分段锯齿/直线开放折线入 Overlay.Ruptures）
 /// + TCH_DIMENSION2 量测记录（TarchDecodeService.DecodeOne，
 /// 仅留 DimensionRun 有量测者；供 DimGeomAdapter 渲染）+ TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER /
 /// TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM / TCH_DRAWINGINDEX /
@@ -41,12 +42,14 @@ public static class TchOverlayDecoder
         var columns = new List<TchGeomRecord>();
         var curtainWalls = new List<TchGeomRecord>();
         var spaces = new List<TchGeomRecord>();
+        var ruptures = new List<TchGeomRecord>();
         foreach (TchRawPayload p in payloads)
         {
             bool isOpening = string.Equals(p.DxfClassName, "TCH_OPENING", StringComparison.OrdinalIgnoreCase);
             bool isColumn = string.Equals(p.DxfClassName, "TCH_COLUMN", StringComparison.OrdinalIgnoreCase);
             bool isCurtainWall = string.Equals(p.DxfClassName, "TCH_CURTAIN_WALL", StringComparison.OrdinalIgnoreCase);
             bool isSpace = string.Equals(p.DxfClassName, "TCH_SPACE", StringComparison.OrdinalIgnoreCase);
+            bool isRupture = string.Equals(p.DxfClassName, "TCH_RUPTURE", StringComparison.OrdinalIgnoreCase);
             bool isDim = string.Equals(p.DxfClassName, "TCH_DIMENSION2", StringComparison.OrdinalIgnoreCase);
             bool isText = string.Equals(p.DxfClassName, "TCH_TEXT", StringComparison.OrdinalIgnoreCase);
             bool isMLeader = string.Equals(p.DxfClassName, "TCH_MULTILEADER", StringComparison.OrdinalIgnoreCase);
@@ -62,7 +65,7 @@ public static class TchOverlayDecoder
             bool isCoord = string.Equals(p.DxfClassName, "TCH_COORD", StringComparison.OrdinalIgnoreCase);
             bool isErrorMsg = string.Equals(p.DxfClassName, "TCH_ERRORMSG", StringComparison.OrdinalIgnoreCase);
             bool isNorthThumb = string.Equals(p.DxfClassName, "TCH_NORTHTHUMB", StringComparison.OrdinalIgnoreCase);
-            if (!isOpening && !isColumn && !isCurtainWall && !isSpace && !isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow && !isSection && !isRadiusDim && !isDrawingIndex && !isIndexPointer && !isAxisLabel && !isCoord && !isErrorMsg && !isNorthThumb) continue;
+            if (!isOpening && !isColumn && !isCurtainWall && !isSpace && !isRupture && !isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow && !isSection && !isRadiusDim && !isDrawingIndex && !isIndexPointer && !isAxisLabel && !isCoord && !isErrorMsg && !isNorthThumb) continue;
             string? layer = p.LayerHandle is ulong lh && layerNames.TryGetValue(lh, out var name) ? name : null;
             string? space = TchSpaceOwnership.Label(p.EntityMode, p.OwnerBlockHandle, blockNames);
             if (isOpening)
@@ -87,6 +90,15 @@ public static class TchOverlayDecoder
                 if (cw is null) continue;
                 curtainWalls.Add(new TchGeomRecord(p.Handle.ToString("X"), "TCH_CURTAIN_WALL", layer, space,
                     new[] { new TchGeomPolyline(cw.Centerline, false) }));
+                continue;
+            }
+            if (isRupture)
+            {
+                TchRuptureGeom? rg = TchRuptureDecoder.Decode(p.ClassBytes, p.TextBytes);
+                if (rg is null) continue;
+                var polys = new List<TchGeomPolyline>(rg.Segments.Count);
+                foreach (var seg in rg.Segments) polys.Add(new TchGeomPolyline(seg, false));
+                ruptures.Add(new TchGeomRecord(p.Handle.ToString("X"), "TCH_RUPTURE", layer, space, polys));
                 continue;
             }
             if (isSpace)
@@ -245,6 +257,10 @@ public static class TchOverlayDecoder
                 p.Handle.ToString("X"), dxfClass, layer, space,
                 geom.Text, geom.X, geom.Y, geom.Height, geom.RotationRad));
         }
-        return new TchOverlay(walls, dims) { Texts = texts, Openings = openings, Columns = columns, CurtainWalls = curtainWalls, Spaces = spaces };
+        return new TchOverlay(walls, dims)
+        {
+            Texts = texts, Openings = openings, Columns = columns,
+            CurtainWalls = curtainWalls, Spaces = spaces, Ruptures = ruptures,
+        };
     }
 }

@@ -556,6 +556,30 @@ public class TchSessionSupportMatrixTests
     }
 
     [Fact]
+    public void For_RuptureOverlay_LightsOnlyRupture()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Ruptures = new[]
+            {
+                new TchGeomRecord("1106", "TCH_RUPTURE", "RUPTURE", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false),
+                    }),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_RUPTURE"));
+        Assert.False(matrix.IsSupported("TCH_SPACE"));
+        Assert.False(matrix.IsSupported("TCH_CURTAIN_WALL"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+        Assert.False(matrix.IsSupported("TCH_TEXT"));
+    }
+
+    [Fact]
     public void For_WallOrCurtainOverlay_DoesNotLightSpace()
     {
         Assert.False(TchSessionSupportMatrix.For(WallOverlay()).IsSupported("TCH_SPACE"));

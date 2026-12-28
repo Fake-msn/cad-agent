@@ -54,6 +54,8 @@ public sealed class TchSupportMatrix : ISupportMatrix
             "2 有样标本 200/200（arch-s1 57、arch-s3 143；其余 0；墙基类中心线折线）"),
         new("TCH_SPACE", "TchSpaceDecoder",
             "2 有样标本 138/138（arch-s1 10、arch-s3 128；其余 0；房间边界折线）"),
+        new("TCH_RUPTURE", "TchRuptureDecoder",
+            "2 有样标本 74/74（arch-s1 62、arch-s3 12；其余 0；折断符号分段折线）"),
     };
 
     public static readonly TchSupportMatrix Instance = new();
