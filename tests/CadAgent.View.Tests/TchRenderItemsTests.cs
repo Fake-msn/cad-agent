@@ -725,6 +725,7 @@ public class TchRenderItemsTests
                     HatchScale = 25.0,
                     HatchAngleRad = 0.5,
                     HatchTrueColor = 0xC0112233u,
+                    HatchLayer = "HATCH",
                 },
                 new TchGeomRecord("51D", "TCH_SPACE", "SPACE", "block:B1",
                     new[]
@@ -746,7 +747,7 @@ public class TchRenderItemsTests
         RenderItem hatch = Assert.Single(items);
         Assert.Equal(RenderKind.Hatch, hatch.Kind);
         Assert.Equal("tch:51C:0", hatch.Handle);
-        Assert.Equal("SPACE", hatch.Layer);
+        Assert.Equal("HATCH", hatch.Layer);
         Assert.True(hatch.Locked);
         Assert.Equal(fill, hatch.Fill);
         Assert.Equal(8, hatch.Points.Count);

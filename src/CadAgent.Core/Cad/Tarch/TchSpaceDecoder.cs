@@ -74,7 +74,11 @@ public sealed record TchSpaceGeom(
     uint HatchTrueColor,
     double StuccoThickness,
     string AreaText,
-    IReadOnlyList<TchSpaceText> Texts)
+    IReadOnlyList<TchSpaceText> Texts,
+    ulong? TextStyleHandle,
+    ulong? HatchLayerHandle,
+    ulong? AreaTextStyleHandle,
+    ulong? AreaLayerHandle)
 {
     public bool HasHatch => (DisplayFlags & 0x80) != 0;
     public bool IsMask => (DisplayFlags & 0x01) != 0;
@@ -95,17 +99,19 @@ public static class TchSpaceDecoder
     private const int MaxHoleCount = 1024;
     private const double AreaRoundEps = 5e-9;
 
-    public static TchSpaceGeom? Decode(byte[]? main, byte[]? textStream)
+    public static TchSpaceGeom? Decode(
+        byte[]? main, byte[]? textStream, TchGlobalConfig? config = null, byte[]? handleStream = null)
     {
         if (main is null || main.Length == 0) return null;
         try
         {
             var r = new TchBitReader(main);
+            var hr = TchHandleReader.Create(handleStream);
             int ver = (int)(r.ReadBits(8) ?? 0);
             if (ver < 1) return null;
-            if (ver < 7) return DecodeLegacy(ver, r, textStream);
+            if (ver < 7) return DecodeLegacy(ver, r, textStream, config, hr);
             if (ver != 10 && ver != 11) return null;
-            return DecodeStream(r, textStream);
+            return DecodeStream(r, textStream, config, hr);
         }
         catch
         {
@@ -115,7 +121,8 @@ public static class TchSpaceDecoder
 
     // —— legacy 容器（TEntityBase ver 1..6；AC1018；标本 ver=5 own=5） ——
 
-    private static TchSpaceGeom? DecodeLegacy(int ver, TchBitReader r, byte[]? textStream)
+    private static TchSpaceGeom? DecodeLegacy(
+        int ver, TchBitReader r, byte[]? textStream, TchGlobalConfig? config, TchHandleReader? hr)
     {
         double? d8 = ver > 1 ? TchPayloadCodec.ReadBitDouble(r) : null;
         if (ver > 1 && (d8 is null || !double.IsFinite(d8.Value))) return null;
@@ -131,7 +138,7 @@ public static class TchSpaceDecoder
         TchBitReader? tr = hasStream ? new TchBitReader(textStream!) : null;
         string? ReadHdrStr() => hasStream ? TchPayloadCodec.ReadUtf16String(tr!) : TchPayloadCodec.ReadInlineAnsi(r);
         var fields = new Dictionary<string, object?>(StringComparer.Ordinal);
-        if (ver > 4 && !ReadEntityFieldsMap(r, ReadHdrStr, fields)) return null;
+        if (ver > 4 && !ReadEntityFieldsMap(r, ReadHdrStr, fields, hr)) return null;
         if (ver > 5 && !TchPayloadCodec.SkipXDataMap(r, ReadHdrStr)) return null;
 
         if (r.ReadBits(8) is not ulong ownRaw || ownRaw < 4 || ownRaw > 7) return null;
@@ -152,11 +159,21 @@ public static class TchSpaceDecoder
         if (r.ReadBits(8) is not ulong flagsRaw) return null;
         int propertyFlags = (int)flagsRaw;
 
-        // own>=4 → 走 own>=3 的样式块（硬指针忽略 + 3 doubles + u8 计数 + 软指针忽略）。
+        // own>=4 → 走 own>=3 的样式块（硬指针 + 3 doubles + u8 计数 + 软指针）。
+        ulong? textStyleHandle = null;
+        if (hr is not null)
+        {
+            textStyleHandle = hr.ReadHandle();
+            if (textStyleHandle is null) return null;
+        }
         if (!TryFinite(ReadFinite(r), out double textHeight)) return null;
         if (!TryFinite(ReadFinite(r), out double rotation)) return null;
         if (!TryFinite(ReadFinite(r), out double floorThickness)) return null;
-        if (r.ReadBits(8) is null) return null;
+        if (r.ReadBits(8) is not ulong nSoftRaw) return null;
+        for (ulong i = 0; i < nSoftRaw; i++)
+        {
+            if (hr is not null && hr.ReadHandle() is null) return null;
+        }
 
         // own>3 全字段。
         if (ReadDoubles(r, 5) is null) return null; // +0x320..+0x340
@@ -169,6 +186,12 @@ public static class TchSpaceDecoder
         string? str360 = TchPayloadCodec.ReadInlineAnsi(r);
         if (str360 is null) return null;
         if (r.ReadBitShort() is not long u368 || u368 < 0 || u368 > 0xFFFF) return null;
+        ulong? hatchLayerHandle = null;
+        if (hr is not null)
+        {
+            hatchLayerHandle = hr.ReadHandle();
+            if (hatchLayerHandle is null) return null;
+        }
         if (!TryFinite(ReadFinite(r), out double hatchScale)) return null;
         if (!TryFinite(ReadFinite(r), out double hatchAngle)) return null;
         if (r.ReadBits(8) is not ulong f408Raw) return null;
@@ -193,9 +216,14 @@ public static class TchSpaceDecoder
         }
         double areaTextHeight;
         string str420 = "";
+        ulong? areaStyleHandle = textStyleHandle;
         if (own == 7)
         {
-            // +0x2d0 硬指针忽略
+            if (hr is not null)
+            {
+                areaStyleHandle = hr.ReadHandle();
+                if (areaStyleHandle is null) return null;
+            }
             if (!TryFinite(ReadFinite(r), out areaTextHeight)) return null;
         }
         else
@@ -207,12 +235,14 @@ public static class TchSpaceDecoder
             textHeight, rotation, floorThickness, areaType, str360, str410, str420,
             str348, str350, (int)f358, (int)u368, hatchScale, hatchAngle,
             name2Visible, false, areaMetrics[0], deductArea, areaTextHeight, areaMetrics[7], holes,
-            outer, fields, ver > 1 ? d8 ?? 0 : 0, ver > 2 ? d10 ?? 0 : 0);
+            outer, fields, ver > 1 ? d8 ?? 0 : 0, ver > 2 ? d10 ?? 0 : 0,
+            config, textStyleHandle, hatchLayerHandle, areaStyleHandle);
     }
 
     // —— V8/V10 加密流（TEntityBase ver 10/11；AC1027；标本 own=8 own18=0x11） ——
 
-    private static TchSpaceGeom? DecodeStream(TchBitReader r, byte[]? textStream)
+    private static TchSpaceGeom? DecodeStream(
+        TchBitReader r, byte[]? textStream, TchGlobalConfig? config, TchHandleReader? hr)
     {
         if (textStream is not { Length: > 0 }) return null;
         int ver18 = (int)(r.ReadBits(8) ?? 0);
@@ -232,11 +262,23 @@ public static class TchSpaceDecoder
         if (d8 is null || d10 is null || tbfD is null) return null;
         if (!double.IsFinite(d8.Value) || !double.IsFinite(d10.Value)) return null;
         if (!TryInt(tbfD.Value, 0, 3, out int tbf)) return null;
-        if ((tbf & 1) != 0 && TchSymbWithTextCodec.DecNext(tr, Y, xor, v10) is null) return null;
-        if ((tbf & 2) != 0 && TchSymbWithTextCodec.DecNext(tr, Y, xor, v10) is null) return null;
+        for (int bit = 0; bit < 2; bit++)
+        {
+            if ((tbf & (1 << bit)) == 0) continue;
+            double? countD = TchSymbWithTextCodec.DecNext(tr, Y, xor, v10);
+            if (countD is null || !TryInt(countD.Value, 0, 0xFF, out int rawCount)) return null;
+            // TEntityBase::DwgInFields stream ver>6：bit1 计数存 n+5、bit2 计数存 n+3。
+            int delta = bit == 0 ? 5 : 3;
+            if (rawCount < delta) return null;
+            int ptrCount = rawCount - delta;
+            for (int i = 0; i < ptrCount; i++)
+            {
+                if (hr is not null && hr.ReadHandle() is null) return null;
+            }
+        }
 
         var fields = new Dictionary<string, object?>(StringComparer.Ordinal);
-        if (!ReadEntityFieldsMap(r, () => TchPayloadCodec.ReadUtf16String(tr), fields)) return null;
+        if (!ReadEntityFieldsMap(r, () => TchPayloadCodec.ReadUtf16String(tr), fields, hr)) return null;
         if (!TchPayloadCodec.SkipXDataMap(r, () => TchPayloadCodec.ReadUtf16String(tr))) return null;
         string? guid2 = TchPayloadCodec.ReadUtf16String(tr);
         if (guid2 is null || !guid2.StartsWith("{", StringComparison.Ordinal)) return null;
@@ -275,11 +317,21 @@ public static class TchSpaceDecoder
         double? flagsD = Next();
         if (flagsD is null || !TryInt(flagsD.Value, 0, 0xFF, out int propertyFlags)) return null;
 
+        ulong? textStyleHandle = null;
+        if (hr is not null)
+        {
+            textStyleHandle = hr.ReadHandle();
+            if (textStyleHandle is null) return null;
+        }
         if (!TryFinite(Next(), out double textHeight)) return null;
         if (!TryFinite(Next(), out double rotation)) return null;
         if (!TryFinite(Next(), out double floorThickness)) return null;
         double? nSoftD = Next();
-        if (nSoftD is null || !TryInt(nSoftD.Value, 0, 0xFF, out _)) return null;
+        if (nSoftD is null || !TryInt(nSoftD.Value, 0, 0xFF, out int nSoftCount)) return null;
+        for (int i = 0; i < nSoftCount; i++)
+        {
+            if (hr is not null && hr.ReadHandle() is null) return null;
+        }
         for (int i = 0; i < 5; i++)
         {
             if (!TryFinite(Next(), out _)) return null; // +0x320..+0x340
@@ -295,7 +347,13 @@ public static class TchSpaceDecoder
         if (str360 is null) return null;
         double? u368D = Next();
         if (u368D is null || !TryInt(u368D.Value, 0, 0xFFFF, out int u368)) return null;
-        if (!TryFinite(Next(), out double hatchScale)) return null; // +0x370 硬指针忽略
+        ulong? hatchLayerHandle = null;
+        if (hr is not null)
+        {
+            hatchLayerHandle = hr.ReadHandle();
+            if (hatchLayerHandle is null) return null;
+        }
+        if (!TryFinite(Next(), out double hatchScale)) return null;
         if (!TryFinite(Next(), out double hatchAngle)) return null;
         double? f408D = Next();
         if (f408D is null || !TryInt(f408D.Value, 0, 0xFF, out int f408Raw)) return null;
@@ -317,7 +375,13 @@ public static class TchSpaceDecoder
             holes.Add(h);
         }
         if (!TryFinite(Next(), out double deductArea)) return null; // +0x2a0
-        if (!TryFinite(Next(), out double areaTextHeight)) return null; // +0x2d8（+0x2d0 硬指针忽略）
+        ulong? areaStyleHandle = null;
+        if (hr is not null)
+        {
+            areaStyleHandle = hr.ReadHandle();
+            if (areaStyleHandle is null) return null;
+        }
+        if (!TryFinite(Next(), out double areaTextHeight)) return null; // +0x2d8
 
         string str420 = "";
         bool name3Visible = false;
@@ -340,7 +404,8 @@ public static class TchSpaceDecoder
             textHeight, rotation, floorThickness, areaType, str360, str410, str420,
             str348, str350, f358, u368, hatchScale, hatchAngle,
             name2Visible, name3Visible, areaMetrics[0], deductArea, areaTextHeight, areaMetrics[7], holes,
-            outer, fields, d8.Value, d10.Value);
+            outer, fields, d8.Value, d10.Value,
+            config, textStyleHandle, hatchLayerHandle, areaStyleHandle);
     }
 
     // —— 公共组装/文本/面积 ——
@@ -354,16 +419,26 @@ public static class TchSpaceDecoder
         bool name2Visible, bool name3Visible,
         double grossArea, double deductArea, double areaTextHeight, double clearHeight,
         IReadOnlyList<TchSpacePoly> holes, TchSpacePoly outer,
-        IReadOnlyDictionary<string, object?> fields, double d8, double d10)
+        IReadOnlyDictionary<string, object?> fields, double d8, double d10,
+        TchGlobalConfig? config, ulong? textStyleHandle, ulong? hatchLayerHandle, ulong? areaStyleHandle)
     {
         double scale = d8 is > 0 and < 1e6 && double.IsFinite(d8) ? d8 : 1.0;
         int displayMode = GetFieldInt(fields, "房间显示控制", 1);
         int? displayFlagField = GetFieldIntOrNull(fields, "房间显示方式");
-        int displayFlag = displayMode == 0 && displayFlagField.HasValue ? displayFlagField.Value : 1;
+        int configFlag = config?.RoomDisplayFlag ?? 1;
+        int displayFlag = displayMode == 0 && displayFlagField.HasValue
+            ? displayFlagField.Value
+            : configFlag;
+        int precision = config?.AreaPrecision ?? 2;
         double stucco = GetFieldDouble(fields, "粉刷层厚度", 0.0);
         uint trueColor = GetFieldUInt(fields, "填充真彩颜色") ?? (uint)(ushort)u368;
         double effectiveArea = (grossArea - deductArea) * areaRatio;
-        string areaText = FormatArea(effectiveArea, displayFlag);
+        string areaText = FormatArea(effectiveArea, displayFlag, precision);
+        ulong? areaLayerHandle = fields.TryGetValue("房间面积图层", out object? alh) && alh is ulong alhValue ? alhValue : null;
+        if (holes.Count > 0 && !HolesTopologyValid(outer.Outline, holes))
+        {
+            return null;
+        }
         IReadOnlyList<TchSpaceText> texts = BuildTexts(displayFlag, areaType, scale, d10,
             lx, ly, lz, str170, str178, str410, str420, name2Visible, name3Visible,
             textHeight, areaTextHeight, areaText);
@@ -373,12 +448,13 @@ public static class TchSpaceDecoder
             scale, d10, grossArea, deductArea, effectiveArea, clearHeight, areaTextHeight,
             rotation, floorThickness, displayMode, displayFlag, name2Visible, name3Visible,
             str348, str350, f358, u368, hatchScale, hatchAngle, trueColor, stucco,
-            areaText, texts);
+            areaText, texts, textStyleHandle, hatchLayerHandle, areaStyleHandle, areaLayerHandle);
     }
 
-    private static string FormatArea(double effectiveArea, int displayFlag)
+    private static string FormatArea(double effectiveArea, int displayFlag, int precision)
     {
-        string text = (effectiveArea + AreaRoundEps).ToString("F2", CultureInfo.InvariantCulture);
+        if (precision is < 0 or > 8) precision = 2;
+        string text = (effectiveArea + AreaRoundEps).ToString("F" + precision, CultureInfo.InvariantCulture);
         return IsDimUnit(displayFlag) ? text + "m²" : text;
     }
 
@@ -430,8 +506,10 @@ public static class TchSpaceDecoder
         if (isArea)
         {
             double ratio = AreaDistRatio(flag, areaType, name2Visible, name3Visible);
-            double heightFactor = (isName || isCode) ? nameHeight : areaHeight;
-            double dy = ratio * heightFactor;
+            bool areaOnly = !isName && !isCode;
+            double heightFactor = areaOnly ? areaHeight : nameHeight;
+            // 纯面积分支 DrawTextInExplode 用减法（baseY - ratio*height），名称分支用加法。
+            double dy = (areaOnly ? -ratio : ratio) * heightFactor;
             double sin = Math.Sin(layoutRotation);
             double cos = Math.Cos(layoutRotation);
             double x = lx - sin * dy;
@@ -490,7 +568,8 @@ public static class TchSpaceDecoder
     // —— TEntityFields 捕获 ——
 
     private static bool ReadEntityFieldsMap(
-        TchBitReader r, Func<string?> readStr, Dictionary<string, object?> fields, int depth = 0)
+        TchBitReader r, Func<string?> readStr, Dictionary<string, object?> fields,
+        TchHandleReader? hr, int depth = 0)
     {
         if (depth > 8) return false;
         if (r.ReadBitLong() is not long count || count < 0 || count > 1024) return false;
@@ -523,7 +602,7 @@ public static class TchSpaceDecoder
                     break;
                 case 100:
                     var nested = new Dictionary<string, object?>(StringComparer.Ordinal);
-                    if (!ReadEntityFieldsMap(r, readStr, nested, depth + 1)) return false;
+                    if (!ReadEntityFieldsMap(r, readStr, nested, hr, depth + 1)) return false;
                     fields[key] = nested;
                     break;
                 case 101:
@@ -536,7 +615,16 @@ public static class TchSpaceDecoder
                     fields[key] = dv;
                     break;
                 case 208:
-                    fields[key] = null;
+                    if (hr is not null)
+                    {
+                        ulong? h = hr.ReadHandle();
+                        if (h is null) return false;
+                        fields[key] = h;
+                    }
+                    else
+                    {
+                        fields[key] = null;
+                    }
                     break;
                 default:
                     return false;
@@ -631,6 +719,102 @@ public static class TchSpaceDecoder
         }
         return new TchSpacePoly((int)flagsRaw, closed, verts, outline);
     }
+
+    private static bool HolesTopologyValid(
+        IReadOnlyList<(double X, double Y)> outer, IReadOnlyList<TchSpacePoly> holes)
+    {
+        if (holes.Count == 0) return true;
+        if (outer.Count < 3) return false;
+        double maxAbs = 1.0;
+        foreach (var p in outer) maxAbs = Math.Max(maxAbs, Math.Max(Math.Abs(p.X), Math.Abs(p.Y)));
+        foreach (var h in holes)
+        {
+            foreach (var p in h.Outline) maxAbs = Math.Max(maxAbs, Math.Max(Math.Abs(p.X), Math.Abs(p.Y)));
+        }
+        double eps = 1e-9 * maxAbs;
+        foreach (TchSpacePoly h in holes)
+        {
+            if (h.Outline.Count < 3) return false;
+            foreach (var p in h.Outline)
+            {
+                if (!PointStrictlyInside(outer, p, eps)) return false;
+            }
+            if (EdgesIntersect(outer, h.Outline, eps)) return false;
+        }
+        for (int i = 0; i < holes.Count; i++)
+        {
+            for (int j = i + 1; j < holes.Count; j++)
+            {
+                if (EdgesIntersect(holes[i].Outline, holes[j].Outline, eps)) return false;
+                if (PointStrictlyInside(holes[i].Outline, holes[j].Outline[0], eps)) return false;
+                if (PointStrictlyInside(holes[j].Outline, holes[i].Outline[0], eps)) return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool PointStrictlyInside(
+        IReadOnlyList<(double X, double Y)> poly, (double X, double Y) p, double eps)
+    {
+        int n = poly.Count;
+        bool inside = false;
+        for (int i = 0, j = n - 1; i < n; j = i++)
+        {
+            var a = poly[j];
+            var b = poly[i];
+            if (PointOnSegment(a, b, p, eps)) return false;
+            bool crosses = (a.Y > p.Y) != (b.Y > p.Y);
+            if (crosses)
+            {
+                double x = a.X + (p.Y - a.Y) * (b.X - a.X) / (b.Y - a.Y);
+                if (p.X < x) inside = !inside;
+            }
+        }
+        return inside;
+    }
+
+    private static bool EdgesIntersect(
+        IReadOnlyList<(double X, double Y)> a, IReadOnlyList<(double X, double Y)> b, double eps)
+    {
+        for (int i = 0; i < a.Count; i++)
+        {
+            var a1 = a[i];
+            var a2 = a[(i + 1) % a.Count];
+            for (int j = 0; j < b.Count; j++)
+            {
+                var b1 = b[j];
+                var b2 = b[(j + 1) % b.Count];
+                if (SegmentsIntersect(a1, a2, b1, b2, eps)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool PointOnSegment(
+        (double X, double Y) a, (double X, double Y) b, (double X, double Y) p, double eps)
+    {
+        double cross = (b.X - a.X) * (p.Y - a.Y) - (b.Y - a.Y) * (p.X - a.X);
+        if (Math.Abs(cross) > eps * (Math.Abs(b.X - a.X) + Math.Abs(b.Y - a.Y) + 1.0)) return false;
+        double dot = (p.X - a.X) * (p.X - b.X) + (p.Y - a.Y) * (p.Y - b.Y);
+        return dot <= eps * eps;
+    }
+
+    private static bool SegmentsIntersect(
+        (double X, double Y) a, (double X, double Y) b,
+        (double X, double Y) c, (double X, double Y) d, double eps)
+    {
+        if (PointOnSegment(a, b, c, eps) || PointOnSegment(a, b, d, eps)
+            || PointOnSegment(c, d, a, eps) || PointOnSegment(c, d, b, eps)) return true;
+        double o1 = Orient(a, b, c);
+        double o2 = Orient(a, b, d);
+        double o3 = Orient(c, d, a);
+        double o4 = Orient(c, d, b);
+        return ((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps))
+            && ((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps));
+    }
+
+    private static double Orient((double X, double Y) a, (double X, double Y) b, (double X, double Y) c) =>
+        (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
 
     private static double? ReadFinite(TchBitReader r)
     {

@@ -124,6 +124,7 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
 - **TCH_CURTAIN_WALL**（s1 57、s3 143 = 200）：**已完成（Batch 16）**，见 `docs/superpowers/specs/2026-12-28-tch-curtain-wall-design.md`（200/200 全解；legacy V5 + V8/V10 加密流；TDbWall 中心线 p1→p2 + bulge 8 段弧采写入 `TchOverlay.CurtainWalls` 与渲染；幕墙行列/分格尺寸字段解码校验保留不渲染；分格栅格/3D/legacy cOwn>=3 留后续）。几何类点亮第 3 个（静态矩阵 18→19）。
 - **TCH_SPACE**（s1 10、s3 128 = 138）：**已完成（Batch 17）**，见 `docs/superpowers/specs/2026-12-29-tch-space-design.md`（138/138 全解；legacy V5 own5 + V8/V10 加密流 own8；GetPathPoly 主边界+GetHoleNum 孔 ReadPoly2D + bulge 16 段细分入 `TchOverlay.Spaces` 与渲染；房间文本保留不渲染、孔布尔差集/填充/3D/legacy own1..3 留后续）。几何类点亮第 4 个（静态矩阵 19→20）。
 - **TCH_SPACE 深层解码（Batch 18）**：**已完成**，见 `docs/superpowers/specs/2026-12-29-tch-space-fields-design.md`（TEntityBase PScale/LayoutRotation + TEntityFields 捕获；房间文本位置/显示比例/Name/Code/Area 公式与 area 文本；Hatch 元数据与 SOLID 实填渲染；孔布尔链 RE 核对 + EvenOdd 挖岛；全量 138/138、276 条文本项实测）。静态矩阵仍 20 条。
+- **TCH_SPACE 全局配置/句柄流/孔守卫（Batch 19）**：**已完成**，见 `docs/superpowers/specs/2026-12-29-tch-space-config-handles-holes-design.md`（TDbConfig 显示方式 19/精度 2 实测；硬指针句柄流样式/填充图层/面积图层；孔拓扑守卫 fail-closed；纯面积分支符号与 stream tbf 计数修正；真实配置下房间文本修正为 138 条 Area + `m²`）。静态矩阵仍 20 条。
 - **其余文本/标注类**与**几何类**：按 §0 清单逐类 RE；几何类沿用 `TCH_WALL`/`TCH_DIMENSION2` 的 Ghidra 字段序 + 合成编码单测路径。
 
 ## 3. 实现设计（Batch 1）

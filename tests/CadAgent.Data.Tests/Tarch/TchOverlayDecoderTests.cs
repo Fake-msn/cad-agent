@@ -803,4 +803,25 @@ public class TchOverlayDecoderTests
         Assert.Equal(25.0, area.Y, 6); // ly 200 - 0.5*350
         Assert.All(texts, t => Assert.Null(t.Space));
     }
+
+    [Fact]
+    public void Decode_SpaceV5_GlobalConfigAreaOnlyFlag_ProducesAreaTextWithUnit()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.SpaceV5(0x51E, null, displayFlags: 0x00),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(
+            payloads, new CadDocument(), new TchGlobalConfig(11, 19, 2));
+
+        TchGeomRecord space = Assert.Single(overlay.Spaces);
+        Assert.Equal("51E", space.Handle);
+        TchTextRecord area = Assert.Single(
+            overlay.Texts.Where(t => t.DxfClass == "TCH_SPACE_TEXT"));
+        Assert.Equal("51E#T1", area.Handle);
+        Assert.Equal("0.00m²", area.Text);
+        Assert.Equal(245.0, area.Height, 6);
+        Assert.Equal(322.5, area.Y, 6); // ly 200 + 0.5*245
+    }
 }

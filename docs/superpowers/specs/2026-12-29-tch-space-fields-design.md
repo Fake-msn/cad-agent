@@ -16,6 +16,8 @@
 - 硬指针句柄流（文本样式/填充图层/面积图层）未映射：句柄流原始字节保留在 `TchRawPayload.HandleBytes`，本批解码不消费。
 - 剖面/3D/布尔面（Has3D 等）与 AC1027 `TDbConfig`。
 
+> **Batch 19 修订（2026-12-29）**：本 spec 的无全局配置回退（显示方式 1 / 精度 2）已被真实 `TCH_DBCONFIG` 解码取代（arch-s1 v11、arch-s3 v8 显示方式均为 19、精度 2）。真实配置下每房间只生成 1 条纯面积文本（`5.75m²`/`143.68m²`），文本数 276 → 138，纯面积分支偏移符号与 stream `tbf` 计数亦已修正；详见 `docs/superpowers/specs/2026-12-29-tch-space-config-handles-holes-design.md`。以下 §0 范围外的全局配置/句柄流/孔守卫条目与 §1 文本数按 Batch 19 覆盖。
+
 ## 1. 分母（5 标本实测）
 
 | 标本 | TCH_SPACE | 边界/文本解出 | 文本项 | 字段实测 |

@@ -17,4 +17,5 @@ public sealed record TchGeomRecord(
     public double HatchScale { get; init; }
     public double HatchAngleRad { get; init; }
     public uint HatchTrueColor { get; init; }
+    public string? HatchLayer { get; init; }
 }

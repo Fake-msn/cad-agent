@@ -16,7 +16,8 @@ public static class TchOverlayStore
     private sealed record PolylineDto(IReadOnlyList<PointDto> Points, bool Closed);
     private sealed record WallDto(string Handle, string DxfClass, string? Layer, string? Space,
         IReadOnlyList<PolylineDto> Polylines, bool? Hatch = null, bool? HatchFill = null,
-        double? HatchScale = null, double? HatchAngleRad = null, uint? HatchTrueColor = null);
+        double? HatchScale = null, double? HatchAngleRad = null, uint? HatchTrueColor = null,
+        string? HatchLayer = null);
     private sealed record Sidecar(string SourcePath, string SourceHash,
         IReadOnlyList<WallDto> Walls, IReadOnlyList<TarchDecodedRecord> DimRecords,
         string? Producer = null, IReadOnlyList<TchTextRecord>? Texts = null,
@@ -126,6 +127,7 @@ public static class TchOverlayStore
             HatchScale = w.HatchScale ?? 0,
             HatchAngleRad = w.HatchAngleRad ?? 0,
             HatchTrueColor = w.HatchTrueColor ?? 0,
+            HatchLayer = w.HatchLayer,
         };
     }
 
@@ -135,7 +137,7 @@ public static class TchOverlayStore
             pl.Points.Select(pt => new PointDto(pt.X, pt.Y)).ToList(), pl.Closed)).ToList(),
         w.Hatch ? true : null, w.HatchFill ? true : null,
         w.Hatch ? w.HatchScale : null, w.Hatch ? w.HatchAngleRad : null,
-        w.Hatch ? w.HatchTrueColor : null);
+        w.Hatch ? w.HatchTrueColor : null, w.Hatch ? w.HatchLayer : null);
 
     /// <summary>
     /// 写 sidecar（幂等复写）：camelCase + 枚举字符串 + WhenWritingNull（同 <see cref="TarchJson.Opts"/>）。

@@ -822,6 +822,7 @@ public class TchOverlayStoreTests
                         HatchScale = 25.0,
                         HatchAngleRad = 0.5,
                         HatchTrueColor = 0xC0112233u,
+                        HatchLayer = "HATCH",
                     },
                 },
             };
@@ -835,6 +836,7 @@ public class TchOverlayStoreTests
             Assert.Equal(25.0, space.HatchScale);
             Assert.Equal(0.5, space.HatchAngleRad);
             Assert.Equal(0xC0112233u, space.HatchTrueColor);
+            Assert.Equal("HATCH", space.HatchLayer);
             Assert.Equal(2, space.Polylines.Count);
         }
         finally { Directory.Delete(projectDir, true); }

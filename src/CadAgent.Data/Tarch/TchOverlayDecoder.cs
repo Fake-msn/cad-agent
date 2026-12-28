@@ -24,7 +24,8 @@ namespace CadAgent.Data.Tarch;
 /// </summary>
 public static class TchOverlayDecoder
 {
-    public static TchOverlay Decode(IReadOnlyList<TchRawPayload> payloads, CadDocument doc)
+    public static TchOverlay Decode(
+        IReadOnlyList<TchRawPayload> payloads, CadDocument doc, TchGlobalConfig? config = null)
     {
         if (payloads.Count == 0) return TchOverlay.Empty;
 
@@ -90,11 +91,15 @@ public static class TchOverlayDecoder
             }
             if (isSpace)
             {
-                TchSpaceGeom? sg = TchSpaceDecoder.Decode(p.ClassBytes, p.TextBytes);
+                TchSpaceGeom? sg = TchSpaceDecoder.Decode(p.ClassBytes, p.TextBytes, config, p.HandleBytes);
                 if (sg is null) continue;
                 var polys = new List<TchGeomPolyline> { new(sg.Outer.Outline, sg.Outer.Closed) };
                 foreach (TchSpacePoly hole in sg.Holes) polys.Add(new TchGeomPolyline(hole.Outline, hole.Closed));
                 string h = p.Handle.ToString("X");
+                string? hatchLayer = sg.HatchLayerHandle is ulong hh && layerNames.TryGetValue(hh, out string? hln)
+                    ? hln : layer;
+                string? areaLayer = sg.AreaLayerHandle is ulong ah && layerNames.TryGetValue(ah, out string? aln)
+                    ? aln : layer;
                 spaces.Add(new TchGeomRecord(h, "TCH_SPACE", layer, space, polys)
                 {
                     Hatch = sg.HasHatch,
@@ -102,11 +107,13 @@ public static class TchOverlayDecoder
                     HatchScale = sg.HatchScale,
                     HatchAngleRad = sg.HatchAngle,
                     HatchTrueColor = sg.HatchTrueColor,
+                    HatchLayer = hatchLayer,
                 });
                 for (int i = 0; i < sg.Texts.Count; i++)
                 {
                     TchSpaceText t = sg.Texts[i];
-                    texts.Add(new TchTextRecord(h + "#T" + (i + 1), "TCH_SPACE_TEXT", layer, space,
+                    string? textLayer = t.Kind == TchSpaceTextKind.Area ? areaLayer : layer;
+                    texts.Add(new TchTextRecord(h + "#T" + (i + 1), "TCH_SPACE_TEXT", textLayer, space,
                         t.Text, t.X, t.Y, t.Height, t.RotationRad));
                 }
                 continue;

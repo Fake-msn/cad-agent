@@ -98,6 +98,8 @@ public static class TchRenderItems
             uint color = LayerColor(doc, layer);
             if (rec.Hatch)
             {
+                string hatchLayer = rec.HatchLayer ?? layer;
+                uint hatchColor = LayerColor(doc, hatchLayer);
                 var pts = new List<(double X, double Y)>();
                 foreach (TchGeomPolyline poly in rec.Polylines)
                 {
@@ -108,7 +110,7 @@ public static class TchRenderItems
                 if (pts.Count >= 3)
                 {
                     items.Add(new RenderItem(
-                        RenderKind.Hatch, pts, layer, color, null, 0, 0,
+                        RenderKind.Hatch, pts, hatchLayer, hatchColor, null, 0, 0,
                         $"{HandlePrefix}{rec.Handle}:0", Fill: rec.HatchFill, Locked: true));
                     continue;
                 }

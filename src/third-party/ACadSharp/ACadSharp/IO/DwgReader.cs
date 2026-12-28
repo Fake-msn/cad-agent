@@ -28,6 +28,9 @@ public class DwgReader : CadReaderBase<DwgReaderConfiguration>
 	/// </summary>
 	public TchRawPayloadCapture TchPayloads { get; } = new();
 
+	/// <summary>非图元 TCH/TDB 对象原始负载（如 TDbConfig 全局配置）。</summary>
+	public IReadOnlyList<TchRawPayload> TchObjects => this.TchPayloads.Objects;
+
 	/// <summary>
 	/// Initializes a new instance of the <see cref="DwgReader"/> class.
 	/// </summary>
