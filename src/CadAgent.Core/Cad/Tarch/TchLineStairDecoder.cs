@@ -7,9 +7,12 @@
 //     Origin Point3d(+0x1d0)、Rotation(+0x1e8)，subOwn>1 读 +0x1f0；subOwn==3 加密流 own18 + TDReadItem。
 //   - TDbLineStair::GetSideCurve2d @0x1c43a7d0：side0=Origin→Origin+perp*len；side1=Origin+dir*StairWidth→...+perp*len；
 //     len=StepWidth*(IsAscent?steps:steps-1)；side0/side1 沿 Rotation+90°。
-//   - TDbStair::ExplodeOrDraw2d @0x1c434e20：2DFlag=b170&0xf（1 直出；3 走 GetSectionPoly+PolyClip 折断符号）；
-//     踏步线 k=0..(ascent?steps:steps-1) 于 side0/side1 等分连线上；GetSideBeam=Get3DFlag&{2,4}；ShowArrow=u190 bit10。
-//   - 本切片覆盖标本实际分支：2DFlag 1/3、非上升（u190 bit1=0）、无法向侧梁/箭头/XData T20d1/关联栏杆裁剪（均 fail-closed 或披露）。
+//   - TDbStair::ExplodeOrDraw2d @0x1c434e20：2DFlag=b170&0xf（1 直出；2/4 走 GetSectionPoly+PolyClip 内侧+边界段+5 剖切线；
+//     3 走 GetSectionPoly+PolyClip 外侧段+7 折断线）；踏步线 k=0..(ascent?steps:steps-1) 于 side0/side1 等分连线上；
+//     GetSideBeam=Get3DFlag&{2,4}；ShowArrow=u190 bit10。
+//   - 容器：legacy ver<=8（ver8 内联扩展：GUID 尾串 + tbf 计数 +5/+3 偏移；legacy tbf 非零指针计数只消费不读句柄）、
+//     ver9 mode0x10 文本流（无 GUID1、明文 GUID 末尾、钥匙固定 Y=0x41/xor=0x05 不修剪）、V8/V10 加密流 ver10/11。
+//   - 本切片覆盖标本实际分支：2DFlag 1/2/3/4、非上升（u190 bit1=0）、无法向侧梁/箭头/XData T20d1/关联栏杆裁剪（均 fail-closed 或披露）。
 
 namespace CadAgent.Core.Cad.Tarch;
 
@@ -58,7 +61,8 @@ public static class TchLineStairDecoder
             var r = new TchBitReader(main);
             int ver = (int)(r.ReadBits(8) ?? 0);
             if (ver < 1) return null;
-            if (ver < 7) return DecodeLegacy(ver, r, textStream, config);
+            if (ver <= 8) return DecodeLegacy(ver, r, textStream, config);
+            if (ver == 9) return DecodeVer9(r, textStream, config);
             if (ver != 10 && ver != 11) return null;
             return DecodeStream(r, textStream, config);
         }
@@ -86,14 +90,21 @@ public static class TchLineStairDecoder
         if (ver > 3)
         {
             if (r.ReadBits(8) is not ulong tbf) return null;
-            if ((tbf & 1) != 0 && r.ReadBits(8) is not 0UL) return null;
-            if ((tbf & 2) != 0 && r.ReadBits(8) is not 0UL) return null;
+            // 指针计数：引用的 handle 流不参与 2D 几何，非零计数放行（真实标本 ver5 计 1/2，
+            // ver8 原始计数带 +5/+3 偏移，0 指针存 5/3）。
+            if ((tbf & 1) != 0 && r.ReadBits(8) is null) return null;
+            if ((tbf & 2) != 0 && r.ReadBits(8) is null) return null;
         }
         bool hasText = textStream is { Length: > 0 };
         TchBitReader? tr = hasText ? new TchBitReader(textStream!) : null;
         string? ReadStr() => hasText ? TchPayloadCodec.ReadUtf16String(tr!) : TchPayloadCodec.ReadInlineAnsi(r);
         if (ver > 4 && !TchPayloadCodec.ReadEntityFields(r, ReadStr)) return null;
         if (ver > 5 && !TchPayloadCodec.SkipXDataMap(r, ReadStr)) return null;
+        if (ver > 7)
+        {
+            string? guid = TchPayloadCodec.ReadInlineAnsi(r);
+            if (guid is null || !guid.StartsWith("{", StringComparison.Ordinal)) return null;
+        }
 
         if (r.ReadBits(8) is not ulong stairOwnRaw || stairOwnRaw > 4) return null;
         int stairOwn = (int)stairOwnRaw;
@@ -139,6 +150,90 @@ public static class TchLineStairDecoder
             || !double.IsFinite(rotation) || !double.IsFinite(d1f0)) return null;
         return Build(ver, stairOwn, subOwn, stepNum, stepHeight, flags170, breakStart, breakEnd,
             flags190, d198, d1a0, d1a8, stepWidth, stairWidth, px, py, pz, rotation, d1f0, config);
+    }
+
+    // —— ver=9：mode=0x10 文本流（无 GUID1，明文 GUID 在末尾；钥匙固定 Y=0x41/xor=0x05 且不修剪） ——
+
+    private static TchLineStairGeom? DecodeVer9(
+        TchBitReader r, byte[]? textStream, TchGlobalConfig? config)
+    {
+        if (textStream is not { Length: > 0 }) return null;
+        if (r.ReadBits(8) is not 0x10UL) return null; // mode
+        var tr = new TchBitReader(textStream);
+        string? ReadRaw() => TchPayloadCodec.ReadUtf16String(tr);
+        double? NextEnc() => DecMode10(ReadRaw());
+
+        double? d8 = NextEnc();
+        double? d10 = NextEnc();
+        double? tbfD = NextEnc();
+        if (d8 is null || d10 is null || tbfD is null) return null;
+        if (!double.IsFinite(d8.Value) || !double.IsFinite(d10.Value)) return null;
+        if (!TryInt(tbfD.Value, 0, 3, out int tbf)) return null;
+        for (int bit = 0; bit < 2; bit++)
+        {
+            if ((tbf & (1 << bit)) == 0) continue;
+            double? countD = NextEnc();
+            if (countD is null) return null;
+            int delta = bit == 0 ? 5 : 3;
+            if (!TryInt(countD.Value, delta, 0xFF, out _)) return null;
+        }
+        if (!TchPayloadCodec.ReadEntityFields(r, ReadRaw)) return null;
+        if (!TchPayloadCodec.SkipXDataMap(r, ReadRaw)) return null;
+        string? guid = ReadRaw();
+        if (guid is null || !guid.StartsWith("{", StringComparison.Ordinal)) return null;
+
+        if (r.ReadBits(8) is not 4UL) return null;  // TDbStair own==4
+        if (r.ReadBits(8) is not 0x10UL) return null; // own18 mode
+        double? stepsD = NextEnc();
+        double? stepHeightD = NextEnc();
+        double? flags170D = NextEnc();
+        double? breakStartD = NextEnc();
+        double? breakEndD = NextEnc();
+        double? flags190D = NextEnc();
+        double? d198D = NextEnc();
+        double? d1a0D = NextEnc();
+        double? d1a8D = NextEnc();
+        if (stepsD is null || stepHeightD is null || flags170D is null || breakStartD is null
+            || breakEndD is null || flags190D is null || d198D is null || d1a0D is null || d1a8D is null)
+            return null;
+        if (!TryInt(stepsD.Value, 2, 0xFFFF, out int stepNum)) return null;
+        if (!TryInt(flags170D.Value, 0, 0xFF, out int flags170)) return null;
+        if (!TryInt(flags190D.Value, 0, int.MaxValue, out int flags190Int)) return null;
+        if (!double.IsFinite(stepHeightD.Value) || !double.IsFinite(breakStartD.Value)
+            || !double.IsFinite(breakEndD.Value) || !double.IsFinite(d198D.Value)
+            || !double.IsFinite(d1a0D.Value) || !double.IsFinite(d1a8D.Value)) return null;
+        uint flags190 = (uint)flags190Int;
+
+        if (r.ReadBits(8) is not 3UL) return null;  // TDbLineStair subOwn==3
+        if (r.ReadBits(8) is not 0x10UL) return null; // sub18 mode
+        double? stepWidthD = NextEnc();
+        double? stairWidthD = NextEnc();
+        var origin = TchPayloadCodec.ReadBitDoublePoint3d(r);
+        double? rotD = NextEnc();
+        double? d1f0D = NextEnc();
+        if (stepWidthD is null || stairWidthD is null || origin is null || rotD is null || d1f0D is null)
+            return null;
+        if (!double.IsFinite(stepWidthD.Value) || !double.IsFinite(stairWidthD.Value)
+            || !double.IsFinite(rotD.Value) || !double.IsFinite(d1f0D.Value)) return null;
+        var (ox, oy, oz) = origin.Value;
+        if (!double.IsFinite(ox) || !double.IsFinite(oy) || !double.IsFinite(oz)) return null;
+        return Build(9, 4, 3, stepNum, stepHeightD.Value, flags170,
+            breakStartD.Value, breakEndD.Value, flags190, d198D.Value, d1a0D.Value, d1a8D.Value,
+            stepWidthD.Value, stairWidthD.Value, ox, oy, oz, rotD.Value, d1f0D.Value, config);
+    }
+
+    private static double? DecMode10(string? s)
+    {
+        if (s is null || s.Length < 2) return null;
+        var chars = new char[s.Length / 2];
+        for (int i = 0; i < chars.Length; i++)
+        {
+            int v = ((s[i * 2] - 0x41) * 26 + (s[i * 2 + 1] - 0x41)) ^ 0x05;
+            chars[i] = (char)(v & 0xffff);
+        }
+        string t = new string(chars);
+        return double.TryParse(t, System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out double d) ? d : null;
     }
 
     // —— V8/V10 加密流 ——
@@ -248,7 +343,7 @@ public static class TchLineStairDecoder
         if (!double.IsFinite(stairWidth) || !(stairWidth > 0)) return null;
         int twoDFlag = flags170 & 0xF;
         int threeDFlag = flags170 >> 4;
-        if (twoDFlag != 1 && twoDFlag != 3) return null; // 2/4 分支无标本，fail-closed
+        if (twoDFlag is < 1 or > 4) return null; // 0/5..15 分支无标本，fail-closed
         if ((threeDFlag & 6) != 0) return null;         // GetSideBeam 侧梁偏移无标本，fail-closed
         if ((flags190 & 0x400) != 0) return null;       // ShowArrow 箭头块无标本，fail-closed
         // 仅允许标本观测位与可忽略位：bit0/1/2 + 隐藏侧边 bit11/12（bit10 箭头已单独拒绝）。
@@ -289,12 +384,21 @@ public static class TchLineStairDecoder
         }
         else
         {
-            if (config is { SingleSectionControl: true }) return null; // 单剖切控制无标本，fail-closed
+            if (twoDFlag == 3 && config is { SingleSectionControl: true }) return null; // 单剖切控制无标本，fail-closed
             SectionResult? sec = BuildSection(s0, e0, s1, e1, rotation, stepWidth, length,
                 breakStart, breakEnd);
             if (sec is null)
             {
                 segments = ToExport(curves);
+            }
+            else if (twoDFlag is 2 or 4)
+            {
+                var inside = new List<Seg>();
+                var boundary = new List<Seg>();
+                ClipClassify(curves, twoDFlag == 2 ? sec.Polygon2 : sec.Polygon4, inside, boundary);
+                segments = ToExport(inside);
+                segments.AddRange(ToExport(boundary));
+                segments.AddRange(ToExport(Param3Lines(sec.P3)));
             }
             else
             {
@@ -323,7 +427,7 @@ public static class TchLineStairDecoder
     private sealed record Pt(double X, double Y);
     private sealed record Seg(Pt A, Pt B);
     private sealed record SectionResult(
-        List<Pt> P0, List<Pt> P1, List<Pt> Polygon);
+        List<Pt> P0, List<Pt> P1, List<Pt> P3, List<Pt> Polygon, List<Pt> Polygon2, List<Pt> Polygon4);
 
     // GetSectionPoly @0x1c4399a0（直线侧边特化；单位按 mm：unit=1）。
     private static SectionResult? BuildSection(
@@ -362,17 +466,74 @@ public static class TchLineStairDecoder
         Pt? i8 = LineIntersect(h0, h1, pMinus, bFar);
         if (i5 is null || i6 is null || i7 is null || i8 is null) return null;
 
-        // param_2（local_530）与 param_1（local_580）
+        // param_2（local_530）、param_1（local_580）、param_3（6 点）
         var p2 = new List<Pt> { i1, i5, pPlus, i6, i2 };
         var p1 = new List<Pt> { i4, i8, pMinus, i7, i3 };
+        Pt? i9 = LineIntersect(a, b, pPlus, aFar);   // AB ∩ line(Pplus)
+        Pt? i10 = LineIntersect(a, b, pMinus, bFar); // AB ∩ line(Pminus)
+        if (i9 is null || i10 is null) return null;
+        var p3 = new List<Pt> { b, i10, pMinus, pPlus, i9, a };
         var polygon = new List<Pt>(10);
         for (int i = p1.Count - 1; i >= 0; i--) polygon.Add(p1[i]);
         for (int i = p2.Count - 1; i >= 0; i--) polygon.Add(p2[i]);
+        var polygon2 = new List<Pt>(8) { b, i10, pMinus, pPlus, i9, a, s0, s1 };
+        var polygon4 = new List<Pt>(8) { a, i9, pPlus, pMinus, i10, b, e1, e0 };
         foreach (Pt p in polygon)
         {
             if (!Finite(p)) return null;
         }
-        return new SectionResult(p1, p2, polygon);
+        foreach (Pt p in p3)
+        {
+            if (!Finite(p)) return null;
+        }
+        foreach (Pt p in polygon2)
+        {
+            if (!Finite(p)) return null;
+        }
+        foreach (Pt p in polygon4)
+        {
+            if (!Finite(p)) return null;
+        }
+        return new SectionResult(p1, p2, p3, polygon, polygon2, polygon4);
+    }
+
+    private static List<Seg> Param3Lines(List<Pt> p3)
+    {
+        var lines = new List<Seg>();
+        for (int i = 0; i + 1 < p3.Count; i++) lines.Add(new Seg(p3[i], p3[i + 1]));
+        return lines;
+    }
+
+    // 2DFlag=2：PolyClip 输出 in(3) + boundary/other(5)（branch2 的 out(0) 不输出）。
+    private static void ClipClassify(List<Seg> curves, List<Pt> poly,
+        List<Seg> inside, List<Seg> boundary)
+    {
+        for (int i = 0; i < poly.Count; i++)
+        {
+            if (!Finite(poly[i])) return;
+        }
+        foreach (Seg seg in curves)
+        {
+            var ts = new List<double> { 0.0, 1.0 };
+            for (int i = 0; i < poly.Count; i++)
+            {
+                if (SegIntersect(seg.A, seg.B, poly[i], poly[(i + 1) % poly.Count], out double t, out _))
+                {
+                    if (t > 1e-12 && t < 1 - 1e-12) ts.Add(t);
+                }
+            }
+            ts.Sort();
+            for (int i = 0; i + 1 < ts.Count; i++)
+            {
+                double ta = ts[i], tb = ts[i + 1];
+                if (tb - ta < 1e-12) continue;
+                Pt a = Lerp(seg.A, seg.B, ta);
+                Pt b = Lerp(seg.A, seg.B, tb);
+                Pt mid = Lerp(a, b, 0.5);
+                if (PointOnPolyBoundary(mid, poly)) boundary.Add(new Seg(a, b));
+                else if (PointInPoly(mid, poly)) inside.Add(new Seg(a, b));
+            }
+        }
     }
 
     // 明示的折断符号 7 条线（branch3 后半段）。
