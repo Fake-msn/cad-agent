@@ -1,0 +1,593 @@
+using System.Globalization;
+using System.Text;
+using CadAgent.Core.Cad.Tarch;
+
+namespace CadAgent.Core.Tests.Tarch;
+
+public class TchSpaceDecoderTests
+{
+    private const string Guid1 = "{B57091A6-F071-40A1-90B5-CF05B09C431A}";
+    private const string Guid2 = "{2143F26C-50DE-40D1-8DC1-33A8F24F5E74}";
+
+    private static void WriteBitShort(TchTestBitWriter w, long v)
+    {
+        if (v == 0) w.Bits(0b10, 2);
+        else if (v == 256) w.Bits(0b11, 2);
+        else if (v is >= 1 and <= 255) w.BitShort8(v);
+        else { w.Bits(0b00, 2); w.U16Le((ushort)v); }
+    }
+
+    private static void WriteBitLong(TchTestBitWriter w, long v)
+    {
+        if (v == 0) w.BitLongZero();
+        else if (v is >= 1 and <= 255) w.BitLong8((byte)v);
+        else
+        {
+            w.Bits(0b00, 2);
+            w.Bits((ulong)(v & 0xff), 8);
+            w.Bits((ulong)((v >> 8) & 0xff), 8);
+            w.Bits((ulong)((v >> 16) & 0xff), 8);
+            w.Bits((ulong)((v >> 24) & 0xff), 8);
+        }
+    }
+
+    private static void Inline(TchTestBitWriter w, string s) =>
+        w.InlineStr(Encoding.ASCII.GetBytes(s));
+
+    private static void WritePoly(TchTestBitWriter w, int flags, double[] xy, double[]? bulges = null)
+    {
+        w.Bits((ulong)flags, 8);
+        WriteBitShort(w, xy.Length / 2);
+        for (int i = 0; i < xy.Length / 2; i++)
+        {
+            w.RawDouble(xy[i * 2]);
+            w.RawDouble(xy[(i * 2) + 1]);
+            w.BitDouble(bulges is not null && i < bulges.Length ? bulges[i] : 0.0);
+        }
+    }
+
+    private static string Enc(string target, int y, int xor, bool v10)
+    {
+        string u = (v10 ? "AB" : "A") + target[0] + "Z" + target.Substring(1);
+        var sb = new StringBuilder();
+        foreach (char ch in u)
+        {
+            int w = (ch ^ xor) & 0xFFFF;
+            sb.Append((char)(y + (w / 26))).Append((char)(y + (w % 26)));
+        }
+        return sb.ToString();
+    }
+
+    private static string Num(double v) => v.ToString(CultureInfo.InvariantCulture);
+
+    private static byte[] BuildLegacy(
+        int ver = 5, int own = 5, int fieldMode = 0, bool withXData = false,
+        int kind = 164, double lx = 100.0, double ly = 200.0, double lz = 0.0,
+        string s170 = "1001", string s178 = "ROOM",
+        double[]? outerXy = null, double[]? outerBulges = null, int outerFlags = 1,
+        int displayFlags = 0, double textHeight = 3.5, int areaType = 0,
+        string s360 = "SOLID", int u368 = 256, int f358 = 0, int f408 = 0,
+        string s410 = "ROOM", long n1 = 0, long n2 = 0,
+        int? holeCountOverride = null, double[][]? holesXy = null, double[][]? holesBulges = null,
+        double d2a0 = 0.0, double d2d8 = 3.5)
+    {
+        outerXy ??= new[] { 0.0, 0.0, 100.0, 0.0, 100.0, 100.0, 0.0, 100.0 };
+        var w = new TchTestBitWriter();
+        w.Bits((ulong)ver, 8);
+        if (ver > 1) w.BitDouble(100.0);
+        if (ver > 2) w.BitDouble(0.0);
+        if (ver > 3) w.Bits(0, 8);
+        if (ver > 4)
+        {
+            switch (fieldMode)
+            {
+                case 0: w.BitLongZero(); break;
+                case 1:
+                    w.BitLong8(1);
+                    Inline(w, "WFUSE");
+                    w.BitShort8(101);
+                    Inline(w, "SPACE");
+                    break;
+                case 2:
+                    w.BitLong8(1);
+                    Inline(w, "OFFSET");
+                    w.BitShort8(200);
+                    w.BitDouble(0.5);
+                    break;
+                case 3:
+                    w.BitLong8(1);
+                    Inline(w, "BAD");
+                    w.BitShort8(201);
+                    break;
+            }
+        }
+        if (ver > 5)
+        {
+            Inline(w, "TDBXDATAMAP_BLOCK_BEGIN_");
+            if (withXData)
+            {
+                Inline(w, "TCH_KEY");
+                w.BitLong8(3);
+                w.BitLong8(1);
+            }
+            Inline(w, "TDBXDATAMAP_BLOCK_END_");
+        }
+        w.Bits((ulong)own, 8);
+        WriteBitShort(w, kind);
+        w.BitDouble(lx); w.BitDouble(ly); w.BitDouble(lz);
+        Inline(w, s170);
+        Inline(w, s178);
+        for (int i = 0; i < 10; i++) w.BitDouble(0.0);
+        WritePoly(w, outerFlags, outerXy, outerBulges);
+        w.Bits((ulong)displayFlags, 8);
+        w.BitDouble(textHeight); w.BitDouble(0.0); w.BitDouble(0.0);
+        w.Bits(0, 8); // nSoft
+        w.BitDouble(26.0);
+        for (int i = 0; i < 4; i++) w.BitDouble(0.0);
+        Inline(w, ""); Inline(w, "");
+        WriteBitLong(w, f358);
+        w.Bits((ulong)(areaType & 0xff), 8);
+        Inline(w, s360);
+        WriteBitShort(w, u368);
+        w.BitDouble(100.0); w.BitDouble(0.0);
+        w.Bits((ulong)f408, 8);
+        Inline(w, s410);
+        WriteBitLong(w, n1);
+        WriteBitLong(w, n2);
+        if (own > 5)
+        {
+            int hc = holeCountOverride ?? holesXy?.Length ?? 0;
+            WriteBitShort(w, hc);
+            for (int i = 0; i < hc; i++)
+            {
+                double[] hxy = holesXy is not null && i < holesXy.Length
+                    ? holesXy[i]
+                    : new[] { 10.0, 10.0, 20.0, 10.0, 20.0, 20.0, 10.0, 20.0 };
+                double[]? hb = holesBulges is not null && i < holesBulges.Length ? holesBulges[i] : null;
+                WritePoly(w, 1, hxy, hb);
+            }
+            w.BitDouble(d2a0);
+        }
+        if (own == 7) w.BitDouble(d2d8);
+        return w.ToArray();
+    }
+
+    // —— legacy ——
+
+    [Fact]
+    public void Decode_LegacyV5Own5_FullFieldsAndClosedOuter()
+    {
+        byte[] main = BuildLegacy(ver: 5, own: 5, kind: 32882, lx: 12603.5, ly: -290773.25,
+            s170: "1019", s178: "ROOM", displayFlags: 0, textHeight: 3.5,
+            outerXy: new[] { 0.0, 0.0, 200.0, 0.0, 200.0, 100.0, 0.0, 100.0 });
+
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, null);
+
+        Assert.NotNull(g);
+        Assert.Equal(32882, g!.Kind);
+        Assert.Equal(12603.5, g.LocationX);
+        Assert.Equal(-290773.25, g.LocationY);
+        Assert.Equal(0.0, g.LocationZ);
+        Assert.Equal("1019", g.Str170);
+        Assert.Equal("ROOM", g.Str178);
+        Assert.Equal(0, g.DisplayFlags);
+        Assert.Equal(1.0, g.AreaRatio);
+        Assert.Equal(3.5, g.TextHeight);
+        Assert.Equal(0, g.AreaType);
+        Assert.Equal("SOLID", g.Str360);
+        Assert.Equal("ROOM", g.Str410);
+        Assert.Equal("", g.Str420);
+        Assert.Equal(1, g.Outer.Flags);
+        Assert.True(g.Outer.Closed);
+        Assert.Equal(4, g.Outer.Vertices.Count);
+        Assert.Equal(4, g.Outer.Outline.Count);
+        Assert.Equal((0.0, 0.0), g.Outer.Outline[0]);
+        Assert.Equal((200.0, 100.0), g.Outer.Outline[2]);
+        Assert.Empty(g.Holes);
+    }
+
+    [Fact]
+    public void Decode_LegacyV5Own5_DisplayFlag0x40_AreaRatioHalf()
+    {
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(BuildLegacy(displayFlags: 0x40), null);
+        Assert.NotNull(g);
+        Assert.Equal(0x40, g!.DisplayFlags);
+        Assert.Equal(0.5, g.AreaRatio);
+    }
+
+    [Fact]
+    public void Decode_LegacyV5Own5_BulgeArc_TessellatesOutline()
+    {
+        byte[] main = BuildLegacy(
+            outerXy: new[] { 0.0, 0.0, 100.0, 0.0, 100.0, 100.0, 0.0, 100.0 },
+            outerBulges: new[] { 0.5, 0.0, 0.0, 0.0 });
+
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, null);
+
+        Assert.NotNull(g);
+        Assert.Equal(4, g!.Outer.Vertices.Count);
+        Assert.True(g.Outer.Outline.Count > 4);
+        Assert.All(g.Outer.Outline, p => Assert.True(double.IsFinite(p.X) && double.IsFinite(p.Y)));
+    }
+
+    [Fact]
+    public void Decode_LegacyV5_OpenOuterWithLastBulge_FailsClosed()
+    {
+        byte[] ok = BuildLegacy(outerFlags: 0,
+            outerXy: new[] { 0.0, 0.0, 100.0, 0.0, 100.0, 100.0 });
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(ok, null);
+        Assert.NotNull(g);
+        Assert.False(g!.Outer.Closed);
+
+        byte[] bad = BuildLegacy(outerFlags: 0, outerBulges: new[] { 0.0, 0.0, 0.5 },
+            outerXy: new[] { 0.0, 0.0, 100.0, 0.0, 100.0, 100.0 });
+        Assert.Null(TchSpaceDecoder.Decode(bad, null));
+    }
+
+    [Fact]
+    public void Decode_LegacyOwn6_HolesParsed()
+    {
+        byte[] main = BuildLegacy(own: 6,
+            holesXy: new[]
+            {
+                new[] { 10.0, 10.0, 30.0, 10.0, 30.0, 30.0, 10.0, 30.0 },
+                new[] { 50.0, 50.0, 60.0, 50.0, 60.0, 60.0 },
+            });
+
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, null);
+
+        Assert.NotNull(g);
+        Assert.Equal(2, g!.Holes.Count);
+        Assert.Equal(4, g.Holes[0].Vertices.Count);
+        Assert.Equal(3, g.Holes[1].Vertices.Count);
+        Assert.True(g.Holes[0].Closed);
+        Assert.Equal((10.0, 10.0), g.Holes[0].Outline[0]);
+    }
+
+    [Fact]
+    public void Decode_LegacyOwn7_HolesAndFinalDouble_Aligns()
+    {
+        byte[] main = BuildLegacy(own: 7,
+            holesXy: new[] { new[] { 10.0, 10.0, 20.0, 10.0, 20.0, 20.0 } },
+            d2d8: 7.25);
+
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, null);
+
+        Assert.NotNull(g);
+        Assert.Single(g!.Holes);
+        Assert.Equal(164, g.Kind);
+        Assert.Equal("1001", g.Str170);
+    }
+
+    [Fact]
+    public void Decode_LegacyOwn4_ParsesWithoutHoleBlock()
+    {
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(BuildLegacy(own: 4, kind: 7), null);
+        Assert.NotNull(g);
+        Assert.Equal(7, g!.Kind);
+        Assert.Empty(g.Holes);
+    }
+
+    [Fact]
+    public void Decode_LegacyV6_FieldsAndXData_Aligns()
+    {
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(
+            BuildLegacy(ver: 6, own: 5, fieldMode: 1, withXData: true, kind: 42), null);
+        Assert.NotNull(g);
+        Assert.Equal(42, g!.Kind);
+        Assert.Equal("ROOM", g.Str410);
+    }
+
+    [Fact]
+    public void Decode_LegacyInvalidVersionOrOwn_FailClosed()
+    {
+        Assert.Null(TchSpaceDecoder.Decode(null, null));
+        Assert.Null(TchSpaceDecoder.Decode(Array.Empty<byte>(), null));
+        Assert.Null(TchSpaceDecoder.Decode(BuildLegacy(ver: 0), null));
+        Assert.Null(TchSpaceDecoder.Decode(BuildLegacy(ver: 7), null));
+        Assert.Null(TchSpaceDecoder.Decode(BuildLegacy(ver: 8), null));
+        Assert.Null(TchSpaceDecoder.Decode(BuildLegacy(own: 3), null));
+        Assert.Null(TchSpaceDecoder.Decode(BuildLegacy(own: 8), null));
+        Assert.Null(TchSpaceDecoder.Decode(BuildLegacy(ver: 6, fieldMode: 3), null));
+    }
+
+    [Fact]
+    public void Decode_LegacyNonFiniteOrBadPolyOrTruncated_FailClosed()
+    {
+        Assert.Null(TchSpaceDecoder.Decode(BuildLegacy(lx: double.NaN), null));
+        Assert.Null(TchSpaceDecoder.Decode(BuildLegacy(
+            outerXy: new[] { 0.0, 0.0, double.NaN, 0.0, 100.0, 100.0 }), null));
+        Assert.Null(TchSpaceDecoder.Decode(BuildLegacy(
+            outerXy: new[] { 0.0, 0.0, 1.0, 0.0 }), null)); // 2 顶点
+        Assert.Null(TchSpaceDecoder.Decode(BuildLegacy(own: 6,
+            holeCountOverride: 1025), null));
+        byte[] valid = BuildLegacy();
+        Assert.NotNull(TchSpaceDecoder.Decode(valid, null));
+        Assert.Null(TchSpaceDecoder.Decode(valid.Take(valid.Length / 2).ToArray(), null));
+    }
+
+    private static (byte[] Main, byte[] Text) BuildStream(
+        int ver = 10, int ver18 = 0x12, int own = 8, int own18 = -1, int tbf = 3,
+        int kind = 164, double lx = 1000.0, double ly = 2000.0, double lz = 0.0,
+        string s170 = "1001", string s178 = "面积",
+        double[]? outerXy = null, double[]? outerBulges = null, int outerFlags = 1,
+        int displayFlags = 0, double textHeight = 5.0, int nSoft = 0,
+        int f358 = 0, int areaType = 0,
+        string s360 = "SOLID", int u368 = 256, int f408 = 0,
+        string s410 = "ROOM", int n1 = 0, int n2 = 0,
+        int? holeCountOverride = null, double[][]? holesXy = null,
+        double d2a0 = 0.0, double d2d8 = 3.5,
+        int f419 = 0, string s420 = "", double areaRatio = 1.0,
+        bool withXData = false, int fieldMode = 0, int xDataType = 3,
+        string guid1 = Guid1, string guid2 = Guid2, string layout2Text = "0")
+    {
+        outerXy ??= new[] { 0.0, 0.0, 100.0, 0.0, 100.0, 100.0, 0.0, 100.0 };
+        int effOwn18 = own18 < 0 ? (ver18 is 0x11 or 0x12 ? ver18 : 0x12) : own18;
+        int KeyOf(int v) => v == 0x11 ? 0x11 : 0x12;
+        int YOf(int v) => KeyOf(v) == 0x12 ? 0x76 : 0xdf;
+        int XorOf(int v) => KeyOf(v) == 0x12 ? 0 : 0x09;
+        string E(string s) => Enc(s, YOf(ver18), XorOf(ver18), KeyOf(ver18) == 0x12);
+        string EO(string s) => Enc(s, YOf(effOwn18), XorOf(effOwn18), KeyOf(effOwn18) == 0x12);
+
+        var main = new TchTestBitWriter();
+        main.Bits((ulong)ver, 8);
+        main.Bits((ulong)ver18, 8);
+        var text = new TchTestBitWriter();
+        text.Utf16Str(guid1);
+        text.Utf16Str(E("100.0"));
+        text.Utf16Str(E("0.0"));
+        text.Utf16Str(E(tbf.ToString(CultureInfo.InvariantCulture)));
+        if ((tbf & 1) != 0) text.Utf16Str(E("0"));
+        if ((tbf & 2) != 0) text.Utf16Str(E("0"));
+        switch (fieldMode)
+        {
+            case 0: main.BitLongZero(); break;
+            case 1:
+                main.BitLong8(1);
+                text.Utf16Str("WFUSE");
+                main.BitShort8(101);
+                text.Utf16Str("SPACE");
+                break;
+            case 2:
+                main.BitLong8(1);
+                text.Utf16Str("OFFSET");
+                main.BitShort8(200);
+                main.BitDouble(0.5);
+                break;
+            case 3:
+                main.BitLong8(1);
+                text.Utf16Str("BAD");
+                main.BitShort8(201);
+                break;
+        }
+        text.Utf16Str("TDBXDATAMAP_BLOCK_BEGIN_");
+        if (withXData)
+        {
+            text.Utf16Str("TCH_KEY");
+            main.BitLong8((byte)xDataType);
+            if (xDataType == 3) main.BitLong8(1);
+        }
+        text.Utf16Str("TDBXDATAMAP_BLOCK_END_");
+        text.Utf16Str(guid2);
+        text.Utf16Str(E(layout2Text));
+
+        main.Bits((ulong)own, 8);
+        main.Bits((ulong)effOwn18, 8);
+        text.Utf16Str(EO(kind.ToString(CultureInfo.InvariantCulture)));
+        // 主流流序 (a,b,c) → 世界 (X=c, Y=a, Z=b)：写 (Y, Z, X)。
+        main.BitDouble(ly); main.BitDouble(lz); main.BitDouble(lx);
+        text.Utf16Str(s170);
+        text.Utf16Str(s178);
+        for (int i = 0; i < 10; i++) text.Utf16Str(EO("0"));
+        WritePoly(main, outerFlags, outerXy, outerBulges);
+        text.Utf16Str(EO(displayFlags.ToString(CultureInfo.InvariantCulture)));
+        text.Utf16Str(EO(Num(textHeight)));
+        text.Utf16Str(EO("0"));
+        text.Utf16Str(EO("0"));
+        text.Utf16Str(EO(nSoft.ToString(CultureInfo.InvariantCulture)));
+        text.Utf16Str(EO("26"));
+        for (int i = 0; i < 4; i++) text.Utf16Str(EO("0"));
+        text.Utf16Str("");
+        text.Utf16Str("");
+        text.Utf16Str(EO(f358.ToString(CultureInfo.InvariantCulture)));
+        text.Utf16Str(EO(areaType.ToString(CultureInfo.InvariantCulture)));
+        text.Utf16Str(s360);
+        text.Utf16Str(EO(u368.ToString(CultureInfo.InvariantCulture)));
+        text.Utf16Str(EO("100"));
+        text.Utf16Str(EO("0"));
+        text.Utf16Str(EO(f408.ToString(CultureInfo.InvariantCulture)));
+        text.Utf16Str(s410);
+        text.Utf16Str(EO(n1.ToString(CultureInfo.InvariantCulture)));
+        text.Utf16Str(EO(n2.ToString(CultureInfo.InvariantCulture)));
+        int hc = holeCountOverride ?? holesXy?.Length ?? 0;
+        text.Utf16Str(EO(hc.ToString(CultureInfo.InvariantCulture)));
+        for (int i = 0; i < (holesXy?.Length ?? 0); i++)
+        {
+            WritePoly(main, 1, holesXy![i]);
+        }
+        text.Utf16Str(EO(Num(d2a0)));
+        text.Utf16Str(EO(Num(d2d8)));
+        if (own > 8)
+        {
+            text.Utf16Str(EO(f419.ToString(CultureInfo.InvariantCulture)));
+            text.Utf16Str(s420);
+            text.Utf16Str(EO(Num(areaRatio)));
+        }
+        return (main.ToArray(), text.ToArray());
+    }
+
+    // —— stream ——
+
+    [Fact]
+    public void Decode_StreamV10Own8_FullFieldsAndWorldMapping()
+    {
+        var (main, text) = BuildStream(kind: 2816, lx: 106425.13, ly: 170848.18, lz: 0.0,
+            s170: "1044", s178: "面积", displayFlags: 21, textHeight: 5.0, nSoft: 5);
+
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, text);
+
+        Assert.NotNull(g);
+        Assert.Equal(2816, g!.Kind);
+        Assert.Equal(106425.13, g.LocationX, 6);
+        Assert.Equal(170848.18, g.LocationY, 6);
+        Assert.Equal(0.0, g.LocationZ);
+        Assert.Equal("1044", g.Str170);
+        Assert.Equal("面积", g.Str178);
+        Assert.Equal(21, g.DisplayFlags);
+        Assert.Equal(1.0, g.AreaRatio);
+        Assert.Equal(5.0, g.TextHeight);
+        Assert.Equal(0, g.AreaType);
+        Assert.Equal("SOLID", g.Str360);
+        Assert.Equal("ROOM", g.Str410);
+        Assert.True(g.Outer.Closed);
+        Assert.Equal(4, g.Outer.Outline.Count);
+        Assert.Empty(g.Holes);
+    }
+
+    [Fact]
+    public void Decode_StreamV10_DisplayFlag0x40_AreaRatioHalf()
+    {
+        var (main, text) = BuildStream(displayFlags: 0x40);
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, text);
+        Assert.NotNull(g);
+        Assert.Equal(0.5, g!.AreaRatio);
+    }
+
+    [Fact]
+    public void Decode_StreamV8Keys_WithOwn18V8()
+    {
+        var (main, text) = BuildStream(ver18: 0x11, own18: 0x11, kind: 99, lx: 12.5, ly: -7.5);
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, text);
+        Assert.NotNull(g);
+        Assert.Equal(99, g!.Kind);
+        Assert.Equal(12.5, g.LocationX, 6);
+        Assert.Equal(-7.5, g.LocationY, 6);
+    }
+
+    [Fact]
+    public void Decode_StreamOwn9_ExtraFieldsAndAreaRatio()
+    {
+        var (main, text) = BuildStream(own: 9, f419: 3, s420: "EXTRA", areaRatio: 0.75);
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, text);
+        Assert.NotNull(g);
+        Assert.Equal("EXTRA", g!.Str420);
+        Assert.Equal(0.75, g.AreaRatio);
+    }
+
+    [Fact]
+    public void Decode_Stream_MixedOwn18Keys_ParseIndependently()
+    {
+        var (main, text) = BuildStream(ver18: 0x12, own18: 0x11, kind: 77);
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, text);
+        Assert.NotNull(g);
+        Assert.Equal(77, g!.Kind);
+    }
+
+    [Fact]
+    public void Decode_Stream_HolesParsed()
+    {
+        var (main, text) = BuildStream(holesXy: new[]
+        {
+            new[] { 10.0, 10.0, 30.0, 10.0, 30.0, 30.0, 10.0, 30.0 },
+        });
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, text);
+        Assert.NotNull(g);
+        Assert.Single(g!.Holes);
+        Assert.Equal(4, g.Holes[0].Outline.Count);
+        Assert.Equal((10.0, 10.0), g.Holes[0].Outline[0]);
+    }
+
+    [Fact]
+    public void Decode_Stream_BulgeArc_TessellatesOutline()
+    {
+        var (main, text) = BuildStream(
+            outerXy: new[] { 0.0, 0.0, 100.0, 0.0, 100.0, 100.0, 0.0, 100.0 },
+            outerBulges: new[] { 0.5, 0.0, 0.0, 0.0 });
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, text);
+        Assert.NotNull(g);
+        Assert.Equal(4, g!.Outer.Vertices.Count);
+        Assert.True(g.Outer.Outline.Count > 4);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Decode_Stream_FieldsAndXData_Aligns(int fieldMode)
+    {
+        var (main, text) = BuildStream(fieldMode: fieldMode, withXData: true, kind: 55);
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, text);
+        Assert.NotNull(g);
+        Assert.Equal(55, g!.Kind);
+        Assert.Equal("ROOM", g.Str410);
+    }
+
+    [Fact]
+    public void Decode_Stream_InvalidContainerHeadersOrBranches_FailClosed()
+    {
+        Assert.Null(TchSpaceDecoder.Decode(Array.Empty<byte>(), Array.Empty<byte>()));
+        var (v, t) = BuildStream();
+        Assert.NotNull(TchSpaceDecoder.Decode(v, t));
+        Assert.Null(TchSpaceDecoder.Decode(v, null));
+        Assert.Null(TchSpaceDecoder.Decode(v, Array.Empty<byte>()));
+        foreach (int badVer in new[] { 0, 7, 8, 9, 12 })
+        {
+            var (m, tx) = BuildStream(ver: badVer);
+            Assert.Null(TchSpaceDecoder.Decode(m, tx));
+        }
+        var (badVer18, badVer18T) = BuildStream(ver18: 0x10);
+        Assert.Null(TchSpaceDecoder.Decode(badVer18, badVer18T));
+        foreach (int badOwn in new[] { 3, 7, 10 })
+        {
+            var (mo, to) = BuildStream(own: badOwn);
+            Assert.Null(TchSpaceDecoder.Decode(mo, to));
+        }
+        var (badOwn18, badOwn18T) = BuildStream(own18: 0x10);
+        Assert.Null(TchSpaceDecoder.Decode(badOwn18, badOwn18T));
+        var (badGuid1, badGuid1T) = BuildStream(guid1: "BAD");
+        Assert.Null(TchSpaceDecoder.Decode(badGuid1, badGuid1T));
+        var (badGuid2, badGuid2T) = BuildStream(guid2: "BAD");
+        Assert.Null(TchSpaceDecoder.Decode(badGuid2, badGuid2T));
+        var (badLayout2, badLayout2T) = BuildStream(layout2Text: "x");
+        Assert.Null(TchSpaceDecoder.Decode(badLayout2, badLayout2T));
+        var (badField, badFieldT) = BuildStream(fieldMode: 3);
+        Assert.Null(TchSpaceDecoder.Decode(badField, badFieldT));
+        var (badXData, badXDataT) = BuildStream(withXData: true, xDataType: 99);
+        Assert.Null(TchSpaceDecoder.Decode(badXData, badXDataT));
+    }
+
+    [Fact]
+    public void Decode_Stream_NonFiniteOrOutOfRangeOrBadPoly_FailClosed()
+    {
+        var (nanLoc, nanLocT) = BuildStream(lx: double.NaN);
+        Assert.Null(TchSpaceDecoder.Decode(nanLoc, nanLocT));
+        var (badKind, badKindT) = BuildStream(kind: 70000);
+        Assert.Null(TchSpaceDecoder.Decode(badKind, badKindT));
+        var (badDisplay, badDisplayT) = BuildStream(displayFlags: 256);
+        Assert.Null(TchSpaceDecoder.Decode(badDisplay, badDisplayT));
+        var (badSoft, badSoftT) = BuildStream(nSoft: 256);
+        Assert.Null(TchSpaceDecoder.Decode(badSoft, badSoftT));
+        var (badAreaType, badAreaTypeT) = BuildStream(areaType: 200);
+        Assert.Null(TchSpaceDecoder.Decode(badAreaType, badAreaTypeT));
+        var (bad368, bad368T) = BuildStream(u368: 70000);
+        Assert.Null(TchSpaceDecoder.Decode(bad368, bad368T));
+        var (bad408, bad408T) = BuildStream(f408: 256);
+        Assert.Null(TchSpaceDecoder.Decode(bad408, bad408T));
+        var (badHoles, badHolesT) = BuildStream(holeCountOverride: 1025);
+        Assert.Null(TchSpaceDecoder.Decode(badHoles, badHolesT));
+        var (badPoly, badPolyT) = BuildStream(outerXy: new[] { 0.0, 0.0, 1.0, 0.0 });
+        Assert.Null(TchSpaceDecoder.Decode(badPoly, badPolyT));
+        var (badBulge, badBulgeT) = BuildStream(
+            outerXy: new[] { 0.0, 0.0, 100.0, 0.0, 100.0, 100.0 },
+            outerBulges: new[] { 0.0, 0.0, 0.5 }, outerFlags: 0);
+        Assert.Null(TchSpaceDecoder.Decode(badBulge, badBulgeT));
+    }
+
+    [Fact]
+    public void Decode_Stream_TruncatedMainOrText_FailClosed()
+    {
+        var (main, text) = BuildStream();
+        Assert.NotNull(TchSpaceDecoder.Decode(main, text));
+        Assert.Null(TchSpaceDecoder.Decode(main.Take(main.Length / 2).ToArray(), text));
+        Assert.Null(TchSpaceDecoder.Decode(main, text.Take(text.Length / 2).ToArray()));
+    }
+}

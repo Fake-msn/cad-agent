@@ -659,4 +659,41 @@ public class TchRenderItemsTests
             try { Directory.Delete(projectDir, true); } catch { }
         }
     }
+
+    [Fact]
+    public void Build_SpaceInjectedAsLockedClosedBoundary_BlockScopedAndShortSkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Spaces = new[]
+            {
+                new TchGeomRecord("51B", "TCH_SPACE", "SPACE", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[]
+                        {
+                            (107073.86, 171507.94), (107073.86, 106425.13),
+                            (170848.18, 106425.13), (170848.18, 171507.94),
+                        }, true),
+                        new TchGeomPolyline(new[] { (0.0, 0.0) }, true), // <2 点跳过
+                    }),
+                new TchGeomRecord("17C0", "TCH_SPACE", "SPACE", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0), (10.0, 0.0) }, true) }),
+                new TchGeomRecord("1812", "TCH_SPACE", "SPACE", "paper",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0), (10.0, 0.0) }, true) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        RenderItem space = Assert.Single(items);
+        Assert.Equal(RenderKind.Polyline, space.Kind);
+        Assert.Equal("tch:51B:0", space.Handle);
+        Assert.Equal("SPACE", space.Layer);
+        Assert.True(space.Locked);
+        Assert.True(space.Closed);
+        Assert.Equal(4, space.Points.Count);
+        Assert.Equal((107073.86, 171507.94), space.Points[0]);
+        Assert.Equal((170848.18, 171507.94), space.Points[3]);
+    }
 }

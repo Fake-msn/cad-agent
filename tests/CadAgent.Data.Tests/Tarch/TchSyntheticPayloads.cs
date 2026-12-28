@@ -778,6 +778,57 @@ internal static class TchSyntheticPayloads
             EntityMode: entityMode, OwnerBlockHandle: ownerBlockHandle);
     }
 
+    /// <summary>AC1018 V5 TCH_SPACE（legacy own5 房间边界）。</summary>
+    public static TchRawPayload SpaceV5(
+        ulong handle, ulong? layerHandle,
+        double[]? outerXy = null, double[]? outerBulges = null,
+        double lx = 100.0, double ly = 200.0, double lz = 0.0,
+        int kind = 164, string s170 = "1001", string s178 = "ROOM",
+        int displayFlags = 0, double textHeight = 3.5,
+        byte entityMode = 2, ulong? ownerBlockHandle = null)
+    {
+        outerXy ??= new[] { 0.0, 0.0, 200.0, 0.0, 200.0, 100.0, 0.0, 100.0 };
+        var w = new TchBitWriter();
+        w.Bits(5, 8);
+        w.BitDouble(100.0);
+        w.BitDouble(0.0);
+        w.Bits(0, 8); // tbf
+        w.BitLongZero(); // fieldCnt
+        w.Bits(5, 8); // own=5
+        WriteOpeningBitShort(w, kind);
+        w.BitDouble(lx); w.BitDouble(ly); w.BitDouble(lz);
+        w.InlineStr(s170);
+        w.InlineStr(s178);
+        for (int i = 0; i < 10; i++) w.BitDouble(0.0);
+        w.Bits(1, 8);
+        WriteOpeningBitShort(w, outerXy.Length / 2);
+        for (int i = 0; i < outerXy.Length / 2; i++)
+        {
+            w.RawDouble(outerXy[i * 2]);
+            w.RawDouble(outerXy[(i * 2) + 1]);
+            w.BitDouble(outerBulges is not null && i < outerBulges.Length ? outerBulges[i] : 0.0);
+        }
+        w.Bits((ulong)displayFlags, 8);
+        w.BitDouble(textHeight); w.BitDouble(0.0); w.BitDouble(0.0);
+        w.Bits(0, 8); // nSoft
+        w.BitDouble(26.0);
+        for (int i = 0; i < 4; i++) w.BitDouble(0.0);
+        w.InlineStr(""); w.InlineStr("");
+        w.BitLongZero(); // f358
+        w.Bits(0, 8); // areaType
+        w.InlineStr("SOLID");
+        WriteOpeningBitShort(w, 256);
+        w.BitDouble(100.0); w.BitDouble(0.0);
+        w.Bits(0, 8); // f408
+        w.InlineStr("ROOM");
+        w.BitLongZero(); // n1
+        w.BitLongZero(); // n2
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_SPACE", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes,
+            EntityMode: entityMode, OwnerBlockHandle: ownerBlockHandle);
+    }
+
     private static void WriteOpeningBitShort(TchBitWriter w, long v)
     {
         if (v == 0) w.Bits(0b10, 2);

@@ -122,6 +122,7 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
 - **TCH_OPENING**（s1 63、s3 265、elec-01 20 = 348）：**已完成（Batch 14）**，见 `docs/superpowers/specs/2026-12-28-tch-opening-design.md`（348/348 全解；legacy V5/V6 + V8/V10 加密流；`GetOutlinePoly` 线性支路 4 点闭合矩形入 `TchOverlay.Openings` 与渲染；标签文本/链接墙/弧墙/3D/kind4/非零段数留后续）。首个几何类点亮（静态矩阵 16→17）。
 - **TCH_COLUMN**（s1 46、s3 214、elec-01 18 = 278）：**已完成（Batch 15）**，见 `docs/superpowers/specs/2026-12-28-tch-column-design.md`（278/278 全解；legacy V5/V6 + V8/V10 加密流；`ReadPoly2D` 截面轮廓 + bulge 细分入 `TchOverlay.Columns` 与渲染；标签文本/关联墙布尔外轮廓/块内渲染/3D/legacy own<4 留后续；d328 异常大值已披露）。几何类点亮第 2 个（静态矩阵 17→18）。
 - **TCH_CURTAIN_WALL**（s1 57、s3 143 = 200）：**已完成（Batch 16）**，见 `docs/superpowers/specs/2026-12-28-tch-curtain-wall-design.md`（200/200 全解；legacy V5 + V8/V10 加密流；TDbWall 中心线 p1→p2 + bulge 8 段弧采写入 `TchOverlay.CurtainWalls` 与渲染；幕墙行列/分格尺寸字段解码校验保留不渲染；分格栅格/3D/legacy cOwn>=3 留后续）。几何类点亮第 3 个（静态矩阵 18→19）。
+- **TCH_SPACE**（s1 10、s3 128 = 138）：**已完成（Batch 17）**，见 `docs/superpowers/specs/2026-12-29-tch-space-design.md`（138/138 全解；legacy V5 own5 + V8/V10 加密流 own8；GetPathPoly 主边界+GetHoleNum 孔 ReadPoly2D + bulge 16 段细分入 `TchOverlay.Spaces` 与渲染；房间文本保留不渲染、孔布尔差集/填充/3D/legacy own1..3 留后续）。几何类点亮第 4 个（静态矩阵 19→20）。
 - **其余文本/标注类**与**几何类**：按 §0 清单逐类 RE；几何类沿用 `TCH_WALL`/`TCH_DIMENSION2` 的 Ghidra 字段序 + 合成编码单测路径。
 
 ## 3. 实现设计（Batch 1）

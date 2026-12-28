@@ -704,4 +704,67 @@ public class TchOverlayDecoderTests
         Assert.Empty(overlay.Openings);
         Assert.Empty(overlay.Columns);
     }
+
+    [Fact]
+    public void Decode_SpaceV5_ReturnsClosedBoundaryInSpacesOnly()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.SpaceV5(0x51B, null),
+            TchSyntheticPayloads.WallV5(0xA1, null, 0, 0, 10, 0),
+            TchSyntheticPayloads.OpeningV5(0x286, null, 1000.0, 2000.0),
+            TchSyntheticPayloads.ColumnV5(0x1169, null, 1000.0, 2000.0),
+            TchSyntheticPayloads.CurtainWallV5(0x1299, null, 10, 20, 110, 20),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        TchGeomRecord space = Assert.Single(overlay.Spaces);
+        Assert.Equal("51B", space.Handle);
+        Assert.Equal("TCH_SPACE", space.DxfClass);
+        Assert.Null(space.Space);
+        TchGeomPolyline poly = Assert.Single(space.Polylines);
+        Assert.True(poly.Closed);
+        Assert.Equal(4, poly.Points.Count);
+        Assert.Equal((0.0, 0.0), poly.Points[0]);
+        Assert.Equal((200.0, 100.0), poly.Points[2]);
+        Assert.Single(overlay.Walls);
+        Assert.Single(overlay.Openings);
+        Assert.Single(overlay.Columns);
+        Assert.Single(overlay.CurtainWalls);
+        Assert.False(overlay.IsEmpty);
+    }
+
+    [Fact]
+    public void Decode_SpaceV5_BlockAndPaperSpaces_Labeled()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.SpaceV5(0xA1, null, entityMode: 0, ownerBlockHandle: 0x99),
+            TchSyntheticPayloads.SpaceV5(0xA2, null, entityMode: 1),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        Assert.Equal(2, overlay.Spaces.Count);
+        Assert.Equal("block:99", overlay.Spaces.Single(o => o.Handle == "A1").Space);
+        Assert.Equal("paper", overlay.Spaces.Single(o => o.Handle == "A2").Space);
+    }
+
+    [Fact]
+    public void Decode_SpaceV5_InvalidGeometry_SkippedWithValidNeighborKept()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.SpaceV5(0xB1, null, outerXy: new[] { 0.0, 0.0, double.NaN, 0.0, 10.0, 10.0 }),
+            new TchRawPayload(0xB2, "TCH_SPACE", new byte[] { 5, 0, 0 }, null),
+            TchSyntheticPayloads.SpaceV5(0xB3, null),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        TchGeomRecord only = Assert.Single(overlay.Spaces);
+        Assert.Equal("B3", only.Handle);
+        Assert.Empty(overlay.Walls);
+    }
 }

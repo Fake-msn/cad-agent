@@ -52,6 +52,8 @@ public sealed class TchSupportMatrix : ISupportMatrix
             "3 有样标本 278/278（arch-s1 46、arch-s3 214、elec-tdbe-01 18；其余 0；闭合截面轮廓折线）"),
         new("TCH_CURTAIN_WALL", "TchCurtainWallDecoder",
             "2 有样标本 200/200（arch-s1 57、arch-s3 143；其余 0；墙基类中心线折线）"),
+        new("TCH_SPACE", "TchSpaceDecoder",
+            "2 有样标本 138/138（arch-s1 10、arch-s3 128；其余 0；房间边界折线）"),
     };
 
     public static readonly TchSupportMatrix Instance = new();
