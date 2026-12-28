@@ -96,6 +96,23 @@ public static class TchRenderItems
             if (rec.Space is not null) continue;
             string layer = rec.Layer ?? "0";
             uint color = LayerColor(doc, layer);
+            if (rec.Hatch)
+            {
+                var pts = new List<(double X, double Y)>();
+                foreach (TchGeomPolyline poly in rec.Polylines)
+                {
+                    if (poly.Points.Count < 3) continue;
+                    if (pts.Count > 0) pts.Add((double.NaN, double.NaN));
+                    foreach (var p in poly.Points) pts.Add((p.X, p.Y));
+                }
+                if (pts.Count >= 3)
+                {
+                    items.Add(new RenderItem(
+                        RenderKind.Hatch, pts, layer, color, null, 0, 0,
+                        $"{HandlePrefix}{rec.Handle}:0", Fill: rec.HatchFill, Locked: true));
+                    continue;
+                }
+            }
             int i = 0;
             foreach (TchGeomPolyline poly in rec.Polylines)
             {

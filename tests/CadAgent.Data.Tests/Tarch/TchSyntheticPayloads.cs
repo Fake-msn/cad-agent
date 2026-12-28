@@ -785,6 +785,7 @@ internal static class TchSyntheticPayloads
         double lx = 100.0, double ly = 200.0, double lz = 0.0,
         int kind = 164, string s170 = "1001", string s178 = "ROOM",
         int displayFlags = 0, double textHeight = 3.5,
+        string s360 = "SOLID", int u368 = 256, double hatchScale = 100.0, double hatchAngle = 0.0,
         byte entityMode = 2, ulong? ownerBlockHandle = null)
     {
         outerXy ??= new[] { 0.0, 0.0, 200.0, 0.0, 200.0, 100.0, 0.0, 100.0 };
@@ -816,9 +817,9 @@ internal static class TchSyntheticPayloads
         w.InlineStr(""); w.InlineStr("");
         w.BitLongZero(); // f358
         w.Bits(0, 8); // areaType
-        w.InlineStr("SOLID");
-        WriteOpeningBitShort(w, 256);
-        w.BitDouble(100.0); w.BitDouble(0.0);
+        w.InlineStr(s360);
+        WriteOpeningBitShort(w, u368);
+        w.BitDouble(hatchScale); w.BitDouble(hatchAngle);
         w.Bits(0, 8); // f408
         w.InlineStr("ROOM");
         w.BitLongZero(); // n1

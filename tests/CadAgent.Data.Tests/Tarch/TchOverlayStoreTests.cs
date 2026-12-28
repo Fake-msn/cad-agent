@@ -793,4 +793,50 @@ public class TchOverlayStoreTests
         }
         finally { Directory.Delete(projectDir, true); }
     }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsSpaceHatchMetadata()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                Spaces = new[]
+                {
+                    new TchGeomRecord("51C", "TCH_SPACE", "SPACE", null,
+                        new[]
+                        {
+                            new TchGeomPolyline(new[]
+                            {
+                                (0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0),
+                            }, true),
+                            new TchGeomPolyline(new[]
+                            {
+                                (20.0, 20.0), (30.0, 20.0), (30.0, 30.0),
+                            }, true),
+                        })
+                    {
+                        Hatch = true,
+                        HatchFill = true,
+                        HatchScale = 25.0,
+                        HatchAngleRad = 0.5,
+                        HatchTrueColor = 0xC0112233u,
+                    },
+                },
+            };
+
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord space = Assert.Single(loaded.Spaces);
+            Assert.True(space.Hatch);
+            Assert.True(space.HatchFill);
+            Assert.Equal(25.0, space.HatchScale);
+            Assert.Equal(0.5, space.HatchAngleRad);
+            Assert.Equal(0xC0112233u, space.HatchTrueColor);
+            Assert.Equal(2, space.Polylines.Count);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
 }

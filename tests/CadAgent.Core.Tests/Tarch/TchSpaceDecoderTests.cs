@@ -34,6 +34,15 @@ public class TchSpaceDecoderTests
     private static void Inline(TchTestBitWriter w, string s) =>
         w.InlineStr(Encoding.ASCII.GetBytes(s));
 
+    private static void InlineUtf8Bom(TchTestBitWriter w, string s)
+    {
+        byte[] body = Encoding.UTF8.GetBytes(s);
+        var buf = new byte[body.Length + 3];
+        buf[0] = 0xEF; buf[1] = 0xBB; buf[2] = 0xBF;
+        Buffer.BlockCopy(body, 0, buf, 3, body.Length);
+        w.InlineStr(buf);
+    }
+
     private static void WritePoly(TchTestBitWriter w, int flags, double[] xy, double[]? bulges = null)
     {
         w.Bits((ulong)flags, 8);
@@ -69,36 +78,72 @@ public class TchSpaceDecoderTests
         string s360 = "SOLID", int u368 = 256, int f358 = 0, int f408 = 0,
         string s410 = "ROOM", long n1 = 0, long n2 = 0,
         int? holeCountOverride = null, double[][]? holesXy = null, double[][]? holesBulges = null,
-        double d2a0 = 0.0, double d2d8 = 3.5)
+        double d2a0 = 0.0, double d2d8 = 3.5,
+        int? fDisplayControl = null, int? fDisplayFlag = null, double? fStucco = null, int? fTrueColor = null,
+        double scale = 100.0, double layoutRot = 0.0, double rotation = 0.0, double floorThickness = 0.0,
+        double hatchScale = 100.0, double hatchAngle = 0.0, double grossArea = 0.0, double clearHeight = 0.0)
     {
         outerXy ??= new[] { 0.0, 0.0, 100.0, 0.0, 100.0, 100.0, 0.0, 100.0 };
         var w = new TchTestBitWriter();
         w.Bits((ulong)ver, 8);
-        if (ver > 1) w.BitDouble(100.0);
-        if (ver > 2) w.BitDouble(0.0);
+        if (ver > 1) w.BitDouble(scale);
+        if (ver > 2) w.BitDouble(layoutRot);
         if (ver > 3) w.Bits(0, 8);
         if (ver > 4)
         {
-            switch (fieldMode)
+            int customCount = (fDisplayControl is not null ? 1 : 0) + (fDisplayFlag is not null ? 1 : 0)
+                + (fStucco is not null ? 1 : 0) + (fTrueColor is not null ? 1 : 0);
+            if (customCount > 0)
             {
-                case 0: w.BitLongZero(); break;
-                case 1:
-                    w.BitLong8(1);
-                    Inline(w, "WFUSE");
-                    w.BitShort8(101);
-                    Inline(w, "SPACE");
-                    break;
-                case 2:
-                    w.BitLong8(1);
-                    Inline(w, "OFFSET");
+                w.BitLong8((byte)customCount);
+                if (fDisplayControl is int dc)
+                {
+                    InlineUtf8Bom(w, "房间显示控制");
+                    w.BitShort8(3);
+                    w.Bits((ulong)(dc & 0xff), 8);
+                }
+                if (fDisplayFlag is int df)
+                {
+                    InlineUtf8Bom(w, "房间显示方式");
+                    w.BitShort8(3);
+                    w.Bits((ulong)(df & 0xff), 8);
+                }
+                if (fStucco is double st)
+                {
+                    InlineUtf8Bom(w, "粉刷层厚度");
                     w.BitShort8(200);
-                    w.BitDouble(0.5);
-                    break;
-                case 3:
-                    w.BitLong8(1);
-                    Inline(w, "BAD");
-                    w.BitShort8(201);
-                    break;
+                    w.BitDouble(st);
+                }
+                if (fTrueColor is int tc)
+                {
+                    InlineUtf8Bom(w, "填充真彩颜色");
+                    w.BitShort8(6);
+                    WriteBitLong(w, tc);
+                }
+            }
+            else
+            {
+                switch (fieldMode)
+                {
+                    case 0: w.BitLongZero(); break;
+                    case 1:
+                        w.BitLong8(1);
+                        Inline(w, "WFUSE");
+                        w.BitShort8(101);
+                        Inline(w, "SPACE");
+                        break;
+                    case 2:
+                        w.BitLong8(1);
+                        Inline(w, "OFFSET");
+                        w.BitShort8(200);
+                        w.BitDouble(0.5);
+                        break;
+                    case 3:
+                        w.BitLong8(1);
+                        Inline(w, "BAD");
+                        w.BitShort8(201);
+                        break;
+                }
             }
         }
         if (ver > 5)
@@ -117,10 +162,13 @@ public class TchSpaceDecoderTests
         w.BitDouble(lx); w.BitDouble(ly); w.BitDouble(lz);
         Inline(w, s170);
         Inline(w, s178);
-        for (int i = 0; i < 10; i++) w.BitDouble(0.0);
+        w.BitDouble(grossArea);
+        for (int i = 0; i < 6; i++) w.BitDouble(0.0);
+        w.BitDouble(clearHeight);
+        for (int i = 0; i < 2; i++) w.BitDouble(0.0);
         WritePoly(w, outerFlags, outerXy, outerBulges);
         w.Bits((ulong)displayFlags, 8);
-        w.BitDouble(textHeight); w.BitDouble(0.0); w.BitDouble(0.0);
+        w.BitDouble(textHeight); w.BitDouble(rotation); w.BitDouble(floorThickness);
         w.Bits(0, 8); // nSoft
         w.BitDouble(26.0);
         for (int i = 0; i < 4; i++) w.BitDouble(0.0);
@@ -129,7 +177,7 @@ public class TchSpaceDecoderTests
         w.Bits((ulong)(areaType & 0xff), 8);
         Inline(w, s360);
         WriteBitShort(w, u368);
-        w.BitDouble(100.0); w.BitDouble(0.0);
+        w.BitDouble(hatchScale); w.BitDouble(hatchAngle);
         w.Bits((ulong)f408, 8);
         Inline(w, s410);
         WriteBitLong(w, n1);
@@ -319,7 +367,10 @@ public class TchSpaceDecoderTests
         double d2a0 = 0.0, double d2d8 = 3.5,
         int f419 = 0, string s420 = "", double areaRatio = 1.0,
         bool withXData = false, int fieldMode = 0, int xDataType = 3,
-        string guid1 = Guid1, string guid2 = Guid2, string layout2Text = "0")
+        string guid1 = Guid1, string guid2 = Guid2, string layout2Text = "0",
+        int? fDisplayControl = null, int? fDisplayFlag = null, double? fStucco = null, int? fTrueColor = null,
+        double scale = 100.0, double layoutRot = 0.0, double rotation = 0.0, double floorThickness = 0.0,
+        double hatchScale = 100.0, double hatchAngle = 0.0, double grossArea = 0.0, double clearHeight = 0.0)
     {
         outerXy ??= new[] { 0.0, 0.0, 100.0, 0.0, 100.0, 100.0, 0.0, 100.0 };
         int effOwn18 = own18 < 0 ? (ver18 is 0x11 or 0x12 ? ver18 : 0x12) : own18;
@@ -334,31 +385,64 @@ public class TchSpaceDecoderTests
         main.Bits((ulong)ver18, 8);
         var text = new TchTestBitWriter();
         text.Utf16Str(guid1);
-        text.Utf16Str(E("100.0"));
-        text.Utf16Str(E("0.0"));
+        text.Utf16Str(E(Num(scale)));
+        text.Utf16Str(E(Num(layoutRot)));
         text.Utf16Str(E(tbf.ToString(CultureInfo.InvariantCulture)));
         if ((tbf & 1) != 0) text.Utf16Str(E("0"));
         if ((tbf & 2) != 0) text.Utf16Str(E("0"));
-        switch (fieldMode)
+        int customCount2 = (fDisplayControl is not null ? 1 : 0) + (fDisplayFlag is not null ? 1 : 0)
+            + (fStucco is not null ? 1 : 0) + (fTrueColor is not null ? 1 : 0);
+        if (customCount2 > 0)
         {
-            case 0: main.BitLongZero(); break;
-            case 1:
-                main.BitLong8(1);
-                text.Utf16Str("WFUSE");
-                main.BitShort8(101);
-                text.Utf16Str("SPACE");
-                break;
-            case 2:
-                main.BitLong8(1);
-                text.Utf16Str("OFFSET");
+            main.BitLong8((byte)customCount2);
+            if (fDisplayControl is int dc)
+            {
+                text.Utf16Str("房间显示控制");
+                main.BitShort8(3);
+                main.Bits((ulong)(dc & 0xff), 8);
+            }
+            if (fDisplayFlag is int df)
+            {
+                text.Utf16Str("房间显示方式");
+                main.BitShort8(3);
+                main.Bits((ulong)(df & 0xff), 8);
+            }
+            if (fStucco is double st)
+            {
+                text.Utf16Str("粉刷层厚度");
                 main.BitShort8(200);
-                main.BitDouble(0.5);
-                break;
-            case 3:
-                main.BitLong8(1);
-                text.Utf16Str("BAD");
-                main.BitShort8(201);
-                break;
+                main.BitDouble(st);
+            }
+            if (fTrueColor is int tc)
+            {
+                text.Utf16Str("填充真彩颜色");
+                main.BitShort8(6);
+                WriteBitLong(main, tc);
+            }
+        }
+        else
+        {
+            switch (fieldMode)
+            {
+                case 0: main.BitLongZero(); break;
+                case 1:
+                    main.BitLong8(1);
+                    text.Utf16Str("WFUSE");
+                    main.BitShort8(101);
+                    text.Utf16Str("SPACE");
+                    break;
+                case 2:
+                    main.BitLong8(1);
+                    text.Utf16Str("OFFSET");
+                    main.BitShort8(200);
+                    main.BitDouble(0.5);
+                    break;
+                case 3:
+                    main.BitLong8(1);
+                    text.Utf16Str("BAD");
+                    main.BitShort8(201);
+                    break;
+            }
         }
         text.Utf16Str("TDBXDATAMAP_BLOCK_BEGIN_");
         if (withXData)
@@ -378,7 +462,10 @@ public class TchSpaceDecoderTests
         main.BitDouble(ly); main.BitDouble(lz); main.BitDouble(lx);
         text.Utf16Str(s170);
         text.Utf16Str(s178);
-        for (int i = 0; i < 10; i++) text.Utf16Str(EO("0"));
+        text.Utf16Str(EO(Num(grossArea)));
+        for (int i = 0; i < 6; i++) text.Utf16Str(EO("0"));
+        text.Utf16Str(EO(Num(clearHeight)));
+        for (int i = 0; i < 2; i++) text.Utf16Str(EO("0"));
         WritePoly(main, outerFlags, outerXy, outerBulges);
         text.Utf16Str(EO(displayFlags.ToString(CultureInfo.InvariantCulture)));
         text.Utf16Str(EO(Num(textHeight)));
@@ -393,8 +480,8 @@ public class TchSpaceDecoderTests
         text.Utf16Str(EO(areaType.ToString(CultureInfo.InvariantCulture)));
         text.Utf16Str(s360);
         text.Utf16Str(EO(u368.ToString(CultureInfo.InvariantCulture)));
-        text.Utf16Str(EO("100"));
-        text.Utf16Str(EO("0"));
+        text.Utf16Str(EO(Num(hatchScale)));
+        text.Utf16Str(EO(Num(hatchAngle)));
         text.Utf16Str(EO(f408.ToString(CultureInfo.InvariantCulture)));
         text.Utf16Str(s410);
         text.Utf16Str(EO(n1.ToString(CultureInfo.InvariantCulture)));
@@ -590,4 +677,199 @@ public class TchSpaceDecoderTests
         Assert.Null(TchSpaceDecoder.Decode(main.Take(main.Length / 2).ToArray(), text));
         Assert.Null(TchSpaceDecoder.Decode(main, text.Take(text.Length / 2).ToArray()));
     }
+
+    [Fact]
+    public void Decode_LegacyV5_DefaultTexts_NameAndArea()
+    {
+        byte[] main = BuildLegacy(scale: 100.0, textHeight: 3.5,
+            lx: 100.0, ly: 200.0, grossArea: 143.676959, displayFlags: 0);
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, null);
+        Assert.NotNull(g);
+        Assert.Equal(1.0, g!.AreaRatio);
+        Assert.Equal(143.676959, g.GrossArea);
+        Assert.Equal("143.68", g.AreaText);
+        Assert.Equal(2, g.Texts.Count);
+        TchSpaceText name = g.Texts[0];
+        Assert.Equal(TchSpaceTextKind.Name, name.Kind);
+        Assert.Equal("ROOM", name.Text);
+        Assert.Equal(100.0, name.X, 6);
+        Assert.Equal(200.0 + 0.7 * 350.0, name.Y, 6);
+        Assert.Equal(350.0, name.Height, 6);
+        Assert.Equal(0.0, name.RotationRad);
+        TchSpaceText area = g.Texts[1];
+        Assert.Equal(TchSpaceTextKind.Area, area.Kind);
+        Assert.Equal("143.68", area.Text);
+        Assert.Equal(200.0 - 0.5 * 350.0, area.Y, 6);
+        Assert.Equal(245.0, area.Height, 6); // own<7 默认 0.7×文本高 × scale
+    }
+
+    [Fact]
+    public void Decode_LegacyV5_LayoutRotationRotatesOffsets()
+    {
+        byte[] main = BuildLegacy(layoutRot: Math.PI / 2.0, lx: 100.0, ly: 200.0);
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, null);
+        Assert.NotNull(g);
+        Assert.Equal(Math.PI / 2.0, g!.LayoutRotation, 9);
+        Assert.Equal(2, g.Texts.Count);
+        Assert.Equal(100.0 - 245.0, g.Texts[0].X, 6);
+        Assert.Equal(200.0, g.Texts[0].Y, 6);
+        Assert.Equal(100.0 + 175.0, g.Texts[1].X, 6);
+        Assert.Equal(200.0, g.Texts[1].Y, 6);
+    }
+
+    [Fact]
+    public void Decode_LegacyV5_FieldsDisplayFlagUnitAndStucco()
+    {
+        byte[] main = BuildLegacy(fDisplayControl: 0, fDisplayFlag: 0x03,
+            fStucco: 20.0, fTrueColor: 0x00112233, grossArea: 9.5, textHeight: 3.5);
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, null);
+        Assert.NotNull(g);
+        Assert.Equal(0, g!.DisplayMode);
+        Assert.Equal(0x03, g.DisplayFlag);
+        Assert.Equal("9.50m²", g.AreaText);
+        Assert.Equal(20.0, g.StuccoThickness);
+        Assert.Equal(0x00112233u, g.HatchTrueColor);
+        Assert.Equal(2, g.Texts.Count);
+        Assert.Equal("ROOM", g.Texts[0].Text);
+        Assert.Equal("9.50m²", g.Texts[1].Text);
+    }
+
+    [Fact]
+    public void Decode_LegacyV5_DisplayModeNonZeroIgnoresDisplayFlagField()
+    {
+        byte[] main = BuildLegacy(fDisplayControl: 1, fDisplayFlag: 0x00);
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, null);
+        Assert.NotNull(g);
+        Assert.Equal(1, g!.DisplayMode);
+        Assert.Equal(1, g.DisplayFlag);
+        Assert.Equal(2, g.Texts.Count);
+        Assert.Equal("ROOM", g.Texts[0].Text);
+    }
+
+    [Fact]
+    public void Decode_LegacyV5_Name2Visible_Ratios()
+    {
+        byte[] main = BuildLegacy(f408: 1, s410: "ALIAS", lx: 0.0, ly: 0.0);
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, null);
+        Assert.NotNull(g);
+        Assert.True(g!.Name2Visible);
+        Assert.Equal(3, g.Texts.Count);
+        Assert.Equal(TchSpaceTextKind.Name, g.Texts[0].Kind);
+        Assert.Equal(1.4 * 350.0, g.Texts[0].Y, 6);
+        Assert.Equal(TchSpaceTextKind.Name2, g.Texts[1].Kind);
+        Assert.Equal("ALIAS", g.Texts[1].Text);
+        Assert.Equal(0.25 * 350.0, g.Texts[1].Y, 6);
+        Assert.Equal(TchSpaceTextKind.Area, g.Texts[2].Kind);
+        Assert.Equal(-0.95 * 350.0, g.Texts[2].Y, 6);
+    }
+
+    [Fact]
+    public void Decode_LegacyV5_HatchMetadataAndHasHatch()
+    {
+        byte[] main = BuildLegacy(displayFlags: 0xD0, s360: "ANSI31", u368: 3,
+            hatchScale: 25.0, hatchAngle: 0.5, fTrueColor: unchecked((int)0xFF102030));
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, null);
+        Assert.NotNull(g);
+        Assert.True(g!.HasHatch);
+        Assert.True(g.IsBalcony);
+        Assert.True(g.HalfArea);
+        Assert.Equal("ANSI31", g.HatchStyle);
+        Assert.Equal(3, g.HatchColorIndex);
+        Assert.Equal(25.0, g.HatchScale);
+        Assert.Equal(0.5, g.HatchAngle);
+        Assert.Equal(0xFF102030u, g.HatchTrueColor);
+        Assert.Equal(0.5, g.AreaRatio);
+    }
+
+    [Fact]
+    public void Decode_StreamV10_DefaultTextsAndAreaRatioHalf()
+    {
+        var (main, text) = BuildStream(scale: 50.0, textHeight: 5.0,
+            lx: 1000.0, ly: 2000.0, grossArea: 10.0, d2a0: 2.0, displayFlags: 0x40);
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, text);
+        Assert.NotNull(g);
+        Assert.Equal(0.5, g!.AreaRatio);
+        Assert.Equal(2.0, g.DeductArea);
+        Assert.Equal(4.0, g.EffectiveArea, 6);
+        Assert.Equal("4.00", g.AreaText);
+        Assert.Equal(2, g.Texts.Count);
+        Assert.Equal(2000.0 + 0.7 * 250.0, g.Texts[0].Y, 6);
+        Assert.Equal(250.0, g.Texts[0].Height, 6);
+        Assert.Equal(2000.0 - 0.5 * 250.0, g.Texts[1].Y, 6);
+        Assert.Equal(175.0, g.Texts[1].Height, 6); // 3.5 * 50
+    }
+
+    [Fact]
+    public void Decode_StreamV10_Own9_Name3VisibleAndAreaTextHeight()
+    {
+        var (main, text) = BuildStream(own: 9, f408: 1, f419: 1, s420: "ALIAS2",
+            d2d8: 2.0, scale: 50.0, textHeight: 5.0, lx: 0.0, ly: 0.0);
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, text);
+        Assert.NotNull(g);
+        Assert.Equal("ALIAS2", g!.RoomName3);
+        Assert.True(g.Name3Visible);
+        Assert.Equal(2.0, g.AreaTextHeight);
+        Assert.Equal(4, g.Texts.Count);
+        Assert.Equal(TchSpaceTextKind.Name, g.Texts[0].Kind);
+        Assert.Equal(1.4 * 250.0, g.Texts[0].Y, 6);
+        Assert.Equal(TchSpaceTextKind.Name2, g.Texts[1].Kind);
+        Assert.Equal(0.25 * 250.0, g.Texts[1].Y, 6);
+        Assert.Equal(TchSpaceTextKind.Name3, g.Texts[2].Kind);
+        Assert.Equal("ALIAS2", g.Texts[2].Text);
+        Assert.Equal(-0.95 * 250.0, g.Texts[2].Y, 6);
+        Assert.Equal(TchSpaceTextKind.Area, g.Texts[3].Kind);
+        Assert.Equal(-2.1 * 250.0, g.Texts[3].Y, 6);
+        Assert.Equal(2.0 * 50.0, g.Texts[3].Height, 6);
+    }
+
+    [Fact]
+    public void Decode_StreamV10_AreaFormulaAndFieldsOverride()
+    {
+        var (main, text) = BuildStream(grossArea: 10.0, d2a0: 0.5,
+            fDisplayControl: 0, fDisplayFlag: 0x03, fStucco: 15.0,
+            fTrueColor: unchecked((int)0xC0112233));
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, text);
+        Assert.NotNull(g);
+        Assert.Equal(9.5, g!.EffectiveArea, 6);
+        Assert.Equal("9.50m²", g.AreaText);
+        Assert.Equal(15.0, g.StuccoThickness);
+        Assert.Equal(0xC0112233u, g.HatchTrueColor);
+        Assert.Equal(0x03, g.DisplayFlag); // 0x03 = 面积+单位
+    }
+
+    [Fact]
+    public void Decode_StreamV10_DisplayFlagNameAndCode_Ratios()
+    {
+        var (main, text) = BuildStream(fDisplayControl: 0, fDisplayFlag: 0x0B,
+            lx: 0.0, ly: 0.0, scale: 50.0, textHeight: 5.0, f408: 0);
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, text);
+        Assert.NotNull(g);
+        Assert.Equal(0x0B, g!.DisplayFlag); // bit0 area/bit1 unit/bit3 name+code
+        Assert.Equal(3, g.Texts.Count);
+        Assert.Equal(TchSpaceTextKind.Name, g.Texts[0].Kind);
+        Assert.Equal(1.6 * 250.0, g.Texts[0].Y, 6);
+        Assert.Equal(TchSpaceTextKind.Code, g.Texts[1].Kind);
+        Assert.Equal("1001", g.Texts[1].Text);
+        Assert.Equal(0.25 * 250.0, g.Texts[1].Y, 6);
+        Assert.Equal(TchSpaceTextKind.Area, g.Texts[2].Kind);
+        Assert.Equal(-1.1 * 250.0, g.Texts[2].Y, 6);
+        Assert.EndsWith("m²", g.Texts[2].Text);
+    }
+
+    [Fact]
+    public void Decode_StreamV10_HatchMetadataDecoded()
+    {
+        var (main, text) = BuildStream(displayFlags: 0x80, s360: "SOLID",
+            u368: 256, hatchScale: 80.0, hatchAngle: 0.25,
+            fTrueColor: unchecked((int)0xFF445566));
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, text);
+        Assert.NotNull(g);
+        Assert.True(g!.HasHatch);
+        Assert.Equal("SOLID", g.HatchStyle);
+        Assert.Equal(256, g.HatchColorIndex);
+        Assert.Equal(80.0, g.HatchScale);
+        Assert.Equal(0.25, g.HatchAngle);
+        Assert.Equal(0xFF445566u, g.HatchTrueColor);
+    }
+
 }

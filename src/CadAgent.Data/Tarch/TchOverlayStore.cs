@@ -15,7 +15,8 @@ public static class TchOverlayStore
     private sealed record PointDto(double X, double Y);
     private sealed record PolylineDto(IReadOnlyList<PointDto> Points, bool Closed);
     private sealed record WallDto(string Handle, string DxfClass, string? Layer, string? Space,
-        IReadOnlyList<PolylineDto> Polylines);
+        IReadOnlyList<PolylineDto> Polylines, bool? Hatch = null, bool? HatchFill = null,
+        double? HatchScale = null, double? HatchAngleRad = null, uint? HatchTrueColor = null);
     private sealed record Sidecar(string SourcePath, string SourceHash,
         IReadOnlyList<WallDto> Walls, IReadOnlyList<TarchDecodedRecord> DimRecords,
         string? Producer = null, IReadOnlyList<TchTextRecord>? Texts = null,
@@ -116,13 +117,25 @@ public static class TchOverlayStore
                 pt is null ? throw new InvalidOperationException("Invalid tch-overlay point")
                 : (pt.X, pt.Y)).ToList(), pl.Closed);
         }).ToList();
-        return new TchGeomRecord(w.Handle, w.DxfClass, w.Layer, w.Space, polylines);
+        if (w.HatchScale is double hs && !double.IsFinite(hs)) throw new InvalidOperationException("Invalid hatch scale");
+        if (w.HatchAngleRad is double ha && !double.IsFinite(ha)) throw new InvalidOperationException("Invalid hatch angle");
+        return new TchGeomRecord(w.Handle, w.DxfClass, w.Layer, w.Space, polylines)
+        {
+            Hatch = w.Hatch ?? false,
+            HatchFill = w.HatchFill ?? false,
+            HatchScale = w.HatchScale ?? 0,
+            HatchAngleRad = w.HatchAngleRad ?? 0,
+            HatchTrueColor = w.HatchTrueColor ?? 0,
+        };
     }
 
     private static WallDto ToWallDto(TchGeomRecord w) => new(
         w.Handle, w.DxfClass, w.Layer, w.Space,
         w.Polylines.Select(pl => new PolylineDto(
-            pl.Points.Select(pt => new PointDto(pt.X, pt.Y)).ToList(), pl.Closed)).ToList());
+            pl.Points.Select(pt => new PointDto(pt.X, pt.Y)).ToList(), pl.Closed)).ToList(),
+        w.Hatch ? true : null, w.HatchFill ? true : null,
+        w.Hatch ? w.HatchScale : null, w.Hatch ? w.HatchAngleRad : null,
+        w.Hatch ? w.HatchTrueColor : null);
 
     /// <summary>
     /// 写 sidecar（幂等复写）：camelCase + 枚举字符串 + WhenWritingNull（同 <see cref="TarchJson.Opts"/>）。

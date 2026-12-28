@@ -696,4 +696,63 @@ public class TchRenderItemsTests
         Assert.Equal((107073.86, 171507.94), space.Points[0]);
         Assert.Equal((170848.18, 171507.94), space.Points[3]);
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Build_SpaceHatchInjectedAsHatchItem_WithHoleSeparatorAndBlockSkipped(bool fill)
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Spaces = new[]
+            {
+                new TchGeomRecord("51C", "TCH_SPACE", "SPACE", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[]
+                        {
+                            (0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0),
+                        }, true),
+                        new TchGeomPolyline(new[]
+                        {
+                            (20.0, 20.0), (30.0, 20.0), (30.0, 30.0),
+                        }, true),
+                        new TchGeomPolyline(new[] { (0.0, 0.0) }, true), // <3 点跳过
+                    })
+                {
+                    Hatch = true,
+                    HatchFill = fill,
+                    HatchScale = 25.0,
+                    HatchAngleRad = 0.5,
+                    HatchTrueColor = 0xC0112233u,
+                },
+                new TchGeomRecord("51D", "TCH_SPACE", "SPACE", "block:B1",
+                    new[]
+                    {
+                        new TchGeomPolyline(new[]
+                        {
+                            (0.0, 0.0), (10.0, 0.0), (10.0, 10.0),
+                        }, true),
+                    })
+                {
+                    Hatch = true,
+                    HatchFill = true,
+                },
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        RenderItem hatch = Assert.Single(items);
+        Assert.Equal(RenderKind.Hatch, hatch.Kind);
+        Assert.Equal("tch:51C:0", hatch.Handle);
+        Assert.Equal("SPACE", hatch.Layer);
+        Assert.True(hatch.Locked);
+        Assert.Equal(fill, hatch.Fill);
+        Assert.Equal(8, hatch.Points.Count);
+        Assert.Equal((0.0, 0.0), hatch.Points[0]);
+        Assert.True(double.IsNaN(hatch.Points[4].X) && double.IsNaN(hatch.Points[4].Y));
+        Assert.Equal((20.0, 20.0), hatch.Points[5]);
+        Assert.Equal((30.0, 30.0), hatch.Points[7]);
+    }
 }

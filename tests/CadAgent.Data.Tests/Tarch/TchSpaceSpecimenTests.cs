@@ -41,6 +41,8 @@ public class TchSpaceSpecimenTests
         Assert.Equal(10, overlay.Spaces.Count);
         Assert.All(overlay.Spaces, s => Assert.Equal("TCH_SPACE", s.DxfClass));
         Assert.All(overlay.Spaces, s => Assert.Null(s.Space));
+        Assert.Equal(20, overlay.Texts.Count(t => t.DxfClass == "TCH_SPACE_TEXT"));
+        Assert.All(overlay.Texts.Where(t => t.DxfClass == "TCH_SPACE_TEXT"), t => Assert.Null(t.Space));
         Assert.All(geoms, g =>
         {
             Assert.Equal(1, g.Outer.Flags);
@@ -53,6 +55,21 @@ public class TchSpaceSpecimenTests
             Assert.Equal("ROOM", g.Str410);
             Assert.Equal("", g.Str420);
             Assert.Equal(21, g.DisplayFlags);
+            Assert.Equal(50.0, g.Scale);
+            Assert.Equal(1, g.DisplayMode);
+            Assert.Equal(1, g.DisplayFlag);
+            Assert.True(g.IsMask);
+            Assert.False(g.HalfArea);
+            Assert.False(g.HasHatch);
+            Assert.Equal(3.5, g.AreaTextHeight);
+            Assert.Equal(120.0, g.FloorThickness);
+            Assert.Equal(3000.0, g.ClearHeight);
+            Assert.Equal(0.0, g.Rotation);
+            Assert.Equal(0xC0000000u, g.HatchTrueColor);
+            Assert.Equal(0.0, g.StuccoThickness);
+            Assert.Equal(2, g.Texts.Count);
+            Assert.Equal(TchSpaceTextKind.Name, g.Texts[0].Kind);
+            Assert.Equal(TchSpaceTextKind.Area, g.Texts[1].Kind);
             Assert.All(g.Outer.Outline, p => Assert.True(double.IsFinite(p.X) && double.IsFinite(p.Y)));
         });
         Assert.Equal(3, geoms.Count(g => g.Outer.Vertices.Count == 4));
@@ -69,6 +86,10 @@ public class TchSpaceSpecimenTests
         Assert.Equal(0.0, s51B.LocationZ);
         Assert.Equal("面积", s51B.Str178);
         Assert.Equal(21, s51B.DisplayFlags);
+        Assert.Equal(5.749999999993409, s51B.GrossArea, 6);
+        Assert.Equal("5.75", s51B.AreaText);
+        Assert.Equal(175.0, s51B.Texts[1].Height, 6);
+        Assert.Equal(170723.1770668134, s51B.Texts[1].Y, 3);
         Assert.Equal(6, s51B.Outer.Vertices.Count);
         Assert.Equal(6, s51B.Outer.Outline.Count);
         Assert.Equal(107073.86, s51B.Outer.Outline[0].X, 2);
@@ -79,6 +100,13 @@ public class TchSpaceSpecimenTests
         Assert.True(poly.Closed);
         Assert.Equal(6, poly.Points.Count);
         Assert.Equal(107073.86, poly.Points[0].X, 2);
+        TchTextRecord t51Name = overlay.Texts.Single(t => t.Handle == "51B#T1");
+        Assert.Equal("TCH_SPACE_TEXT", t51Name.DxfClass);
+        Assert.Equal("面积", t51Name.Text);
+        Assert.Equal(250.0, t51Name.Height, 6);
+        TchTextRecord t51Area = overlay.Texts.Single(t => t.Handle == "51B#T2");
+        Assert.Equal("5.75", t51Area.Text);
+        Assert.Equal(175.0, t51Area.Height, 6);
     }
 
     [SkippableFact]
@@ -95,6 +123,7 @@ public class TchSpaceSpecimenTests
         Assert.All(overlay.Spaces, s => Assert.Equal("TCH_SPACE", s.DxfClass));
         Assert.Equal(114, overlay.Spaces.Count(s => s.Space is null));
         Assert.Equal(14, overlay.Spaces.Count(s => s.Space is not null && s.Space.StartsWith("block:", StringComparison.Ordinal)));
+        Assert.Equal(256, overlay.Texts.Count(t => t.DxfClass == "TCH_SPACE_TEXT"));
         Assert.All(geoms, g =>
         {
             Assert.Equal(1, g.Outer.Flags);
@@ -106,6 +135,18 @@ public class TchSpaceSpecimenTests
             Assert.Equal("SOLID", g.Str360);
             Assert.Equal("ROOM", g.Str410);
             Assert.Equal("", g.Str420);
+            Assert.True(g.Scale > 0 && double.IsFinite(g.Scale));
+            Assert.Equal(1, g.DisplayMode);
+            Assert.Equal(1, g.DisplayFlag);
+            Assert.False(g.HasHatch);
+            Assert.Equal(2.4499999999999997, g.AreaTextHeight, 6);
+            Assert.Equal(120.0, g.FloorThickness);
+            Assert.Equal(3000.0, g.ClearHeight);
+            Assert.Equal(0.0, g.Rotation);
+            Assert.Equal(0xC0000000u, g.HatchTrueColor);
+            Assert.Equal(2, g.Texts.Count);
+            Assert.Equal(g.TextHeight * g.Scale, g.Texts[0].Height, 6);
+            Assert.Equal(g.AreaTextHeight * g.Scale, g.Texts[1].Height, 6);
             Assert.All(g.Outer.Outline, p => Assert.True(double.IsFinite(p.X) && double.IsFinite(p.Y)));
         });
         Assert.Equal(3, geoms.Count(g => g.Outer.Vertices.Count == 3));
@@ -122,6 +163,10 @@ public class TchSpaceSpecimenTests
         Assert.Equal(0.0, s17C0.LocationZ);
         Assert.Equal("房间", s17C0.Str178);
         Assert.Equal(0, s17C0.DisplayFlags);
+        Assert.Equal(143.67695917936993, s17C0.GrossArea, 6);
+        Assert.Equal("143.68", s17C0.AreaText);
+        Assert.Equal(-290528.8249673182, s17C0.Texts[0].Y, 3);
+        Assert.Equal(-290948.8249673182, s17C0.Texts[1].Y, 3);
         Assert.Equal(6, s17C0.Outer.Vertices.Count);
         Assert.Equal(6, s17C0.Outer.Outline.Count);
         Assert.Equal(17599.69, s17C0.Outer.Outline[0].X, 2);
@@ -132,6 +177,10 @@ public class TchSpaceSpecimenTests
         TchGeomPolyline poly = Assert.Single(rec.Polylines);
         Assert.True(poly.Closed);
         Assert.Equal(6, poly.Points.Count);
+        TchTextRecord t17Name = overlay.Texts.Single(t => t.Handle == "17C0#T1");
+        Assert.Equal("房间", t17Name.Text);
+        TchTextRecord t17Area = overlay.Texts.Single(t => t.Handle == "17C0#T2");
+        Assert.Equal("143.68", t17Area.Text);
 
         TchSpaceGeom sBulge = geoms.Single(g => g.Str170 == "1038"
             && Math.Abs(g.LocationY - 107734.61) < 0.01);

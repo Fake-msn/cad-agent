@@ -767,4 +767,40 @@ public class TchOverlayDecoderTests
         Assert.Equal("B3", only.Handle);
         Assert.Empty(overlay.Walls);
     }
+
+    [Fact]
+    public void Decode_SpaceV5_ReturnsRoomTextsAndHatchMetadata()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.SpaceV5(0x51C, null, displayFlags: 0x80,
+                s360: "SOLID", hatchScale: 25.0, hatchAngle: 0.5),
+            TchSyntheticPayloads.SpaceV5(0x51D, null, displayFlags: 0x00),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        Assert.Equal(2, overlay.Spaces.Count);
+        TchGeomRecord hatch = overlay.Spaces.Single(s => s.Handle == "51C");
+        Assert.True(hatch.Hatch);
+        Assert.True(hatch.HatchFill);
+        Assert.Equal(25.0, hatch.HatchScale);
+        Assert.Equal(0.5, hatch.HatchAngleRad);
+        Assert.Equal(256u, hatch.HatchTrueColor);
+        TchGeomRecord plain = overlay.Spaces.Single(s => s.Handle == "51D");
+        Assert.False(plain.Hatch);
+        Assert.False(plain.HatchFill);
+
+        var texts = overlay.Texts.Where(t => t.DxfClass == "TCH_SPACE_TEXT").ToList();
+        Assert.Equal(4, texts.Count);
+        TchTextRecord name = texts.Single(t => t.Handle == "51C#T1");
+        Assert.Equal("ROOM", name.Text);
+        Assert.Equal(350.0, name.Height, 6);
+        Assert.Equal(445.0, name.Y, 6); // ly 200 + 0.7*350
+        TchTextRecord area = texts.Single(t => t.Handle == "51C#T2");
+        Assert.Equal("0.00", area.Text);
+        Assert.Equal(245.0, area.Height, 6);
+        Assert.Equal(25.0, area.Y, 6); // ly 200 - 0.5*350
+        Assert.All(texts, t => Assert.Null(t.Space));
+    }
 }

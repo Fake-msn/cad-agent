@@ -94,7 +94,21 @@ public static class TchOverlayDecoder
                 if (sg is null) continue;
                 var polys = new List<TchGeomPolyline> { new(sg.Outer.Outline, sg.Outer.Closed) };
                 foreach (TchSpacePoly hole in sg.Holes) polys.Add(new TchGeomPolyline(hole.Outline, hole.Closed));
-                spaces.Add(new TchGeomRecord(p.Handle.ToString("X"), "TCH_SPACE", layer, space, polys));
+                string h = p.Handle.ToString("X");
+                spaces.Add(new TchGeomRecord(h, "TCH_SPACE", layer, space, polys)
+                {
+                    Hatch = sg.HasHatch,
+                    HatchFill = sg.HasHatch && string.Equals(sg.HatchStyle, "SOLID", StringComparison.OrdinalIgnoreCase),
+                    HatchScale = sg.HatchScale,
+                    HatchAngleRad = sg.HatchAngle,
+                    HatchTrueColor = sg.HatchTrueColor,
+                });
+                for (int i = 0; i < sg.Texts.Count; i++)
+                {
+                    TchSpaceText t = sg.Texts[i];
+                    texts.Add(new TchTextRecord(h + "#T" + (i + 1), "TCH_SPACE_TEXT", layer, space,
+                        t.Text, t.X, t.Y, t.Height, t.RotationRad));
+                }
                 continue;
             }
             if (isDim)
