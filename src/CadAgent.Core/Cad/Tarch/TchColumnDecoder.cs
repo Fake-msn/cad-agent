@@ -271,6 +271,7 @@ public static class TchColumnDecoder
         if (!double.IsFinite(insert.X) || !double.IsFinite(insert.Y) || !double.IsFinite(insert.Z)) return null;
         if (!double.IsFinite(elevation) || !double.IsFinite(textHeight)) return null;
         if (!double.IsFinite(labelX) || !double.IsFinite(labelY)) return null;
+        // 标本 arch-s1 有 8 条 d328 异常大但有限（源图存储），只拒非有限、不参与几何/渲染。
         if (!double.IsFinite(insulateThickness) || !double.IsFinite(thickness) || !double.IsFinite(d3c8)) return null;
         if (label is null || str330 is null || str338 is null) return null;
 
