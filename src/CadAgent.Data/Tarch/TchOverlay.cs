@@ -6,7 +6,7 @@ namespace CadAgent.Data.Tarch;
 /// DrawingSession 携带的已解 TCH 产物（点亮类）：TCH_WALL 几何 + TCH_DIMENSION2 量测记录
 /// + TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER / TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM 文本标注记录
 /// + TCH_OPENING 平面轮廓几何 + TCH_COLUMN 截面轮廓几何 + TCH_CURTAIN_WALL 中心线几何 + TCH_SPACE 房间边界几何
-/// + TCH_RUPTURE 折断符号几何。只含已点亮类；其余天正类不进 overlay
+/// + TCH_RUPTURE 折断符号几何 + TCH_SLAB 平板边界几何。只含已点亮类；其余天正类不进 overlay
 /// （仍按 census 未解析披露）。不可变。
 /// </summary>
 public sealed record TchOverlay(
@@ -31,10 +31,13 @@ public sealed record TchOverlay(
     /// <summary>TCH_RUPTURE 折断符号几何记录（init 默认空；句柄与 DxfClass="TCH_RUPTURE"；每段 6 点锯齿或 2 点直线开放折线）。</summary>
     public IReadOnlyList<TchGeomRecord> Ruptures { get; init; } = Array.Empty<TchGeomRecord>();
 
+    /// <summary>TCH_SLAB 平板边界几何记录（init 默认空；句柄与 DxfClass="TCH_SLAB"；主边界+孔闭合折线）。</summary>
+    public IReadOnlyList<TchGeomRecord> Slabs { get; init; } = Array.Empty<TchGeomRecord>();
+
     public static readonly TchOverlay Empty =
         new(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>());
 
     public bool IsEmpty => Walls.Count == 0 && DimRecords.Count == 0 && Texts.Count == 0
         && Openings.Count == 0 && Columns.Count == 0 && CurtainWalls.Count == 0 && Spaces.Count == 0
-        && Ruptures.Count == 0;
+        && Ruptures.Count == 0 && Slabs.Count == 0;
 }

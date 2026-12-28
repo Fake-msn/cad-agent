@@ -19,6 +19,8 @@ public class TchSupportMatrixTests
     [InlineData(" tch_space ", true)]
     [InlineData("TCH_RUPTURE", true)]
     [InlineData(" tch_rupture ", true)]
+    [InlineData("TCH_SLAB", true)]
+    [InlineData(" tch_slab ", true)]
     [InlineData("TCH_TEXT", true)]
     [InlineData("TCH_MULTILEADER", true)]
     [InlineData("TCH_DRAWINGNAME", true)]
@@ -48,11 +50,11 @@ public class TchSupportMatrixTests
     }
 
     [Fact]
-    public void Instance_ImplementsISupportMatrix_WithTwentyOneLitEntriesAndEvidence()
+    public void Instance_ImplementsISupportMatrix_WithTwentyTwoLitEntriesAndEvidence()
     {
         Assert.IsAssignableFrom<ISupportMatrix>(TchSupportMatrix.Instance);
         IReadOnlyList<TchSupportEntry> lit = TchSupportMatrix.Instance.Supported;
-        Assert.Equal(21, lit.Count);
+        Assert.Equal(22, lit.Count);
         Assert.Contains(lit, e => e.DxfClassName == "TCH_WALL" && e.Decoder.Length > 0 && e.Evidence.Length > 0);
         Assert.Contains(lit, e => e.DxfClassName == "TCH_DIMENSION2" && e.Decoder.Length > 0 && e.Evidence.Length > 0);
         Assert.Contains(lit, e => e.DxfClassName == "TCH_TEXT" && e.Decoder == "TchTextDecoder" && e.Evidence.Contains("882/882"));
@@ -74,5 +76,6 @@ public class TchSupportMatrixTests
         Assert.Contains(lit, e => e.DxfClassName == "TCH_CURTAIN_WALL" && e.Decoder == "TchCurtainWallDecoder" && e.Evidence.Contains("200/200"));
         Assert.Contains(lit, e => e.DxfClassName == "TCH_SPACE" && e.Decoder == "TchSpaceDecoder" && e.Evidence.Contains("138/138"));
         Assert.Contains(lit, e => e.DxfClassName == "TCH_RUPTURE" && e.Decoder == "TchRuptureDecoder" && e.Evidence.Contains("74/74"));
+        Assert.Contains(lit, e => e.DxfClassName == "TCH_SLAB" && e.Decoder == "TchSlabDecoder" && e.Evidence.Contains("5/5"));
     }
 }

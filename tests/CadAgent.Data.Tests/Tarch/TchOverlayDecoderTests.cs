@@ -805,6 +805,36 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_SlabV5_ReturnsBoundaryInSlabsOnly()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.SlabV5(0x52BA, null,
+                outerXy: new[] { 0.0, 0.0, 100.0, 0.0, 100.0, 50.0, 0.0, 50.0 }, elevations: 1578.9),
+            TchSyntheticPayloads.SlabV5(0x52D0, null, entityMode: 0, ownerBlockHandle: 0x147C),
+            new TchRawPayload(0xBAD, "TCH_SLAB", new byte[] { 5, 0 }, null),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        Assert.Equal(2, overlay.Slabs.Count);
+        Assert.Empty(overlay.Walls);
+        Assert.Empty(overlay.Ruptures);
+        Assert.Empty(overlay.Texts);
+        TchGeomRecord model = overlay.Slabs.Single(s => s.Handle == "52BA");
+        Assert.Equal("TCH_SLAB", model.DxfClass);
+        Assert.Null(model.Space);
+        TchGeomPolyline poly = Assert.Single(model.Polylines);
+        Assert.True(poly.Closed);
+        Assert.Equal(4, poly.Points.Count);
+        Assert.Equal((0.0, 0.0), poly.Points[0]);
+        Assert.Equal((100.0, 50.0), poly.Points[2]);
+        TchGeomRecord block = overlay.Slabs.Single(s => s.Handle == "52D0");
+        Assert.NotNull(block.Space);
+        Assert.StartsWith("block:", block.Space, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Decode_RuptureV5_ReturnsSegmentsInRupturesOnly()
     {
         var payloads = new[]

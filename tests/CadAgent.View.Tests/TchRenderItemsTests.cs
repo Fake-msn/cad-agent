@@ -144,6 +144,45 @@ public class TchRenderItemsTests
     }
 
     [Fact]
+    public void Build_SlabInjectedAsLockedClosedPolylines_BlockScopedAndShortSkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Slabs = new[]
+            {
+                new TchGeomRecord("52BA", "TCH_SLAB", "SLAB", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[]
+                        {
+                            (17405.42, 602900.0), (15905.42, 602900.0), (15905.42, 600000.0), (17405.42, 600000.0),
+                        }, true),
+                        new TchGeomPolyline(new[] { (17000.0, 601000.0), (16500.0, 601000.0), (16500.0, 601500.0) }, true),
+                        new TchGeomPolyline(new[] { (0.0, 0.0) }, true), // <2 点跳过
+                    }),
+                new TchGeomRecord("52D0", "TCH_SLAB", "SLAB", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 0.0), (5.0, 5.0) }, true) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(2, items.Count);
+        Assert.Equal("tch:52BA:0", items[0].Handle);
+        Assert.Equal("tch:52BA:1", items[1].Handle);
+        Assert.All(items, i =>
+        {
+            Assert.Equal(RenderKind.Polyline, i.Kind);
+            Assert.Equal("SLAB", i.Layer);
+            Assert.True(i.Closed);
+            Assert.True(i.Locked);
+        });
+        Assert.Equal(4, items[0].Points.Count);
+        Assert.Equal((17405.42, 602900.0), items[0].Points[0]);
+        Assert.Equal(3, items[1].Points.Count);
+    }
+
+    [Fact]
     public void Build_RuptureInjectedAsLockedOpenPolylines_BlockScopedAndShortSkipped()
     {
         var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())

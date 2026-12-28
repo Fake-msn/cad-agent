@@ -12,7 +12,8 @@ namespace CadAgent.Data.Tarch;
 /// <see cref="TchOverlay.Columns"/> 中有记录，TCH_CURTAIN_WALL 须在
 /// <see cref="TchOverlay.CurtainWalls"/> 中有记录，TCH_SPACE 须在
 /// <see cref="TchOverlay.Spaces"/> 中有记录，TCH_RUPTURE 须在
-/// <see cref="TchOverlay.Ruptures"/> 中有记录，TCH_DIMENSION2 须在
+/// <see cref="TchOverlay.Ruptures"/> 中有记录，TCH_SLAB 须在
+/// <see cref="TchOverlay.Slabs"/> 中有记录，TCH_DIMENSION2 须在
 /// <see cref="TchOverlay.DimRecords"/> 中有记录，TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER / TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM / TCH_DRAWINGINDEX / TCH_INDEXPOINTER / TCH_AXIS_LABEL / TCH_COORD / TCH_ERRORMSG / TCH_NORTHTHUMB 须在
 /// <see cref="TchOverlay.Texts"/> 中有记录。overlay 为空（DXF 源/侧车缺失）→ 全 false：
 /// 已点亮类仍按未解析处理（Yellow 只读），防止假 Green 与写回源/工作副本丢 TCH 对象。
@@ -47,6 +48,8 @@ public sealed class TchSessionSupportMatrix : ISupportMatrix
             if (!string.IsNullOrWhiteSpace(space.DxfClass)) produced.Add(space.DxfClass.Trim());
         foreach (TchGeomRecord rupture in overlay.Ruptures)
             if (!string.IsNullOrWhiteSpace(rupture.DxfClass)) produced.Add(rupture.DxfClass.Trim());
+        foreach (TchGeomRecord slab in overlay.Slabs)
+            if (!string.IsNullOrWhiteSpace(slab.DxfClass)) produced.Add(slab.DxfClass.Trim());
         foreach (TarchDecodedRecord dim in overlay.DimRecords)
             if (!string.IsNullOrWhiteSpace(dim.DxfClass)) produced.Add(dim.DxfClass.Trim());
         foreach (TchTextRecord text in overlay.Texts)

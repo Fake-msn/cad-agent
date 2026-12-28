@@ -938,6 +938,40 @@ internal static class TchSyntheticPayloads
             EntityMode: entityMode, OwnerBlockHandle: ownerBlockHandle);
     }
 
+    /// <summary>AC1018 V5 TCH_SLAB（TDbSlab legacy own=2：板厚/可见性位图/标高/主边界/孔/法向）。</summary>
+    public static TchRawPayload SlabV5(
+        ulong handle, ulong? layerHandle,
+        double[]? outerXy = null, double elevations = 1500.0, double thickness = -120.0,
+        byte entityMode = 2, ulong? ownerBlockHandle = null)
+    {
+        outerXy ??= new[] { 0.0, 0.0, 100.0, 0.0, 100.0, 100.0, 0.0, 100.0 };
+        var w = new TchBitWriter();
+        w.Bits(5, 8); // TEntityBase ver
+        w.BitDouble(50.0);
+        w.BitDouble(0.0);
+        w.Bits(1, 8); // tbf=1
+        w.Bits(0, 8); // bit1 计数 0
+        w.BitLongZero(); // fieldCnt=0
+        w.Bits(2, 8); // own=2
+        w.BitDouble(thickness);
+        w.BitLongZero(); // visibility mask 0（全可见）
+        w.BitDouble(elevations);
+        w.Bits(1, 8); // flags 闭合
+        WriteOpeningBitShort(w, outerXy.Length / 2);
+        for (int i = 0; i < outerXy.Length / 2; i++)
+        {
+            w.RawDouble(outerXy[i * 2]);
+            w.RawDouble(outerXy[(i * 2) + 1]);
+            w.BitDouble(0.0);
+        }
+        WriteOpeningBitShort(w, 0); // hole count 0
+        w.BitDouble(0.0); w.BitDouble(0.0); w.BitDouble(1.0); // normal
+        byte[] classBytes = w.ToArray();
+        return new TchRawPayload(handle, "TCH_SLAB", classBytes, layerHandle,
+            TextBytes: null, HandleBytes: null, ClassBytes: classBytes,
+            EntityMode: entityMode, OwnerBlockHandle: ownerBlockHandle);
+    }
+
     /// <summary>AC1018 V5 TCH_RUPTURE（TDbSymbRupture legacy own=1：TEntityBase ver5 + 原始两点 + 段数）。</summary>
     public static TchRawPayload RuptureV5(
         ulong handle, ulong? layerHandle,

@@ -690,4 +690,41 @@ public class TchOverlaySourceRebuildTests
             try { Directory.Delete(dir, true); } catch { }
         }
     }
+
+    [SkippableFact]
+    public void WorkingBranch_PreviousSidecarWithoutSlabs_RebuildsOverlayFromSource()
+    {
+        string? specimen = TarchSpecimens.ArchS3();
+        Skip.If(specimen is null, "arch-s3.dwg 标本不在场");
+        string dir = Directory.CreateTempSubdirectory("tch-rebuild-slab").FullName;
+        try
+        {
+            string dwgCopy = Path.Combine(dir, "arch-s3.dwg");
+            File.Copy(specimen!, dwgCopy);
+            var first = DrawingSession.Load(dwgCopy);
+            Assert.Equal(5, first.TchOverlay.Slabs.Count);
+
+            // 旧侧车（缺 slabs）→ 源重建补齐 5 块平板。
+            var prevOverlay = new TchOverlay(first.TchOverlay.Walls, first.TchOverlay.DimRecords)
+            {
+                Texts = first.TchOverlay.Texts.ToList(),
+                Openings = first.TchOverlay.Openings.ToList(),
+                Columns = first.TchOverlay.Columns.ToList(),
+                CurtainWalls = first.TchOverlay.CurtainWalls.ToList(),
+                Spaces = first.TchOverlay.Spaces.ToList(),
+                Ruptures = first.TchOverlay.Ruptures.ToList(),
+            };
+            var reopened = DrawingSession.Load(dwgCopy, first.Unparsed, false, prevOverlay);
+
+            Assert.Equal(5, reopened.TchOverlay.Slabs.Count);
+            Assert.Empty(prevOverlay.Slabs);
+            Assert.True(reopened.TchSupport.IsSupported("TCH_SLAB"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_SPACE"));
+            Assert.True(reopened.TchSupport.IsSupported("TCH_WALL"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
 }
