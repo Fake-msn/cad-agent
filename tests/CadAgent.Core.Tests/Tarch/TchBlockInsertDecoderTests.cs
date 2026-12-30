@@ -101,12 +101,9 @@ public class TchBlockInsertDecoderTests
         bool badSelectorAtInsert = false)
     {
         var m = new TchTestBitWriter();
-        if (badSelectorAtInsert)
-        {
-            m.Bits(0b11, 2);
-            return (m.ToArray(), Array.Empty<byte>(), handles ?? HandleBytes(0x1176, 0));
-        }
-        m.BitDouble(ix);
+        // 选择子 3 只替换插入点 X 的 2 位选择子；其余字段（含合法文本流）保持完整，
+        // 使弱化 strict 检查（选择子 3 退化为 0.0）时整对象可解出 → 用例才会失败。
+        if (badSelectorAtInsert) m.Bits(0b11, 2); else m.BitDouble(ix);
         m.BitDouble(iy);
         m.BitDouble(iz);
         m.Bits((ulong)scaleFlags, 2);

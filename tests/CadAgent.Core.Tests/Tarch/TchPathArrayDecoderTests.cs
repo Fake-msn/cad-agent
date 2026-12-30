@@ -53,14 +53,6 @@ public class TchPathArrayDecoderTests
         w.U16Le((ushort)n);
     }
 
-    private static void WriteLegacyVertex(TchTestBitWriter w, double x, double y, double z, double bulge)
-    {
-        w.BitDouble(x);
-        w.BitDouble(y);
-        w.BitDouble(z);
-        w.BitDouble(bulge);
-    }
-
     // —— legacy ver=5（内联；TEntityBase ver5 + TDbPolyCurveEnt own=0 + TDbPolyPathArray own=2）——
     private static (byte[] Main, byte[] Handles) BuildLegacy(
         int ver = 5,
@@ -92,13 +84,17 @@ public class TchPathArrayDecoderTests
         if (entityFields == 0) m.BitLongZero(); else m.BitLong8((byte)entityFields);
         m.Bits((ulong)polyOwn, 8);
         var vs = verts ?? new[] { (0.0, 0.0, 0.0, 0.0), (100.0, 0.0, 0.0, 0.0) };
-        if (badSelectorAtVertex)
-        {
-            m.Bits(0b11, 2);
-            return (m.ToArray(), handles ?? HandleBytes(0, 0x0A4A));
-        }
         WriteCount(m, vs.Length);
-        foreach (var v in vs) WriteLegacyVertex(m, v.X, v.Y, v.Z, v.Bulge);
+        for (int i = 0; i < vs.Length; i++)
+        {
+            var v = vs[i];
+            // 选择子 3 只替换首顶点 X 的选择子（计数仍合法写出）；其余字段保持完整，
+            // 使弱化 strict 检查（选择子 3 退化为 0.0）时整对象可解出 → 用例才会失败。
+            if (i == 0 && badSelectorAtVertex) m.Bits(0b11, 2); else m.BitDouble(v.X);
+            m.BitDouble(v.Y);
+            m.BitDouble(v.Z);
+            m.BitDouble(v.Bulge);
+        }
         m.Bit(flag);
         m.BitDouble(vx);
         m.BitDouble(vy);
@@ -146,14 +142,12 @@ public class TchPathArrayDecoderTests
         m.Bits((ulong)polyOwn, 8);
         m.Bits((ulong)own18, 8);
         var vs = verts ?? new[] { (0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 100.0, 0.0) };
-        if (badSelectorAtPoint)
+        for (int i = 0; i < vs.Length; i++)
         {
-            m.Bits(0b11, 2);
-            return (m.ToArray(), Array.Empty<byte>(), handles ?? HandleBytes(0, 0x26BA));
-        }
-        foreach (var v in vs)
-        {
-            m.BitDouble(v.A);
+            var v = vs[i];
+            // 选择子 3 只替换首顶点的 A 分量选择子；其余字段与文本流保持完整，
+            // 使弱化 strict 检查（选择子 3 退化为 0.0）时整对象可解出 → 用例才会失败。
+            if (i == 0 && badSelectorAtPoint) m.Bits(0b11, 2); else m.BitDouble(v.A);
             m.BitDouble(v.B);
             m.BitDouble(v.C);
         }
