@@ -50,6 +50,9 @@ public class TchSpaceSpecimenTests
         Assert.Equal(11, cfg!.Version);
         Assert.Equal(19, cfg.RoomDisplayFlag);
         Assert.Equal(2, cfg.AreaPrecision);
+        // 实测 ConfigFlags=0x0 → bit5（单剖切控制）未置位。
+        Assert.Equal(0u, cfg.ConfigFlags);
+        Assert.False(cfg.SingleSectionControl);
 
         Assert.Equal(10, total);
         Assert.Equal(10, ok);
@@ -140,6 +143,9 @@ public class TchSpaceSpecimenTests
         Assert.Equal(8, cfg!.Version);
         Assert.Equal(19, cfg.RoomDisplayFlag);
         Assert.Equal(2, cfg.AreaPrecision);
+        // 实测 ConfigFlags=0x0 → bit5（单剖切控制）未置位。
+        Assert.Equal(0u, cfg.ConfigFlags);
+        Assert.False(cfg.SingleSectionControl);
 
         Assert.Equal(128, total);
         Assert.Equal(128, ok);
@@ -238,6 +244,8 @@ public class TchSpaceSpecimenTests
             Assert.Equal(11, c1!.Version);
             Assert.Equal(19, c1.RoomDisplayFlag);
             Assert.Equal(2, c1.AreaPrecision);
+            Assert.Equal(0u, c1.ConfigFlags);
+            Assert.False(c1.SingleSectionControl);
         }
         using (var r3 = new DwgReader(s3!))
         {
@@ -247,6 +255,8 @@ public class TchSpaceSpecimenTests
             Assert.Equal(8, c3!.Version);
             Assert.Equal(19, c3.RoomDisplayFlag);
             Assert.Equal(2, c3.AreaPrecision);
+            Assert.Equal(0u, c3.ConfigFlags);
+            Assert.False(c3.SingleSectionControl);
         }
         using (var re = new DwgReader(e1!))
         {
@@ -256,6 +266,8 @@ public class TchSpaceSpecimenTests
             Assert.Equal(11, ce!.Version);
             Assert.Equal(1, ce.RoomDisplayFlag);
             Assert.Equal(2, ce.AreaPrecision);
+            Assert.Equal(0u, ce.ConfigFlags);
+            Assert.False(ce.SingleSectionControl);
         }
     }
 
@@ -276,8 +288,9 @@ public class TchSpaceSpecimenTests
             int payloads = reader.TchPayloads.Items.Count(p =>
                 string.Equals(p.DxfClassName, "TCH_SPACE", StringComparison.OrdinalIgnoreCase));
             TchOverlay overlay = TchOverlayDecoder.Decode(reader.TchPayloads.Items, doc);
-            Assert.True(payloads == 0, $"{label}: TCH_SPACE payloads={payloads}");
-            Assert.True(overlay.Spaces.Count == 0, $"{label}: TCH_SPACE overlay records={overlay.Spaces.Count}");
+            // 零分母：label 保留在循环变量里供失败定位；断言用值对比形态（禁 Assert.True(x == y)）。
+            Assert.Equal(0, payloads);
+            Assert.Empty(overlay.Spaces);
         }
     }
 }

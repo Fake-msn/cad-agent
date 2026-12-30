@@ -10,21 +10,36 @@ namespace CadAgent.Data.Tests.Tarch;
 /// </summary>
 public class TchLineStairSpecimenTests
 {
-    private static (int Total, int Ok, int Fail, List<TchLineStairGeom> Geoms, TchOverlay Overlay) Scan(string path)
+    // 与生产 DrawingSession.LoadDwg 同口径：先从 TchObjects 解 TDbConfig，再把真实 cfg 传给
+    // TchLineStairDecoder / TchOverlayDecoder（否则 TchLineStairDecoder 的 SingleSectionControl
+    // fail-closed 守卫被整条跳过，标本测试与生产行为不等价）。
+    private static TchGlobalConfig? ReadConfig(DwgReader reader)
+    {
+        foreach (var o in reader.TchObjects)
+        {
+            if (!o.DxfClassName.Equals("TCH_DBCONFIG", StringComparison.OrdinalIgnoreCase)
+                && !o.DxfClassName.Equals("TDbConfig", StringComparison.OrdinalIgnoreCase)) continue;
+            return TchConfigDecoder.Decode(o.ClassBytes, o.TextBytes);
+        }
+        return null;
+    }
+
+    private static (int Total, int Ok, int Fail, List<TchLineStairGeom> Geoms, TchOverlay Overlay, TchGlobalConfig? Config) Scan(string path)
     {
         using var reader = new DwgReader(path);
         var doc = reader.Read();
+        TchGlobalConfig? cfg = ReadConfig(reader);
         int total = 0, ok = 0, fail = 0;
         var geoms = new List<TchLineStairGeom>();
         foreach (var p in reader.TchPayloads.Items)
         {
             if (!string.Equals(p.DxfClassName, "TCH_LINESTAIR", StringComparison.OrdinalIgnoreCase)) continue;
             total++;
-            TchLineStairGeom? g = TchLineStairDecoder.Decode(p.ClassBytes, p.TextBytes, null);
+            TchLineStairGeom? g = TchLineStairDecoder.Decode(p.ClassBytes, p.TextBytes, cfg);
             if (g is null) fail++; else { ok++; geoms.Add(g); }
         }
-        TchOverlay overlay = TchOverlayDecoder.Decode(reader.TchPayloads.Items, doc);
-        return (total, ok, fail, geoms, overlay);
+        TchOverlay overlay = TchOverlayDecoder.Decode(reader.TchPayloads.Items, doc, cfg);
+        return (total, ok, fail, geoms, overlay, cfg);
     }
 
     [SkippableFact]
@@ -32,7 +47,13 @@ public class TchLineStairSpecimenTests
     {
         string? path = TarchSpecimens.ArchS1();
         Skip.If(path is null, "arch-s1 标本不在场");
-        var (total, ok, fail, geoms, overlay) = Scan(path!);
+        var (total, ok, fail, geoms, overlay, cfg) = Scan(path!);
+        Assert.NotNull(cfg);
+        // 实测 TDbConfig（arch-s1）：ver=11 / RoomDisplayFlag=19 / AreaPrecision=2 / ConfigFlags=0x0。
+        // ConfigFlags bit5=0 → SingleSectionControl=false → 3 条 TwoDFlag==3 不被生产守卫拒绝，53/53 分母成立。
+        Assert.Equal(11, cfg!.Version);
+        Assert.Equal(0u, cfg.ConfigFlags);
+        Assert.False(cfg.SingleSectionControl);
 
         Assert.Equal(8, total);
         Assert.Equal(8, ok);
@@ -81,7 +102,12 @@ public class TchLineStairSpecimenTests
     {
         string? path = TarchSpecimens.ArchS3();
         Skip.If(path is null, "arch-s3 标本不在场");
-        var (total, ok, fail, geoms, overlay) = Scan(path!);
+        var (total, ok, fail, geoms, overlay, cfg) = Scan(path!);
+        Assert.NotNull(cfg);
+        // 实测 TDbConfig（arch-s3）：ver=8 / RoomDisplayFlag=19 / AreaPrecision=2 / ConfigFlags=0x0。
+        Assert.Equal(8, cfg!.Version);
+        Assert.Equal(0u, cfg.ConfigFlags);
+        Assert.False(cfg.SingleSectionControl);
 
         Assert.Equal(45, total);
         Assert.Equal(45, ok);
@@ -138,11 +164,83 @@ public class TchLineStairSpecimenTests
         {
             using var reader = new DwgReader(path!);
             var doc = reader.Read();
+            TchGlobalConfig? cfg = ReadConfig(reader);
             int payloads = reader.TchPayloads.Items.Count(p =>
                 string.Equals(p.DxfClassName, "TCH_LINESTAIR", StringComparison.OrdinalIgnoreCase));
-            TchOverlay overlay = TchOverlayDecoder.Decode(reader.TchPayloads.Items, doc);
-            Assert.True(payloads == 0, $"{label}: TCH_LINESTAIR payloads={payloads}");
-            Assert.True(overlay.LineStairs.Count == 0, $"{label}: TCH_LINESTAIR overlay records={overlay.LineStairs.Count}");
+            TchOverlay overlay = TchOverlayDecoder.Decode(reader.TchPayloads.Items, doc, cfg);
+            // 零分母：payload 数与 overlay 记录数都必须为 0（label 保留在循环变量里供失败定位）。
+            Assert.Equal(0, payloads);
+            Assert.Empty(overlay.LineStairs);
         }
+    }
+
+    // —— Batch 23 四个新分支的真实数据覆盖（legacy ver8 内联扩展 / ver9 mode0x10 / 2DFlag 2 / 2DFlag 4）——
+
+    [SkippableFact]
+    public void TchExtra_LineStairCensus_65Of65_Ver8Ver9And2DFlag2And4()
+    {
+        var files = new (string? Path, string Label, int Total, int Ok)[]
+        {
+            (TarchSpecimens.TchExtraArch1p0928(), "arch-1p-0928", 6, 6),
+            (TarchSpecimens.TchExtraArchB1718(), "arch-b17-18", 6, 6),
+            (TarchSpecimens.TchExtraArchB1737(), "arch-b17-37", 6, 6),
+            (TarchSpecimens.TchExtraArchJt19(), "arch-jt-19", 11, 11),
+            (TarchSpecimens.TchExtraStruct2pStair(), "struct-2p-stair", 36, 36),
+            (TarchSpecimens.ElecNotext(), "elec-notext", 8, 0),
+        };
+        Skip.If(files.Any(f => f.Path is null), "tch-extra 标本不在场");
+
+        int total = 0, ok = 0, fail = 0, overlayCount = 0;
+        var geoms = new List<TchLineStairGeom>();
+        foreach (var (path, label, expectTotal, expectOk) in files)
+        {
+            var (t, o, f, gs, overlay, cfg) = Scan(path!);
+            Assert.Equal(expectTotal, t);
+            Assert.Equal(expectOk, o);
+            Assert.Equal(expectTotal - expectOk, f);
+            Assert.Equal(expectOk, overlay.LineStairs.Count);
+            // 每张 tch-extra 图纸的 TDbConfig 都实测 ConfigFlags=0x0（bit5=0 → 不触发单剖切 fail-closed）。
+            Assert.NotNull(cfg);
+            Assert.Equal(0u, cfg!.ConfigFlags);
+            Assert.False(cfg.SingleSectionControl);
+            total += t; ok += o; fail += f; overlayCount += overlay.LineStairs.Count;
+            geoms.AddRange(gs);
+        }
+
+        // 分母由本测试实测得出（非照抄 plan 自述）：73 条中 65 条可读解出、8 条 fail-closed。
+        Assert.Equal(73, total);
+        Assert.Equal(65, ok);
+        Assert.Equal(8, fail);
+        Assert.Equal(65, overlayCount);
+
+        // 四个 Batch 23 新分支必须被真实数据命中（不只是合成覆盖）。
+        Assert.Equal(6, geoms.Count(g => g.Version == 8));   // legacy ver8 内联扩展（arch-1p-0928）
+        Assert.Equal(36, geoms.Count(g => g.Version == 9));  // ver9 mode0x10 文本流（struct-2p-stair）
+        Assert.Equal(7, geoms.Count(g => g.TwoDFlag == 2));  // b17-37 1 + jt-19 1 + struct-2p-stair 5
+        Assert.Equal(5, geoms.Count(g => g.TwoDFlag == 4));  // struct-2p-stair 5
+        Assert.True(geoms.Count(g => g.TwoDFlag is 2 or 4) > 0);
+
+        Assert.All(geoms, g => Assert.All(g.Segments, s =>
+            Assert.All(s, p => Assert.True(double.IsFinite(p.X) && double.IsFinite(p.Y)))));
+    }
+
+    [SkippableFact]
+    public void TchExtra_ElecNotext_StreamPayloadsWithoutTextStream_AllFailClosed()
+    {
+        string? path = TarchSpecimens.ElecNotext();
+        Skip.If(path is null, "elec-notext 标本不在场");
+        using var reader = new DwgReader(path);
+        reader.Read();
+        var stairs = reader.TchPayloads.Items
+            .Where(p => string.Equals(p.DxfClassName, "TCH_LINESTAIR", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        Assert.Equal(8, stairs.Count);
+        // 8 条均为 ver=10 stream 容器且无文本流 → DecodeStream 要求 textStream 非空 → fail-closed。
+        Assert.All(stairs, p =>
+        {
+            Assert.Equal(10, p.ClassBytes[0]);
+            Assert.True(p.TextBytes is null || p.TextBytes.Length == 0);
+            Assert.Null(TchLineStairDecoder.Decode(p.ClassBytes, p.TextBytes, null));
+        });
     }
 }

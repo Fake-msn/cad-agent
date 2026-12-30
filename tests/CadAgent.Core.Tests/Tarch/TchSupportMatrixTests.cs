@@ -79,6 +79,8 @@ public class TchSupportMatrixTests
         Assert.Contains(lit, e => e.DxfClassName == "TCH_SPACE" && e.Decoder == "TchSpaceDecoder" && e.Evidence.Contains("138/138"));
         Assert.Contains(lit, e => e.DxfClassName == "TCH_RUPTURE" && e.Decoder == "TchRuptureDecoder" && e.Evidence.Contains("74/74"));
         Assert.Contains(lit, e => e.DxfClassName == "TCH_SLAB" && e.Decoder == "TchSlabDecoder" && e.Evidence.Contains("5/5"));
-        Assert.Contains(lit, e => e.DxfClassName == "TCH_LINESTAIR" && e.Decoder == "TchLineStairDecoder" && e.Evidence.Contains("53/53"));
+        Assert.Contains(lit, e => e.DxfClassName == "TCH_LINESTAIR" && e.Decoder == "TchLineStairDecoder"
+            && e.Evidence.Contains("53/53") && e.Evidence.Contains("65/65")
+            && e.Evidence.Contains("tch-extra"));
     }
 }
