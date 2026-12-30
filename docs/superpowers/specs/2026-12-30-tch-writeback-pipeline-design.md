@@ -222,3 +222,43 @@ Gate 0 全部通过才进实现；任一项不过按 §9 停损/翻转。
 - 已逆向内核（`sys22x64`）与真机内核（`sys21x64`）不同二进制；§4.3 的差异核对未做，结论未知。
 - §2.8 五项未定论在首期只做「不因写回而变」的保守验证，不承诺定论。
 - 天正自身非字节保真（§2.7）意味着「字节级完全保真」不可作为目标；门禁以**语义等价 + 结构零差异（引用字段除外）**为准。
+
+## 12 Closure 实测（2026-12-31，P1 收口；不改写上文设计/决策）
+
+本节只追加 P1 实测结果与残差披露，不改写 §0–§11 的原文。完整证据见 `outputs/tch-writeback-acceptance/closure/report.md`（gitignored）。
+
+### 12.1 验证矩阵 V1~V5 实测结论（§7 落点）
+
+测试：`tests/CadAgent.Data.Tests/Writeback/TchVerificationMatrixTests.cs`（8 条：6 条标本 `[SkippableFact]` + 2 条合成 `[Fact]`）；
+复跑 `dotnet test tests/CadAgent.Data.Tests/CadAgent.Data.Tests.csproj --filter "FullyQualifiedName~TchVerificationMatrix" -v minimal --logger "console;verbosity=detailed"` → **8 通过 / 0 失败 / 0 跳过**。
+口径背景：本实现的写回整段 `RawBytes` 原样写回（不重序列化字段/句柄流），identity 下三流逐字节不变为硬断言。
+
+| # | 结论 | 实测要点 |
+|---|---|---|
+| V1 名字编码 | 通过（不改名的间接约束） | s1 441 条 + s3 893 条名字载荷（`TCH_TEXT`/`TCH_DRAWINGNAME`/`TCH_MTEXT`/`TCH_MULTILEADER`，全部可解）四流逐字节零差异 + 解码几何按位相等；**正向改名未做**（首期无改名编辑面） |
+| V2 版本字节 | 通过 | AC1027（s1）dim2 668/668 可解，ver 全 10、ver18 全 `0x11`（V8 密钥表）、ver2=2；AC1018（s3）dim2 136/136 可解，ver 全 5、ver2 全 1；两侧逐值相等，文档头版本不变；`g_nSaveTArchVer` 漏渲染分支仍未定论 |
+| V3 字段表 | 通过（真实标本恒 0 + 非零合成 fail-closed，口径已声明） | s1+s3 共 804 条 dim2 全部 fieldCnt=0、三流逐字节不变、解码视图逐字段相等；合成 fieldCnt=1 时 `TchDim2V5Decoder.cs:55` 与 `TchEncDim2Decoder.cs:108` 均 fail-closed 拒绝（不 coerce）→ 编辑被拒、identity 字节不变且门禁通过；fieldCnt=0 正对照可解 |
+| V4 量测文本表 | 通过 | s1 23 条（34 项）+ s3 1 条（1 项）`flags&4` 载荷键/文本/顺序逐条一致、flags 与文本流字节不变；合成路径仅改 `origin.x` 时文本表/flags 不变、变化位全在该字段区间 |
+| V5 `IsBind` | 通过（合成载荷；写回路径天然规避） | 合成 `flags=5`（`&1` 位已置）且 `HandleBytes=null`（引用为空）：identity 字节不变、不凭空写引用、不错位；改 `origin.x` 后 flags 仍 5、其余字段与文本表不错位。原理：写侧逐字节照抄 `RawBytes`（`DwgObjectWriter.cs:199/:348`），不重序列化引用 |
+
+### 12.2 三项目全量门禁（2026-12-31 实测）
+
+| 项目 | 结果 | 跳过说明 |
+|---|---|---|
+| Core | 1262 通过 / 0 失败 / 0 跳过 | — |
+| Data | 1888 通过 / 0 失败 / 6 跳过 | 6 条为既有标本/语料缺席跳过（Census ×3、DxfRoundTripCorpus、RealBlockFingerprint、SheetTiler），与写回无关 |
+| Adapters.Acad | 223 通过 / 0 失败 / 25 跳过 | 25 条为既有 `RequiresAutoCAD` 真机类 Skip（探针不可用 / 既有 `acad.exe` CUIX 竞态守卫 / 未设 `CADAGENT_RUNTIME=acad`），含 `Verify_RealAutoCad_NoRepairDialog_CountsPreserved` |
+
+### 12.3 残差披露（未闭合项；均未以「通过」冒充）
+
+1. **门禁③ 真机 Verified 证据缺失**：既有 `acad.exe`（PID 3164，2026-12-25 启动，未启停）触发 CUIX 竞态守卫 → 真机用例 Skip；直接 `Verify` 实测 `Verified=false, Blocked=true`（原文：「检测到已有 AutoCAD 进程：并发实例共享用户配置会竞态损坏 CUIX…」）。按 §6.3 / §9 保持阻断，需人工关闭该实例后在 `CADAGENT_RUNTIME=acad` 重跑取证据。
+2. 修复弹框标题针（`TchLiveVerifier.RepairDialogTitleNeedles`）为启发式词针，未用真机损坏样本校准。
+3. N7/N10 属 PR#73 复审后续 ticket，不在本切片。
+4. `Ver18Set=18` 的 sys21 端特判未复核（依据为 V10 标本实测 + sys22 内核特判 + 写侧 `g & 0xff` 逻辑）；`g_nSaveTArchVer` 运行时置值未追。
+5. elec01/elec02 写侧对象队列重复句柄 `Material`（handle 358 / 135591）根因未定位；现状由写中闸 fail-closed 挡住（2/4 标本不可写）。
+6. AC1018 文本保真未判定（s3 模型空间无文字；既有实证 `DwgWriter` AC1018 写中文有损、AC1027 保真）；门禁对 AC1018 文本差异只记 `Notes` 不判失败。
+7. 保守验证的边界：V1 正向改名、V3 非零 fieldCnt 真实标本、V4 天正自身写侧顺序/own 恒写 1/标志字不对称、V5 重序列化写侧均未做（§7 允许；首期不改名、不重写文本表、不重序列化引用）。
+
+### 12.4 可改字段命中率实测（Task 6 数字，本任务未改）
+
+s1 1634/2302（71.0%）、s3 1990/2004（99.3%）、elec-01 49/55（89.1%）；系统性不可改唯一来源为 `origin.z`（三标本全 `Selector=2` 压缩零），另 s3 有 14/136 条 `dir` 为 `Selector=2`；AC1027 加密路 dir/off/segment 无 span（仅 AC1018 纳入）。详见 `task-6-report.md` §4。
