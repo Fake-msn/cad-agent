@@ -42,7 +42,9 @@ public sealed record TchRectStairGeom(
     IReadOnlyList<IReadOnlyList<(double X, double Y)>> HandrailSegments,
     IReadOnlyList<IReadOnlyList<(double X, double Y)>> ArrowPolylines,
     IReadOnlyList<IReadOnlyList<(double X, double Y)>> EvaRadiusPolylines,
-    IReadOnlyList<IReadOnlyList<(double X, double Y)>> EvaRadiusSegments);
+    IReadOnlyList<IReadOnlyList<(double X, double Y)>> EvaRadiusSegments,
+    IReadOnlyList<IReadOnlyList<(double X, double Y)>> OutRailPolylines,
+    IReadOnlyList<IReadOnlyList<(double X, double Y)>> OutRailSegments);
 
 public static class TchRectStairDecoder
 {
@@ -143,7 +145,7 @@ public static class TchRectStairDecoder
         int rectOwn = (int)rectOwnRaw;
 
         double ox, oy, oz, rotation, stepHeight, treadWidth, width1, width2, mWidth;
-        double totalWidth, cutElevation, breakAngle, slab1, slab2, hrD218, hrD220, hrD1b0;
+        double totalWidth, cutElevation, breakAngle, slab1, slab2, hrD218, hrD220, hrD1b0, hrD1b8;
         int steps1, steps2, kind, startSide, alignment, u260;
         uint flags;
 
@@ -193,7 +195,7 @@ public static class TchRectStairDecoder
             width1 = d168.Value; width2 = stairWidth2Override ?? d168.Value; mWidth = d170.Value;
             totalWidth = d1a0.Value; cutElevation = d228d.Value; breakAngle = d230d.Value;
             slab1 = d248d.Value; slab2 = d240d.Value;
-            hrD218 = d218d.Value; hrD220 = d220d.Value; hrD1b0 = d1b0.Value;
+            hrD218 = d218d.Value; hrD220 = d220d.Value; hrD1b0 = d1b0.Value; hrD1b8 = d1b8.Value;
             flags = (uint)flagsInt;
         }
         else
@@ -235,13 +237,13 @@ public static class TchRectStairDecoder
             kind = (int)b1c0r; startSide = (int)b1c1r; alignment = (int)b1c2r;
             totalWidth = d1a0.Value; cutElevation = d228.Value; breakAngle = d230.Value;
             slab1 = d248.Value; slab2 = d240.Value;
-            hrD218 = d218.Value; hrD220 = d220.Value; hrD1b0 = d1b0.Value;
+            hrD218 = d218.Value; hrD220 = d220.Value; hrD1b0 = d1b0.Value; hrD1b8 = d1b8.Value;
             flags = unchecked((uint)f1c4r);
             u260 = 9;
         }
         return Build(ver, polyOwn, rectOwn, ox, oy, oz, rotation, stepHeight, treadWidth,
             width1, width2, mWidth, steps1, steps2, kind, startSide, alignment, flags,
-            cutElevation, breakAngle, slab1, slab2, totalWidth, hrD218, hrD220, hrD1b0, config);
+            cutElevation, breakAngle, slab1, slab2, totalWidth, hrD218, hrD220, hrD1b0, hrD1b8, config);
     }
 
     private static TchRectStairGeom? Build(
@@ -250,13 +252,13 @@ public static class TchRectStairDecoder
         double stairWidth1, double stairWidth2, double mStairWidth, int steps1, int steps2,
         int kind, int startSide, int alignment, uint flags, double cutElevation, double breakAngle,
         double slab1, double slab2, double totalWidth, double handrailD218, double handrailD220,
-        double handrailD1b0, TchGlobalConfig? config)
+        double handrailD1b0, double handrailD1b8, TchGlobalConfig? config)
     {
-        const uint allowedFlags = 0x47060Fu; // bit0/1/2/3/9/10/16/17/18/22（onGround/ascent/slant/arcPlatform/manual/arrow/单 evaRadius/connectRail/showSlab/双 evaRadius）
-        if ((flags & ~allowedFlags) != 0) return null; // outRail(bit13)/侧梁(bit20/21) 等仍 fail-closed
+        const uint allowedFlags = 0x47260Fu; // bit0/1/2/3/9/10/13/16/17/18/22（onGround/ascent/slant/arcPlatform/manual/arrow/outRail/单 evaRadius/connectRail/showSlab/双 evaRadius）
+        if ((flags & ~allowedFlags) != 0) return null; // 侧梁(bit20/21) 等仍 fail-closed
         if (!Finite(ox, oy, oz, rotation, stepHeight, treadWidth, stairWidth1, stairWidth2,
                 mStairWidth, cutElevation, breakAngle, slab1, slab2, totalWidth,
-                handrailD218, handrailD220, handrailD1b0)) return null;
+                handrailD218, handrailD220, handrailD1b0, handrailD1b8)) return null;
         if (!(stepHeight > 0) || !(treadWidth > 0) || !(stairWidth1 > 0) || !(stairWidth2 > 0)
             || !(mStairWidth > 0) || !(totalWidth > 0)) return null;
         if (kind is < 0 or > 2 || startSide is < 0 or > 1 || alignment is < 0 or > 3) return null;
@@ -410,11 +412,114 @@ public static class TchRectStairDecoder
             evaSegs.AddRange(s2);
         }
 
+        BuildOutRail(rotation, treadWidth, stairWidth1, stairWidth2, steps1, steps2,
+            kind, startSide, size1, size2, len1, len2, handrailD218, handrailD220,
+            handrailD1b0, handrailD1b8, flags, o1, o2, sectPos, c1Start, c1End, c2Start, c2End,
+            out var outRailPolys, out var outRailSegs);
+
         return new TchRectStairGeom(ver, polyOwn, rectOwn, ox, oy, oz, rotation,
             stepHeight, treadWidth, stairWidth1, stairWidth2, mStairWidth, steps1, steps2,
             kind, startSide, alignment, flags, cutElevation, breakAngle,
             size1, size2, totalWidth, segs, slabOutline, handrailPolys, handrailSegs, arrowPolys,
-            evaPolys, evaSegs);
+            evaPolys, evaSegs, outRailPolys, outRailSegs);
+    }
+
+    /// <summary>
+    /// outRail（flags bit13 = IsOutRail）：ExplodeTo @0x1c416d30 725–891 行。
+    /// 每条外栏杆取对应子跑侧曲线 GetSideCurve2d(startSide) 沿子跑 rotation 方向偏移 dVar19
+    /// （startSide≠0 取负）后的两端点 P1/P2，再按 ±π/2 极坐标叠加 v22(=d220，kind2 有修正) /
+    /// dVar14(=d218，bit17 减 d1b0/2) / dVar2(非 ascent 的 treadWidth/2) 生成 1–2 节点。
+    /// 绘制复用 EmitRail（宽度默认 60 → ±30；temp stair 2DFlag 2/4 裁剪；
+    /// TDbHandRail::ExplodeOrDraw2d 不看 style）。d1b8 只参与 kind2 分支门控（dVar19 的 d1b8 项未建模）。
+    /// </summary>
+    private static void BuildOutRail(
+        double rotation, double treadWidth, double stairWidth1, double stairWidth2,
+        int steps1, int steps2, int kind, int startSide, double size1, double size2,
+        double len1, double len2, double d218, double d220, double d1b0, double d1b8, uint flags,
+        Pt o1, Pt o2, int sectPos, double c1Start, double c1End, double c2Start, double c2End,
+        out List<IReadOnlyList<(double X, double Y)>> polys,
+        out List<IReadOnlyList<(double X, double Y)>> segs)
+    {
+        polys = new List<IReadOnlyList<(double X, double Y)>>();
+        segs = new List<IReadOnlyList<(double X, double Y)>>();
+        if ((flags & 0x2000u) == 0) return;
+
+        bool isAscent = (flags & 2u) != 0;
+        bool connectRail = (flags & 0x20000u) != 0;
+        double halfBeam = d1b0 * 0.5;
+        double offset = halfBeam;
+        if (startSide != 0) offset = -offset;
+        double d22a = d220;
+        double d14 = d218;
+        if (connectRail) { d22a -= halfBeam; d14 -= halfBeam; }
+        double dVar2 = isAscent ? 0.0 : treadWidth * 0.5;
+        double rot2 = rotation + Pi;
+
+        // 首跑 out rail（param_8）
+        double v22 = d22a;
+        if (kind == 2 && -d1b0 <= d1b8)
+        {
+            double run1 = size1 + len1;
+            double run2 = size2 + len2;
+            if (v22 <= d1b0)
+            {
+                if (d1b0 < run2 - run1 || run2 - run1 < 0.0)
+                {
+                    if (0.0 < run1 - run2) v22 -= d1b0;
+                }
+                else
+                {
+                    v22 = ((v22 - d1b0) + run2) - run1;
+                }
+            }
+            else v22 = 0.0;
+        }
+        Pt s1 = Polar(startSide == 0 ? o1 : Polar(o1, rotation, stairWidth1), rotation, offset);
+        Pt e1 = Polar(s1, rotation + HalfPi, len1);
+        var path1 = new List<Pt>();
+        Pt a1 = Polar(s1, rotation - HalfPi, v22);
+        if (v22 > dVar2 + Eps)
+        {
+            path1.Add(a1);
+            path1.Add(Polar(a1, rotation + HalfPi, v22 - dVar2));
+        }
+        else path1.Add(a1);
+        if (d14 > dVar2 + Eps)
+        {
+            Pt b1 = Polar(e1, rotation + HalfPi, dVar2);
+            path1.Add(b1);
+            path1.Add(Polar(b1, rotation + HalfPi, d14 - dVar2));
+        }
+        else path1.Add(Polar(e1, rotation + HalfPi, d14));
+
+        // 次跑 out rail（param_9）
+        double v22b = d22a;
+        Pt s2 = Polar(startSide == 0 ? o2 : Polar(o2, rot2, stairWidth2), rot2, offset);
+        Pt e2 = Polar(s2, rot2 + HalfPi, len2);
+        var path2 = new List<Pt>();
+        Pt c1 = Polar(s2, rot2 - HalfPi, d14);
+        if (d14 > dVar2 + Eps)
+        {
+            path2.Add(c1);
+            path2.Add(Polar(c1, rot2 + HalfPi, d14 - dVar2));
+        }
+        else path2.Add(c1);
+        if (v22b > dVar2 + Eps)
+        {
+            Pt d1 = Polar(e2, rot2 + HalfPi, dVar2);
+            path2.Add(d1);
+            path2.Add(Polar(d1, rot2 + HalfPi, v22b - dVar2));
+        }
+        else path2.Add(Polar(e2, rot2 + HalfPi, v22b));
+
+        const double halfW = 30.0;
+        EmitRail(CompressPath(path1), kind == 0 && sectPos == 0, o1, rotation, stairWidth1, len1,
+            c1Start, c1End, halfW, polys, segs);
+        if (kind != 0 || sectPos > 0)
+        {
+            EmitRail(CompressPath(path2), kind == 0 && sectPos == 1, o2, rotation + Pi, stairWidth2,
+                len2, c2Start, c2End, halfW, polys, segs);
+        }
     }
 
     /// <summary>

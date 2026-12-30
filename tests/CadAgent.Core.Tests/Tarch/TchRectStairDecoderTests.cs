@@ -343,12 +343,36 @@ public class TchRectStairDecoderTests
     }
 
     [Fact]
+    public void Decode_OutRailFlag_EmitsOutRails()
+    {
+        TchRectStairGeom? g = TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 0x2000u), null);
+        Assert.NotNull(g);
+        Assert.Equal(Flags | 0x2000u, g!.Flags);
+        Assert.Equal(2, g.OutRailPolylines.Count);
+        Assert.True(g.OutRailSegments.Count >= 1); // kind0/sectPos0 只画首跑，剖切后仅首连线
+        Assert.All(g.OutRailPolylines, pl =>
+        {
+            Assert.True(pl.Count >= 2);
+            Assert.All(pl, p => Assert.True(double.IsFinite(p.X) && double.IsFinite(p.Y)));
+        });
+
+        TchRectStairGeom? none = TchRectStairDecoder.Decode(BuildLegacy(), null);
+        Assert.NotNull(none);
+        Assert.Empty(none!.OutRailPolylines);
+        Assert.Empty(none.OutRailSegments);
+
+        TchRectStairGeom? k2 = TchRectStairDecoder.Decode(BuildLegacy(kind: 2, flags: Flags | 0x2000u), null);
+        Assert.NotNull(k2);
+        Assert.Equal(4, k2!.OutRailPolylines.Count); // 两跑各 2 条 ±30 偏移线
+        Assert.Equal(4, k2.OutRailSegments.Count);   // 每跑首尾各 1 条连线
+    }
+
+    [Fact]
     public void Decode_InvalidOrUnsupported_FailClosed()
     {
         Assert.Null(TchRectStairDecoder.Decode(null, null));
         Assert.Null(TchRectStairDecoder.Decode(Array.Empty<byte>(), null));
         Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 0x200000u), null)); // 侧梁(bit21) 未支持
-        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 0x2000u), null)); // outRail(bit13) 未支持
         Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(slab: 0), null));
         Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(steps1: 1), null));
         Assert.Null(TchRectStairDecoder.Decode(BuildLegacy().Take(120).ToArray(), null));
