@@ -134,6 +134,7 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
 - **TCH_RECTSTAIR（s1 9、s3 8 = 17）：**已完成（Batch 24）**，见 `docs/superpowers/specs/2026-12-30-tch-rectstair-design.md`（17/17 全解；legacy V5 own4 + V10 加密流 own7；ExplodeTo 两跑 TDbLineStair 2DFlag 1/2/3 + 平台矩形轮廓入 `TchOverlay.RectStairs` 与渲染；内部栏杆/箭头符号未重建披露、非 0x60605/ascent/arc/outRail/侧梁/双 eva 等 fail-closed）。几何类点亮第 8 个（静态矩阵 23→24）。
 - **TCH_RECTSTAIR 缺口补齐（Batch 25）**：**已完成**，见 `docs/superpowers/specs/2026-12-30-tch-rectstair-gaps-design.md`（内部栏杆绑定路径+±30 偏移+端部连线+kind0 剖切线裁剪；ascent/alignment 0..3/非等长平台 6 节点/第二跑剖切；flags 允许位放宽；箭头/arcPlatform/outRail/侧梁/双 eva 仍 fail-closed 披露）。静态矩阵仍 24 条。
 - **TCH_RECTSTAIR 分体栏杆补齐（Batch 26）**：**已完成**，见 `docs/superpowers/specs/2026-12-30-tch-rectstair-split-rail-design.md`（connectRail=0 时 local_1c8/local_258 路径与 rail1/rail2 分别输出/裁剪，flags bit17 可选；其余残余仍披露）。静态矩阵仍 24 条。
+- **TCH_RECTSTAIR 弧形平台补齐（Batch 27）**：**已完成**，见 `docs/superpowers/specs/2026-12-30-tch-rectstair-arcplatform-design.md`（arcPlatform Up 节点 bulge=π + TchPointScan 细分平台轮廓，flags bit3 放开；箭头/outRail/侧梁/双 eva 仍披露）。静态矩阵仍 24 条。
 - **其余文本/标注类**与**几何类**：按 §0 清单逐类 RE；几何类沿用 `TCH_WALL`/`TCH_DIMENSION2` 的 Ghidra 字段序 + 合成编码单测路径。
 
 ## 3. 实现设计（Batch 1）

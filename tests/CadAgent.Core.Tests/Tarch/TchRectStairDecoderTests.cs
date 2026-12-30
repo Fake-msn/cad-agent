@@ -249,11 +249,22 @@ public class TchRectStairDecoderTests
     }
 
     [Fact]
+    public void Decode_ArcPlatform_TessellatesSlabOutlineWithBulge()
+    {
+        TchRectStairGeom? g = TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 8u), null);
+        Assert.NotNull(g);
+        Assert.Equal(Flags | 8u, g!.Flags);
+        Assert.True(g.SlabOutline.Count > 4);
+        Assert.All(g.SlabOutline, p => Assert.True(double.IsFinite(p.X) && double.IsFinite(p.Y)));
+        Assert.True(AbsArea(g.SlabOutline) > 2650.0 * 1610.0);
+        Assert.Equal(2, g.HandrailPolylines.Count);
+    }
+
+    [Fact]
     public void Decode_InvalidOrUnsupported_FailClosed()
     {
         Assert.Null(TchRectStairDecoder.Decode(null, null));
         Assert.Null(TchRectStairDecoder.Decode(Array.Empty<byte>(), null));
-        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 8u), null)); // arcPlatform 未支持
         Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 0x400000u), null)); // double evaRadius 未支持
         Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(slab: 0), null));
         Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(steps1: 1), null));

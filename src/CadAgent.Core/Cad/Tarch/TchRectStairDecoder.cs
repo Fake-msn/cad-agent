@@ -246,7 +246,7 @@ public static class TchRectStairDecoder
         double slab1, double slab2, double totalWidth, double handrailD218, double handrailD220,
         double handrailD1b0, TchGlobalConfig? config)
     {
-        const uint allowedFlags = 0x60607u; // bit0/1/2/9/10/17/18（onGround/ascent/slant/manual/arrow/connectRail/showSlab）
+        const uint allowedFlags = 0x6060Fu; // bit0/1/2/3/9/10/17/18（onGround/ascent/slant/arcPlatform/manual/arrow/connectRail/showSlab）
         if ((flags & ~allowedFlags) != 0) return null; // arcPlatform/outRail/侧梁/双 evaRadius 等仍 fail-closed
         if (!Finite(ox, oy, oz, rotation, stepHeight, treadWidth, stairWidth1, stairWidth2,
                 mStairWidth, cutElevation, breakAngle, slab1, slab2, totalWidth,
@@ -350,9 +350,27 @@ public static class TchRectStairDecoder
             slabPoly.Add(b);
         }
         foreach (Pt p in slabPoly) if (!FinitePt(p)) return null;
-        if (SignedArea(slabPoly) > 0) slabPoly.Reverse();
-        var slabOutline = new List<(double X, double Y)>(slabPoly.Count);
-        foreach (Pt p in slabPoly) slabOutline.Add((p.X, p.Y));
+        bool isArc = (flags & 8u) != 0;
+        List<(double X, double Y)> slabOutline;
+        if (isArc)
+        {
+            var verts = new List<TchOutlineVertex>(slabPoly.Count);
+            for (int i = 0; i < slabPoly.Count; i++)
+            {
+                double bulge = i == 1 ? Pi : 0.0; // ExplodeTo: arcPlatform 时 Up 节点 bulge=π
+                verts.Add(new TchOutlineVertex(slabPoly[i].X, slabPoly[i].Y, bulge));
+            }
+            slabOutline = TchPointScan.TessellateOutline(new TchOutline { Flags = 1, Vertices = verts }, 16);
+            if (slabOutline.Count < 3) return null;
+            double area = SignedAreaPts(slabOutline);
+            if (area > 0) slabOutline.Reverse();
+        }
+        else
+        {
+            if (SignedArea(slabPoly) > 0) slabPoly.Reverse();
+            slabOutline = new List<(double X, double Y)>(slabPoly.Count);
+            foreach (Pt p in slabPoly) slabOutline.Add((p.X, p.Y));
+        }
 
         BuildHandrail(ox, oy, oz, rotation, stepHeight, treadWidth, stairWidth1, stairWidth2,
             steps1, steps2, kind, startSide, size1, size2, len1, len2, totalWidth,
@@ -873,6 +891,18 @@ public static class TchRectStairDecoder
         for (int i = 0; i < poly.Count; i++)
         {
             Pt a = poly[i], b = poly[(i + 1) % poly.Count];
+            sum += a.X * b.Y - b.X * a.Y;
+        }
+        return sum * 0.5;
+    }
+
+    private static double SignedAreaPts(List<(double X, double Y)> poly)
+    {
+        double sum = 0;
+        for (int i = 0; i < poly.Count; i++)
+        {
+            var a = poly[i];
+            var b = poly[(i + 1) % poly.Count];
             sum += a.X * b.Y - b.X * a.Y;
         }
         return sum * 0.5;
