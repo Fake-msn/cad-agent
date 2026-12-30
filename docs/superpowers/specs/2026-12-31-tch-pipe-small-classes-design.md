@@ -90,7 +90,7 @@
 ## 4. 验收与测试
 
 - **Core** `TchPipeValveDecoderTests`（18 方法 / 32 执行例）
-- **Core** `TchFlangeDecoderTests`（21 方法 / 40 执行例）
+- **Core** `TchFlangeDecoderTests`（22 方法 / 41 执行例）
 - **Core** `TchDoubleLinePipeDecoderTests`（24 方法 / 41 执行例）
 - **Core** `TchSupportMatrixTests`：+3 Theory 行（含大小写/空白）、计数 29→32、重命名 `...WithThirtyTwoLitEntriesAndEvidence`、Evidence 4/4、4/4、2/2。
 - **Data** `TchPipeValveSpecimenTests`（arch-s3 4/4、样本 24B3/5D38、零分母 4 标本）、`TchFlangeSpecimenTests`（4/4、5D39/5D4A、zero）、`TchDoubleLinePipeSpecimenTests`（2/2、5D36/5D46、zero）。
@@ -115,7 +115,8 @@
 | valve `+0x1a8` 水平标志 | 0（观测） | 1（`Decode_HorizontalFlagSet_FailClosed`） |
 | valve quadrant | 0..3 | 4/5/255（`Decode_QuadrantOutOfRange_FailClosed`） |
 | valve HasFlange(+0x1ac) | 0（观测） | 1（`Decode_HasFlangeSet_FailClosed`） |
-| flange 句柄流 | 非空且接口(+层)可读 | null/空/截断/未知 code（`Decode_NullEmptyOrMissingHandleStream_FailClosed`） |
+| flange 句柄流（接口） | 非空且接口句柄可读 | null/空/截断/未知 code（`Decode_NullEmptyOrMissingHandleStream_FailClosed`） |
+| flangeVer==2 层句柄 | 接口句柄后可读出层句柄（hardptr `+0x1b8`） | 层句柄缺失/截断（`Decode_FlangeVer2MissingOrTruncatedLayerHandle_FailClosed`）；flangeVer 0/1 不读层句柄（`Decode_LegacyFlangeVerWithoutLayerHandle_Accepted`） |
 | flange SPEC_FITING | false / 缺省 | true（`Decode_SpecFitingTrue_FailClosed`） |
 | flange 实体 double | 有限 | NaN（`Decode_NonFiniteEntityFieldDouble_FailClosed`） |
 | flange nodeVer / nodeFlag150 | 0..1 / 0 | 2/3/255；1/255 |

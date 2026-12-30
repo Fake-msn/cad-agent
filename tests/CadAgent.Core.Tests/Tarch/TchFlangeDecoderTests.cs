@@ -224,6 +224,21 @@ public class TchFlangeDecoderTests
     }
 
     [Fact]
+    public void Decode_FlangeVer2MissingOrTruncatedLayerHandle_FailClosed()
+    {
+        // Default Build() is otherwise valid with flangeVer == 2. The handle stream carries the
+        // interface handle (0x5D36) so the first ReadHandle succeeds; only the flangeVer==2 layer
+        // handle read fails (absent / truncated). Control: adding the layer handle decodes.
+        var (main, _, _) = Build();
+        byte[] ifaceOnly = HandleBytes(0x5D36);
+        byte[] truncatedLayer = new byte[] { 0x52, 0x5D, 0x36, 0x52, 0x25 };
+
+        Assert.Null(TchFlangeDecoder.Decode(main, null, ifaceOnly));
+        Assert.Null(TchFlangeDecoder.Decode(main, null, truncatedLayer));
+        Assert.NotNull(TchFlangeDecoder.Decode(main, null, DefaultHandles()));
+    }
+
+    [Fact]
     public void Decode_Truncated_AroundEveryField_FailClosed()
     {
         var (main, _, handles) = Build();
