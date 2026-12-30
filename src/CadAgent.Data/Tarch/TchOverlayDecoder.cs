@@ -6,7 +6,14 @@ namespace CadAgent.Data.Tarch;
 
 /// <summary>
 /// DrawingSession DWG 读取顺带解码（零额外读盘，R-3）：从 DwgReader.TchPayloads 解已点亮类产物——
-/// TCH_WALL 几何（TchGeomService.DecodePayloads）+ TCH_DIMENSION2 量测记录（TarchDecodeService.DecodeOne，
+/// TCH_WALL 几何（TchGeomService.DecodePayloads）+ TCH_OPENING 平面轮廓几何（TchOpeningDecoder，
+/// 闭合矩形入 Overlay.Openings）+ TCH_COLUMN 截面轮廓几何（TchColumnDecoder，闭合/开口折线入 Overlay.Columns）
+/// + TCH_CURTAIN_WALL 中心线几何（TchCurtainWallDecoder，bulge 弧已采样折线入 Overlay.CurtainWalls）
+/// + TCH_SPACE 房间边界几何（TchSpaceDecoder，主边界+孔闭合折线入 Overlay.Spaces）
+/// + TCH_RUPTURE 折断符号几何（TchRuptureDecoder，分段锯齿/直线开放折线入 Overlay.Ruptures）
+/// + TCH_SLAB 平板边界几何（TchSlabDecoder，主边界+孔闭合折线入 Overlay.Slabs）
+/// + TCH_LINESTAIR 直线楼梯几何（TchLineStairDecoder，分段开放折线入 Overlay.LineStairs）
+/// + TCH_DIMENSION2 量测记录（TarchDecodeService.DecodeOne，
 /// 仅留 DimensionRun 有量测者；供 DimGeomAdapter 渲染）+ TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER /
 /// TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM / TCH_DRAWINGINDEX /
 /// TCH_INDEXPOINTER / TCH_AXIS_LABEL / TCH_COORD / TCH_ERRORMSG / TCH_NORTHTHUMB 文本标注
@@ -20,7 +27,8 @@ namespace CadAgent.Data.Tarch;
 /// </summary>
 public static class TchOverlayDecoder
 {
-    public static TchOverlay Decode(IReadOnlyList<TchRawPayload> payloads, CadDocument doc)
+    public static TchOverlay Decode(
+        IReadOnlyList<TchRawPayload> payloads, CadDocument doc, TchGlobalConfig? config = null)
     {
         if (payloads.Count == 0) return TchOverlay.Empty;
 
@@ -32,8 +40,22 @@ public static class TchOverlayDecoder
         var walls = TchGeomService.DecodePayloads(payloads, layerNames, blockNames, out _);
         var dims = new List<TarchDecodedRecord>();
         var texts = new List<TchTextRecord>();
+        var openings = new List<TchGeomRecord>();
+        var columns = new List<TchGeomRecord>();
+        var curtainWalls = new List<TchGeomRecord>();
+        var spaces = new List<TchGeomRecord>();
+        var ruptures = new List<TchGeomRecord>();
+        var slabs = new List<TchGeomRecord>();
+        var lineStairs = new List<TchGeomRecord>();
         foreach (TchRawPayload p in payloads)
         {
+            bool isOpening = string.Equals(p.DxfClassName, "TCH_OPENING", StringComparison.OrdinalIgnoreCase);
+            bool isColumn = string.Equals(p.DxfClassName, "TCH_COLUMN", StringComparison.OrdinalIgnoreCase);
+            bool isCurtainWall = string.Equals(p.DxfClassName, "TCH_CURTAIN_WALL", StringComparison.OrdinalIgnoreCase);
+            bool isSpace = string.Equals(p.DxfClassName, "TCH_SPACE", StringComparison.OrdinalIgnoreCase);
+            bool isRupture = string.Equals(p.DxfClassName, "TCH_RUPTURE", StringComparison.OrdinalIgnoreCase);
+            bool isSlab = string.Equals(p.DxfClassName, "TCH_SLAB", StringComparison.OrdinalIgnoreCase);
+            bool isLineStair = string.Equals(p.DxfClassName, "TCH_LINESTAIR", StringComparison.OrdinalIgnoreCase);
             bool isDim = string.Equals(p.DxfClassName, "TCH_DIMENSION2", StringComparison.OrdinalIgnoreCase);
             bool isText = string.Equals(p.DxfClassName, "TCH_TEXT", StringComparison.OrdinalIgnoreCase);
             bool isMLeader = string.Equals(p.DxfClassName, "TCH_MULTILEADER", StringComparison.OrdinalIgnoreCase);
@@ -49,9 +71,92 @@ public static class TchOverlayDecoder
             bool isCoord = string.Equals(p.DxfClassName, "TCH_COORD", StringComparison.OrdinalIgnoreCase);
             bool isErrorMsg = string.Equals(p.DxfClassName, "TCH_ERRORMSG", StringComparison.OrdinalIgnoreCase);
             bool isNorthThumb = string.Equals(p.DxfClassName, "TCH_NORTHTHUMB", StringComparison.OrdinalIgnoreCase);
-            if (!isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow && !isSection && !isRadiusDim && !isDrawingIndex && !isIndexPointer && !isAxisLabel && !isCoord && !isErrorMsg && !isNorthThumb) continue;
+            if (!isOpening && !isColumn && !isCurtainWall && !isSpace && !isRupture && !isSlab && !isLineStair && !isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow && !isSection && !isRadiusDim && !isDrawingIndex && !isIndexPointer && !isAxisLabel && !isCoord && !isErrorMsg && !isNorthThumb) continue;
             string? layer = p.LayerHandle is ulong lh && layerNames.TryGetValue(lh, out var name) ? name : null;
             string? space = TchSpaceOwnership.Label(p.EntityMode, p.OwnerBlockHandle, blockNames);
+            if (isOpening)
+            {
+                TchOpeningGeom? og = TchOpeningDecoder.Decode(p.ClassBytes, p.TextBytes);
+                if (og is null) continue;
+                openings.Add(new TchGeomRecord(p.Handle.ToString("X"), "TCH_OPENING", layer, space,
+                    new[] { new TchGeomPolyline(og.Outline, true) }));
+                continue;
+            }
+            if (isColumn)
+            {
+                TchColumnGeom? cg = TchColumnDecoder.Decode(p.ClassBytes, p.TextBytes);
+                if (cg is null) continue;
+                columns.Add(new TchGeomRecord(p.Handle.ToString("X"), "TCH_COLUMN", layer, space,
+                    new[] { new TchGeomPolyline(cg.Outline, cg.Closed) }));
+                continue;
+            }
+            if (isCurtainWall)
+            {
+                TchCurtainWallGeom? cw = TchCurtainWallDecoder.Decode(p.ClassBytes, p.TextBytes);
+                if (cw is null) continue;
+                curtainWalls.Add(new TchGeomRecord(p.Handle.ToString("X"), "TCH_CURTAIN_WALL", layer, space,
+                    new[] { new TchGeomPolyline(cw.Centerline, false) }));
+                continue;
+            }
+            if (isRupture)
+            {
+                TchRuptureGeom? rg = TchRuptureDecoder.Decode(p.ClassBytes, p.TextBytes);
+                if (rg is null) continue;
+                var polys = new List<TchGeomPolyline>(rg.Segments.Count);
+                foreach (var seg in rg.Segments) polys.Add(new TchGeomPolyline(seg, false));
+                ruptures.Add(new TchGeomRecord(p.Handle.ToString("X"), "TCH_RUPTURE", layer, space, polys));
+                continue;
+            }
+            if (isLineStair)
+            {
+                TchLineStairGeom? ls = TchLineStairDecoder.Decode(p.ClassBytes, p.TextBytes, config);
+                if (ls is null) continue;
+                var polys = new List<TchGeomPolyline>(ls.Segments.Count);
+                foreach (var seg in ls.Segments) polys.Add(new TchGeomPolyline(seg, false));
+                lineStairs.Add(new TchGeomRecord(p.Handle.ToString("X"), "TCH_LINESTAIR", layer, space, polys));
+                continue;
+            }
+            if (isSlab)
+            {
+                TchSlabGeom? sl = TchSlabDecoder.Decode(p.ClassBytes, p.TextBytes);
+                if (sl is null) continue;
+                var polys = new List<TchGeomPolyline>(1 + sl.Holes.Count)
+                {
+                    new(sl.Outer.Outline, sl.Outer.Closed),
+                };
+                foreach (TchSlabPoly hole in sl.Holes) polys.Add(new TchGeomPolyline(hole.Outline, hole.Closed));
+                slabs.Add(new TchGeomRecord(p.Handle.ToString("X"), "TCH_SLAB", layer, space, polys));
+                continue;
+            }
+            if (isSpace)
+            {
+                TchSpaceGeom? sg = TchSpaceDecoder.Decode(p.ClassBytes, p.TextBytes, config, p.HandleBytes);
+                if (sg is null) continue;
+                var polys = new List<TchGeomPolyline> { new(sg.Outer.Outline, sg.Outer.Closed) };
+                foreach (TchSpacePoly hole in sg.Holes) polys.Add(new TchGeomPolyline(hole.Outline, hole.Closed));
+                string h = p.Handle.ToString("X");
+                string? hatchLayer = sg.HatchLayerHandle is ulong hh && layerNames.TryGetValue(hh, out string? hln)
+                    ? hln : layer;
+                string? areaLayer = sg.AreaLayerHandle is ulong ah && layerNames.TryGetValue(ah, out string? aln)
+                    ? aln : layer;
+                spaces.Add(new TchGeomRecord(h, "TCH_SPACE", layer, space, polys)
+                {
+                    Hatch = sg.HasHatch,
+                    HatchFill = sg.HasHatch && string.Equals(sg.HatchStyle, "SOLID", StringComparison.OrdinalIgnoreCase),
+                    HatchScale = sg.HatchScale,
+                    HatchAngleRad = sg.HatchAngle,
+                    HatchTrueColor = sg.HatchTrueColor,
+                    HatchLayer = hatchLayer,
+                });
+                for (int i = 0; i < sg.Texts.Count; i++)
+                {
+                    TchSpaceText t = sg.Texts[i];
+                    string? textLayer = t.Kind == TchSpaceTextKind.Area ? areaLayer : layer;
+                    texts.Add(new TchTextRecord(h + "#T" + (i + 1), "TCH_SPACE_TEXT", textLayer, space,
+                        t.Text, t.X, t.Y, t.Height, t.RotationRad));
+                }
+                continue;
+            }
             if (isDim)
             {
                 TarchDecodedRecord rec = TarchDecodeService.DecodeOne(p, p.Handle.ToString("X"), layer, space);
@@ -179,6 +284,14 @@ public static class TchOverlayDecoder
                 p.Handle.ToString("X"), dxfClass, layer, space,
                 geom.Text, geom.X, geom.Y, geom.Height, geom.RotationRad));
         }
-        return new TchOverlay(walls, dims) { Texts = texts };
+        return new TchOverlay(walls, dims)
+        {
+            Texts = texts, Openings = openings, Columns = columns,
+            CurtainWalls = curtainWalls, Spaces = spaces,
+            Ruptures = ruptures, Slabs = slabs, LineStairs = lineStairs,
+            // TDbConfig 缺失/解码失败 → 房间文本走默认口径（displayFlag=1、precision=2），
+            // 形态与有 config 时不同；显式披露而不是静默。
+            ConfigMissing = config is null,
+        };
     }
 }

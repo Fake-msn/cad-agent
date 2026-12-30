@@ -158,4 +158,27 @@ public class TchGeomServiceTests
         Assert.Equal("block:?", TchSpaceOwnership.Label(0, null, blocks));
         Assert.Equal("block:?", TchSpaceOwnership.Label(3, null, blocks));
     }
+
+    [SkippableFact]
+    public void DecodeFile_ArchS1_StillDecodesOnlyTchWall_NotTheSevenNewLitClasses()
+    {
+        // 显式钉住现状（决策）：archinfo / archinfo dimaudit 的场景几何**本切片仍只解 TCH_WALL**。
+        // 静态矩阵已点亮 7 个新类，但 TchGeomService.DecodeFile 不按类分派 →
+        // 消费方口径不一致（后续 ticket）。若将来改为按类分派，本用例必须同步更新。
+        var path = TarchSpecimens.ArchS1();
+        Skip.If(path is null, "arch-s1 标本不在场");
+        var geoms = TchGeomService.DecodeFile(path!);
+
+        Assert.NotEmpty(geoms);
+        Assert.All(geoms, g => Assert.Equal("TCH_WALL", g.DxfClass));
+        foreach (string lit in new[]
+        {
+            "TCH_OPENING", "TCH_COLUMN", "TCH_CURTAIN_WALL", "TCH_SPACE",
+            "TCH_RUPTURE", "TCH_SLAB", "TCH_LINESTAIR",
+        })
+        {
+            Assert.True(TchSupportMatrix.Instance.IsSupported(lit), lit);
+            Assert.DoesNotContain(geoms, g => g.DxfClass == lit);
+        }
+    }
 }

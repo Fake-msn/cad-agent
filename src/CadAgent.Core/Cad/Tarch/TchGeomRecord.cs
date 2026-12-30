@@ -9,4 +9,13 @@ public sealed record TchGeomRecord(
     string DxfClass,
     string? Layer,
     string? Space,
-    IReadOnlyList<TchGeomPolyline> Polylines);
+    IReadOnlyList<TchGeomPolyline> Polylines)
+{
+    /// <summary>TCH_SPACE 填充标志（HasHatch：+0x2a8 bit7）；false 时其余 Hatch* 无意义。</summary>
+    public bool Hatch { get; init; }
+    public bool HatchFill { get; init; }
+    public double HatchScale { get; init; }
+    public double HatchAngleRad { get; init; }
+    public uint HatchTrueColor { get; init; }
+    public string? HatchLayer { get; init; }
+}

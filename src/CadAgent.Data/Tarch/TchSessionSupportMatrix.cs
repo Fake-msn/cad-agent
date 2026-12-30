@@ -7,7 +7,14 @@ namespace CadAgent.Data.Tarch;
 /// 会话级有效支持矩阵（R-2 不变量 (c)「几何进入 View 渲染模型」）：
 /// 静态 <see cref="TchSupportMatrix"/> 只说明某类「解码器已点亮」，本矩阵进一步要求
 /// 本次会话实际解出的 <see cref="TchOverlay"/> 中该类确有产物——TCH_WALL 须在
-/// <see cref="TchOverlay.Walls"/> 中有记录，TCH_DIMENSION2 须在
+/// <see cref="TchOverlay.Walls"/> 中有记录，TCH_OPENING 须在
+/// <see cref="TchOverlay.Openings"/> 中有记录，TCH_COLUMN 须在
+/// <see cref="TchOverlay.Columns"/> 中有记录，TCH_CURTAIN_WALL 须在
+/// <see cref="TchOverlay.CurtainWalls"/> 中有记录，TCH_SPACE 须在
+/// <see cref="TchOverlay.Spaces"/> 中有记录，TCH_RUPTURE 须在
+/// <see cref="TchOverlay.Ruptures"/> 中有记录，TCH_SLAB 须在
+/// <see cref="TchOverlay.Slabs"/> 中有记录，TCH_LINESTAIR 须在
+/// <see cref="TchOverlay.LineStairs"/> 中有记录，TCH_DIMENSION2 须在
 /// <see cref="TchOverlay.DimRecords"/> 中有记录，TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER / TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM / TCH_DRAWINGINDEX / TCH_INDEXPOINTER / TCH_AXIS_LABEL / TCH_COORD / TCH_ERRORMSG / TCH_NORTHTHUMB 须在
 /// <see cref="TchOverlay.Texts"/> 中有记录。overlay 为空（DXF 源/侧车缺失）→ 全 false：
 /// 已点亮类仍按未解析处理（Yellow 只读），防止假 Green 与写回源/工作副本丢 TCH 对象。
@@ -32,6 +39,20 @@ public sealed class TchSessionSupportMatrix : ISupportMatrix
         var produced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (TchGeomRecord wall in overlay.Walls)
             if (!string.IsNullOrWhiteSpace(wall.DxfClass)) produced.Add(wall.DxfClass.Trim());
+        foreach (TchGeomRecord opening in overlay.Openings)
+            if (!string.IsNullOrWhiteSpace(opening.DxfClass)) produced.Add(opening.DxfClass.Trim());
+        foreach (TchGeomRecord column in overlay.Columns)
+            if (!string.IsNullOrWhiteSpace(column.DxfClass)) produced.Add(column.DxfClass.Trim());
+        foreach (TchGeomRecord curtainWall in overlay.CurtainWalls)
+            if (!string.IsNullOrWhiteSpace(curtainWall.DxfClass)) produced.Add(curtainWall.DxfClass.Trim());
+        foreach (TchGeomRecord space in overlay.Spaces)
+            if (!string.IsNullOrWhiteSpace(space.DxfClass)) produced.Add(space.DxfClass.Trim());
+        foreach (TchGeomRecord rupture in overlay.Ruptures)
+            if (!string.IsNullOrWhiteSpace(rupture.DxfClass)) produced.Add(rupture.DxfClass.Trim());
+        foreach (TchGeomRecord slab in overlay.Slabs)
+            if (!string.IsNullOrWhiteSpace(slab.DxfClass)) produced.Add(slab.DxfClass.Trim());
+        foreach (TchGeomRecord stair in overlay.LineStairs)
+            if (!string.IsNullOrWhiteSpace(stair.DxfClass)) produced.Add(stair.DxfClass.Trim());
         foreach (TarchDecodedRecord dim in overlay.DimRecords)
             if (!string.IsNullOrWhiteSpace(dim.DxfClass)) produced.Add(dim.DxfClass.Trim());
         foreach (TchTextRecord text in overlay.Texts)
