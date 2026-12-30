@@ -16,12 +16,19 @@ public sealed record TchRawPayload(ulong Handle, string DxfClassName, byte[] Raw
 public sealed class TchRawPayloadCapture
 {
 	private readonly List<TchRawPayload> _items = new();
+	private readonly List<TchRawPayload> _objects = new();
 
-	/// <summary>按读取顺序排列的捕获项。</summary>
+	/// <summary>按读取顺序排列的捕获项（图元口径；金标 census 总体）。</summary>
 	public IReadOnlyList<TchRawPayload> Items => _items;
+
+	/// <summary>非图元 TCH/TDB 对象捕获项（如全局配置 TDbConfig；与图元 Items 分离）。</summary>
+	public IReadOnlyList<TchRawPayload> Objects => _objects;
 
 	/// <summary>追加一条捕获项。</summary>
 	public void Add(TchRawPayload payload) => _items.Add(payload);
+
+	/// <summary>追加一条非图元对象捕获项。</summary>
+	public void AddObject(TchRawPayload payload) => _objects.Add(payload);
 
 	/// <summary>天正类名判定：TCH_*/TDB*/TARCH* 前缀或包含 TARCH/TIANZHENG（大写不敏感）。</summary>
 	public static bool IsTarchLike(string name)

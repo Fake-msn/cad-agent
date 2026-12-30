@@ -6,7 +6,7 @@ public sealed record TchSupportEntry(string DxfClassName, string Decoder, string
 /// <summary>
 /// 解析支持矩阵（View 层点亮首个切片）：按 DXF 类名判定「已支持」。
 /// 点亮口径（R-2）：解码器已入库且 5 标本实测解出率 100%、产物进入 View 渲染模型；
-/// 其余天正类（TCH_OPENING/TCH_COLUMN/…）保持未点亮。
+/// 其余天正类（TCH_SLAB/…）保持未点亮。
 /// 纯静态登记表：零 I/O、零 ACadSharp 依赖。
 /// </summary>
 public sealed class TchSupportMatrix : ISupportMatrix
@@ -46,6 +46,21 @@ public sealed class TchSupportMatrix : ISupportMatrix
             "2 有样标本 2/2（arch-s3 1、elec-tdbe-02 1；其余 0；文本 重合的墙体，均块内）"),
         new("TCH_NORTHTHUMB", "TchNorthThumbDecoder",
             "2 有样标本 2/2（arch-s1 1、arch-s3 1；其余 0；北向符号文本串空，空文本记录点亮）"),
+        new("TCH_OPENING", "TchOpeningDecoder",
+            "3 有样标本 348/348（arch-s1 63、arch-s3 265、elec-tdbe-01 20；其余 0；平面轮廓矩形）"),
+        new("TCH_COLUMN", "TchColumnDecoder",
+            "3 有样标本 278/278（arch-s1 46、arch-s3 214、elec-tdbe-01 18；其余 0；闭合截面轮廓折线）"),
+        new("TCH_CURTAIN_WALL", "TchCurtainWallDecoder",
+            "2 有样标本 200/200（arch-s1 57、arch-s3 143；其余 0；墙基类中心线折线）"),
+        new("TCH_SPACE", "TchSpaceDecoder",
+            "2 有样标本 138/138（arch-s1 10、arch-s3 128；其余 0；房间边界折线）"),
+        new("TCH_RUPTURE", "TchRuptureDecoder",
+            "2 有样标本 74/74（arch-s1 62、arch-s3 12；其余 0；折断符号分段折线）"),
+        new("TCH_SLAB", "TchSlabDecoder",
+            "1 有样标本 arch-s3 5/5（其余 0；平板主边界+孔闭合折线）"),
+        new("TCH_LINESTAIR", "TchLineStairDecoder",
+            "2 有样标本 53/53（arch-s1 8、arch-s3 45；其余 0）+ tch-extra 6 标本 73 条中 65/65 可读解出"
+            + "（ver8 6、ver9 36、2DFlag2 7、2DFlag4 5；elec-notext 8 条无文本流 fail-closed）；直线楼梯侧边/踏步/折断符号"),
     };
 
     public static readonly TchSupportMatrix Instance = new();

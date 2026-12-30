@@ -312,6 +312,238 @@ public class TchOverlayStoreTests
         finally { Directory.Delete(projectDir, true); }
     }
 
+    private static TchOverlay OverlayWithOpening() => new(
+        Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+    {
+        Openings = new[]
+        {
+            new TchGeomRecord("286", "TCH_OPENING", "WINDOW", null,
+                new[]
+                {
+                    new TchGeomPolyline(new[]
+                    {
+                        (102323.86, 290007.94), (102323.86, 290107.94),
+                        (99623.86, 290107.94), (99623.86, 290007.94),
+                    }, true),
+                    new TchGeomPolyline(new[] { (0.0, 0.0), (1.0, 1.0) }, false),
+                }),
+        },
+    };
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsOpenings()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithOpening()));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.Walls);
+            Assert.Empty(loaded.DimRecords);
+            Assert.Empty(loaded.Texts);
+            TchGeomRecord opening = Assert.Single(loaded.Openings);
+            Assert.Equal("286", opening.Handle);
+            Assert.Equal("TCH_OPENING", opening.DxfClass);
+            Assert.Equal("WINDOW", opening.Layer);
+            Assert.Null(opening.Space);
+            Assert.Equal(2, opening.Polylines.Count);
+            Assert.True(opening.Polylines[0].Closed);
+            Assert.Equal(4, opening.Polylines[0].Points.Count);
+            Assert.Equal(99623.86, opening.Polylines[0].Points[2].X, 2);
+            Assert.Equal(290107.94, opening.Polylines[0].Points[2].Y, 2);
+            Assert.False(opening.Polylines[1].Closed);
+            Assert.Equal(2, opening.Polylines[1].Points.Count);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutOpenings_LoadsEmptyOpenings()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, SampleOverlay()));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("openings"); // 模拟 Batch 13 旧侧车
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Single(loaded.Walls);
+            Assert.Single(loaded.DimRecords);
+            Assert.Equal(21, loaded.Texts.Count);
+            Assert.Empty(loaded.Openings);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_ExplicitNullOpenings_TreatedAsEmptyOpenings()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithOpening()));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["openings"] = null;
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.Openings);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_InvalidOpeningEntries_ReturnsEmpty()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var corruptions = new (string Name, Action<JsonNode> Mutate)[]
+            {
+                ("null-element", root => root["openings"] = new JsonArray { null }),
+                ("blank-handle", root => root["openings"]![0]!["handle"] = "  "),
+                ("blank-class", root => root["openings"]![0]!["dxfClass"] = " "),
+                ("null-polylines", root => root["openings"]![0]!["polylines"] = null),
+                ("null-polyline", root => root["openings"]![0]!["polylines"] = new JsonArray { null }),
+            };
+            foreach (var (name, mutate) in corruptions)
+            {
+                Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithOpening()), name);
+                var root = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+                mutate(root);
+                File.WriteAllText(sidecarPath, root.ToJsonString());
+                Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty, name);
+            }
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    private static TchOverlay OverlayWithColumn() => new(
+        Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+    {
+        Columns = new[]
+        {
+            new TchGeomRecord("1169", "TCH_COLUMN", "COLUMN", null,
+                new[]
+                {
+                    new TchGeomPolyline(new[]
+                    {
+                        (-43131.69, 71307.94), (-42431.69, 71307.94),
+                        (-42431.69, 72007.94), (-43131.69, 72007.94),
+                    }, true),
+                    new TchGeomPolyline(new[] { (0.0, 0.0), (1.0, 1.0), (2.0, 2.0) }, false),
+                }),
+        },
+    };
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsColumns()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithColumn()));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.Walls);
+            Assert.Empty(loaded.DimRecords);
+            Assert.Empty(loaded.Texts);
+            Assert.Empty(loaded.Openings);
+            TchGeomRecord column = Assert.Single(loaded.Columns);
+            Assert.Equal("1169", column.Handle);
+            Assert.Equal("TCH_COLUMN", column.DxfClass);
+            Assert.Equal("COLUMN", column.Layer);
+            Assert.Null(column.Space);
+            Assert.Equal(2, column.Polylines.Count);
+            Assert.True(column.Polylines[0].Closed);
+            Assert.Equal(4, column.Polylines[0].Points.Count);
+            Assert.Equal(-43131.69, column.Polylines[0].Points[0].X, 2);
+            Assert.Equal(72007.94, column.Polylines[0].Points[3].Y, 2);
+            Assert.False(column.Polylines[1].Closed);
+            Assert.Equal(3, column.Polylines[1].Points.Count);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutColumns_LoadsEmptyColumns()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithColumn()));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("columns"); // 模拟 Batch 14 旧侧车
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.Columns);
+            Assert.Empty(loaded.Walls);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_ExplicitNullColumns_TreatedAsEmptyColumns()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithColumn()));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["columns"] = null;
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.Columns);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_InvalidColumnEntries_ReturnsEmpty()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var corruptions = new (string Name, Action<JsonNode> Mutate)[]
+            {
+                ("null-element", root => root["columns"] = new JsonArray { null }),
+                ("blank-handle", root => root["columns"]![0]!["handle"] = "  "),
+                ("blank-class", root => root["columns"]![0]!["dxfClass"] = " "),
+                ("null-polylines", root => root["columns"]![0]!["polylines"] = null),
+                ("null-polyline", root => root["columns"]![0]!["polylines"] = new JsonArray { null }),
+            };
+            foreach (var (name, mutate) in corruptions)
+            {
+                Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithColumn()), name);
+                var root = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+                mutate(root);
+                File.WriteAllText(sidecarPath, root.ToJsonString());
+                Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty, name);
+            }
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
     [Fact]
     public void Load_ExplicitNullTexts_TreatedAsEmptyTexts()
     {
@@ -328,6 +560,582 @@ public class TchOverlayStoreTests
 
             Assert.Single(loaded.Walls);
             Assert.Empty(loaded.Texts);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    private static TchOverlay OverlayWithCurtainWall() => new(
+        Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+    {
+        CurtainWalls = new[]
+        {
+            new TchGeomRecord("1299", "TCH_CURTAIN_WALL", "WALL", null,
+                new[]
+                {
+                    new TchGeomPolyline(new[]
+                    {
+                        (-49431.69, 62314.85), (-49400.0, 62280.0), (-49231.69, 62307.94),
+                    }, false),
+                    new TchGeomPolyline(new[] { (0.0, 0.0), (1.0, 1.0) }, false),
+                }),
+        },
+    };
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsCurtainWalls()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithCurtainWall()));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.Walls);
+            Assert.Empty(loaded.DimRecords);
+            Assert.Empty(loaded.Texts);
+            Assert.Empty(loaded.Openings);
+            Assert.Empty(loaded.Columns);
+            TchGeomRecord curtain = Assert.Single(loaded.CurtainWalls);
+            Assert.Equal("1299", curtain.Handle);
+            Assert.Equal("TCH_CURTAIN_WALL", curtain.DxfClass);
+            Assert.Equal("WALL", curtain.Layer);
+            Assert.Null(curtain.Space);
+            Assert.Equal(2, curtain.Polylines.Count);
+            Assert.False(curtain.Polylines[0].Closed);
+            Assert.Equal(3, curtain.Polylines[0].Points.Count);
+            Assert.Equal(-49431.69, curtain.Polylines[0].Points[0].X, 2);
+            Assert.Equal(62307.94, curtain.Polylines[0].Points[2].Y, 2);
+            Assert.Equal(2, curtain.Polylines[1].Points.Count);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutCurtainWalls_LoadsEmptyCurtainWalls()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithCurtainWall()));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("curtainWalls"); // 模拟 Batch 15 旧侧车
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.CurtainWalls);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_ExplicitNullCurtainWalls_TreatedAsEmptyCurtainWalls()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithCurtainWall()));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["curtainWalls"] = null;
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.CurtainWalls);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_InvalidCurtainWallEntries_ReturnsEmpty()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var corruptions = new (string Name, Action<JsonNode> Mutate)[]
+            {
+                ("null-element", root => root["curtainWalls"] = new JsonArray { null }),
+                ("blank-handle", root => root["curtainWalls"]![0]!["handle"] = "  "),
+                ("blank-class", root => root["curtainWalls"]![0]!["dxfClass"] = " "),
+                ("null-polylines", root => root["curtainWalls"]![0]!["polylines"] = null),
+                ("null-polyline", root => root["curtainWalls"]![0]!["polylines"] = new JsonArray { null }),
+            };
+            foreach (var (name, mutate) in corruptions)
+            {
+                Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithCurtainWall()), name);
+                var root = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+                mutate(root);
+                File.WriteAllText(sidecarPath, root.ToJsonString());
+                Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty, name);
+            }
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    private static TchOverlay OverlayWithSpace() => new(
+        Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+    {
+        Spaces = new[]
+        {
+            new TchGeomRecord("51B", "TCH_SPACE", "SPACE", null,
+                new[]
+                {
+                    new TchGeomPolyline(new[]
+                    {
+                        (107073.86, 171507.94), (107073.86, 106425.13),
+                        (170848.18, 106425.13), (170848.18, 171507.94),
+                    }, true),
+                    new TchGeomPolyline(new[] { (10.0, 10.0), (20.0, 10.0), (20.0, 20.0) }, true),
+                }),
+        },
+    };
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsSpaces()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithSpace()));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.Walls);
+            Assert.Empty(loaded.DimRecords);
+            Assert.Empty(loaded.Texts);
+            Assert.Empty(loaded.Openings);
+            Assert.Empty(loaded.Columns);
+            Assert.Empty(loaded.CurtainWalls);
+            TchGeomRecord space = Assert.Single(loaded.Spaces);
+            Assert.Equal("51B", space.Handle);
+            Assert.Equal("TCH_SPACE", space.DxfClass);
+            Assert.Equal("SPACE", space.Layer);
+            Assert.Null(space.Space);
+            Assert.Equal(2, space.Polylines.Count);
+            Assert.True(space.Polylines[0].Closed);
+            Assert.Equal(4, space.Polylines[0].Points.Count);
+            Assert.Equal(107073.86, space.Polylines[0].Points[0].X, 2);
+            Assert.Equal(171507.94, space.Polylines[0].Points[0].Y, 2);
+            Assert.Equal(3, space.Polylines[1].Points.Count);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutSpaces_LoadsEmptySpaces()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithSpace()));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("spaces"); // 模拟 Batch 16 旧侧车
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.Spaces);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_ExplicitNullSpaces_TreatedAsEmptySpaces()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithSpace()));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["spaces"] = null;
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.Spaces);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_InvalidSpaceEntries_ReturnsEmpty()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var corruptions = new (string Name, Action<JsonNode> Mutate)[]
+            {
+                ("null-element", root => root["spaces"] = new JsonArray { null }),
+                ("blank-handle", root => root["spaces"]![0]!["handle"] = "  "),
+                ("blank-class", root => root["spaces"]![0]!["dxfClass"] = " "),
+                ("null-polylines", root => root["spaces"]![0]!["polylines"] = null),
+                ("null-polyline", root => root["spaces"]![0]!["polylines"] = new JsonArray { null }),
+            };
+            foreach (var (name, mutate) in corruptions)
+            {
+                Assert.True(TchOverlayStore.Save(projectDir, source, OverlayWithSpace()), name);
+                var root = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+                mutate(root);
+                File.WriteAllText(sidecarPath, root.ToJsonString());
+                Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty, name);
+            }
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsLineStairs()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                LineStairs = new[]
+                {
+                    new TchGeomRecord("2D08", "TCH_LINESTAIR", "STAIR", null,
+                        new[]
+                        {
+                            new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 2340.0) }, false),
+                            new TchGeomPolyline(new[] { (0.0, 0.0), (1300.0, 0.0) }, false),
+                        }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord stair = Assert.Single(loaded.LineStairs);
+            Assert.Equal("2D08", stair.Handle);
+            Assert.Equal("TCH_LINESTAIR", stair.DxfClass);
+            Assert.Equal("STAIR", stair.Layer);
+            Assert.Equal(2, stair.Polylines.Count);
+            Assert.False(stair.Polylines[0].Closed);
+            Assert.Equal(2340.0, stair.Polylines[0].Points[1].Y, 6);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutLineStairs_LoadsEmptyLineStairs()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                LineStairs = new[]
+                {
+                    new TchGeomRecord("2D08", "TCH_LINESTAIR", "STAIR", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("lineStairs");
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.LineStairs);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsSlabs()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                Slabs = new[]
+                {
+                    new TchGeomRecord("52BA", "TCH_SLAB", "SLAB", null,
+                        new[]
+                        {
+                            new TchGeomPolyline(new[]
+                            {
+                                (0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0),
+                            }, true),
+                            new TchGeomPolyline(new[] { (10.0, 10.0), (20.0, 10.0), (20.0, 20.0) }, true),
+                        }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord slab = Assert.Single(loaded.Slabs);
+            Assert.Equal("52BA", slab.Handle);
+            Assert.Equal("TCH_SLAB", slab.DxfClass);
+            Assert.Equal("SLAB", slab.Layer);
+            Assert.Equal(2, slab.Polylines.Count);
+            Assert.True(slab.Polylines[0].Closed);
+            Assert.Equal(4, slab.Polylines[0].Points.Count);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutSlabs_LoadsEmptySlabs()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                Slabs = new[]
+                {
+                    new TchGeomRecord("52BA", "TCH_SLAB", "SLAB", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0), (10.0, 10.0) }, true) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("slabs");
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.Slabs);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsRuptures()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                Ruptures = new[]
+                {
+                    new TchGeomRecord("1106", "TCH_RUPTURE", "RUPTURE", null,
+                        new[]
+                        {
+                            new TchGeomPolyline(new[] { (0.0, 0.0), (37.5, 0.0), (463.93, 210.0) }, false),
+                            new TchGeomPolyline(new[] { (10.0, 10.0), (20.0, 20.0) }, false),
+                        }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord rupture = Assert.Single(loaded.Ruptures);
+            Assert.Equal("1106", rupture.Handle);
+            Assert.Equal("TCH_RUPTURE", rupture.DxfClass);
+            Assert.Equal("RUPTURE", rupture.Layer);
+            Assert.Equal(2, rupture.Polylines.Count);
+            Assert.False(rupture.Polylines[0].Closed);
+            Assert.Equal(3, rupture.Polylines[0].Points.Count);
+            Assert.Equal(463.93, rupture.Polylines[0].Points[2].X, 2);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutRuptures_LoadsEmptyRuptures()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                Ruptures = new[]
+                {
+                    new TchGeomRecord("1106", "TCH_RUPTURE", "RUPTURE", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("ruptures");
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.Ruptures);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    // —— Slabs / Ruptures / LineStairs 的「显式 null」与「非法元素整份降级」两档（镜像 Openings）——
+
+    private static TchOverlay SampleOverlayWithSlab() => SampleOverlay() with
+    {
+        Slabs = new[]
+        {
+            new TchGeomRecord("52BA", "TCH_SLAB", "SLAB", null,
+                new[]
+                {
+                    new TchGeomPolyline(new[]
+                    {
+                        (0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0),
+                    }, true),
+                }),
+        },
+    };
+
+    private static TchOverlay SampleOverlayWithRupture() => SampleOverlay() with
+    {
+        Ruptures = new[]
+        {
+            new TchGeomRecord("1106", "TCH_RUPTURE", "RUPTURE", null,
+                new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (37.5, 0.0), (463.93, 210.0) }, false) }),
+        },
+    };
+
+    private static TchOverlay SampleOverlayWithLineStair() => SampleOverlay() with
+    {
+        LineStairs = new[]
+        {
+            new TchGeomRecord("2D08", "TCH_LINESTAIR", "STAIR", null,
+                new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 2340.0) }, false) }),
+        },
+    };
+
+    [Theory]
+    [InlineData("slabs")]
+    [InlineData("ruptures")]
+    [InlineData("lineStairs")]
+    public void Load_ExplicitNullSlabsRupturesLineStairs_TreatedAsEmptyList(string key)
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            TchOverlay sample = key switch
+            {
+                "slabs" => SampleOverlayWithSlab(),
+                "ruptures" => SampleOverlayWithRupture(),
+                _ => SampleOverlayWithLineStair(),
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, sample));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node[key] = null;
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            // 显式 null → 该列表为空，但 overlay 本身非空（walls/dims/texts 仍载入）。
+            Assert.Empty(loaded.Slabs);
+            Assert.Empty(loaded.Ruptures);
+            Assert.Empty(loaded.LineStairs);
+            Assert.False(loaded.IsEmpty);
+            Assert.Single(loaded.Walls);
+            Assert.Single(loaded.DimRecords);
+            Assert.Equal(21, loaded.Texts.Count);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Theory]
+    [InlineData("slabs")]
+    [InlineData("ruptures")]
+    [InlineData("lineStairs")]
+    public void Load_InvalidSlabRuptureLineStairEntries_ReturnsEmpty(string key)
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var corruptions = new (string Name, Action<JsonNode> Mutate)[]
+            {
+                ("null-element", root => root[key] = new JsonArray { null }),
+                ("blank-handle", root => root[key]![0]!["handle"] = "  "),
+                ("blank-class", root => root[key]![0]!["dxfClass"] = " "),
+                ("null-polylines", root => root[key]![0]!["polylines"] = null),
+                ("null-polyline", root => root[key]![0]!["polylines"] = new JsonArray { null }),
+                ("null-point", root => root[key]![0]!["polylines"]![0]!["points"] = new JsonArray { null }),
+            };
+            foreach (var (name, mutate) in corruptions)
+            {
+                TchOverlay sample = key switch
+                {
+                    "slabs" => SampleOverlayWithSlab(),
+                    "ruptures" => SampleOverlayWithRupture(),
+                    _ => SampleOverlayWithLineStair(),
+                };
+                Assert.True(TchOverlayStore.Save(projectDir, source, sample), name);
+                var root = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+                mutate(root);
+                File.WriteAllText(sidecarPath, root.ToJsonString());
+                // 任一坏元素 → ToGeomRecord 抛 → Load 的 catch 兜住 → 整份降级为 Empty。
+                Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty, $"{key}/{name}");
+            }
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsSpaceHatchMetadata()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                Spaces = new[]
+                {
+                    new TchGeomRecord("51C", "TCH_SPACE", "SPACE", null,
+                        new[]
+                        {
+                            new TchGeomPolyline(new[]
+                            {
+                                (0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0),
+                            }, true),
+                            new TchGeomPolyline(new[]
+                            {
+                                (20.0, 20.0), (30.0, 20.0), (30.0, 30.0),
+                            }, true),
+                        })
+                    {
+                        Hatch = true,
+                        HatchFill = true,
+                        HatchScale = 25.0,
+                        HatchAngleRad = 0.5,
+                        HatchTrueColor = 0xC0112233u,
+                        HatchLayer = "HATCH",
+                    },
+                },
+            };
+
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord space = Assert.Single(loaded.Spaces);
+            Assert.True(space.Hatch);
+            Assert.True(space.HatchFill);
+            Assert.Equal(25.0, space.HatchScale);
+            Assert.Equal(0.5, space.HatchAngleRad);
+            Assert.Equal(0xC0112233u, space.HatchTrueColor);
+            Assert.Equal("HATCH", space.HatchLayer);
+            Assert.Equal(2, space.Polylines.Count);
         }
         finally { Directory.Delete(projectDir, true); }
     }

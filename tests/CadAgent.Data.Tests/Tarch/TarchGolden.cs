@@ -42,6 +42,15 @@ public static class TarchSpecimens
     public static string? ArchS1() => Exists("outputs", "spike-xindu", "drawings", "arch", "1114-建施-低碳中心+洗车房__t8_t8_t8.dwg");
     public static string? ArchS2() => Exists("outputs", "spike-xindu", "drawings", "arch", "20240927-建筑-总平面图_t8.dwg");
     public static string? ArchS3() => Exists("outputs", "spike-xindu", "drawings", "arch", "20241031-建筑-公交停车楼-平面图_t8.dwg");
+
+    // —— tch-extra 补充标本（Batch 23 四个新分支的真实数据覆盖；缺失返回 null 由 SkippableFact Skip）——
+
+    public static string? TchExtraArch1p0928() => Exists("outputs", "specimens", "tch-extra", "arch-1p-0928.dwg");
+    public static string? TchExtraArchB1718() => Exists("outputs", "specimens", "tch-extra", "arch-b17-18.dwg");
+    public static string? TchExtraArchB1737() => Exists("outputs", "specimens", "tch-extra", "arch-b17-37.dwg");
+    public static string? TchExtraArchJt19() => Exists("outputs", "specimens", "tch-extra", "arch-jt-19.dwg");
+    public static string? TchExtraStruct2pStair() => Exists("outputs", "specimens", "tch-extra", "struct-2p-stair.dwg");
+    public static string? ElecNotext() => Exists("outputs", "specimens", "tch-extra", "elec-notext.dwg");
 }
 
 /// <summary>零分母标本断言：该类载荷数与 overlay 记录数必须均为 0。</summary>
@@ -56,13 +65,14 @@ internal static class TarchSpecimenZeroAssert
         {
             if (string.Equals(p.DxfClassName, dxfClass, StringComparison.OrdinalIgnoreCase)) payloads++;
         }
-        Assert.True(payloads == 0, $"{label}: {dxfClass} payloads={payloads}");
+        // label / dxfClass 保留在参数里供调用点定位；断言本身用值对比形态（避免 Assert.True(x == y) 坏样板）。
+        Assert.Equal(0, payloads);
         TchOverlay overlay = TchOverlayDecoder.Decode(reader.TchPayloads.Items, doc);
         int records = 0;
         foreach (var t in overlay.Texts)
         {
             if (string.Equals(t.DxfClass, dxfClass, StringComparison.OrdinalIgnoreCase)) records++;
         }
-        Assert.True(records == 0, $"{label}: {dxfClass} overlay records={records}");
+        Assert.Equal(0, records);
     }
 }
