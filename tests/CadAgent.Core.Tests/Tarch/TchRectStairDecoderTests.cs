@@ -234,12 +234,27 @@ public class TchRectStairDecoderTests
     }
 
     [Fact]
+    public void Decode_ConnectRailDisabled_EmitsSeparateRails()
+    {
+        TchRectStairGeom? g = TchRectStairDecoder.Decode(BuildLegacy(flags: Flags & ~0x20000u), null);
+        Assert.NotNull(g);
+        Assert.Equal(Flags & ~0x20000u, g!.Flags);
+        Assert.True(g.HandrailPolylines.Count >= 2);
+        Assert.All(g.HandrailPolylines, pl =>
+        {
+            Assert.True(pl.Count >= 2);
+            Assert.All(pl, p => Assert.True(double.IsFinite(p.X) && double.IsFinite(p.Y)));
+        });
+        Assert.True(g.HandrailSegments.Count >= 1);
+    }
+
+    [Fact]
     public void Decode_InvalidOrUnsupported_FailClosed()
     {
         Assert.Null(TchRectStairDecoder.Decode(null, null));
         Assert.Null(TchRectStairDecoder.Decode(Array.Empty<byte>(), null));
         Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 8u), null)); // arcPlatform 未支持
-        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(flags: Flags & ~0x20000u), null)); // connectRail=false 未支持
+        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 0x400000u), null)); // double evaRadius 未支持
         Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(slab: 0), null));
         Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(steps1: 1), null));
         Assert.Null(TchRectStairDecoder.Decode(BuildLegacy().Take(120).ToArray(), null));

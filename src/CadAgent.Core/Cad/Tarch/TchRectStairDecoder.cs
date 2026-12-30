@@ -248,7 +248,6 @@ public static class TchRectStairDecoder
     {
         const uint allowedFlags = 0x60607u; // bit0/1/2/9/10/17/18（onGround/ascent/slant/manual/arrow/connectRail/showSlab）
         if ((flags & ~allowedFlags) != 0) return null; // arcPlatform/outRail/侧梁/双 evaRadius 等仍 fail-closed
-        if ((flags & 0x20000u) == 0) return null; // connectRail=0 的分体栏杆路径无标本 fail-closed
         if (!Finite(ox, oy, oz, rotation, stepHeight, treadWidth, stairWidth1, stairWidth2,
                 mStairWidth, cutElevation, breakAngle, slab1, slab2, totalWidth,
                 handrailD218, handrailD220, handrailD1b0)) return null;
@@ -465,7 +464,10 @@ public static class TchRectStairDecoder
         double dVar16 = len1 > 0 ? (dVar13 / len1) * dVar15 : 0;
         double dVar22;
         double z = oz;
+        bool connectRail = (flags & 0x20000u) != 0;
         var path = new List<Pt>();
+        var path1 = new List<Pt>();
+        var path2 = new List<Pt>();
         dVar15 = len2;
 
         if (kind == 2)
@@ -484,6 +486,7 @@ public static class TchRectStairDecoder
                     p = Polar(p, down, dVar13 - 0.5 * d1b0);
                 }
                 path.Add(p);
+                if (!connectRail) path1.Add(p);
             }
         }
         else
@@ -508,6 +511,7 @@ public static class TchRectStairDecoder
                     if (startSide == 0) dVar15 += Pi;
                     p = Polar(p, dVar15, (totalWidth - (stairWidth2 + stairWidth1)) + dVar19 + dVar19);
                     path.Add(p);
+                    if (!connectRail) path1.Add(p);
                 }
                 else
                 {
@@ -527,6 +531,7 @@ public static class TchRectStairDecoder
             {
                 if (dVar13 < d1b0) p = Polar(p, down, dVar13 - 0.5 * d1b0);
                 path.Add(p);
+                if (!connectRail) path1.Add(p);
             }
             else
             {
@@ -534,12 +539,15 @@ public static class TchRectStairDecoder
                 if (dVar13 <= dVar2 + Eps)
                 {
                     path.Add(p);
+                    if (!connectRail) path1.Add(p);
                 }
                 else
                 {
                     path.Add(p);
+                    if (!connectRail) path1.Add(p);
                     p = Polar(p, rotation + HalfPi, dVar13 - dVar2);
                     path.Add(p);
+                    if (!connectRail) path1.Add(p);
                 }
             }
         }
@@ -558,11 +566,13 @@ public static class TchRectStairDecoder
             {
                 p = Polar(p, rotation + HalfPi, dVar2 + len1);
                 path.Add(p);
+                if (!connectRail) path1.Add(p);
                 p = Polar(p, rotation + HalfPi, dVar14 - dVar2);
                 z = (stepHeight * steps1 + oz) - dVar3 + dVar16;
             }
             dVar22 = dVar16;
             path.Add(p);
+            if (!connectRail) path1.Add(p);
         }
 
         // lines 458-500 slab-difference shape nodes
@@ -574,12 +584,15 @@ public static class TchRectStairDecoder
                 var last = path[^1];
                 var p = Polar(last, ang, (totalWidth - (stairWidth2 + stairWidth1)) + dVar19 + dVar19);
                 path.Add(p);
+                if (!connectRail) path2.Add(p);
             }
         }
         else
         {
             var last = path[^1];
-            path.Add(Polar(last, rotation + HalfPi, size1 - size2));
+            var p = Polar(last, rotation + HalfPi, size1 - size2);
+            path.Add(p);
+            if (!connectRail) path1.Add(p);
         }
 
         // lines 501-570
@@ -595,9 +608,11 @@ public static class TchRectStairDecoder
             {
                 p = Polar(p, rotation + HalfPi, dVar2);
                 path.Add(p);
+                if (!connectRail) path2.Add(p);
                 p = Polar(p, rotation + HalfPi, dVar14 - dVar2);
             }
             path.Add(p);
+            if (!connectRail) path2.Add(p);
             dVar22 = dVar19;
             if (startSide == 0) dVar22 = stairWidth2 - dVar19;
             p = Polar(o2, rotation + Pi, dVar22);
@@ -611,37 +626,69 @@ public static class TchRectStairDecoder
             {
                 p = Polar(p, down, dVar2 + len2);
                 path.Add(p);
+                if (!connectRail) path2.Add(p);
                 p = Polar(p, down, dVar22 - dVar2);
             }
             path.Add(p);
+            if (!connectRail) path2.Add(p);
         }
 
         if (kind == 2)
         {
             double ang = startSide == 0 ? rotation + Pi : rotation;
             var last = path[^1];
-            path.Add(Polar(last, ang, (totalWidth - stairWidth2) + dVar19));
+            var p = Polar(last, ang, (totalWidth - stairWidth2) + dVar19);
+            path.Add(p);
+            if (!connectRail) path2.Add(p);
         }
 
-        var baseline = CompressPath(path);
+        int sectPos = kind == 2 ? -1 : GetSectStairPos(isAscent, steps1, steps2, stepHeight, cutElevation);
+        double halfW = 30.0; // TDbHandRail ctor +0x200 默认 60mm（SetStyle 不覆盖）
+        if (connectRail)
+        {
+            EmitRail(CompressPath(path), kind == 0 && (sectPos == 0 || sectPos == 1),
+                kind == 0 ? (sectPos == 0 ? o1 : o2) : o1,
+                kind == 0 ? (sectPos == 0 ? rotation : rotation + Pi) : rotation,
+                kind == 0 ? (sectPos == 0 ? stairWidth1 : stairWidth2) : stairWidth1,
+                kind == 0 ? (sectPos == 0 ? len1 : len2) : len1,
+                sectPos == 0 ? c1Start : c2Start, sectPos == 0 ? c1End : c2End,
+                halfW, polys, segs);
+        }
+        else
+        {
+            var base1 = CompressPath(path1);
+            EmitClipRail(base1, kind == 0 && sectPos == 0, o1, rotation, stairWidth1, len1,
+                c1Start, c1End, halfW, polys, segs);
+            if (kind != 0 || sectPos > 0)
+            {
+                var base2 = CompressPath(path2);
+                EmitClipRail(base2, kind == 0 && sectPos == 1, o2, rotation + Pi, stairWidth2, len2,
+                    c2Start, c2End, halfW, polys, segs);
+            }
+        }
+    }
+
+    private static void EmitClipRail(
+        List<Pt> baseline, bool clip, Pt co, double crot, double cwidth, double clen,
+        double cstart, double cend, double halfW,
+        List<IReadOnlyList<(double X, double Y)>> polys,
+        List<IReadOnlyList<(double X, double Y)>> segs)
+    {
+        EmitRail(baseline, clip, co, crot, cwidth, clen, cstart, cend, halfW, polys, segs);
+    }
+
+    private static void EmitRail(
+        List<Pt> baseline, bool clip, Pt co, double crot, double cwidth, double clen,
+        double cstart, double cend, double halfW,
+        List<IReadOnlyList<(double X, double Y)>> polys,
+        List<IReadOnlyList<(double X, double Y)>> segs)
+    {
         if (baseline.Count < 2) return;
-        double width = 60.0; // TDbHandRail ctor +0x200 默认 60mm（SetStyle 不覆盖）
-        const double halfW = 30.0;
-        if (width <= 0) return;
         var off1 = OffsetPolyline(baseline, -halfW);
         var off2 = OffsetPolyline(baseline, +halfW);
         if (off1.Count < 2 || off2.Count < 2) return;
-        // 2DFlag=2 的剖面裁剪（kind==0 且 sectPos 0/1；child 2DFlag=2 时 handrail 被剖切线裁剪）
-        int sectPos = kind == 2 ? -1 : GetSectStairPos(isAscent, steps1, steps2, stepHeight, cutElevation);
-        bool clipped = kind == 0 && (sectPos == 0 || sectPos == 1);
-        if (clipped)
+        if (clip)
         {
-            Pt co = sectPos == 0 ? o1 : o2;
-            double crot = sectPos == 0 ? rotation : rotation + Pi;
-            double cwidth = sectPos == 0 ? stairWidth1 : stairWidth2;
-            double clen = sectPos == 0 ? len1 : len2;
-            double cstart = sectPos == 0 ? c1Start : c2Start;
-            double cend = sectPos == 0 ? c1End : c2End;
             var side1 = Polar(co, crot, cwidth);
             var A = Polar(co, crot + HalfPi, clen * cstart);
             var B = Polar(side1, crot + HalfPi, clen * cend);
@@ -654,7 +701,7 @@ public static class TchRectStairDecoder
                 segs.Add(new[] { (off1[0].X, off1[0].Y), (off2[0].X, off2[0].Y) });
             }
         }
-        else if (off1.Count >= 2 && off2.Count >= 2)
+        else
         {
             polys.Add(ToPoints(off1));
             polys.Add(ToPoints(off2));
