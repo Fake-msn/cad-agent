@@ -17,13 +17,17 @@ public sealed record TchWritebackOutcome(bool Ok, string? Reason, int TchWritten
 
 /// <summary>
 /// 天正 TCH 写回服务（P1，Task 4：identity 往返；Task 5：接入往返保真门禁①②；
-/// Task 6：按计划等长改写 TCH_DIMENSION2 明文 double 字段并经门禁①②产出新文件）。
+/// Task 6：按计划等长改写 TCH_DIMENSION2 明文 double 字段并经门禁①②产出新文件；
+/// Task 7：可注入门禁③（真机验证门）——注入时任何未验证/修复框/计数不符均阻断交付）。
 /// 路线：Gate 0 裁定整文件重写（AcDbObjects 走 LZ77 压缩，原位补丁否决）。
 /// 不变量：源 DWG 只读（先复制到临时副本再读；写前写后各记一次源 SHA256）；
 /// 写侧 TCH 载荷按句柄原样带过；任何异常/闸口不满足即 fail-closed 且不产出目标文件。
 /// 门禁（Task 5）：再读回输出后必须过 <see cref="TchRoundTripGate.Evaluate"/>
 ///（载荷级①②）与 <see cref="TchRoundTripGate.EvaluateDocuments"/>（非 TCH 文档级，R-G0-d），
 /// 不通过则 Ok=false 且目标路径不落任何文件。
+/// 门禁③（Task 7）：经 <c>liveVerify</c> 委托注入（真机验证在 Adapters.Acad 的 TchLiveVerifier 实现，
+/// 本程序集不引用它）；未注入时不做真机验证、行为与既有一致。注入后仅
+/// <see cref="TchLiveVerdict.Verified"/>=true 且 <see cref="TchLiveVerdict.Blocked"/>=false 才放行。
 /// </summary>
 public static class TchWritebackService
 {
@@ -31,6 +35,13 @@ public static class TchWritebackService
 	public static TchWritebackOutcome WriteIdentity(string sourceDwg, string outputDwg)
 	{
 		return Write(sourceDwg, outputDwg);
+	}
+
+	/// <summary>identity 往返（带门禁③ 注入：Task 7）；不注入时与两参重载等价。</summary>
+	public static TchWritebackOutcome WriteIdentity(
+		string sourceDwg, string outputDwg, Func<string, TchLiveVerdict>? liveVerify)
+	{
+		return Write(sourceDwg, outputDwg, liveVerify: liveVerify);
 	}
 
 	/// <summary>
@@ -49,8 +60,20 @@ public static class TchWritebackService
 		return Write(sourceDwg, outputDwg, plans);
 	}
 
+	/// <summary>按计划写回（带门禁③ 注入：Task 7）；不注入时与三参重载等价（空计划走 identity）。</summary>
+	public static TchWritebackOutcome WriteWithPlan(
+		string sourceDwg, string outputDwg, IReadOnlyList<TchWritebackPlan> plans,
+		Func<string, TchLiveVerdict>? liveVerify)
+	{
+		if (plans is null || plans.Count == 0)
+			return WriteIdentity(sourceDwg, outputDwg, liveVerify);
+
+		return Write(sourceDwg, outputDwg, plans, liveVerify);
+	}
+
 	private static TchWritebackOutcome Write(
-		string sourceDwg, string outputDwg, IReadOnlyList<TchWritebackPlan>? plans = null)
+		string sourceDwg, string outputDwg, IReadOnlyList<TchWritebackPlan>? plans = null,
+		Func<string, TchLiveVerdict>? liveVerify = null)
 	{
 		if (string.IsNullOrWhiteSpace(sourceDwg) || !File.Exists(sourceDwg))
 			return new TchWritebackOutcome(false, $"源 DWG 不存在（只读不变量）：{sourceDwg}", 0, 0);
@@ -162,6 +185,34 @@ public static class TchWritebackService
 				written = payloads.Count(p => outHandles.Contains(p.Handle));
 			}
 
+			// 门禁③（Task 7）：真机验证门。仅在调用方注入 liveVerify 时启用；未注入=不做真机验证
+			//（既有行为不变，由调用方自行决定是否交付）。注入后必须在 File.Move 之前判定：
+			// Verified=true 且 Blocked=false 才放行，其余（含不可用/检测到修复框/计数不符/超时）
+			// 一律 fail-closed —— 门禁不降级，未验证不得记为通过，目标路径不落任何文件。
+			if (liveVerify is not null)
+			{
+				TchLiveVerdict verdict;
+				try
+				{
+					verdict = liveVerify(tempOutput);
+				}
+				catch (Exception ex)
+				{
+					verdict = TchLiveVerdict.Unverified(
+						$"门禁③调用异常（{ex.GetType().Name}: {ex.Message}），未验证即阻断");
+				}
+				if (verdict is null)
+					verdict = TchLiveVerdict.Unverified("门禁③返回空判定（fail-closed），未验证即阻断");
+
+				if (!verdict.Verified || verdict.Blocked)
+				{
+					return new TchWritebackOutcome(
+						false,
+						$"门禁③失败（真机验证门，未通过即阻断交付）：{describeLiveVerdict(verdict)}",
+						0, expected);
+				}
+			}
+
 			// 通过全部闸口才落目标路径（原子替换；此前目标路径不存在半成品）
 			File.Move(tempOutput, outputDwg, overwrite: true);
 
@@ -194,6 +245,23 @@ public static class TchWritebackService
 		string detail = string.Join("; ", failures.Take(8))
 			+ (failures.Count > 8 ? $" …（共 {failures.Count} 项）" : string.Empty);
 		return new TchWritebackOutcome(false, $"门禁①②失败：{detail}", 0, expected);
+	}
+
+	/// <summary>
+	/// 门禁③ 判定明细拼装（internals 可见供测试直钉）：把 <see cref="TchLiveVerdict.Notes"/> 拼成
+	/// Reason 后缀；Notes 为空时按 Verified/Blocked 兜底为非空文本（Reason 必非空契约）。
+	/// </summary>
+	internal static string describeLiveVerdict(TchLiveVerdict verdict)
+	{
+		IReadOnlyList<string> notes = verdict.Notes ?? Array.Empty<string>();
+		string detail = string.Join("; ", notes.Where(n => !string.IsNullOrWhiteSpace(n)).Take(8));
+		if (string.IsNullOrWhiteSpace(detail))
+			detail = verdict.Verified ? "已人工判定阻断" : "未验证（真机门返回无明细）";
+		if (notes.Count > 8)
+			detail += $" …（共 {notes.Count} 项）";
+		if (verdict.EntityCount is int count)
+			detail += $"[实体计数 {count}]";
+		return detail;
 	}
 
 	// —— Task 6：计划 → 等长位级补丁 ——
