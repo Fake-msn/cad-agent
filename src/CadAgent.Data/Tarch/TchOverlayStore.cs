@@ -28,6 +28,8 @@ public static class TchOverlayStore
         IReadOnlyList<WallDto>? Handrails = null, IReadOnlyList<WallDto>? CableTrays = null,
         IReadOnlyList<WallDto>? EFittings = null,
         IReadOnlyList<WallDto>? Pipes = null, IReadOnlyList<WallDto>? PipeFittings = null,
+        IReadOnlyList<WallDto>? PipeValves = null, IReadOnlyList<WallDto>? Flanges = null,
+        IReadOnlyList<WallDto>? DoubleLinePipes = null,
         bool? ConfigMissing = null);
 
     /// <summary>写入侧车标（"CadAgent/&lt;版本&gt;"）：仅可观测；载入忽略，不参与信任判定。</summary>
@@ -148,12 +150,28 @@ public static class TchOverlayStore
             {
                 foreach (WallDto pf in sc.PipeFittings) pipeFittings.Add(ToGeomRecord(pf));
             }
+            var pipeValves = new List<TchGeomRecord>();
+            if (sc.PipeValves is not null)
+            {
+                foreach (WallDto pv in sc.PipeValves) pipeValves.Add(ToGeomRecord(pv));
+            }
+            var flanges = new List<TchGeomRecord>();
+            if (sc.Flanges is not null)
+            {
+                foreach (WallDto fl in sc.Flanges) flanges.Add(ToGeomRecord(fl));
+            }
+            var doubleLinePipes = new List<TchGeomRecord>();
+            if (sc.DoubleLinePipes is not null)
+            {
+                foreach (WallDto dp in sc.DoubleLinePipes) doubleLinePipes.Add(ToGeomRecord(dp));
+            }
             return new TchOverlay(walls, sc.DimRecords)
             {
                 Texts = texts, Openings = openings, Columns = columns, CurtainWalls = curtainWalls,
                 Spaces = spaces, Ruptures = ruptures, Slabs = slabs, LineStairs = lineStairs, RectStairs = rectStairs,
                 Handrails = handrails, CableTrays = cableTrays, EFittings = efittings,
                 Pipes = pipes, PipeFittings = pipeFittings,
+                PipeValves = pipeValves, Flanges = flanges, DoubleLinePipes = doubleLinePipes,
                 ConfigMissing = sc.ConfigMissing ?? false,
             };
         }
@@ -225,6 +243,9 @@ public static class TchOverlayStore
                 overlay.EFittings.Select(ToWallDto).ToList(),
                 overlay.Pipes.Select(ToWallDto).ToList(),
                 overlay.PipeFittings.Select(ToWallDto).ToList(),
+                overlay.PipeValves.Select(ToWallDto).ToList(),
+                overlay.Flanges.Select(ToWallDto).ToList(),
+                overlay.DoubleLinePipes.Select(ToWallDto).ToList(),
                 overlay.ConfigMissing ? true : null);
             string tmp = p + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(sc, TarchJson.Opts));

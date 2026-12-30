@@ -1088,4 +1088,50 @@ public class TchRenderItemsTests
         Assert.Equal((-400.024, -499.984), pipe.Points[0]);
         Assert.Equal((-270.024, -499.989), pipe.Points[1]);
     }
+
+    [Fact]
+    public void Build_PipeValveAndFlangePointsSkipped_DoubleLinePipeThreePolylinesInjected_BlockScopedSkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            PipeValves = new[]
+            {
+                new TchGeomRecord("24B3", "TCH_PIPEVALVE", "PIPE", null,
+                    new[] { new TchGeomPolyline(new[] { (26199.99, 543.78) }, false) }),
+            },
+            Flanges = new[]
+            {
+                new TchGeomRecord("5D39", "TCH_FLANGE", "PIPE", null,
+                    new[] { new TchGeomPolyline(new[] { (26199.69, -308526.97) }, false) }),
+            },
+            DoubleLinePipes = new[]
+            {
+                new TchGeomRecord("5D36", "TCH_DOUBLELINEPIPE", "PIPE", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 100.0) }, false),
+                        new TchGeomPolyline(new[] { (-150.0, 0.0), (-150.0, 100.0) }, false),
+                        new TchGeomPolyline(new[] { (150.0, 0.0), (150.0, 100.0) }, false),
+                    }),
+                new TchGeomRecord("5D6D", "TCH_DOUBLELINEPIPE", "PIPE", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0) }, false) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(3, items.Count);
+        Assert.Equal(new[] { "tch:5D36:0", "tch:5D36:1", "tch:5D36:2" }, items.Select(i => i.Handle).ToArray());
+        Assert.All(items, i =>
+        {
+            Assert.Equal(RenderKind.Polyline, i.Kind);
+            Assert.Equal("PIPE", i.Layer);
+            Assert.False(i.Closed);
+            Assert.True(i.Locked);
+            Assert.Equal(2, i.Points.Count);
+        });
+        Assert.Equal((0.0, 0.0), items[0].Points[0]);
+        Assert.Equal((-150.0, 100.0), items[1].Points[1]);
+        Assert.Equal((150.0, 100.0), items[2].Points[1]);
+    }
 }

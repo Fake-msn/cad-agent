@@ -40,14 +40,15 @@ public class TchSessionSupportMatrixTests
         // 「overlay 为空却声称已点亮」的反 fail-closed 变异（IsSupported 绕过 produced.Contains）
         // 对那 4 类不会变红。
         IReadOnlyList<TchSupportEntry> lit = TchSupportMatrix.Instance.Supported;
-        Assert.Equal(29, lit.Count);
+        Assert.Equal(32, lit.Count);
         foreach (TchSupportEntry e in lit)
         {
             Assert.False(matrix.IsSupported(e.DxfClassName), e.DxfClassName);
         }
 
         // 显式点名本波补上的 4 类（判别力缺口 M1 的原始形态）+ Batch 24 点亮的 TCH_RECTSTAIR + Task 1 TCH_HANDRAIL
-        // + Task 2 TCH_CABLETRY + Task 3 TCH_EFITTING + Task 4a TCH_PIPE / TCH_PIPEFITTING。
+        // + Task 2 TCH_CABLETRY + Task 3 TCH_EFITTING + Task 4a TCH_PIPE / TCH_PIPEFITTING
+        // + Task 4b TCH_PIPEVALVE / TCH_FLANGE / TCH_DOUBLELINEPIPE。
         Assert.False(matrix.IsSupported("TCH_SPACE"));
         Assert.False(matrix.IsSupported("TCH_RUPTURE"));
         Assert.False(matrix.IsSupported("TCH_SLAB"));
@@ -58,6 +59,9 @@ public class TchSessionSupportMatrixTests
         Assert.False(matrix.IsSupported("TCH_EFITTING"));
         Assert.False(matrix.IsSupported("TCH_PIPE"));
         Assert.False(matrix.IsSupported("TCH_PIPEFITTING"));
+        Assert.False(matrix.IsSupported("TCH_PIPEVALVE"));
+        Assert.False(matrix.IsSupported("TCH_FLANGE"));
+        Assert.False(matrix.IsSupported("TCH_DOUBLELINEPIPE"));
         Assert.False(matrix.IsSupported(null!));
     }
 
@@ -781,6 +785,74 @@ public class TchSessionSupportMatrixTests
         Assert.True(matrix.IsSupported("TCH_PIPEFITTING"));
         Assert.False(matrix.IsSupported("TCH_PIPE"));
         Assert.False(matrix.IsSupported("TCH_EFITTING"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+    }
+
+    [Fact]
+    public void For_PipeValveOverlay_LightsOnlyPipeValve()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            PipeValves = new[]
+            {
+                new TchGeomRecord("24B3", "TCH_PIPEVALVE", "PIPE", null,
+                    new[] { new TchGeomPolyline(new[] { (26199.99, 543.78) }, false) }),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_PIPEVALVE"));
+        Assert.False(matrix.IsSupported("TCH_PIPE"));
+        Assert.False(matrix.IsSupported("TCH_FLANGE"));
+        Assert.False(matrix.IsSupported("TCH_DOUBLELINEPIPE"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+    }
+
+    [Fact]
+    public void For_FlangeOverlay_LightsOnlyFlange()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Flanges = new[]
+            {
+                new TchGeomRecord("5D39", "TCH_FLANGE", "PIPE", null,
+                    new[] { new TchGeomPolyline(new[] { (26199.69, -308526.97) }, false) }),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_FLANGE"));
+        Assert.False(matrix.IsSupported("TCH_PIPEVALVE"));
+        Assert.False(matrix.IsSupported("TCH_PIPE"));
+        Assert.False(matrix.IsSupported("TCH_DOUBLELINEPIPE"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+    }
+
+    [Fact]
+    public void For_DoubleLinePipeOverlay_LightsOnlyDoubleLinePipe()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            DoubleLinePipes = new[]
+            {
+                new TchGeomRecord("5D36", "TCH_DOUBLELINEPIPE", "PIPE", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 100.0) }, false),
+                        new TchGeomPolyline(new[] { (-50.0, 0.0), (-50.0, 100.0) }, false),
+                        new TchGeomPolyline(new[] { (50.0, 0.0), (50.0, 100.0) }, false),
+                    }),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_DOUBLELINEPIPE"));
+        Assert.False(matrix.IsSupported("TCH_PIPE"));
+        Assert.False(matrix.IsSupported("TCH_PIPEVALVE"));
+        Assert.False(matrix.IsSupported("TCH_FLANGE"));
         Assert.False(matrix.IsSupported("TCH_WALL"));
     }
 }

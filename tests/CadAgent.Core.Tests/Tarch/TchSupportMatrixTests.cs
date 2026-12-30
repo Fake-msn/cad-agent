@@ -35,6 +35,12 @@ public class TchSupportMatrixTests
     [InlineData(" tch_pipe ", true)]
     [InlineData("TCH_PIPEFITTING", true)]
     [InlineData(" tch_pipefitting ", true)]
+    [InlineData("TCH_PIPEVALVE", true)]
+    [InlineData(" tch_pipevalve ", true)]
+    [InlineData("TCH_FLANGE", true)]
+    [InlineData(" tch_flange ", true)]
+    [InlineData("TCH_DOUBLELINEPIPE", true)]
+    [InlineData(" tch_doublelinepipe ", true)]
     [InlineData("TCH_TEXT", true)]
     [InlineData("TCH_MULTILEADER", true)]
     [InlineData("TCH_DRAWINGNAME", true)]
@@ -64,11 +70,11 @@ public class TchSupportMatrixTests
     }
 
     [Fact]
-    public void Instance_ImplementsISupportMatrix_WithTwentyNineLitEntriesAndEvidence()
+    public void Instance_ImplementsISupportMatrix_WithThirtyTwoLitEntriesAndEvidence()
     {
         Assert.IsAssignableFrom<ISupportMatrix>(TchSupportMatrix.Instance);
         IReadOnlyList<TchSupportEntry> lit = TchSupportMatrix.Instance.Supported;
-        Assert.Equal(29, lit.Count);
+        Assert.Equal(32, lit.Count);
         Assert.Contains(lit, e => e.DxfClassName == "TCH_WALL" && e.Decoder.Length > 0 && e.Evidence.Length > 0);
         Assert.Contains(lit, e => e.DxfClassName == "TCH_DIMENSION2" && e.Decoder.Length > 0 && e.Evidence.Length > 0);
         Assert.Contains(lit, e => e.DxfClassName == "TCH_TEXT" && e.Decoder == "TchTextDecoder" && e.Evidence.Contains("882/882"));
@@ -100,5 +106,8 @@ public class TchSupportMatrixTests
         Assert.Contains(lit, e => e.DxfClassName == "TCH_EFITTING" && e.Decoder == "TchEFittingDecoder" && e.Evidence.Contains("19/19"));
         Assert.Contains(lit, e => e.DxfClassName == "TCH_PIPE" && e.Decoder == "TchPipeDecoder" && e.Evidence.Contains("15/15"));
         Assert.Contains(lit, e => e.DxfClassName == "TCH_PIPEFITTING" && e.Decoder == "TchPipeFittingDecoder" && e.Evidence.Contains("35/35"));
+        Assert.Contains(lit, e => e.DxfClassName == "TCH_PIPEVALVE" && e.Decoder == "TchPipeValveDecoder" && e.Evidence.Contains("4/4"));
+        Assert.Contains(lit, e => e.DxfClassName == "TCH_FLANGE" && e.Decoder == "TchFlangeDecoder" && e.Evidence.Contains("4/4"));
+        Assert.Contains(lit, e => e.DxfClassName == "TCH_DOUBLELINEPIPE" && e.Decoder == "TchDoubleLinePipeDecoder" && e.Evidence.Contains("2/2"));
     }
 }

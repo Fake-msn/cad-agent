@@ -1502,4 +1502,146 @@ public class TchOverlayStoreTests
         }
         finally { Directory.Delete(projectDir, true); }
     }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsPipeValvesFlangesAndDoubleLinePipes()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                PipeValves = new[]
+                {
+                    new TchGeomRecord("24B3", "TCH_PIPEVALVE", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (26199.99, 543.78) }, false) }),
+                },
+                Flanges = new[]
+                {
+                    new TchGeomRecord("5D39", "TCH_FLANGE", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (26199.69, -308526.97) }, false) }),
+                },
+                DoubleLinePipes = new[]
+                {
+                    new TchGeomRecord("5D36", "TCH_DOUBLELINEPIPE", "PIPE", null,
+                        new[]
+                        {
+                            new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 100.0) }, false),
+                            new TchGeomPolyline(new[] { (-50.0, 0.0), (-50.0, 100.0) }, false),
+                            new TchGeomPolyline(new[] { (50.0, 0.0), (50.0, 100.0) }, false),
+                        }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord valve = Assert.Single(loaded.PipeValves);
+            Assert.Equal("24B3", valve.Handle);
+            Assert.Equal("TCH_PIPEVALVE", valve.DxfClass);
+            Assert.Single(valve.Polylines);
+            Assert.Single(valve.Polylines[0].Points);
+            TchGeomRecord flange = Assert.Single(loaded.Flanges);
+            Assert.Equal("5D39", flange.Handle);
+            Assert.Equal("TCH_FLANGE", flange.DxfClass);
+            Assert.Single(flange.Polylines[0].Points);
+            TchGeomRecord dlp = Assert.Single(loaded.DoubleLinePipes);
+            Assert.Equal("5D36", dlp.Handle);
+            Assert.Equal("TCH_DOUBLELINEPIPE", dlp.DxfClass);
+            Assert.Equal(3, dlp.Polylines.Count);
+            Assert.Equal(2, dlp.Polylines[0].Points.Count);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutPipeValvesFlangesAndDoubleLinePipes_LoadsEmpty()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                PipeValves = new[]
+                {
+                    new TchGeomRecord("24B3", "TCH_PIPEVALVE", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0) }, false) }),
+                },
+                Flanges = new[]
+                {
+                    new TchGeomRecord("5D39", "TCH_FLANGE", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0) }, false) }),
+                },
+                DoubleLinePipes = new[]
+                {
+                    new TchGeomRecord("5D36", "TCH_DOUBLELINEPIPE", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 10.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("pipeValves");
+            node.Remove("flanges");
+            node.Remove("doubleLinePipes");
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.PipeValves);
+            Assert.Empty(loaded.Flanges);
+            Assert.Empty(loaded.DoubleLinePipes);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_SidecarWithBadPipeValveFlangeAndDoubleLinePipeElement_FailClosed()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                PipeValves = new[]
+                {
+                    new TchGeomRecord("24B3", "TCH_PIPEVALVE", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0) }, false) }),
+                },
+                Flanges = new[]
+                {
+                    new TchGeomRecord("5D39", "TCH_FLANGE", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0) }, false) }),
+                },
+                DoubleLinePipes = new[]
+                {
+                    new TchGeomRecord("5D36", "TCH_DOUBLELINEPIPE", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 10.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["pipeValves"]![0]!["dxfClass"] = "";
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+
+            node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["pipeValves"]![0]!["dxfClass"] = "TCH_PIPEVALVE";
+            node["flanges"]![0]!["polylines"]![0]!["points"] = null;
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+
+            node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["flanges"]![0]!["polylines"]![0]!["points"] = new System.Text.Json.Nodes.JsonArray(
+                new System.Text.Json.Nodes.JsonObject { ["x"] = 0.0, ["y"] = 0.0 });
+            node["doubleLinePipes"]![0]!["polylines"] = null;
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
 }
