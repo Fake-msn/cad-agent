@@ -8,7 +8,7 @@
 //       FUN_1800dc990 → XY 平面 FUN_1800ddd30（Corner=0 默认 7 段折线，P0..P6，P6→P0 闭合）。
 //     Runtime=5（三通）：TDbImpFitting shape @0x180126cc0 → MakeCurves @0x1801613a0 → Tee=1 /
 //       FUN_18012ec30 → XY 平面 FUN_18012edb0（Corner=0 默认 10 段折线，P0..P10，P10=P0）。
-//   - 任一未观测分支（其它 Runtime/Tee/Elbow/Corner/平面/bTransFit=1 的非 v1 版本等）fail-closed 返回 null。
+//   - 任一未观测分支（其它 Runtime/Tee/Elbow/Corner/平面/非正交 MajBr×MinBr/bTransFit=1 的非 v1 版本或其宽度键缺失/≤0 等）fail-closed 返回 null。
 
 namespace CadAgent.Core.Cad.Tarch;
 
@@ -154,6 +154,9 @@ public static class TchEFittingDecoder
         var n = Cross(u, v);
         double nLen = Math.Sqrt((n.X * n.X) + (n.Y * n.Y) + (n.Z * n.Z));
         if (!(nLen > 1e-9)) return null; // 平行（退化）不构成 T 形/弯头平面
+        // u/v 已归一化 ⇒ |n| = sinθ；RotateBy 要求单位轴（|n|==1）。非正交 MajBr/MinBr 无标本，
+        // 旋转公式在 |n|≠1 时的原生行为未验证 → fail-closed（strategy：拒绝而非隐式归一化）。
+        if (Math.Abs(nLen - 1.0) > 1e-6) return null;
         if (Math.Abs(n.X / nLen) > 1e-6 || Math.Abs(n.Y / nLen) > 1e-6) return null; // 仅 XY 平面分支重建
 
         // MajNor / MinNor / Normal 可选元数据：出现则须为有限向量（披露，不消费）。
@@ -219,15 +222,12 @@ public static class TchEFittingDecoder
         if (!TryGetDouble(map, "L1", required: true, out double l1)) return null;
         if (!TryGetDouble(map, "L2", required: true, out double l2)) return null;
         if (!Finite(l1, l2) || !(l1 > 0) || !(l2 > 0)) return null;
-        if (!TryGetDouble(map, "db3", required: false, out double db3Raw)) return null;
-        if (!TryGetDouble(map, "MajBrB", required: false, out double majBrBRaw)) return null;
-        if (!TryGetDouble(map, "MinBrB", required: false, out double minBrBRaw)) return null;
-        if (!Finite(db3Raw, majBrBRaw, minBrBRaw)) return null;
 
-        double db3 = db3Raw, majBrB = majBrBRaw, minBrB = minBrBRaw;
+        double db3, majBrB, minBrB;
         double cutUnit; // XMM7
         if (btf == 0)
         {
+            // 旧路径：宽度取 B；标本 btf=0 不含 db3/MajBrB/MinBrB 键。
             db3 = b;
             majBrB = b;
             minBrB = b;
@@ -236,8 +236,13 @@ public static class TchEFittingDecoder
         else
         {
             // bTransFit=1：依赖 EFittingVer（GetVersion 解析）==1 分支。
+            // 三个宽度键必须存在、有限且严格 > 0；缺失/非正会导致零宽退化轮廓 → fail-closed。
             if (!TryGetInt(map, "EFittingVer", -1, out int efVer) || efVer != 1) return null;
-            if (Math.Abs(db3) <= 1e-4) db3 = majBrB;
+            if (!TryGetDouble(map, "db3", required: true, out db3)) return null;
+            if (!TryGetDouble(map, "MajBrB", required: true, out majBrB)) return null;
+            if (!TryGetDouble(map, "MinBrB", required: true, out minBrB)) return null;
+            if (!Finite(db3, majBrB, minBrB)) return null;
+            if (!(db3 > 0) || !(majBrB > 0) || !(minBrB > 0)) return null;
             double t3 = (db3 + majBrB) * 0.25;
             double scale = majBrB > minBrB ? majBrB : minBrB;
             if (scale <= t3) scale = t3;

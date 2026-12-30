@@ -259,8 +259,7 @@ public class TchEFittingDecoderTests
         Assert.Equal(((450.0, -150.0), (450.0, 150.0)), (g.Edges[9][0], g.Edges[9][1]));
     }
 
-    [Fact]
-    public void Decode_TeeBTransFit1_Succeeds()
+    private static List<MapItem> TeeBTransFit1Map()
     {
         var map = TeeMap();
         Replace(map, "bTransFit", new MapItem("bTransFit", 3, 1L));
@@ -268,6 +267,13 @@ public class TchEFittingDecoderTests
         Replace(map, "MajBrB", new MapItem("MajBrB", 5, 300.0));
         Replace(map, "MinBrB", new MapItem("MinBrB", 5, 600.0));
         map.Add(new MapItem("EFittingVer", 3, 1L));
+        return map;
+    }
+
+    [Fact]
+    public void Decode_TeeBTransFit1_Succeeds()
+    {
+        var map = TeeBTransFit1Map();
         var (main, _) = Build(map);
 
         TchEFittingGeom? g = TchEFittingDecoder.Decode(main, null);
@@ -280,6 +286,46 @@ public class TchEFittingDecoderTests
         // sc=L2-(db3+MajBrB)/2-cutUnit=600-300-75=225 → P4=(-300,-675) P7=(300,-675)。
         Assert.Equal(((-300.0, -450.0), (300.0, -450.0)), (g.Edges[5][0], g.Edges[5][1]));
         Assert.Equal(((-525.0, -150.0), (-300.0, -675.0)), (g.Edges[3][0], g.Edges[3][1]));
+    }
+
+    [Theory]
+    [InlineData("db3")]
+    [InlineData("MajBrB")]
+    [InlineData("MinBrB")]
+    public void Decode_TeeBTransFit1_MissingWidthKey_FailClosed(string key)
+    {
+        var map = Remove(TeeBTransFit1Map(), key);
+        AssertNull(TchEFittingDecoder.Decode(Build(map).Main, null));
+    }
+
+    [Theory]
+    [InlineData("db3")]
+    [InlineData("MajBrB")]
+    [InlineData("MinBrB")]
+    public void Decode_TeeBTransFit1_NonPositiveWidth_FailClosed(string key)
+    {
+        foreach (double bad in new[] { 0.0, -1.0, double.NaN, double.PositiveInfinity })
+        {
+            var map = Replace(TeeBTransFit1Map(), key, new MapItem(key, 5, bad));
+            AssertNull(TchEFittingDecoder.Decode(Build(map).Main, null));
+        }
+    }
+
+    [Fact]
+    public void Decode_NonOrthogonalAxes_FailClosed()
+    {
+        // MajBr=(1,0,0)，MinBr=(1,-1,0) 归一化后 |u×v|=sin45°≠1：RotateBy 要求单位轴 → fail-closed。
+        AssertNull(TchEFittingDecoder.Decode(Build(Replace(ElbowMap(), "MinBr$vector3d",
+            new MapItem("MinBr$vector3d", 0x4007, new Vec(1, -1, 0)))).Main, null));
+        // 近似非正交（sinθ≈0.999）同样拒绝，避免偏移按 sinθ 缩放产生错误轮廓。
+        AssertNull(TchEFittingDecoder.Decode(Build(Replace(ElbowMap(), "MinBr$vector3d",
+            new MapItem("MinBr$vector3d", 0x4007, new Vec(1, -0.001, 0)))).Main, null));
+        // 三通同理。
+        AssertNull(TchEFittingDecoder.Decode(Build(Replace(TeeMap(), "MinBr$vector3d",
+            new MapItem("MinBr$vector3d", 0x4007, new Vec(1, -1, 0)))).Main, null));
+        // 正交但非单位长度：归一化后 |u×v|==1，仍接受。
+        Assert.NotNull(TchEFittingDecoder.Decode(Build(Replace(ElbowMap(), "MajBr$vector3d",
+            new MapItem("MajBr$vector3d", 0x4007, new Vec(2, 0, 0)))).Main, null));
     }
 
     private static void AssertNull(TchEFittingGeom? g)

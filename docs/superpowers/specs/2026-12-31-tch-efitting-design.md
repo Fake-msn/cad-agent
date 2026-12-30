@@ -58,10 +58,10 @@
 | `TDbEImpFittingCreatorService::create` | `0x180030a30`（vtable+0x38） | 按 XDataMap `Runtime`：2 → `FUN_1800a2920`（vftable `0x180342de8`）；5 → `FUN_180126cc0`（vftable `0x180346de0`）；4/7/10/0x1e 另有造型未观测 → fail-closed |
 | Runtime=2 shape `MakeCurves` | `0x1800dc500`（vtable+0x248） | 取 `Elbow`：1 → `FUN_1800dc990`；`EAppType==3` 调 slot +0x250；`ShowCntLine==0` 追加中心线 |
 | `FUN_1800dc990`（Elbow=1） | `0x1800dc990` | 取 MajBr/MinBr 平面：∥ZX→`FUN_1800dd780`、∥YZ→`FUN_1800dd1e0`、∥XY→`FUN_1800ddd30`（标本均 XY） |
-| `FUN_1800ddd30`（弯头 XY） | `0x1800ddd30` | 读 MajBr/MinBr/Cover/Mid/L/B/H/L1；归一化 MajBr/MinBr；`n = MajBr×MinBr`；`dirA = rot(MajBr,-π/2,n)`、`dirB = rot(MinBr,-π/2,n)`；`conn1 = Mid − MajBr·(L−B/2)`、`conn2 = Mid + MinBr·(L−B/2)`；`P0 = conn1 + dirA·B/2`、`P6 = P0 − dirA·B`、`P2 = conn2 + dirB·B/2`、`P3 = conn2 − dirB·B/2`、`P1 = line(P0,MajBr)∩line(P2,MinBr)`、`P4 = P3 − MinBr·(L−B)/2`、`P5 = P6 + MajBr·(L−B)/2`；Corner=0 追加 7 段 `P0→P1→…→P6→P0`（常量 `0.5` @`0x18032aff8`） |
+| `FUN_1800ddd30`（弯头 XY） | `0x1800ddd30` | 读 MajBr/MinBr/Cover/Mid/L/B/H/L1；归一化 MajBr/MinBr；`n = MajBr×MinBr`（旋转轴要求单位向量，即 MajBr⊥MinBr）；`dirA = rot(MajBr,-π/2,n)`、`dirB = rot(MinBr,-π/2,n)`；`conn1 = Mid − MajBr·(L−B/2)`、`conn2 = Mid + MinBr·(L−B/2)`；`P0 = conn1 + dirA·B/2`、`P6 = P0 − dirA·B`、`P2 = conn2 + dirB·B/2`、`P3 = conn2 − dirB·B/2`、`P1 = line(P0,MajBr)∩line(P2,MinBr)`、`P4 = P3 − MinBr·(L−B)/2`、`P5 = P6 + MajBr·(L−B)/2`；Corner=0 追加 7 段 `P0→P1→…→P6→P0`（常量 `0.5` @`0x18032aff8`）。**修正策略（fix round 1）**：本解码器对 `\|u×v\|≠1`（非正交）**fail-closed 拒绝**（ε=1e-6），不隐式归一化——非正交情形无标本，原生 `RotateBy` 在非单位轴下的行为未验证，拒绝避免按 sinθ 缩放产生错误轮廓 |
 | Runtime=5 shape `MakeCurves` | `0x1801613a0`（vtable+0x248） | 取 `Tee`：1 → `FUN_18012ec30`；`ShowCntLine==0` 追加中心线 |
 | `FUN_18012ec30`（Tee=1） | `0x18012ec30` | 取 MajBr/MinBr 归一化并 `crossProduct(MajBr,MinBr)`：法向⊥XY→`FUN_18012edb0`（标本均 XY） |
-| `FUN_18012edb0`（三通 XY） | `0x18012edb0` | 读 Mid/MajBr/MinBr/L1/L2/B/bTransFit/db3/MajBrB/MinBrB；`conn1 = Mid − MajBr·(L1/2)`、`conn3 = Mid + MinBr·(L2−B/2)`；`cutUnit = (L1−B)·0.25`（常量 `0.25` @`0x18032afe8`）；`P0=P10 = conn1 − MinBr·(B/2)`、`P9 = conn1 + MinBr·(B/2)`、`P1 = P0 + MajBr·L1`、`P2 = P1 + MinBr·B`；`db3` 非 0 且 ≠B 时 P0/P9/P10 改用 `db3/2`；`P3 = P2 + MajBr·cutUnit`、`P8 = P9 + MajBr·cutUnit`、`P6 = conn3 − MajBr·(B/2)`、`P5 = P6 + MajBr·B`；bTransFit=0：`P7 = P6 + MinBr·(L2−B−cutUnit)`、`P4 = P5 + MinBr·(L2−B−cutUnit)`；bTransFit=1（EFittingVer==1）：`P6 = conn3 − MajBr·(MinBrB/2)`、`P5 = P6 + MajBr·MinBrB`、`cutUnit = (L1 − max(MajBrB,MinBrB,((db3+MajBrB)·0.25)))·0.25`、`P7 = P6 + MinBr·(L2−(db3+MajBrB)/2−cutUnit)`、`P4 = P5 + 同向量`；Corner=0 追加 10 段 `P0→P1→…→P9→P10(=P0)` |
+| `FUN_18012edb0`（三通 XY） | `0x18012edb0` | 读 Mid/MajBr/MinBr/L1/L2/B/bTransFit/db3/MajBrB/MinBrB；`conn1 = Mid − MajBr·(L1/2)`、`conn3 = Mid + MinBr·(L2−B/2)`；`cutUnit = (L1−B)·0.25`（常量 `0.25` @`0x18032afe8`）；`P0=P10 = conn1 − MinBr·(B/2)`、`P9 = conn1 + MinBr·(B/2)`、`P1 = P0 + MajBr·L1`、`P2 = P1 + MinBr·B`；`db3` 非 0 且 ≠B 时 P0/P9/P10 改用 `db3/2`；`P3 = P2 + MajBr·cutUnit`、`P8 = P9 + MajBr·cutUnit`、`P6 = conn3 − MajBr·(B/2)`、`P5 = P6 + MajBr·B`；bTransFit=0：`P7 = P6 + MinBr·(L2−B−cutUnit)`、`P4 = P5 + MinBr·(L2−B−cutUnit)`；bTransFit=1（EFittingVer==1）：`P6 = conn3 − MajBr·(MinBrB/2)`、`P5 = P6 + MajBr·MinBrB`、`cutUnit = (L1 − max(MajBrB,MinBrB,((db3+MajBrB)·0.25)))·0.25`、`P7 = P6 + MinBr·(L2−(db3+MajBrB)/2−cutUnit)`、`P4 = P5 + 同向量`；Corner=0 追加 10 段 `P0→P1→…→P9→P10(=P0)`。**修正策略（fix round 1）**：bTransFit=1 时 `db3`/`MajBrB`/`MinBrB` 三键**全部必需**且严格 `>0`（缺失/≤0 → fail-closed，避免零宽退化轮廓）；无 `db3≈0→MajBrB` 替身逻辑（该启发式无 RE 地址依据，已删除） |
 | `FUN_18012d100`/`FUN_18012d5d0` | — | 三通 YZ/ZX 分支，无标本 → fail-closed |
 | `TDbEFitting::GetClapboardColor` | `0x18002fc50` | 读 `EFittingClpColor` 缺省 3（颜色披露，不消费） |
 | `TDbEFitting::DownGradeSave` | `0x18002fbc0` | 降级时删 `CableTrayClassification`/`CableTraySysInstruction`（写侧披露） |
@@ -78,7 +78,7 @@
 - **Core**：新增 `src/CadAgent.Core/Cad/Tarch/TchEFittingDecoder.cs`：
   - `TchEFittingGeom(...)` 含容器版本、`Kind`(1=弯头/2=三通)、`Mid`/`MajBr`/`MinBr`/法向、`L/L1/L2/B/H`、`Cover/Style/ShowCntLine/Corner/Elbow/Tee/BTransFit/Db3/MajBrB/MinBrB/LineColor/Type/CabletrayLayer`、`Edges`；
   - `Decode(main, textStream)`：legacy ver=6（有文本流走 `ReadUtf16String`，否则内联 ANSI）；`ParseXDataMap` 支持 3/5/8/0x13/0x15/0x4005..0x4009；容器顺序 ifVer=1、fittingVer=2、边数=0、软指针数=0、ownVer∈{0,1}；
-  - `Build`：按 `Runtime` 分派弯头/三通；校验 FitSrv=`CabFit`、Corner=0、ShowCntLine=1、HasCenLine=0、无隔板、EAppType≠3、Cover∈{0,1}、Style=0、B>0、H≥0、L/L1/L2>0、MajBr/MinBr 非零、法向 ±Z（仅 XY 平面）；按 §2 公式生成 7/10 段开放边折线。
+  - `Build`：按 `Runtime` 分派弯头/三通；校验 FitSrv=`CabFit`、Corner=0、ShowCntLine=1、HasCenLine=0、无隔板、EAppType≠3、Cover∈{0,1}、Style=0、B>0、H≥0、L/L1/L2>0、MajBr/MinBr 非零且正交（`||u×v|−1|≤1e-6`，否则 fail-closed）、法向 ±Z（仅 XY 平面）；三通 bTransFit=1 要求 `EFittingVer==1` 且 `db3`/`MajBrB`/`MinBrB` 三键必需、有限、严格 `>0`；按 §2 公式生成 7/10 段开放边折线。
 - **Core 支持矩阵**：`TchSupportMatrix` 增 `TCH_EFITTING`（`TchEFittingDecoder`；Evidence=`2 有样标本 19/19（elec-tdbe-01 3、elec-tdbe-02 16；其余 0；弯头 7 段/三通 10 段轮廓开放边折线）`），26 → 27 条。
 - **Data**：`TchOverlay.EFittings`（init 默认空；`IsEmpty` 覆盖）；`TchOverlayDecoder` 增 `TCH_EFITTING` 分支；`TchOverlayStore` 侧车加性 `eFittings`（复用 `WallDto`；旧侧车缺省/null 为空，坏元素 fail-closed）；`TchSessionSupportMatrix.For` 计入 `EFittings`。
 - **View**：`TchRenderItems.Build` 追加 `AddGeometry(overlay.EFittings)`（模型空间开放折线，块内/纸面跳过，`<2` 点跳过，句柄 `tch:{handle}:{i}`，只读）。
@@ -86,7 +86,7 @@
 
 ## 4. 验收与测试
 
-- **Core** `TchEFittingDecoderTests`（27 方法 / 38 执行例）：弯头内联/文本流正向（7 段与坐标）、三通文本流正向（10 段与坐标）、bTransFit=1 三通正向、ownVer=0 正向、指针类型键与缺省可选字段默认；负向：null/空/截断、未知 ver（7 值）、tbf 1/2/3、非有限 d8/d10、非法 entity field 类型、坏 map 前缀、未知 map 类型、缺 Mid/MajBr/MinBr/B/L、Runtime 0/1/3/7/30、FitSrv 错/缺、Corner 1..4、ShowCntLine 0/缺、HasCenLine=1、隔板三字段触发、EAppType=3、Cover -1/2、Style=1、B 0/负/NaN/Inf/类型 3、H 负/NaN/Inf、L 0/NaN、方向零/平行/非 XY/类型错、Elbow 缺/2/bTransFit=1/Tee 键、Tee 缺/2/InclineFit=1/bTransFit=2/L1 0/L2 负/Elbow 键/bTransFit=1 缺 EFittingVer/MajNor 类型错/非 XY、ifVer 0/2、fittingVer 0/1/3、边数/软指针数=1、ownVer 2/3/255、Runtime/Mid/Type/FitSrv 类型错。
+- **Core** `TchEFittingDecoderTests`（30 方法 / 45 执行例）：弯头内联/文本流正向（7 段与坐标）、三通文本流正向（10 段与坐标）、bTransFit=1 三通正向、ownVer=0 正向、指针类型键与缺省可选字段默认；负向：null/空/截断、未知 ver（7 值）、tbf 1/2/3、非有限 d8/d10、非法 entity field 类型、坏 map 前缀、未知 map 类型、缺 Mid/MajBr/MinBr/B/L、Runtime 0/1/3/7/30、FitSrv 错/缺、Corner 1..4、ShowCntLine 0/缺、HasCenLine=1、隔板三字段触发、EAppType=3、Cover -1/2、Style=1、B 0/负/NaN/Inf/类型 3、H 负/NaN/Inf、L 0/NaN、方向零/平行/非正交（弯头+三通，`Decode_NonOrthogonalAxes_FailClosed`）/非 XY/类型错、Elbow 缺/2/bTransFit=1/Tee 键、Tee 缺/2/InclineFit=1/bTransFit=2/L1 0/L2 负/Elbow 键/bTransFit=1 缺 EFittingVer/MajNor 类型错/非 XY、bTransFit=1 缺 db3/MajBrB/MinBrB（`Decode_TeeBTransFit1_MissingWidthKey_FailClosed`）与 ≤0/NaN/Inf（`Decode_TeeBTransFit1_NonPositiveWidth_FailClosed`）、ifVer 0/2、fittingVer 0/1/3、边数/软指针数=1、ownVer 2/3/255、Runtime/Mid/Type/FitSrv 类型错。
 - **Data** `TchEFittingSpecimenTests`（3 例）：elec-tdbe-01 3/3（内联串、L/B/layer 分布、样本坐标）；elec-tdbe-02 16/16（文本流、弯头 12/三通 4、H 分布、bTransFit=1 1 例、样本坐标）；零分母 arch-s1/s2/s3 无载荷无 overlay 记录。
 - **Data** `TchOverlayStoreTests`：`SaveThenLoad_RoundTripsEFittings`、`Load_OldSidecarWithoutEFittings_LoadsEmptyEFittings`、`Load_SidecarWithBadEFittingElement_FailClosed`；`TchSessionSupportMatrixTests.For_EFittingOverlay_LightsOnlyEFitting` + 计数 27 + 空 overlay 显式 `TCH_EFITTING` false。
 - **Core** `TchSupportMatrixTests`：`TCH_EFITTING` / ` tch_efitting ` 大小写/空白 true，计数 27，Evidence 含 19/19。
@@ -112,11 +112,12 @@
 | EAppType | 缺失或 !=3 | 3（`Decode_EAppType3_FailClosed`） |
 | Cover / Style | 0/1；Style==0 | Cover -1/2、Style=1（`Decode_CoverAndStyleBad_FailClosed`） |
 | B / H / L | B>0；H≥0；L>0；有限 | （`Decode_DimensionsBad_FailClosed`） |
-| MajBr/MinBr 方向 | 类型 0x4007/0x4008，非零，不平行 | 零/平行/非 XY/类型错（`Decode_BadDirections_FailClosed`） |
+| MajBr/MinBr 方向 | 类型 0x4007/0x4008，非零，正交（`\|u×v\|=1±1e-6`），法向 ±Z | 零/平行/非正交/非 XY/类型错（`Decode_BadDirections_FailClosed`、`Decode_NonOrthogonalAxes_FailClosed`） |
 | MajNor/MinNor/Normal | 出现则有限向量 | 类型错（`Decode_TeeUnsupported_FailClosed`） |
 | 弯头 Elbow / bTransFit / Tee 键 | Elbow==1；bTransFit==0；无 Tee 键 | 缺/非 1/bTransFit=1/Tee 键（`Decode_ElbowUnsupported_FailClosed`） |
 | 三通 Tee / InclineFit / bTransFit / Elbow 键 | Tee==1；InclineFit==0；bTransFit∈{0,1}；无 Elbow 键 | 缺/非 1/InclineFit=1/bTransFit=2/L1 0/L2 负/Elbow 键（`Decode_TeeUnsupported_FailClosed`） |
 | bTransFit=1 版本 | `EFittingVer==1` | 缺失或非 1（同上） |
+| bTransFit=1 宽度键 | `db3`/`MajBrB`/`MinBrB` 三键必需、有限、严格 `>0` | 缺键、0、负、NaN/Inf（`Decode_TeeBTransFit1_MissingWidthKey_FailClosed`、`Decode_TeeBTransFit1_NonPositiveWidth_FailClosed`） |
 | ifVer / fittingVer | ==1；==2 | 0/2；0/1/3（`Decode_ContainerVersionsAndCounts_FailClosed`） |
 | 边数 / 软指针数 | ==0 | 1（同上） |
 | ownVer | 0/1 | 2/3/255（同上）；0 正向（`Decode_OwnVersionZero_Accepted`） |
@@ -137,6 +138,8 @@
 ## 7. 披露（未重建）
 
 - 非 XY 平面（YZ/ZX）弯头与三通分支：fail-closed。
+- MajBr/MinBr 非正交（`|u×v|≠1`）：无标本，旋转轴非单位时原生行为未验证 → fail-closed（不隐式归一化）。
+- 三通 bTransFit=1 的 `db3`/`MajBrB`/`MinBrB` 缺失或 ≤0：fail-closed（避免零宽退化轮廓）；无 `db3≈0→MajBrB` 替身逻辑。
 - 弯头其它 `Elbow`（2..10、15）、三通其它 `Tee`（2..5、7..9）、`InclineFit!=0`、弯头 `EAppType==3`、`Corner!=0` 圆角/倒角分支：fail-closed。
 - 中心线（`ShowCntLine==0`）、隔板（`HaveClapboard`/`ShowClapboard`/`ClapboardData*`）、3D（`H` 高度面）：fail-closed / 不重建。
 - `Cover`/`Style`/`DClnFlag`/`LineColor`/`EdageWidth`/`EdageWeight`/`CenWeight`/`CenLineWidth`/`Type`/`Cabletray_Layer`/`MajNor`/`MinNor`/`Normal`/`ClapboardMainBr`/`ClapboardSubBr` 解码披露，不改渲染样式。
