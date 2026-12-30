@@ -20,7 +20,9 @@ public sealed record TchWritebackOutcome(bool Ok, string? Reason, int TchWritten
 /// Task 6：按计划等长改写 TCH_DIMENSION2 明文 double 字段并经门禁①②产出新文件；
 /// Task 7：可注入门禁③（真机验证门）——注入时任何未验证/修复框/计数不符均阻断交付）。
 /// 路线：Gate 0 裁定整文件重写（AcDbObjects 走 LZ77 压缩，原位补丁否决）。
-/// 不变量：源 DWG 只读（先复制到临时副本再读；写前写后各记一次源 SHA256）；
+/// 不变量：源 DWG 只读（输出路径不得与源相同——规范化后按平台大小写口径比较，相同即 Ok=false；
+/// 先复制到临时副本再读；写前写后各记一次源 SHA256）；
+/// 写前闸双向（载荷 ↔ UnknownEntity：无对应图元的载荷与无载荷的未知图元均 fail-closed，后者防整文件重写静默丢弃）；
 /// 写侧 TCH 载荷按句柄原样带过；任何异常/闸口不满足即 fail-closed 且不产出目标文件。
 /// 门禁（Task 5）：再读回输出后必须过 <see cref="TchRoundTripGate.Evaluate"/>
 ///（载荷级①②）与 <see cref="TchRoundTripGate.EvaluateDocuments"/>（非 TCH 文档级，R-G0-d），
@@ -81,6 +83,16 @@ public static class TchWritebackService
 		if (string.IsNullOrWhiteSpace(outputDwg))
 			return new TchWritebackOutcome(false, "输出路径为空", 0, 0);
 
+		// 原件只读：输出路径与源文件相同（含大小写/相对路径指向同一文件）时严格拒绝，
+		// 否则末尾 File.Move(..., overwrite: true) 会把源文件覆盖掉（写后 SHA 复核在此之前，拦不住）。
+		if (isSamePath(sourceDwg, outputDwg))
+		{
+			return new TchWritebackOutcome(
+				false,
+				$"输出路径不得与源文件相同（原件只读）：{sourceDwg}",
+				0, 0);
+		}
+
 		string tempSource = Path.Combine(Path.GetTempPath(), $"tch-wb-src-{Guid.NewGuid():N}.dwg");
 		string tempOutput = Path.Combine(Path.GetTempPath(), $"tch-wb-out-{Guid.NewGuid():N}.dwg");
 		int expected = 0;
@@ -106,7 +118,10 @@ public static class TchWritebackService
 			// 门禁（R-G0-d）：源文档非 TCH 快照（类型直方图 / 句柄集合 / 文本值），写后与输出比对
 			TchDocumentSnapshot sourceSnapshot = TchRoundTripGate.Snapshot(doc);
 
-			// 写前闸：每条 TCH 载荷句柄必须在文档模型中有对应 UnknownEntity（否则写侧无从写回，fail-closed）
+			// 写前闸（双向）：
+			// 正向：每条 TCH 载荷句柄必须在文档模型中有对应 UnknownEntity（否则写侧无从写回，fail-closed）；
+			// 反向：文档中每个 UnknownEntity 必须有一条 TchRawPayload（否则写侧无载荷可写、整文件重写会静默丢弃，
+			// 门禁② 的快照又排除 UnknownEntity，会造成「不丢」承诺失守且两门禁均不可见 → fail-closed）。
 			HashSet<ulong> unknownHandles = collectUnknownEntityHandles(doc);
 			List<TchRawPayload> orphan = payloads.Where(p => !unknownHandles.Contains(p.Handle)).ToList();
 			if (orphan.Count > 0)
@@ -114,6 +129,17 @@ public static class TchWritebackService
 				return new TchWritebackOutcome(
 					false,
 					$"写前闸失败：{orphan.Count} 条 TCH 载荷在文档模型中无对应 UnknownEntity（首个句柄 {orphan[0].Handle:X}，{orphan[0].DxfClassName}）",
+					0, expected);
+			}
+			List<ulong> noPayload = findUnknownEntityHandlesWithoutPayload(doc, payloads);
+			if (noPayload.Count > 0)
+			{
+				string listed = string.Join(", ", noPayload.Take(8).Select(h => $"{h:X}"));
+				if (noPayload.Count > 8)
+					listed += $" …（共 {noPayload.Count} 个）";
+				return new TchWritebackOutcome(
+					false,
+					$"写前闸失败：文档含无载荷未知图元（整文件重写会丢弃）：handle {listed}",
 					0, expected);
 			}
 
@@ -437,6 +463,20 @@ public static class TchWritebackService
 			System.Globalization.CultureInfo.InvariantCulture, out handle);
 	}
 
+	/// <summary>
+	/// 写前闸反向检查（internals 可见供测试直钉）：返回文档模型（模型空间 + 全部块记录）中
+	/// 没有对应 <see cref="TchRawPayload"/> 的 <see cref="UnknownEntity"/> 句柄（升序）。
+	/// 这些实体在写侧无载荷可写，整文件重写会被丢弃（门禁② 快照排除 UnknownEntity 故不可见），
+	/// 调用方据此 fail-closed（Reason 列出句柄）且不产出目标文件。
+	/// </summary>
+	internal static List<ulong> findUnknownEntityHandlesWithoutPayload(
+		CadDocument doc, IReadOnlyList<TchRawPayload> payloads)
+	{
+		HashSet<ulong> unknownHandles = collectUnknownEntityHandles(doc);
+		var payloadHandles = new HashSet<ulong>(payloads.Select(p => p.Handle));
+		return unknownHandles.Where(h => !payloadHandles.Contains(h)).OrderBy(h => h).ToList();
+	}
+
 	private static HashSet<ulong> collectUnknownEntityHandles(CadDocument doc)
 	{
 		var handles = new HashSet<ulong>();
@@ -456,6 +496,28 @@ public static class TchWritebackService
 		}
 
 		return handles;
+	}
+
+	/// <summary>
+	/// 判定两路径是否指向同一文件（原件只读护栏）：两侧先 <see cref="Path.GetFullPath(string)"/> 规范化
+	/// （相对路径/大小写差异在 Windows 下按 <see cref="StringComparison.OrdinalIgnoreCase"/> 归一），
+	/// 规范化失败（非法路径）返回 false，交由后续步骤按既有 fail-closed 处理。
+	/// </summary>
+	private static bool isSamePath(string a, string b)
+	{
+		try
+		{
+			string fa = Path.GetFullPath(a);
+			string fb = Path.GetFullPath(b);
+			StringComparison comparison = OperatingSystem.IsWindows()
+				? StringComparison.OrdinalIgnoreCase
+				: StringComparison.Ordinal;
+			return string.Equals(fa, fb, comparison);
+		}
+		catch
+		{
+			return false;
+		}
 	}
 
 	private static bool isDuplicateHandle(ArgumentException ex)
