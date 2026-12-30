@@ -16,7 +16,8 @@ namespace CadAgent.Data.Writeback;
 public sealed record TchWritebackOutcome(bool Ok, string? Reason, int TchWritten, int TchExpected);
 
 /// <summary>
-/// 天正 TCH 写回服务（P1，Task 4：identity 往返；Task 5：接入往返保真门禁①②）。
+/// 天正 TCH 写回服务（P1，Task 4：identity 往返；Task 5：接入往返保真门禁①②；
+/// Task 6：按计划等长改写 TCH_DIMENSION2 明文 double 字段并经门禁①②产出新文件）。
 /// 路线：Gate 0 裁定整文件重写（AcDbObjects 走 LZ77 压缩，原位补丁否决）。
 /// 不变量：源 DWG 只读（先复制到临时副本再读；写前写后各记一次源 SHA256）；
 /// 写侧 TCH 载荷按句柄原样带过；任何异常/闸口不满足即 fail-closed 且不产出目标文件。
@@ -33,18 +34,23 @@ public static class TchWritebackService
 	}
 
 	/// <summary>
-	/// 按字段写回计划写回（字段改写属 Task 6；本任务仅 identity）。
-	/// plans 为空等价 identity；非空时 fail-closed 拒绝（不得静默忽略计划改回 identity）。
+	/// 按字段写回计划等长改写（Task 6）：源 → 副本 → 按句柄定位 TCH_DIMENSION2 载荷 →
+	/// Task 2 trace 取字段 span → Task 3 <see cref="TchPayloadPatcher.Apply"/> 等长位级补丁 →
+	/// <c>ClassBytes</c> 坐标系的补丁按捕获的位偏移（<see cref="TchRawPayload.ClassDataStartBits"/>）
+	/// 回映进 <c>RawBytes</c> → 写侧照抄 <c>RawBytes</c> 整文件重写 → 门禁①②（带计划）→ 产出新文件。
+	/// plans 为空等价 identity；任何一条编辑被拒（压缩选择子/未知字段/越界/非有限值/载荷不可解）→
+	/// 整体 fail-closed（Ok=false + Reason），不部分应用、不产出半成品。
 	/// </summary>
 	public static TchWritebackOutcome WriteWithPlan(string sourceDwg, string outputDwg, IReadOnlyList<TchWritebackPlan> plans)
 	{
 		if (plans is null || plans.Count == 0)
 			return WriteIdentity(sourceDwg, outputDwg);
 
-		return new TchWritebackOutcome(false, "字段计划写回尚未实现（Task 6）：拒绝以 identity 冒充计划写回", 0, 0);
+		return Write(sourceDwg, outputDwg, plans);
 	}
 
-	private static TchWritebackOutcome Write(string sourceDwg, string outputDwg)
+	private static TchWritebackOutcome Write(
+		string sourceDwg, string outputDwg, IReadOnlyList<TchWritebackPlan>? plans = null)
 	{
 		if (string.IsNullOrWhiteSpace(sourceDwg) || !File.Exists(sourceDwg))
 			return new TchWritebackOutcome(false, $"源 DWG 不存在（只读不变量）：{sourceDwg}", 0, 0);
@@ -88,8 +94,18 @@ public static class TchWritebackService
 					0, expected);
 			}
 
+			// 计划写回（Task 6）：等长位级改写只作用于「待写出载荷」，源载荷列表原样留给门禁①做前后比对
+			IReadOnlyList<TchRawPayload> effectivePayloads = payloads;
+			if (plans is { Count: > 0 })
+			{
+				(IReadOnlyList<TchRawPayload>? Payloads, string? Error) applied = ApplyPlans(payloads, plans);
+				if (applied.Error is not null)
+					return new TchWritebackOutcome(false, applied.Error, 0, expected);
+				effectivePayloads = applied.Payloads!;
+			}
+
 			var writeback = new TchPayloadWriteback();
-			foreach (TchRawPayload payload in payloads)
+			foreach (TchRawPayload payload in effectivePayloads)
 				writeback.Add(payload);
 
 			TchPayloadWriteback.Attach(doc, writeback);
@@ -132,7 +148,7 @@ public static class TchWritebackService
 				IReadOnlyList<TchRawPayload> afterPayloads = verify.TchPayloads.Items;
 
 				TchGateResult payloadGate = TchRoundTripGate.Evaluate(
-					payloads, afterPayloads, Array.Empty<TchWritebackPlan>());
+					payloads, afterPayloads, plans ?? Array.Empty<TchWritebackPlan>());
 				TchGateResult documentGate = TchRoundTripGate.EvaluateDocuments(
 					sourceSnapshot, TchRoundTripGate.Snapshot(outputDoc));
 
@@ -178,6 +194,179 @@ public static class TchWritebackService
 		string detail = string.Join("; ", failures.Take(8))
 			+ (failures.Count > 8 ? $" …（共 {failures.Count} 项）" : string.Empty);
 		return new TchWritebackOutcome(false, $"门禁①②失败：{detail}", 0, expected);
+	}
+
+	// —— Task 6：计划 → 等长位级补丁 ——
+
+	internal const string Dim2ClassName = "TCH_DIMENSION2";
+
+	/// <summary>
+	/// 把计划列表应用到源载荷，返回待写出载荷与错误（任一计划不可应用即整体失败，不部分应用）。
+	/// 同一句柄的多条计划按出现顺序合并编辑（与门禁 indexPlans 同口径）；空编辑计划不触碰载荷。
+	/// </summary>
+	internal static (IReadOnlyList<TchRawPayload>? Payloads, string? Error) ApplyPlans(
+		IReadOnlyList<TchRawPayload> payloads, IReadOnlyList<TchWritebackPlan> plans)
+	{
+		var byHandle = new Dictionary<ulong, TchRawPayload>();
+		foreach (TchRawPayload payload in payloads)
+		{
+			if (!byHandle.ContainsKey(payload.Handle))
+				byHandle[payload.Handle] = payload;
+		}
+
+		var order = new List<ulong>();
+		var editsByHandle = new Dictionary<ulong, List<TchFieldEdit>>();
+		foreach (TchWritebackPlan plan in plans)
+		{
+			if (plan is null)
+				return (null, "计划写回拒绝：计划列表含空计划项（fail-closed）");
+			if (!tryParseHandle(plan.Handle, out ulong handle))
+				return (null, $"计划写回拒绝：句柄串无法解析为十六进制句柄（{plan.Handle ?? "<null>"}）");
+			if (!byHandle.ContainsKey(handle))
+				return (null, $"计划写回拒绝：句柄 {handle:X} 在源 TCH 载荷中不存在");
+			if (!editsByHandle.TryGetValue(handle, out List<TchFieldEdit>? list))
+			{
+				list = new List<TchFieldEdit>();
+				editsByHandle[handle] = list;
+				order.Add(handle);
+			}
+			if (plan.Edits is not null)
+				list.AddRange(plan.Edits);
+		}
+
+		var patchedByHandle = new Dictionary<ulong, TchRawPayload>();
+		foreach (ulong handle in order)
+		{
+			List<TchFieldEdit> edits = editsByHandle[handle];
+			if (edits.Count == 0)
+				continue;
+			(TchRawPayload? patched, string? error) = ApplyEditsToPayload(byHandle[handle], edits);
+			if (error is not null)
+				return (null, error);
+			patchedByHandle[handle] = patched!;
+		}
+
+		var result = new List<TchRawPayload>(payloads.Count);
+		foreach (TchRawPayload payload in payloads)
+			result.Add(patchedByHandle.TryGetValue(payload.Handle, out TchRawPayload? patched) ? patched : payload);
+		return (result, null);
+	}
+
+	/// <summary>
+	/// 单条载荷等长改写：主数据流 = <c>ClassBytes ?? RawBytes</c>（与门禁 decodeDim2 同口径）；
+	/// 有文本流走 AC1027 加密路、无文本流走 AC1018 V5 路取 span；<see cref="TchPayloadPatcher.Apply"/>
+	/// 拒绝即整体失败；补丁打在 ClassBytes 上时按 <see cref="TchRawPayload.ClassDataStartBits"/> 位级回映进
+	/// RawBytes（写侧只照抄 RawBytes，故须等长、只改被编辑位）。未捕获位偏移（&lt;= 0）→ fail-closed。
+	/// </summary>
+	internal static (TchRawPayload? Patched, string? Error) ApplyEditsToPayload(
+		TchRawPayload payload, IReadOnlyList<TchFieldEdit> edits)
+	{
+		if (payload is null)
+			return (null, "计划写回拒绝：载荷为空");
+		if (edits is null || edits.Count == 0)
+			return (payload, null);
+		if (!string.Equals(payload.DxfClassName, Dim2ClassName, StringComparison.OrdinalIgnoreCase))
+		{
+			return (null,
+				$"计划写回拒绝：句柄 {payload.Handle:X} 类 {payload.DxfClassName} 非 {Dim2ClassName}（等长改写首期仅支持 {Dim2ClassName}）");
+		}
+
+		bool hasClass = payload.ClassBytes is { Length: > 0 };
+		byte[]? main = hasClass ? payload.ClassBytes : payload.RawBytes;
+		if (main is null || main.Length == 0)
+			return (null, $"计划写回拒绝：句柄 {payload.Handle:X} 主数据流为空，无法定位字段");
+
+		IReadOnlyList<TchFieldSpan> spans;
+		string route;
+		if (payload.TextBytes is { Length: > 0 } textBytes)
+		{
+			route = "AC1027 加密路";
+			IReadOnlyList<string> strings = TchEncDim2Decoder.ReadTextStrings(textBytes);
+			TchEncDim2Result? enc = TchEncDim2Decoder.Decode(main, strings);
+			if (enc is null)
+				return (null, $"计划写回拒绝：句柄 {payload.Handle:X} 载荷无法按 {Dim2ClassName}（{route}）解码，fail-closed");
+			spans = TchFieldTrace.FromEnc(enc, main, strings);
+		}
+		else
+		{
+			route = "AC1018 V5 路";
+			TchDim2V5Result? v5 = TchDim2V5Decoder.Decode(main);
+			if (v5 is null)
+				return (null, $"计划写回拒绝：句柄 {payload.Handle:X} 载荷无法按 {Dim2ClassName}（{route}）解码，fail-closed");
+			spans = TchFieldTrace.FromV5(v5, main);
+		}
+		if (spans.Count == 0)
+			return (null, $"计划写回拒绝：句柄 {payload.Handle:X} 无字段位位置 trace（{route}），fail-closed");
+
+		byte[]? patchedMain = TchPayloadPatcher.Apply(main, spans, edits);
+		if (patchedMain is null)
+		{
+			return (null,
+				$"计划写回拒绝：句柄 {payload.Handle:X} 等长补丁被拒（压缩选择子/未知字段或索引/非有限值/越界），整体不应用");
+		}
+
+		if (!hasClass)
+			return (payload with { RawBytes = patchedMain }, null);
+
+		long classStartBits = payload.ClassDataStartBits;
+		if (classStartBits <= 0)
+		{
+			return (null,
+				$"计划写回拒绝：句柄 {payload.Handle:X} ClassBytes 起点位偏移未捕获（ClassDataStartBits={classStartBits}），无法回映到 RawBytes");
+		}
+		byte[]? patchedRaw = spliceClassBitsIntoRaw(payload.RawBytes, patchedMain, classStartBits);
+		if (patchedRaw is null)
+			return (null, $"计划写回拒绝：句柄 {payload.Handle:X} 类数据位偏移越出 RawBytes 范围（startBits={classStartBits}）");
+		return (payload with { RawBytes = patchedRaw, ClassBytes = patchedMain }, null);
+	}
+
+	/// <summary>
+	/// 把 <paramref name="patchedMain"/>（ClassBytes 坐标系）逐位写进 <paramref name="raw"/> 的
+	/// <paramref name="startBits"/> 起位段，返回新数组（不改入参）；区间越界返回 null。
+	/// 读侧 ReadBytes 在任意位位置按 MSB-first 连续取位，故 ClassBytes 第 k 位 == RawBytes 第 startBits+k 位。
+	/// </summary>
+	private static byte[]? spliceClassBitsIntoRaw(byte[] raw, byte[] patchedMain, long startBits)
+	{
+		if (raw is null || patchedMain is null || startBits < 0)
+			return null;
+		long totalBits = (long)raw.Length * 8;
+		long mainBits = (long)patchedMain.Length * 8;
+		if (mainBits > totalBits - startBits)
+			return null;
+		var buf = (byte[])raw.Clone();
+		for (int i = 0; i < patchedMain.Length; i++)
+			writeByteAtBit(buf, startBits + 8L * i, patchedMain[i]);
+		return buf;
+	}
+
+	/// <summary>把 8 位字节 MSB-first 写到 <paramref name="bitPos"/> 起的 8 位（与 TchPayloadPatcher 同口径）。</summary>
+	private static void writeByteAtBit(byte[] buf, long bitPos, byte value)
+	{
+		for (int i = 0; i < 8; i++)
+		{
+			long p = bitPos + i;
+			int mask = 0x80 >> (int)(p & 7);
+			int bi = (int)(p >> 3);
+			bool on = ((value >> (7 - i)) & 1) != 0;
+			if (on)
+				buf[bi] |= (byte)mask;
+			else
+				buf[bi] &= (byte)~mask;
+		}
+	}
+
+	private static bool tryParseHandle(string? text, out ulong handle)
+	{
+		handle = 0;
+		if (string.IsNullOrWhiteSpace(text))
+			return false;
+		string s = text.Trim();
+		if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+			s = s.Substring(2);
+		if (s.Length == 0 || s.Length > 16)
+			return false;
+		return ulong.TryParse(s, System.Globalization.NumberStyles.HexNumber,
+			System.Globalization.CultureInfo.InvariantCulture, out handle);
 	}
 
 	private static HashSet<ulong> collectUnknownEntityHandles(CadDocument doc)

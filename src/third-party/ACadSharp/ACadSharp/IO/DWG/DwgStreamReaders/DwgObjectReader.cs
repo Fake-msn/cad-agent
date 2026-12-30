@@ -6095,6 +6095,28 @@ namespace ACadSharp.IO.DWG
 		}
 
 		/// <summary>
+		/// 类数据起点相对对象数据起点的位偏移（CadAgent 补丁，非上游代码）：
+		/// 与 <c>captureTchPayload</c> 里 ClassBytes 的读取起点（<see cref="_classDataStartPos"/>）同源，
+		/// 故 ClassBytes 第 k 位 == RawBytes 第 (该类位偏移 + k) 位（bit 级对齐，可能非字节对齐）。
+		/// 未读到类数据起点（<c>&lt; 0</c>）或偏移越出对象数据区时返回 0（未捕获，调用方按 fail-closed 处理）。
+		/// </summary>
+		private long getTchClassDataStartBits()
+		{
+			try
+			{
+				if (this._classDataStartPos < 0 || this._size == 0)
+					return 0;
+				long bits = this._classDataStartPos - this._objectInitialPos;
+				long totalBits = (long)this._size * 8;
+				return bits >= 0 && bits <= totalBits ? bits : 0;
+			}
+			catch
+			{
+				return 0;
+			}
+		}
+
+		/// <summary>
 		/// 三流位长（CadAgent 补丁，非上游代码）：主数据流 / 文本流 / 句柄流。
 		/// R2010+：主数据流到文本流起点（无文本流时到句柄流前 1 位文本标志）；
 		/// 文本流 = 文本起点到文本流存在标志起点；句柄流 = MC 值。
@@ -6227,7 +6249,8 @@ namespace ACadSharp.IO.DWG
 				this.TchCapture.AddObject(new TchRawPayload(
 					this._currentHandle, c.DxfName, raw, null,
 					textRaw, handleRaw, classRaw, 0, null,
-					streamBits.MainBits, streamBits.TextBits, streamBits.HandleBits));
+					streamBits.MainBits, streamBits.TextBits, streamBits.HandleBits,
+					this.getTchClassDataStartBits()));
 			}
 			catch { }
 		}
@@ -6332,7 +6355,8 @@ namespace ACadSharp.IO.DWG
 				this.TchCapture.Add(new TchRawPayload(
 					this._currentHandle, c.DxfName, raw, entityTemplate.LayerHandle, textRaw, handleRaw, classRaw,
 					entityTemplate.EntityMode, entityTemplate.OwnerHandle,
-					streamBits.MainBits, streamBits.TextBits, streamBits.HandleBits));
+					streamBits.MainBits, streamBits.TextBits, streamBits.HandleBits,
+					this.getTchClassDataStartBits()));
 			}
 			catch
 			{
