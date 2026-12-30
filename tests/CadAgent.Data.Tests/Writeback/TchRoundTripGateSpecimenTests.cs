@@ -110,6 +110,99 @@ public class TchRoundTripGateSpecimenTests
 	}
 
 	/// <summary>
+	/// s1（AC1027）加密路语义分支（TchEncDim2Decoder.Decode + TchFieldTrace.FromEnc + readPoints）：
+	/// 空计划时 checkTargetObject 不会执行，故用「非空 no-op 计划」命中目标对象路径。
+	/// - 正向：计划 origin.x = 解码得到的源 Origin.X（identity 未改写）→ Passed（解密-再解-字段比对 + 点表读 span 全程走通）；
+	/// - 负向：计划 origin.x = Origin.X + 1.0（输出未应用）→ edit-not-applied（证明加密路的取值比较是活的）。
+	/// </summary>
+	[SkippableFact]
+	public void Gate_Ac1027Specimen_EncryptedDim2NoOpPlanPassesAndWrongValueFails()
+	{
+		string? src = TarchSpecimens.ArchS1();
+		Skip.If(src is null, "标本不在场");
+		string tmpSrc = TempCopy(src!), tmpOut = TempPath();
+		try
+		{
+			TchWritebackOutcome outcome = TchWritebackService.WriteIdentity(tmpSrc, tmpOut);
+			Assert.True(outcome.Ok, outcome.Reason);
+			var (_, srcPayloads) = ReadAll(tmpSrc);
+			var (_, outPayloads) = ReadAll(tmpOut);
+
+			// 找一条真实的 AC1027 加密路 TCH_DIMENSION2：有文本流、按门禁同一口径（main = ClassBytes 优先否则 RawBytes）可解、
+			// origin.x 有限且 +1.0 位型必不同（保证负向目标值严格 ≠ 输出值）。
+			bool found = false;
+			ulong handle = 0;
+			int textBytesLength = 0;
+			double originX = 0;
+			foreach (TchRawPayload p in srcPayloads)
+			{
+				if (!string.Equals(p.DxfClassName, "TCH_DIMENSION2", StringComparison.OrdinalIgnoreCase))
+				{
+					continue;
+				}
+				if (p.TextBytes is not { Length: > 0 } textStream)
+				{
+					continue;
+				}
+				byte[]? main = p.ClassBytes is { Length: > 0 } cb ? cb : p.RawBytes;
+				if (main is null || main.Length == 0)
+				{
+					continue;
+				}
+				IReadOnlyList<string> strings = TchEncDim2Decoder.ReadTextStrings(textStream);
+				TchEncDim2Result? decoded = TchEncDim2Decoder.Decode(main, strings);
+				if (decoded is null)
+				{
+					continue;
+				}
+				double ox = decoded.Origin.X;
+				if (!double.IsFinite(ox))
+				{
+					continue;
+				}
+				if (BitConverter.DoubleToInt64Bits(ox + 1.0) == BitConverter.DoubleToInt64Bits(ox))
+				{
+					continue;
+				}
+				found = true;
+				handle = p.Handle;
+				textBytesLength = textStream.Length;
+				originX = ox;
+				break;
+			}
+			Assert.True(found, "s1 中应存在可解的 AC1027 加密路 TCH_DIMENSION2 载荷");
+			this._output.WriteLine(
+				$"s1 encrypted dim2: handle={handle:X} textBytes={textBytesLength} origin.x={originX:R}");
+
+			// 正向 no-op：值取自源解码结果、输出未应用改写，但 origin.x 被列入「已编辑」→ 需要加密路解码比对才能判过
+			var noOpPlan = new TchWritebackPlan(
+				handle.ToString("X"), new[] { new TchFieldEdit("origin.x", 0, originX) });
+			TchGateResult noOpGate = TchRoundTripGate.Evaluate(
+				srcPayloads, outPayloads, new[] { noOpPlan });
+			this._output.WriteLine(
+				$"no-op plan gate: passed={noOpGate.Passed} failures={noOpGate.Failures.Count}");
+			Assert.True(noOpGate.Passed, string.Join("; ", noOpGate.Failures.Take(5)));
+			Assert.Empty(noOpGate.Failures);
+
+			// 负向：计划目标值 = 源 Origin.X + 1.0，而输出未应用 → 加密路的取值比较必须报 edit-not-applied
+			var wrongPlan = new TchWritebackPlan(
+				handle.ToString("X"), new[] { new TchFieldEdit("origin.x", 0, originX + 1.0) });
+			TchGateResult wrongGate = TchRoundTripGate.Evaluate(
+				srcPayloads, outPayloads, new[] { wrongPlan });
+			this._output.WriteLine(
+				$"wrong-value plan gate: passed={wrongGate.Passed} failures={wrongGate.Failures.Count} first={wrongGate.Failures.FirstOrDefault()}");
+			Assert.False(wrongGate.Passed);
+			Assert.Contains(wrongGate.Failures, f => f.Contains("edit-not-applied", StringComparison.Ordinal));
+			Assert.Single(wrongGate.Failures); // 唯一失败项即被改字段未应用（非结构/未改字段噪声）
+		}
+		finally
+		{
+			File.Delete(tmpSrc);
+			File.Delete(tmpOut);
+		}
+	}
+
+	/// <summary>
 	/// s3（AC1018）真实标本：identity 产出 → 载荷门禁 Passed + 文档级门禁 Passed
 	/// （类型直方图/句柄集合强等；文本值若 0→0 则无记录，若有差异只进 Notes 不判失败）。
 	/// </summary>
