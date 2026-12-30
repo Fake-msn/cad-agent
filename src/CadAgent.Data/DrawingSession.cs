@@ -280,8 +280,16 @@ public sealed class DrawingSession : IDrawingSession, IHashRevision
         var messages = new List<string>();
         reader.OnNotification += (_, e) => messages.Add(e.Message);
         var doc = reader.Read();
+        TchGlobalConfig? config = null;
+        foreach (TchRawPayload o in reader.TchObjects)
+        {
+            if (!o.DxfClassName.Equals("TCH_DBCONFIG", StringComparison.OrdinalIgnoreCase)
+                && !o.DxfClassName.Equals("TDbConfig", StringComparison.OrdinalIgnoreCase)) continue;
+            config = TchConfigDecoder.Decode(o.ClassBytes, o.TextBytes);
+            if (config is not null) break;
+        }
         return (doc, UnparsedCensus.FromNotifications(messages),
-            TchOverlayDecoder.Decode(reader.TchPayloads.Items, doc));
+            TchOverlayDecoder.Decode(reader.TchPayloads.Items, doc, config));
     }
 
     /// <summary>

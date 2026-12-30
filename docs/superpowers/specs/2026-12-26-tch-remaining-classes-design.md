@@ -119,6 +119,18 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
 - **TCH_AXIS_LABEL**（s1 20、s3 2 = 22）：**已完成（Batch 11）**，见 `docs/superpowers/specs/2026-12-28-tch-axislabel-design.md`（22/22 全解；74 条标签文本入 overlay 与渲染；几何/精确轴点排布留后续）。
 - **TCH_COORD**（s2 15 = 15）：**已完成（Batch 12）**，见 `docs/superpowers/specs/2026-12-28-tch-coord-design.md`（15/15 全解；X/Y 坐标文本 30 条入 overlay 与渲染；新路/几何留后续）。
 - **TCH_ERRORMSG**（s3 1、elec-02 1 = 2）与 **TCH_NORTHTHUMB**（s1 1、s3 1 = 2）：**已完成（Batch 13）**，见 `docs/superpowers/specs/2026-12-28-tch-nonvisible-text-design.md`（2/2 + 2/2 全解；ERRORMSG 文本 重合的墙体 入 overlay 与渲染；NORTHTHUMB 空文本元数据记录点亮、渲染跳过；几何类留后续）。至此 census 15 个纯标注/文本类全部点亮。
+- **TCH_OPENING**（s1 63、s3 265、elec-01 20 = 348）：**已完成（Batch 14）**，见 `docs/superpowers/specs/2026-12-28-tch-opening-design.md`（348/348 全解；legacy V5/V6 + V8/V10 加密流；`GetOutlinePoly` 线性支路 4 点闭合矩形入 `TchOverlay.Openings` 与渲染；标签文本/链接墙/弧墙/3D/kind4/非零段数留后续）。首个几何类点亮（静态矩阵 16→17）。
+- **TCH_COLUMN**（s1 46、s3 214、elec-01 18 = 278）：**已完成（Batch 15）**，见 `docs/superpowers/specs/2026-12-28-tch-column-design.md`（278/278 全解；legacy V5/V6 + V8/V10 加密流；`ReadPoly2D` 截面轮廓 + bulge 细分入 `TchOverlay.Columns` 与渲染；标签文本/关联墙布尔外轮廓/块内渲染/3D/legacy own<4 留后续；d328 异常大值已披露）。几何类点亮第 2 个（静态矩阵 17→18）。
+- **TCH_CURTAIN_WALL**（s1 57、s3 143 = 200）：**已完成（Batch 16）**，见 `docs/superpowers/specs/2026-12-28-tch-curtain-wall-design.md`（200/200 全解；legacy V5 + V8/V10 加密流；TDbWall 中心线 p1→p2 + bulge 8 段弧采写入 `TchOverlay.CurtainWalls` 与渲染；幕墙行列/分格尺寸字段解码校验保留不渲染；分格栅格/3D/legacy cOwn>=3 留后续）。几何类点亮第 3 个（静态矩阵 18→19）。
+- **TCH_SPACE**（s1 10、s3 128 = 138）：**已完成（Batch 17）**，见 `docs/superpowers/specs/2026-12-29-tch-space-design.md`（138/138 全解；legacy V5 own5 + V8/V10 加密流 own8；GetPathPoly 主边界+GetHoleNum 孔 ReadPoly2D + bulge 16 段细分入 `TchOverlay.Spaces` 与渲染；房间文本保留不渲染、孔布尔差集/填充/3D/legacy own1..3 留后续）。几何类点亮第 4 个（静态矩阵 19→20）。
+- **TCH_SPACE 深层解码（Batch 18）**：**已完成**，见 `docs/superpowers/specs/2026-12-29-tch-space-fields-design.md`（TEntityBase PScale/LayoutRotation + TEntityFields 捕获；房间文本位置/显示比例/Name/Code/Area 公式与 area 文本；Hatch 元数据与 SOLID 实填渲染；孔布尔链 RE 核对 + EvenOdd 挖岛；全量 138/138、276 条文本项实测）。静态矩阵仍 20 条。
+- **TCH_SPACE 全局配置/句柄流/孔守卫（Batch 19）**：**已完成**，见 `docs/superpowers/specs/2026-12-29-tch-space-config-handles-holes-design.md`（TDbConfig 显示方式 19/精度 2 实测；硬指针句柄流样式/填充图层/面积图层；孔拓扑守卫 fail-closed；纯面积分支符号与 stream tbf 计数修正；真实配置下房间文本修正为 138 条 Area + `m²`）。静态矩阵仍 20 条。
+- **TCH_RUPTURE**（s1 62、s3 12 = 74）：**已完成（Batch 20）**，见 `docs/superpowers/specs/2026-12-29-tch-rupture-design.md`（74/74 全解；legacy V5 own1 + V8 加密流 ver10 own2；原生 ExplodeOrDraw2d/FUN_1c35aa00 折断符号 6 点锯齿/短段直线分段几何入 `TchOverlay.Ruptures` 与渲染）。几何类点亮第 5 个（静态矩阵 20→21）。
+- **TCH_SLAB**（s3 5 = 5）：**已完成（Batch 21）**，见 `docs/superpowers/specs/2026-12-29-tch-slab-design.md`（5/5 全解；legacy V5 own2 板厚/可见性位图/标高/ReadPoly2D 主边界+孔/法向；主边界+孔闭合折线入 `TchOverlay.Slabs` 与渲染；own==3/stream/非 (0,0,1) 法向/非零可见性位图/hatch 图案留后续并 fail-closed 披露）。几何类点亮第 6 个（静态矩阵 21→22）。
+- **TCH_LINESTAIR**（s1 8、s3 45 = 53）：**已完成（Batch 22）**，见 `docs/superpowers/specs/2026-12-29-tch-linestair-design.md`（53/53 全解；TDbStair own3/4 + TDbLineStair own2/3 两容器；TDbLineStair::GetSideCurve2d 双侧边 + TDbStair::ExplodeOrDraw2d 踏步线，2DFlag=3 走 GetSectionPoly+PolyClip 折断符号 7 线；分段开放折线入 `TchOverlay.LineStairs` 与渲染；侧梁/箭头/XData T20d1/关联栏杆裁剪/2DFlag 2、4 留后续并 fail-closed 披露）。几何类点亮第 7 个（静态矩阵 22→23）。
+- **TCH_LINESTAIR 容器与剖切分支补齐（Batch 23）**：**已完成**，见 `docs/superpowers/specs/2026-12-29-tch-linestair-containers-design.md`（legacy ver8 内联扩展 + tbf 非零计数放行、ver9 mode0x10 文本流容器、2DFlag=2/4 GetSectionPoly+PolyClip 内侧+边界段与 5 条剖切线；`tch-extra` 新标本 73 条中 65/65 可读解出，`elec-notext` 8 条 noText 仍 fail-closed；静态矩阵仍 23 条）。
+  - 分母与分布由 `TchLineStairSpecimenTests.TchExtra_LineStairCensus_65Of65_Ver8Ver9And2DFlag2And4` **实测钉死**（可复现，不再依赖一次性探针）：6 文件合计 total=73 / ok=65 / fail=8 / overlay=65；arch-1p-0928 6/6（ver8 6、2DFlag1 6）、arch-b17-18 6/6（ver5、2DFlag1 5 + 2DFlag3 1）、arch-b17-37 6/6（ver5、2DFlag1 5 + 2DFlag2 1）、arch-jt-19 11/11（ver5、2DFlag1 10 + 2DFlag2 1）、struct-2p-stair 36/36（ver9 mode0x10、own4/3、2DFlag1 11 + 2DFlag2 5 + 2DFlag3 15 + 2DFlag4 5）、elec-notext 0/8（ver10 stream 容器且 TextBytes 为空 → fail-closed）。新分支真实数据命中：ver8 6、ver9 36、2DFlag2 7、2DFlag4 5。
+  - 全部 11 张有样标本（arch-s1/s2/s3、elec-tdbe-01/02、tch-extra 6 张）的 TDbConfig 实测 `ConfigFlags = 0x0`（bit5 单剖切控制未置位）→ 生产 `DrawingSession.LoadDwg` 传真实 config 时不丢任何 2DFlag==3 楼梯，53/53 与 65/65 分母在生产口径下成立。
 - **其余文本/标注类**与**几何类**：按 §0 清单逐类 RE；几何类沿用 `TCH_WALL`/`TCH_DIMENSION2` 的 Ghidra 字段序 + 合成编码单测路径。
 
 ## 3. 实现设计（Batch 1）
@@ -210,3 +222,27 @@ Batch 3–8 全量 diff 合并前审查：0 Critical / 4 Important / 7 Minor 全
 - **I4** Elevation 占位断言 `Assert.Equal(50.0, 50.0)` 替换为 flags 50/54/58 字段对齐实断言；补 flags 前缀截断用例。
 - **M1–M7**：RadiusDim ver≥9 fail-closed / flags=4 空串回落 / 直径+自定义文本优先级 / flags&2 自定义点旋转与侧车合成路径；Section V8 flag=0 极距、`tailAngle` 与 d210 区分、legacy V6 流；Arrow type3 零哨兵、退化折线、流路 show2=false（text2 旋转复用 text1 记为已知简化，写入 arrow spec）；Elevation/Arrow/Section legacy 读位失败改为显式 fail-closed + 定向截断用例；零分母标本计数断言（Elevation/MText/Arrow/Section/RadiusDim）；DrawingName version=2、中心点非有限、流文本 NUL；StoreTests Section `4D24#2` 双记录往返；`MTextV5` 合成夹具支持布局旋转 + CRLF 用例。
 - **门禁**（ISTQB 修复后）：`dotnet test CadAgent.sln` **4779 通过 / 0 失败 / 47 跳过**（Core 921、Data 1727、View 849、Cli 615 等 11 项目全绿）。
+
+## 8. PR #73 ISTQB 补强波（2026-12-30，分支 `fix/pr73-istqb`）
+
+合并前 ISTQB 审查结论 C=1 / I=5 / M=11；本波按 reinforce-brief R1～R17 逐条闭合。
+
+### 8.1 产品代码修复（fail-closed / 口径一致）
+
+- **R1（C1）**：`TchLineStairSpecimenTests` 改为镜像生产 `DrawingSession.LoadDwg`——先从 `reader.TchObjects` 解 `TCH_DBCONFIG`/`TDbConfig`，再把真实 `cfg` 同时传给 `TchLineStairDecoder.Decode` 与 `TchOverlayDecoder.Decode`（此前传 `null`，`SingleSectionControl` 守卫被整条跳过，标本测试与生产不等价）。`TchConfigDecoderTests.BuildConfig` 新增 `configFlags` 参数（替掉恒写 `BitLongZero()` 的夹具），补 4 条 `ConfigFlags` 往返/边界用例。
+- **R2（I1）**：`TchSpaceDecoder` stream 路径 7 处语义 UTF-16 串补 `?.TrimEnd('\0')`（`str170`/`str178`/`str348`/`str350`/`str360`/`str410`/`str420`），与全仓 8 个解码器及本文件 legacy 路径（`ReadInlineAnsi` 已修剪）口径一致。
+- **R3（I2）**：`TchSpaceDecoder.Build` 在孔拓扑检查前加总工作量预算守卫 `work + pair > HoleTopologyWorkBudget(4_000_000) → null`（`work = H·|outer|·maxHolePts`、`pair = H(H−1)/2·maxHolePts²`）。`MaxPolyCount`/`MaxHoleCount` 只是单字段上限，注释已写明真正的工作量上限由预算守卫承担。
+- **R4（I3）**：`TchLineStairDecoder` 的 `stepNum` 上限从 `0xFFFF` 降到 `MaxStepNum = 1024`（三处：legacy / ver9 / stream），与本切片 `MaxPolyCount`/`MaxHoleCount` 口径对齐。
+- **R5（I5）**：2DFlag 2/3/4 下 `BuildSection` 返回 null 时由「退回未裁剪的完整侧边+踏步几何」改为 `return null`（fail-closed），与本文件其它 6 处未观测分支一致。
+- **R10（M5）**：`TchSpaceDecoder.Build` 的 `effectiveArea` 加有限性守卫（`1e300 × 1e300 = +Inf` 会让 `AreaText` 变 `"Infinitym²"`）。
+- **R14（M8）**：`TchOverlay` 新增可观测标记 `ConfigMissing`（不参与 `IsEmpty`/支持矩阵判定），由 `TchOverlayDecoder.Decode` 在 `config is null` 时置位，并随侧车 `configMissing` 字段往返（旧侧车缺字段 → false）。
+
+### 8.2 二选一裁定（保守侧 + 一条测试钉死）
+
+- **R12（M4）Hatch 真彩/比例/角度 → 选 (b) 显式披露**：`HatchScale` / `HatchAngleRad` / `HatchTrueColor` 保持为披露字段，本切片不渲染；渲染只用 `HatchLayer` + 该图层色。理由：真实标本 `HasHatch` 恒 false（无真实数据覆盖），且真彩优先级/比例/角度渲染语义未定，贸然消费会把未验证行为带进渲染。钉死测试：`TchRenderItemsTests.Build_SpaceHatch_ColorIsHatchLayerColor_NotHatchTrueColor`（断言 `hatch.Color == LayerColorRgb(hatchLayer)` 且 `!= HatchTrueColor`）。后续 ticket：真彩/比例/角度渲染。
+- **R13（M11）TCH_SLAB 孔拓扑 → 选 (b) 显式声明不校验**：本切片不做孔拓扑校验，孔按原始拓扑原样保留并渲染成独立闭合折线（可能越界/跨边界/重叠/嵌套）。理由：复用 `HolesTopologyValid` 需要先证明 slab 孔的口径与 space 一致（标本 arch-s3 5/5 无孔可验），且 fail-closed 化会静默丢掉当前可渲染的合法 slab。钉死测试：`TchSlabDecoderTests.Decode_LegacyV5_HoleOutsideOuter_IsKeptAsIs`。后续 ticket：对齐 TCH_SPACE 孔拓扑守卫。
+- **R14（M8）config 缺失披露口径 → 选保守侧（显式披露，不改默认行为）**：`RoomDisplayFlag=1` / `AreaPrecision=2` 的默认回退保持不变（改默认会静默改变既有图纸的房间文本形态），但新增 `TchOverlay.ConfigMissing` 让调用方可披露。钉死测试：`TchOverlayDecoderTests.Decode_SpaceV5_WithoutConfig_ProducesNameAndUnitlessArea`（1 条房间名 + 1 条无单位面积，与传 config 时的 1 条 `"0.00m²"` 对照）。
+
+### 8.3 语义选择钉死
+
+- **R11（M10）`TchHandleReader` code 0xC**：上游 `DwgStreamReaderBase.HandleReference` 为「参考句柄 − 偏移」，参考句柄为 0 时无符号下溢；本实现**显式取 0（空句柄）**。code 0xA 与上游一致（参考 0 → 偏移值）。注释已从「同构」改为逐 code 说明；钉死测试：`TchSpaceDecoderTests.Decode_LegacyV5_HandleFormBranches_CodeAOffsetsCodeCZeroUnknownCodesFailClosed`。

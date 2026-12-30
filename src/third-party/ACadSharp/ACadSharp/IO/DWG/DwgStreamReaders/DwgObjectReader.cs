@@ -6072,6 +6072,7 @@ namespace ACadSharp.IO.DWG
 			{
 				template = this.readUnknownNonGraphicalObject(c);
 				this._builder.Notify($"Unlisted object with DXF name {c.DxfName} has been read as an UnknownNonGraphicalObject", NotificationType.Warning);
+				this.captureTchObjectPayload(c, template);
 			}
 
 			if (template != null)
@@ -6080,6 +6081,81 @@ namespace ACadSharp.IO.DWG
 			}
 
 			return template;
+		}
+
+		/// <summary>非图元 TCH/TDB 对象捕获（TDbConfig 等；进 TchPayloads.Objects，不混入图元 Items）。</summary>
+		private void captureTchObjectPayload(DxfClass c, CadTemplate template)
+		{
+			try
+			{
+				if (this.TchCapture == null || this._size == 0 || !TchRawPayloadCapture.IsTarchLike(c.DxfName))
+					return;
+
+				var sr = DwgStreamReaderBase.GetStreamHandler(this._version,
+					HugeMemoryStream.Clone(this._memoryStream), this._reader.Encoding);
+				sr.SetPositionInBits(this._objectInitialPos);
+				byte[] raw = sr.ReadBytes((int)this._size);
+
+				byte[] classRaw = null;
+				try
+				{
+					long endBits = this._objectInitialPos + ((long)this._size * 8);
+					long startBits = this._classDataStartPos >= 0 ? this._classDataStartPos : this._objectInitialPos;
+					int classLen = (int)((endBits - startBits) / 8);
+					if (classLen > 0)
+					{
+						var csr = DwgStreamReaderBase.GetStreamHandler(this._version,
+							HugeMemoryStream.Clone(this._memoryStream), this._reader.Encoding);
+						csr.SetPositionInBits(startBits);
+						classRaw = csr.ReadBytes(classLen);
+					}
+				}
+				catch { }
+
+				byte[] textRaw = null;
+				try
+				{
+					if (this.R2010Plus && this._textReader != null && this._handleSectionOffset > 0)
+					{
+						long tStart = this._textReader.PositionInBits();
+						long tEnd = this._handleSectionOffset;
+						if (tEnd > tStart)
+						{
+							var tr = DwgStreamReaderBase.GetStreamHandler(this._version,
+								HugeMemoryStream.Clone(this._memoryStream), this._reader.Encoding);
+							tr.SetPositionInBits(tStart);
+							int tLen = (int)((tEnd - tStart + 7) / 8);
+							textRaw = tr.ReadBytes(tLen);
+						}
+					}
+				}
+				catch { }
+
+				byte[] handleRaw = null;
+				try
+				{
+					if (this._handlesReader != null)
+					{
+						long hEnd = this._objectInitialPos + ((long)this._size * 8);
+						long hStart = this.R2010Plus && this._handleSectionOffset > 0
+							? this._handleSectionOffset : this._handlesReader.PositionInBits();
+						if (hEnd > hStart)
+						{
+							var hr = DwgStreamReaderBase.GetStreamHandler(this._version,
+								HugeMemoryStream.Clone(this._memoryStream), this._reader.Encoding);
+							hr.SetPositionInBits(hStart);
+							int hLen = (int)((hEnd - hStart + 7) / 8);
+							handleRaw = hr.ReadBytes(hLen);
+						}
+					}
+				}
+				catch { }
+
+				this.TchCapture.AddObject(new TchRawPayload(
+					this._currentHandle, c.DxfName, raw, null,
+					textRaw, handleRaw, classRaw, 0, null));
+			}
+			catch { }
 		}
 
 		/// <summary>
@@ -6149,8 +6225,9 @@ namespace ACadSharp.IO.DWG
 				{
 					if (this.R2010Plus && this._handlesReader != null && this._handleSectionOffset > 0)
 					{
-						long hStart = this._handleSectionOffset;
 						long hEnd = this._objectInitialPos + ((long)this._size * 8);
+						long hCur = this._handlesReader.PositionInBits();
+						long hStart = hCur > 0 && hCur < hEnd ? hCur : this._handleSectionOffset;
 						if (hEnd > hStart)
 						{
 							var hr = DwgStreamReaderBase.GetStreamHandler(this._version,
@@ -7290,6 +7367,8 @@ namespace ACadSharp.IO.DWG
 			CadUnknownNonGraphicalObjectTemplate template = new CadUnknownNonGraphicalObjectTemplate(obj);
 
 			this.readCommonNonEntityData(template);
+			// 公共段结束 = 类专有数据起点（TDbConfig 等非图元 TDB 对象的 dwgInFields 起点）
+			this._classDataStartPos = this._objectReader.PositionInBits();
 
 			return template;
 		}

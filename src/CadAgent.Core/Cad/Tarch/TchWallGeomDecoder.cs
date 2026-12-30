@@ -400,6 +400,23 @@ public static class TchWallGeomDecoder
         string handle, string? layer, string? space,
         double x1, double y1, double x2, double y2, double bulge)
     {
+        IReadOnlyList<(double X, double Y)>? points =
+            BuildCenterline(x1, y1, x2, y2, bulge);
+        if (points is null)
+        {
+            return null;
+        }
+        return new TchGeomRecord(handle, "TCH_WALL", layer, space,
+            new[] { new TchGeomPolyline(points, false) });
+    }
+
+    /// <summary>
+    /// 墙基类中心线折线采样（TCH_WALL / TCH_CURTAIN_WALL 共用）：坐标非有限 → null；
+    /// bulge 非有限按 0；|bulge|&gt;1e-12 且弦长&gt;0 时圆弧采样 8 段，否则两点直线。
+    /// </summary>
+    internal static IReadOnlyList<(double X, double Y)>? BuildCenterline(
+        double x1, double y1, double x2, double y2, double bulge)
+    {
         if (!double.IsFinite(x1) || !double.IsFinite(y1) || !double.IsFinite(x2) || !double.IsFinite(y2))
         {
             return null;
@@ -411,17 +428,11 @@ public static class TchWallGeomDecoder
         double dx = x2 - x1;
         double dy = y2 - y1;
         double chord = Math.Sqrt(dx * dx + dy * dy);
-        IReadOnlyList<(double X, double Y)> points;
         if (Math.Abs(bulge) > BulgeEpsilon && chord > 0 && double.IsFinite(chord))
         {
-            points = BuildArcPoints(x1, y1, x2, y2, dx, dy, chord, bulge);
+            return BuildArcPoints(x1, y1, x2, y2, dx, dy, chord, bulge);
         }
-        else
-        {
-            points = new[] { (x1, y1), (x2, y2) };
-        }
-        return new TchGeomRecord(handle, "TCH_WALL", layer, space,
-            new[] { new TchGeomPolyline(points, false) });
+        return new[] { (x1, y1), (x2, y2) };
     }
 
     /// <summary>

@@ -15,10 +15,16 @@ public static class TchOverlayStore
     private sealed record PointDto(double X, double Y);
     private sealed record PolylineDto(IReadOnlyList<PointDto> Points, bool Closed);
     private sealed record WallDto(string Handle, string DxfClass, string? Layer, string? Space,
-        IReadOnlyList<PolylineDto> Polylines);
+        IReadOnlyList<PolylineDto> Polylines, bool? Hatch = null, bool? HatchFill = null,
+        double? HatchScale = null, double? HatchAngleRad = null, uint? HatchTrueColor = null,
+        string? HatchLayer = null);
     private sealed record Sidecar(string SourcePath, string SourceHash,
         IReadOnlyList<WallDto> Walls, IReadOnlyList<TarchDecodedRecord> DimRecords,
-        string? Producer = null, IReadOnlyList<TchTextRecord>? Texts = null);
+        string? Producer = null, IReadOnlyList<TchTextRecord>? Texts = null,
+        IReadOnlyList<WallDto>? Openings = null, IReadOnlyList<WallDto>? Columns = null,
+        IReadOnlyList<WallDto>? CurtainWalls = null, IReadOnlyList<WallDto>? Spaces = null,
+        IReadOnlyList<WallDto>? Ruptures = null, IReadOnlyList<WallDto>? Slabs = null,
+        IReadOnlyList<WallDto>? LineStairs = null, bool? ConfigMissing = null);
 
     /// <summary>写入侧车标（"CadAgent/&lt;版本&gt;"）：仅可观测；载入忽略，不参与信任判定。</summary>
     private static readonly string ProducerId =
@@ -50,21 +56,7 @@ public static class TchOverlayStore
                 || sc.SourceHash != HashOf(sourcePath)
                 || sc.Walls == null || sc.DimRecords == null)
                 return TchOverlay.Empty;
-            var walls = sc.Walls.Select(w =>
-            {
-                if (w is null || string.IsNullOrEmpty(w.Handle) || string.IsNullOrEmpty(w.DxfClass)
-                    || w.Polylines is null)
-                    throw new InvalidOperationException("Invalid tch-overlay wall entry");
-                var polylines = w.Polylines.Select(pl =>
-                {
-                    if (pl is null || pl.Points is null)
-                        throw new InvalidOperationException("Invalid tch-overlay polyline entry");
-                    return new TchGeomPolyline(pl.Points.Select(pt =>
-                        pt is null ? throw new InvalidOperationException("Invalid tch-overlay point")
-                        : (pt.X, pt.Y)).ToList(), pl.Closed);
-                }).ToList();
-                return new TchGeomRecord(w.Handle, w.DxfClass, w.Layer, w.Space, polylines);
-            }).ToList();
+            var walls = sc.Walls.Select(ToGeomRecord).ToList();
             // 镜像 TarchDecodeStore.ValidateRecords：null 元素/必填缺失/列表字段 null → 判损坏降级 Empty，
             // 绝不把坏记录递给下游（T3/T4 消费 DimRecords 时会直接取字段）。
             foreach (TarchDecodedRecord r in sc.DimRecords)
@@ -86,10 +78,85 @@ public static class TchOverlayStore
                     texts.Add(t);
                 }
             }
-            return new TchOverlay(walls, sc.DimRecords) { Texts = texts };
+            // 旧侧车缺 openings/columns/curtainWalls → 空数组兼容；出现元素则逐项校验（与墙几何同口径）。
+            var openings = new List<TchGeomRecord>();
+            if (sc.Openings is not null)
+            {
+                foreach (WallDto o in sc.Openings) openings.Add(ToGeomRecord(o));
+            }
+            var columns = new List<TchGeomRecord>();
+            if (sc.Columns is not null)
+            {
+                foreach (WallDto c in sc.Columns) columns.Add(ToGeomRecord(c));
+            }
+            var curtainWalls = new List<TchGeomRecord>();
+            if (sc.CurtainWalls is not null)
+            {
+                foreach (WallDto cw in sc.CurtainWalls) curtainWalls.Add(ToGeomRecord(cw));
+            }
+            var spaces = new List<TchGeomRecord>();
+            if (sc.Spaces is not null)
+            {
+                foreach (WallDto sp in sc.Spaces) spaces.Add(ToGeomRecord(sp));
+            }
+            var ruptures = new List<TchGeomRecord>();
+            if (sc.Ruptures is not null)
+            {
+                foreach (WallDto rp in sc.Ruptures) ruptures.Add(ToGeomRecord(rp));
+            }
+            var slabs = new List<TchGeomRecord>();
+            if (sc.Slabs is not null)
+            {
+                foreach (WallDto sl in sc.Slabs) slabs.Add(ToGeomRecord(sl));
+            }
+            var lineStairs = new List<TchGeomRecord>();
+            if (sc.LineStairs is not null)
+            {
+                foreach (WallDto ls in sc.LineStairs) lineStairs.Add(ToGeomRecord(ls));
+            }
+            return new TchOverlay(walls, sc.DimRecords)
+            {
+                Texts = texts, Openings = openings, Columns = columns, CurtainWalls = curtainWalls,
+                Spaces = spaces, Ruptures = ruptures, Slabs = slabs, LineStairs = lineStairs,
+                ConfigMissing = sc.ConfigMissing ?? false,
+            };
         }
         catch { return TchOverlay.Empty; }
     }
+
+    private static TchGeomRecord ToGeomRecord(WallDto w)
+    {
+        if (w is null || string.IsNullOrWhiteSpace(w.Handle) || string.IsNullOrWhiteSpace(w.DxfClass)
+            || w.Polylines is null)
+            throw new InvalidOperationException("Invalid tch-overlay wall entry");
+        var polylines = w.Polylines.Select(pl =>
+        {
+            if (pl is null || pl.Points is null)
+                throw new InvalidOperationException("Invalid tch-overlay polyline entry");
+            return new TchGeomPolyline(pl.Points.Select(pt =>
+                pt is null ? throw new InvalidOperationException("Invalid tch-overlay point")
+                : (pt.X, pt.Y)).ToList(), pl.Closed);
+        }).ToList();
+        if (w.HatchScale is double hs && !double.IsFinite(hs)) throw new InvalidOperationException("Invalid hatch scale");
+        if (w.HatchAngleRad is double ha && !double.IsFinite(ha)) throw new InvalidOperationException("Invalid hatch angle");
+        return new TchGeomRecord(w.Handle, w.DxfClass, w.Layer, w.Space, polylines)
+        {
+            Hatch = w.Hatch ?? false,
+            HatchFill = w.HatchFill ?? false,
+            HatchScale = w.HatchScale ?? 0,
+            HatchAngleRad = w.HatchAngleRad ?? 0,
+            HatchTrueColor = w.HatchTrueColor ?? 0,
+            HatchLayer = w.HatchLayer,
+        };
+    }
+
+    private static WallDto ToWallDto(TchGeomRecord w) => new(
+        w.Handle, w.DxfClass, w.Layer, w.Space,
+        w.Polylines.Select(pl => new PolylineDto(
+            pl.Points.Select(pt => new PointDto(pt.X, pt.Y)).ToList(), pl.Closed)).ToList(),
+        w.Hatch ? true : null, w.HatchFill ? true : null,
+        w.Hatch ? w.HatchScale : null, w.Hatch ? w.HatchAngleRad : null,
+        w.Hatch ? w.HatchTrueColor : null, w.Hatch ? w.HatchLayer : null);
 
     /// <summary>
     /// 写 sidecar（幂等复写）：camelCase + 枚举字符串 + WhenWritingNull（同 <see cref="TarchJson.Opts"/>）。
@@ -105,13 +172,18 @@ public static class TchOverlayStore
             var sc = new Sidecar(
                 Path.GetFullPath(sourcePath),
                 HashOf(sourcePath),
-                overlay.Walls.Select(w => new WallDto(
-                    w.Handle, w.DxfClass, w.Layer, w.Space,
-                    w.Polylines.Select(pl => new PolylineDto(
-                        pl.Points.Select(pt => new PointDto(pt.X, pt.Y)).ToList(), pl.Closed)).ToList())).ToList(),
+                overlay.Walls.Select(ToWallDto).ToList(),
                 overlay.DimRecords.ToList(),
                 ProducerId,
-                overlay.Texts.ToList());
+                overlay.Texts.ToList(),
+                overlay.Openings.Select(ToWallDto).ToList(),
+                overlay.Columns.Select(ToWallDto).ToList(),
+                overlay.CurtainWalls.Select(ToWallDto).ToList(),
+                overlay.Spaces.Select(ToWallDto).ToList(),
+                overlay.Ruptures.Select(ToWallDto).ToList(),
+                overlay.Slabs.Select(ToWallDto).ToList(),
+                overlay.LineStairs.Select(ToWallDto).ToList(),
+                overlay.ConfigMissing ? true : null);
             string tmp = p + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(sc, TarchJson.Opts));
             File.Move(tmp, p, overwrite: true);

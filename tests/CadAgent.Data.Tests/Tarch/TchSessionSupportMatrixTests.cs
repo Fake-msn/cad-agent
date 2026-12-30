@@ -35,23 +35,22 @@ public class TchSessionSupportMatrixTests
     {
         ISupportMatrix matrix = TchSessionSupportMatrix.For(TchOverlay.Empty);
 
-        Assert.False(matrix.IsSupported("TCH_WALL"));
-        Assert.False(matrix.IsSupported("TCH_DIMENSION2"));
-        Assert.False(matrix.IsSupported("TCH_TEXT"));
-        Assert.False(matrix.IsSupported("TCH_MULTILEADER"));
-        Assert.False(matrix.IsSupported("TCH_DRAWINGNAME"));
-        Assert.False(matrix.IsSupported("TCH_ELEVATION"));
-        Assert.False(matrix.IsSupported("TCH_MTEXT"));
-        Assert.False(matrix.IsSupported("TCH_ARROW"));
-        Assert.False(matrix.IsSupported("TCH_SYMB_SECTION"));
-        Assert.False(matrix.IsSupported("TCH_RADIUSDIM"));
-        Assert.False(matrix.IsSupported("TCH_DRAWINGINDEX"));
-        Assert.False(matrix.IsSupported("TCH_INDEXPOINTER"));
-        Assert.False(matrix.IsSupported("TCH_AXIS_LABEL"));
-        Assert.False(matrix.IsSupported("TCH_COORD"));
-        Assert.False(matrix.IsSupported("TCH_ERRORMSG"));
-        Assert.False(matrix.IsSupported("TCH_NORTHTHUMB"));
-        Assert.False(matrix.IsSupported("TCH_OPENING"));
+        // 遍历静态矩阵**全部**已点亮项（而非手写清单），避免将来新增点亮类时再次漏写。
+        // 此前只断言 19/23，漏 TCH_SPACE / TCH_RUPTURE / TCH_SLAB / TCH_LINESTAIR →
+        // 「overlay 为空却声称已点亮」的反 fail-closed 变异（IsSupported 绕过 produced.Contains）
+        // 对那 4 类不会变红。
+        IReadOnlyList<TchSupportEntry> lit = TchSupportMatrix.Instance.Supported;
+        Assert.Equal(23, lit.Count);
+        foreach (TchSupportEntry e in lit)
+        {
+            Assert.False(matrix.IsSupported(e.DxfClassName), e.DxfClassName);
+        }
+
+        // 显式点名本波补上的 4 类（判别力缺口 M1 的原始形态）。
+        Assert.False(matrix.IsSupported("TCH_SPACE"));
+        Assert.False(matrix.IsSupported("TCH_RUPTURE"));
+        Assert.False(matrix.IsSupported("TCH_SLAB"));
+        Assert.False(matrix.IsSupported("TCH_LINESTAIR"));
         Assert.False(matrix.IsSupported(null!));
     }
 
@@ -82,15 +81,71 @@ public class TchSessionSupportMatrixTests
         var overlay = new TchOverlay(
             new[]
             {
-                new TchGeomRecord("A1", "TCH_OPENING", "WALL", null,
+                new TchGeomRecord("A1", "TCH_EQUIPMENT", "WALL", null,
                     new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false) }),
             },
             Array.Empty<TarchDecodedRecord>());
 
         ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
 
+        Assert.False(matrix.IsSupported("TCH_EQUIPMENT"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+    }
+
+    [Fact]
+    public void For_OpeningOverlay_LightsOnlyOpening()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Openings = new[]
+            {
+                new TchGeomRecord("286", "TCH_OPENING", "WINDOW", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[]
+                        {
+                            (102323.86, 290007.94), (102323.86, 290107.94),
+                            (99623.86, 290107.94), (99623.86, 290007.94),
+                        }, true),
+                    }),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_OPENING"));
+        Assert.False(matrix.IsSupported("TCH_COLUMN"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+        Assert.False(matrix.IsSupported("TCH_DIMENSION2"));
+        Assert.False(matrix.IsSupported("TCH_TEXT"));
+    }
+
+    [Fact]
+    public void For_ColumnOverlay_LightsOnlyColumn()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Columns = new[]
+            {
+                new TchGeomRecord("1169", "TCH_COLUMN", "COLUMN", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[]
+                        {
+                            (-43131.69, 71307.94), (-42431.69, 71307.94),
+                            (-42431.69, 72007.94), (-43131.69, 72007.94),
+                        }, true),
+                    }),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_COLUMN"));
         Assert.False(matrix.IsSupported("TCH_OPENING"));
         Assert.False(matrix.IsSupported("TCH_WALL"));
+        Assert.False(matrix.IsSupported("TCH_DIMENSION2"));
+        Assert.False(matrix.IsSupported("TCH_TEXT"));
     }
 
     [Fact]
@@ -420,5 +475,168 @@ public class TchSessionSupportMatrixTests
             Assert.Equal(GateLevel.Yellow, GateDetector.Inspect(session.Summarize(), session.TchSupport).Level);
         }
         finally { File.Delete(dxf); }
+    }
+
+    [Fact]
+    public void For_CurtainWallOverlay_LightsOnlyCurtainWall()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            CurtainWalls = new[]
+            {
+                new TchGeomRecord("1299", "TCH_CURTAIN_WALL", "WALL", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[]
+                        {
+                            (-49431.69, 62314.85), (-49400.0, 62280.0), (-49231.69, 62307.94),
+                        }, false),
+                    }),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_CURTAIN_WALL"));
+        Assert.False(matrix.IsSupported("TCH_COLUMN"));
+        Assert.False(matrix.IsSupported("TCH_OPENING"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+        Assert.False(matrix.IsSupported("TCH_DIMENSION2"));
+        Assert.False(matrix.IsSupported("TCH_TEXT"));
+    }
+
+    [Fact]
+    public void For_WallOrColumnOverlay_DoesNotLightCurtainWall()
+    {
+        Assert.False(TchSessionSupportMatrix.For(WallOverlay()).IsSupported("TCH_CURTAIN_WALL"));
+        var columnOverlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Columns = new[]
+            {
+                new TchGeomRecord("1169", "TCH_COLUMN", "COLUMN", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (1.0, 0.0), (1.0, 1.0) }, true),
+                    }),
+            },
+        };
+        Assert.False(TchSessionSupportMatrix.For(columnOverlay).IsSupported("TCH_CURTAIN_WALL"));
+    }
+
+    [Fact]
+    public void For_SpaceOverlay_LightsOnlySpace()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Spaces = new[]
+            {
+                new TchGeomRecord("51B", "TCH_SPACE", "SPACE", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[]
+                        {
+                            (107073.86, 171507.94), (107073.86, 106425.13),
+                            (170848.18, 106425.13), (170848.18, 171507.94),
+                        }, true),
+                    }),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_SPACE"));
+        Assert.False(matrix.IsSupported("TCH_CURTAIN_WALL"));
+        Assert.False(matrix.IsSupported("TCH_COLUMN"));
+        Assert.False(matrix.IsSupported("TCH_OPENING"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+        Assert.False(matrix.IsSupported("TCH_TEXT"));
+    }
+
+    [Fact]
+    public void For_LineStairOverlay_LightsOnlyLineStair()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            LineStairs = new[]
+            {
+                new TchGeomRecord("2D08", "TCH_LINESTAIR", "STAIR", null,
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 100.0) }, false) }),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_LINESTAIR"));
+        Assert.False(matrix.IsSupported("TCH_SLAB"));
+        Assert.False(matrix.IsSupported("TCH_RUPTURE"));
+        Assert.False(matrix.IsSupported("TCH_SPACE"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+        Assert.False(matrix.IsSupported("TCH_TEXT"));
+    }
+
+    [Fact]
+    public void For_SlabOverlay_LightsOnlySlab()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Slabs = new[]
+            {
+                new TchGeomRecord("52BA", "TCH_SLAB", "SLAB", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[]
+                        {
+                            (0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0),
+                        }, true),
+                    }),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_SLAB"));
+        Assert.False(matrix.IsSupported("TCH_RUPTURE"));
+        Assert.False(matrix.IsSupported("TCH_SPACE"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+        Assert.False(matrix.IsSupported("TCH_TEXT"));
+    }
+
+    [Fact]
+    public void For_RuptureOverlay_LightsOnlyRupture()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Ruptures = new[]
+            {
+                new TchGeomRecord("1106", "TCH_RUPTURE", "RUPTURE", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false),
+                    }),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_RUPTURE"));
+        Assert.False(matrix.IsSupported("TCH_SPACE"));
+        Assert.False(matrix.IsSupported("TCH_CURTAIN_WALL"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+        Assert.False(matrix.IsSupported("TCH_TEXT"));
+    }
+
+    [Fact]
+    public void For_WallOrCurtainOverlay_DoesNotLightSpace()
+    {
+        Assert.False(TchSessionSupportMatrix.For(WallOverlay()).IsSupported("TCH_SPACE"));
+        var curtainOverlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            CurtainWalls = new[]
+            {
+                new TchGeomRecord("1299", "TCH_CURTAIN_WALL", "WALL", null,
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false) }),
+            },
+        };
+        Assert.False(TchSessionSupportMatrix.For(curtainOverlay).IsSupported("TCH_SPACE"));
     }
 }
