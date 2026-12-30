@@ -52,8 +52,13 @@ public static class TchEncDim2Decoder
         return list;
     }
 
-    /// <summary>解一条 TCH_DIMENSION2 的加密路（main=主数据流，textStream=捕获的文本段或不传则由 textStrings 给）。</summary>
-    public static TchEncDim2Result? Decode(byte[] main, IReadOnlyList<string> textStrings)
+    /// <summary>
+    /// 解一条 TCH_DIMENSION2 的加密路（main=主数据流，textStream=捕获的文本段或不传则由 textStrings 给）。
+    /// <paramref name="spans"/> 非空时收集主数据流明文字段的位位置（origin 三点 + flags&amp;2 点表；
+    /// 方向/偏移/段长/flags 在 AC1027 是加密文本串，不记 span；失败时不写入任何 span）。
+    /// </summary>
+    public static TchEncDim2Result? Decode(
+        byte[] main, IReadOnlyList<string> textStrings, List<TchFieldSpan>? spans = null)
     {
         if (textStrings.Count < 8)
         {
@@ -154,12 +159,13 @@ public static class TchEncDim2Decoder
         }
         _ = (int)(r.ReadBits(8) ?? 0); // own ver18
 
+        var trace = spans is null ? null : new List<TchFieldSpan>();
         // Point3d origin：主数据流 3 个 bit-double。实测（V8/V10 各 668/668 与 exploded DXF 对拍）：
         // 流内顺序为 (Y, Z, X) 相对 DWG WCS —— 第 3 个是 X、第 1 个是 Y、第 2 个恒 0 是 Z；
         // 按 (X,Y,Z) 直读会把锚点放到 y=0（锚点全孤立）。
-        double a = (double)(r.ReadBitDouble() ?? double.NaN);
-        double b = (double)(r.ReadBitDouble() ?? double.NaN);
-        double c = (double)(r.ReadBitDouble() ?? double.NaN);
+        double a = ReadTrackedOrigin(r, trace, "origin.y");
+        double b = ReadTrackedOrigin(r, trace, "origin.z");
+        double c = ReadTrackedOrigin(r, trace, "origin.x");
         double ox = c, oy = a, oz = b;
 
         if (ti + 3 > nText)
@@ -187,7 +193,21 @@ public static class TchEncDim2Decoder
             for (int i = 0; i < pn; i++)
             {
                 if (ti < nText) { ti++; } // key
-                r.ReadRawDouble(); r.ReadRawDouble(); // Point2d（主数据流，raw double）
+                long sx = r.Position;
+                double? px = r.ReadRawDouble();
+                long sy = r.Position;
+                double? py = r.ReadRawDouble(); // Point2d（主数据流，raw double ×2）
+                if (trace is not null)
+                {
+                    if (px is not null)
+                    {
+                        trace.Add(new TchFieldSpan("point.x", i, sx, TchFieldTrace.RawDoubleSpanBits, 0));
+                    }
+                    if (py is not null)
+                    {
+                        trace.Add(new TchFieldSpan("point.y", i, sy, TchFieldTrace.RawDoubleSpanBits, 0));
+                    }
+                }
             }
         }
         if ((flags & 4) != 0 && ti < nText)
@@ -202,7 +222,27 @@ public static class TchEncDim2Decoder
                 }
             }
         }
+        if (spans is not null && trace is not null)
+        {
+            spans.AddRange(trace); // 解码成功才交付 span（fail-closed）
+        }
         return new TchEncDim2Result(ver, ver2, layout, (ox, oy, oz), d168, d170, segs, flags, texts);
+    }
+
+    /// <summary>
+    /// 读一个 origin 分量并记 span；读失败按原逻辑以 NaN 继续（与旧 <c>ReadBitDouble() ?? NaN</c> 等价），
+    /// 此时不记 span（值未知，位置不可信）。
+    /// </summary>
+    private static double ReadTrackedOrigin(TchBitReader r, List<TchFieldSpan>? trace, string field)
+    {
+        long start = r.Position;
+        var read = TchFieldTrace.ReadLegacyBitDouble(r);
+        if (read is null)
+        {
+            return double.NaN;
+        }
+        trace?.Add(new TchFieldSpan(field, 0, start, TchFieldTrace.BitDoubleSpanBits, read.Value.Selector));
+        return read.Value.Value;
     }
 
     internal static (int X, int Y) Keys(int ver18, int layout)
