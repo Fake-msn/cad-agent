@@ -69,6 +69,10 @@ public sealed class TchSupportMatrix : ISupportMatrix
             "2 有样标本 30/30（elec-tdbe-01 7、elec-tdbe-02 23；其余 0；矩形轮廓 4 条开放边折线）"),
         new("TCH_EFITTING", "TchEFittingDecoder",
             "2 有样标本 19/19（elec-tdbe-01 3、elec-tdbe-02 16；其余 0；弯头 7 段/三通 10 段轮廓开放边折线）"),
+        new("TCH_PIPE", "TchPipeDecoder",
+            "1 有样标本 arch-s3 15/15（其余 4 标本 0；水平直线中心线开放折线）"),
+        new("TCH_PIPEFITTING", "TchPipeFittingDecoder",
+            "1 有样标本 arch-s3 35/35（其余 4 标本 0；定位点标记 1 点折线）"),
     };
 
     public static readonly TchSupportMatrix Instance = new();

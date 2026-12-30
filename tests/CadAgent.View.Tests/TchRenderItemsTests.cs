@@ -1052,4 +1052,40 @@ public class TchRenderItemsTests
         });
         Assert.Equal(2, items[0].Points.Count);
     }
+
+    [Fact]
+    public void Build_PipeInjectedAsLockedOpenPolyline_PipeFittingPointSkipped_BlockScopedSkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Pipes = new[]
+            {
+                new TchGeomRecord("1826", "TCH_PIPE", "PIPE", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (-400.024, -499.984), (-270.024, -499.989) }, false),
+                    }),
+                new TchGeomRecord("5D6D", "TCH_PIPE", "PIPE", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0) }, false) }),
+            },
+            PipeFittings = new[]
+            {
+                // 定位点标记：单点折线按 <2 点规则不产出渲染图元。
+                new TchGeomRecord("17D2", "TCH_PIPEFITTING", "PIPE", null,
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0) }, false) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        RenderItem pipe = Assert.Single(items);
+        Assert.Equal("tch:1826:0", pipe.Handle);
+        Assert.Equal(RenderKind.Polyline, pipe.Kind);
+        Assert.Equal("PIPE", pipe.Layer);
+        Assert.False(pipe.Closed);
+        Assert.True(pipe.Locked);
+        Assert.Equal(2, pipe.Points.Count);
+        Assert.Equal((-400.024, -499.984), pipe.Points[0]);
+        Assert.Equal((-270.024, -499.989), pipe.Points[1]);
+    }
 }

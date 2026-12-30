@@ -17,6 +17,8 @@ namespace CadAgent.Data.Tarch;
 /// + TCH_HANDRAIL 独立栏杆几何（TchHandRailDecoder，两侧边开放折线 + 首尾连线入 Overlay.Handrails）
 /// + TCH_CABLETRY 桥架几何（TchCableTrayDecoder，矩形轮廓 4 条开放边折线入 Overlay.CableTrays）
 /// + TCH_EFITTING 电气附件几何（TchEFittingDecoder，弯头 7 段 / 三通 10 段轮廓开放边折线入 Overlay.EFittings）
+/// + TCH_PIPE 管线中心线（TchPipeDecoder，Start→End 2 点开放折线入 Overlay.Pipes）
+/// + TCH_PIPEFITTING 管件定位点（TchPipeFittingDecoder，单位置点 1 点折线入 Overlay.PipeFittings）
 /// + TCH_DIMENSION2 量测记录（TarchDecodeService.DecodeOne，
 /// 仅留 DimensionRun 有量测者；供 DimGeomAdapter 渲染）+ TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER /
 /// TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM / TCH_DRAWINGINDEX /
@@ -55,6 +57,8 @@ public static class TchOverlayDecoder
         var handrails = new List<TchGeomRecord>();
         var cableTrays = new List<TchGeomRecord>();
         var efittings = new List<TchGeomRecord>();
+        var pipes = new List<TchGeomRecord>();
+        var pipeFittings = new List<TchGeomRecord>();
         foreach (TchRawPayload p in payloads)
         {
             bool isOpening = string.Equals(p.DxfClassName, "TCH_OPENING", StringComparison.OrdinalIgnoreCase);
@@ -68,6 +72,8 @@ public static class TchOverlayDecoder
             bool isHandRail = string.Equals(p.DxfClassName, "TCH_HANDRAIL", StringComparison.OrdinalIgnoreCase);
             bool isCableTray = string.Equals(p.DxfClassName, "TCH_CABLETRY", StringComparison.OrdinalIgnoreCase);
             bool isEFitting = string.Equals(p.DxfClassName, "TCH_EFITTING", StringComparison.OrdinalIgnoreCase);
+            bool isPipe = string.Equals(p.DxfClassName, "TCH_PIPE", StringComparison.OrdinalIgnoreCase);
+            bool isPipeFitting = string.Equals(p.DxfClassName, "TCH_PIPEFITTING", StringComparison.OrdinalIgnoreCase);
             bool isDim = string.Equals(p.DxfClassName, "TCH_DIMENSION2", StringComparison.OrdinalIgnoreCase);
             bool isText = string.Equals(p.DxfClassName, "TCH_TEXT", StringComparison.OrdinalIgnoreCase);
             bool isMLeader = string.Equals(p.DxfClassName, "TCH_MULTILEADER", StringComparison.OrdinalIgnoreCase);
@@ -83,7 +89,7 @@ public static class TchOverlayDecoder
             bool isCoord = string.Equals(p.DxfClassName, "TCH_COORD", StringComparison.OrdinalIgnoreCase);
             bool isErrorMsg = string.Equals(p.DxfClassName, "TCH_ERRORMSG", StringComparison.OrdinalIgnoreCase);
             bool isNorthThumb = string.Equals(p.DxfClassName, "TCH_NORTHTHUMB", StringComparison.OrdinalIgnoreCase);
-            if (!isOpening && !isColumn && !isCurtainWall && !isSpace && !isRupture && !isSlab && !isLineStair && !isRectStair && !isHandRail && !isCableTray && !isEFitting && !isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow && !isSection && !isRadiusDim && !isDrawingIndex && !isIndexPointer && !isAxisLabel && !isCoord && !isErrorMsg && !isNorthThumb) continue;
+            if (!isOpening && !isColumn && !isCurtainWall && !isSpace && !isRupture && !isSlab && !isLineStair && !isRectStair && !isHandRail && !isCableTray && !isEFitting && !isPipe && !isPipeFitting && !isDim && !isText && !isMLeader && !isDrawingName && !isElevation && !isMText && !isArrow && !isSection && !isRadiusDim && !isDrawingIndex && !isIndexPointer && !isAxisLabel && !isCoord && !isErrorMsg && !isNorthThumb) continue;
             string? layer = p.LayerHandle is ulong lh && layerNames.TryGetValue(lh, out var name) ? name : null;
             string? space = TchSpaceOwnership.Label(p.EntityMode, p.OwnerBlockHandle, blockNames);
             if (isOpening)
@@ -175,6 +181,22 @@ public static class TchOverlayDecoder
                 var polys = new List<TchGeomPolyline>(ef.Edges.Count);
                 foreach (var e in ef.Edges) polys.Add(new TchGeomPolyline(e, false));
                 efittings.Add(new TchGeomRecord(p.Handle.ToString("X"), "TCH_EFITTING", layer, space, polys));
+                continue;
+            }
+            if (isPipe)
+            {
+                TchPipeGeom? pg = TchPipeDecoder.Decode(p.ClassBytes, p.TextBytes);
+                if (pg is null) continue;
+                pipes.Add(new TchGeomRecord(p.Handle.ToString("X"), "TCH_PIPE", layer, space,
+                    new[] { new TchGeomPolyline(pg.Centerline, false) }));
+                continue;
+            }
+            if (isPipeFitting)
+            {
+                TchPipeFittingGeom? pf = TchPipeFittingDecoder.Decode(p.ClassBytes, p.TextBytes);
+                if (pf is null) continue;
+                pipeFittings.Add(new TchGeomRecord(p.Handle.ToString("X"), "TCH_PIPEFITTING", layer, space,
+                    new[] { new TchGeomPolyline(pf.LocationMarker, false) }));
                 continue;
             }
             if (isSlab)
@@ -351,6 +373,7 @@ public static class TchOverlayDecoder
             CurtainWalls = curtainWalls, Spaces = spaces,
             Ruptures = ruptures, Slabs = slabs, LineStairs = lineStairs, RectStairs = rectStairs,
             Handrails = handrails, CableTrays = cableTrays, EFittings = efittings,
+            Pipes = pipes, PipeFittings = pipeFittings,
             // TDbConfig 缺失/解码失败 → 房间文本走默认口径（displayFlag=1、precision=2），
             // 形态与有 config 时不同；显式披露而不是静默。
             ConfigMissing = config is null,

@@ -31,6 +31,10 @@ public class TchSupportMatrixTests
     [InlineData(" tch_cabletry ", true)]
     [InlineData("TCH_EFITTING", true)]
     [InlineData(" tch_efitting ", true)]
+    [InlineData("TCH_PIPE", true)]
+    [InlineData(" tch_pipe ", true)]
+    [InlineData("TCH_PIPEFITTING", true)]
+    [InlineData(" tch_pipefitting ", true)]
     [InlineData("TCH_TEXT", true)]
     [InlineData("TCH_MULTILEADER", true)]
     [InlineData("TCH_DRAWINGNAME", true)]
@@ -60,11 +64,11 @@ public class TchSupportMatrixTests
     }
 
     [Fact]
-    public void Instance_ImplementsISupportMatrix_WithTwentySevenLitEntriesAndEvidence()
+    public void Instance_ImplementsISupportMatrix_WithTwentyNineLitEntriesAndEvidence()
     {
         Assert.IsAssignableFrom<ISupportMatrix>(TchSupportMatrix.Instance);
         IReadOnlyList<TchSupportEntry> lit = TchSupportMatrix.Instance.Supported;
-        Assert.Equal(27, lit.Count);
+        Assert.Equal(29, lit.Count);
         Assert.Contains(lit, e => e.DxfClassName == "TCH_WALL" && e.Decoder.Length > 0 && e.Evidence.Length > 0);
         Assert.Contains(lit, e => e.DxfClassName == "TCH_DIMENSION2" && e.Decoder.Length > 0 && e.Evidence.Length > 0);
         Assert.Contains(lit, e => e.DxfClassName == "TCH_TEXT" && e.Decoder == "TchTextDecoder" && e.Evidence.Contains("882/882"));
@@ -94,5 +98,7 @@ public class TchSupportMatrixTests
         Assert.Contains(lit, e => e.DxfClassName == "TCH_HANDRAIL" && e.Decoder == "TchHandRailDecoder" && e.Evidence.Contains("30/30"));
         Assert.Contains(lit, e => e.DxfClassName == "TCH_CABLETRY" && e.Decoder == "TchCableTrayDecoder" && e.Evidence.Contains("30/30"));
         Assert.Contains(lit, e => e.DxfClassName == "TCH_EFITTING" && e.Decoder == "TchEFittingDecoder" && e.Evidence.Contains("19/19"));
+        Assert.Contains(lit, e => e.DxfClassName == "TCH_PIPE" && e.Decoder == "TchPipeDecoder" && e.Evidence.Contains("15/15"));
+        Assert.Contains(lit, e => e.DxfClassName == "TCH_PIPEFITTING" && e.Decoder == "TchPipeFittingDecoder" && e.Evidence.Contains("35/35"));
     }
 }

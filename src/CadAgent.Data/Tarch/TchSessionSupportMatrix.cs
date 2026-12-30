@@ -18,7 +18,9 @@ namespace CadAgent.Data.Tarch;
 /// <see cref="TchOverlay.RectStairs"/> 中有记录，TCH_HANDRAIL 须在
 /// <see cref="TchOverlay.Handrails"/> 中有记录，TCH_CABLETRY 须在
 /// <see cref="TchOverlay.CableTrays"/> 中有记录，TCH_EFITTING 须在
-/// <see cref="TchOverlay.EFittings"/> 中有记录，TCH_DIMENSION2 须在
+/// <see cref="TchOverlay.EFittings"/> 中有记录，TCH_PIPE 须在
+/// <see cref="TchOverlay.Pipes"/> 中有记录，TCH_PIPEFITTING 须在
+/// <see cref="TchOverlay.PipeFittings"/> 中有记录，TCH_DIMENSION2 须在
 /// <see cref="TchOverlay.DimRecords"/> 中有记录，TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER / TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM / TCH_DRAWINGINDEX / TCH_INDEXPOINTER / TCH_AXIS_LABEL / TCH_COORD / TCH_ERRORMSG / TCH_NORTHTHUMB 须在
 /// <see cref="TchOverlay.Texts"/> 中有记录。overlay 为空（DXF 源/侧车缺失）→ 全 false：
 /// 已点亮类仍按未解析处理（Yellow 只读），防止假 Green 与写回源/工作副本丢 TCH 对象。
@@ -65,6 +67,10 @@ public sealed class TchSessionSupportMatrix : ISupportMatrix
             if (!string.IsNullOrWhiteSpace(tray.DxfClass)) produced.Add(tray.DxfClass.Trim());
         foreach (TchGeomRecord fit in overlay.EFittings)
             if (!string.IsNullOrWhiteSpace(fit.DxfClass)) produced.Add(fit.DxfClass.Trim());
+        foreach (TchGeomRecord pipe in overlay.Pipes)
+            if (!string.IsNullOrWhiteSpace(pipe.DxfClass)) produced.Add(pipe.DxfClass.Trim());
+        foreach (TchGeomRecord fitting in overlay.PipeFittings)
+            if (!string.IsNullOrWhiteSpace(fitting.DxfClass)) produced.Add(fitting.DxfClass.Trim());
         foreach (TarchDecodedRecord dim in overlay.DimRecords)
             if (!string.IsNullOrWhiteSpace(dim.DxfClass)) produced.Add(dim.DxfClass.Trim());
         foreach (TchTextRecord text in overlay.Texts)

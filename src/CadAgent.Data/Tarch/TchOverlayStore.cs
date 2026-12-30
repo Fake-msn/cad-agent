@@ -27,6 +27,7 @@ public static class TchOverlayStore
         IReadOnlyList<WallDto>? LineStairs = null, IReadOnlyList<WallDto>? RectStairs = null,
         IReadOnlyList<WallDto>? Handrails = null, IReadOnlyList<WallDto>? CableTrays = null,
         IReadOnlyList<WallDto>? EFittings = null,
+        IReadOnlyList<WallDto>? Pipes = null, IReadOnlyList<WallDto>? PipeFittings = null,
         bool? ConfigMissing = null);
 
     /// <summary>写入侧车标（"CadAgent/&lt;版本&gt;"）：仅可观测；载入忽略，不参与信任判定。</summary>
@@ -137,11 +138,22 @@ public static class TchOverlayStore
             {
                 foreach (WallDto ef in sc.EFittings) efittings.Add(ToGeomRecord(ef));
             }
+            var pipes = new List<TchGeomRecord>();
+            if (sc.Pipes is not null)
+            {
+                foreach (WallDto pi in sc.Pipes) pipes.Add(ToGeomRecord(pi));
+            }
+            var pipeFittings = new List<TchGeomRecord>();
+            if (sc.PipeFittings is not null)
+            {
+                foreach (WallDto pf in sc.PipeFittings) pipeFittings.Add(ToGeomRecord(pf));
+            }
             return new TchOverlay(walls, sc.DimRecords)
             {
                 Texts = texts, Openings = openings, Columns = columns, CurtainWalls = curtainWalls,
                 Spaces = spaces, Ruptures = ruptures, Slabs = slabs, LineStairs = lineStairs, RectStairs = rectStairs,
                 Handrails = handrails, CableTrays = cableTrays, EFittings = efittings,
+                Pipes = pipes, PipeFittings = pipeFittings,
                 ConfigMissing = sc.ConfigMissing ?? false,
             };
         }
@@ -211,6 +223,8 @@ public static class TchOverlayStore
                 overlay.Handrails.Select(ToWallDto).ToList(),
                 overlay.CableTrays.Select(ToWallDto).ToList(),
                 overlay.EFittings.Select(ToWallDto).ToList(),
+                overlay.Pipes.Select(ToWallDto).ToList(),
+                overlay.PipeFittings.Select(ToWallDto).ToList(),
                 overlay.ConfigMissing ? true : null);
             string tmp = p + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(sc, TarchJson.Opts));
