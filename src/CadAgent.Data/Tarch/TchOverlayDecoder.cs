@@ -123,8 +123,11 @@ public static class TchOverlayDecoder
             {
                 TchRectStairGeom? rs = TchRectStairDecoder.Decode(p.ClassBytes, p.TextBytes, config);
                 if (rs is null) continue;
-                var polys = new List<TchGeomPolyline>(rs.Segments.Count + 1);
+                var polys = new List<TchGeomPolyline>(
+                    rs.Segments.Count + rs.HandrailPolylines.Count + rs.HandrailSegments.Count + 1);
                 foreach (var seg in rs.Segments) polys.Add(new TchGeomPolyline(seg, false));
+                foreach (var hp in rs.HandrailPolylines) polys.Add(new TchGeomPolyline(hp, false));
+                foreach (var hs in rs.HandrailSegments) polys.Add(new TchGeomPolyline(hs, false));
                 polys.Add(new TchGeomPolyline(rs.SlabOutline, true));
                 rectStairs.Add(new TchGeomRecord(p.Handle.ToString("X"), "TCH_RECTSTAIR", layer, space, polys));
                 continue;

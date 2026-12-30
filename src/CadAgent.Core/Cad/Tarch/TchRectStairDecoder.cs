@@ -21,6 +21,7 @@ public sealed record TchRectStairGeom(
     double TreadWidth,
     double StairWidth1,
     double StairWidth2,
+    double MStairWidth,
     int Steps1,
     int Steps2,
     int Kind,
@@ -33,12 +34,15 @@ public sealed record TchRectStairGeom(
     double SlabSize2,
     double TotalWidth,
     IReadOnlyList<IReadOnlyList<(double X, double Y)>> Segments,
-    IReadOnlyList<(double X, double Y)> SlabOutline);
+    IReadOnlyList<(double X, double Y)> SlabOutline,
+    IReadOnlyList<IReadOnlyList<(double X, double Y)>> HandrailPolylines,
+    IReadOnlyList<IReadOnlyList<(double X, double Y)>> HandrailSegments);
 
 public static class TchRectStairDecoder
 {
     private const double IntTolerance = 1e-6;
     private const double Pi = Math.PI;
+    private const double Eps = 1e-9;
     private const double HalfPi = Math.PI / 2.0;
     private const uint SupportedFlags = 0x60605u; // onGround/slant/manualSectPos/arrow/connectRail/showSlab
     private const int ExpectedAlignment = 2;
@@ -132,8 +136,8 @@ public static class TchRectStairDecoder
         if (r.ReadBits(8) is not ulong rectOwnRaw || rectOwnRaw > 7) return null;
         int rectOwn = (int)rectOwnRaw;
 
-        double ox, oy, oz, rotation, stepHeight, treadWidth, width1, width2;
-        double totalWidth, cutElevation, breakAngle, slab1, slab2, d200, d208;
+        double ox, oy, oz, rotation, stepHeight, treadWidth, width1, width2, mWidth;
+        double totalWidth, cutElevation, breakAngle, slab1, slab2, hrD218, hrD220, hrD1b0;
         int steps1, steps2, kind, startSide, alignment, u260;
         uint flags;
 
@@ -180,10 +184,10 @@ public static class TchRectStairDecoder
             if (!TryInt(f1c4.Value, 0, int.MaxValue, out int flagsInt)) return null;
             if (!TryInt(u260d.Value, 0, 0xFFFF, out u260)) return null;
             rotation = d190.Value; stepHeight = d158.Value; treadWidth = d160.Value;
-            width1 = d168.Value; width2 = stairWidth2Override ?? d168.Value;
+            width1 = d168.Value; width2 = stairWidth2Override ?? d168.Value; mWidth = d170.Value;
             totalWidth = d1a0.Value; cutElevation = d228d.Value; breakAngle = d230d.Value;
             slab1 = d248d.Value; slab2 = d240d.Value;
-            d200 = d200d.Value; d208 = d208d.Value;
+            hrD218 = d218d.Value; hrD220 = d220d.Value; hrD1b0 = d1b0.Value;
             flags = (uint)flagsInt;
         }
         else
@@ -220,139 +224,545 @@ public static class TchRectStairDecoder
                     d238.Value, d248.Value, d240.Value, d250.Value, d258.Value)) return null;
             ox = px.Value; oy = py.Value; oz = pz.Value;
             rotation = d190.Value; stepHeight = d158.Value; treadWidth = d160.Value;
-            width1 = d168.Value; width2 = stairWidth2Override ?? d168.Value;
+            width1 = d168.Value; width2 = stairWidth2Override ?? d168.Value; mWidth = d170.Value;
             steps1 = (int)b198r; steps2 = (int)b199r;
             kind = (int)b1c0r; startSide = (int)b1c1r; alignment = (int)b1c2r;
             totalWidth = d1a0.Value; cutElevation = d228.Value; breakAngle = d230.Value;
             slab1 = d248.Value; slab2 = d240.Value;
-            d200 = d200d.Value; d208 = d208d.Value;
+            hrD218 = d218.Value; hrD220 = d220.Value; hrD1b0 = d1b0.Value;
             flags = unchecked((uint)f1c4r);
             u260 = 9;
         }
         return Build(ver, polyOwn, rectOwn, ox, oy, oz, rotation, stepHeight, treadWidth,
-            width1, width2, steps1, steps2, kind, startSide, alignment, flags, cutElevation,
-            breakAngle, slab1, slab2, totalWidth, d200, d208, config);
+            width1, width2, mWidth, steps1, steps2, kind, startSide, alignment, flags,
+            cutElevation, breakAngle, slab1, slab2, totalWidth, hrD218, hrD220, hrD1b0, config);
     }
 
     private static TchRectStairGeom? Build(
         int ver, int polyOwn, int rectOwn,
         double ox, double oy, double oz, double rotation, double stepHeight, double treadWidth,
-        double stairWidth1, double stairWidth2, int steps1, int steps2, int kind, int startSide,
-        int alignment, uint flags, double cutElevation, double breakAngle,
-        double slab1, double slab2, double totalWidth, double d200, double d208,
-        TchGlobalConfig? config)
+        double stairWidth1, double stairWidth2, double mStairWidth, int steps1, int steps2,
+        int kind, int startSide, int alignment, uint flags, double cutElevation, double breakAngle,
+        double slab1, double slab2, double totalWidth, double handrailD218, double handrailD220,
+        double handrailD1b0, TchGlobalConfig? config)
     {
+        const uint allowedFlags = 0x60607u; // bit0/1/2/9/10/17/18（onGround/ascent/slant/manual/arrow/connectRail/showSlab）
+        if ((flags & ~allowedFlags) != 0) return null; // arcPlatform/outRail/侧梁/双 evaRadius 等仍 fail-closed
+        if ((flags & 0x20000u) == 0) return null; // connectRail=0 的分体栏杆路径无标本 fail-closed
         if (!Finite(ox, oy, oz, rotation, stepHeight, treadWidth, stairWidth1, stairWidth2,
-                cutElevation, breakAngle, slab1, slab2, totalWidth)) return null;
+                mStairWidth, cutElevation, breakAngle, slab1, slab2, totalWidth,
+                handrailD218, handrailD220, handrailD1b0)) return null;
         if (!(stepHeight > 0) || !(treadWidth > 0) || !(stairWidth1 > 0) || !(stairWidth2 > 0)
-            || !(totalWidth > 0)) return null;
-        if (flags != SupportedFlags) return null; // 其余标志位分支（ascent/arc/outRail/侧梁/双eva）无标本 fail-closed
-        if (kind is < 0 or > 2 || startSide is < 0 or > 1) return null;
-        if (alignment != ExpectedAlignment) return null; // 仅标本 alignment=2
+            || !(mStairWidth > 0) || !(totalWidth > 0)) return null;
+        if (kind is < 0 or > 2 || startSide is < 0 or > 1 || alignment is < 0 or > 3) return null;
         if (steps1 is < 2 or > 255 || steps2 is < 2 or > 255) return null;
-        if (!(slab1 > 0) || !(slab2 > 0)) return null;
-        if (Math.Abs(slab1 - slab2) > 1e-6) return null; // 非等长平台双凸点无标本 fail-closed
+        bool isAscent = (flags & 2u) != 0;
+        bool hasSlant = (flags & 4u) != 0;
+        int n1 = isAscent ? steps1 : steps1 - 1;
+        int n2 = isAscent ? steps2 : steps2 - 1;
+        double len1 = n1 * treadWidth;
+        double len2 = n2 * treadWidth;
+        if (!(len1 > 0) || !(len2 > 0)) return null;
 
-        int n1 = steps1 - 1, n2 = steps2 - 1; // flags 固定非 ascent
-        double length1 = n1 * treadWidth;
-        double upRight = totalWidth;
-        double angleDown = rotation - HalfPi;
-
-        // 平台尺寸：GetSlabSize1/2（alignment=2 → 因子 1.0；标本 steps 相等 diff=0 → 均返回 d170）。
         double diff = n1 * treadWidth - n2 * treadWidth;
-        double mWidth = slab1; // d170 == d248 == d240（标本实测）
-        double size1 = Math.Abs(diff) <= 1e-9 ? mWidth : mWidth - diff;
-        double size2 = Math.Abs(diff) <= 1e-9 ? mWidth : mWidth + diff;
+        double factor = alignment == 1 ? 0.5 : 1.0;
+        double size1, size2;
+        if (alignment == 3) { size1 = slab1; size2 = slab2; }
+        else if (alignment != 0)
+        {
+            if (diff > Eps) { size1 = mStairWidth; size2 = mStairWidth + factor * diff; }
+            else { size1 = mStairWidth - factor * diff; size2 = mStairWidth; }
+        }
+        else { size1 = size2 = mStairWidth; }
         if (!(size1 > 0) || !(size2 > 0)) return null;
 
         var origin = new Pt(ox, oy);
-        var up = Polar(origin, rotation, upRight);
-        var midShift = Polar(origin, angleDown, startSide == 0 ? size1 : size2);
-        var upShift = Polar(up, angleDown, startSide == 0 ? size2 : size1);
-
+        double down = rotation - HalfPi;
+        var up = Polar(origin, rotation, totalWidth);
+        var midShift = Polar(origin, down, startSide == 0 ? size1 : size2);
+        var upShift = Polar(up, down, startSide == 0 ? size2 : size1);
         double elevation = oz + steps1 * stepHeight;
         Pt o1, o2;
         if (startSide == 0)
         {
-            o1 = Polar(midShift, angleDown, length1);
+            o1 = Polar(midShift, down, len1);
             o2 = upShift;
         }
         else
         {
-            var temp = Polar(upShift, angleDown, length1);
-            o1 = Polar(temp, rotation + Pi, stairWidth1);
+            var tmp = Polar(upShift, down, len1);
+            o1 = Polar(tmp, rotation + Pi, stairWidth1);
             o2 = Polar(midShift, rotation, stairWidth2);
         }
         if (!FinitePt(o1) || !FinitePt(o2)) return null;
 
-        int sectionPos = kind == 2 ? -1 : 0;
-        int child1Flag = kind switch { 0 => 2, 1 => 3, _ => 1 };
-        int child2Flag = 1;
-        double breakStart1 = 0.4, breakEnd1 = 0.6;
-        if (kind != 2)
+        int child1Flag = 1, child2Flag = 1;
+        double c1Start = 0.4, c1End = 0.6, c2Start = 0.4, c2End = 0.6;
+        int sectPos = kind == 2 ? -1 : GetSectStairPos(isAscent, steps1, steps2, stepHeight, cutElevation);
+        if (kind != 2 && (sectPos == 0 || sectPos == 1))
         {
-            // GetSectStairPos：0 < cutElevation < steps1*stepHeight 才落第一跑；否则标本外 fail-closed。
-            if (!(cutElevation > 0) || !(cutElevation < steps1 * stepHeight)) return null;
-            if (!CalSectBreakPositions(oz, steps1, steps2, stepHeight, treadWidth, cutElevation, breakAngle,
-                    length1, out breakStart1, out breakEnd1))
+            int target2D = kind == 0 ? 2 : 3;
+            double zChild = sectPos == 0 ? oz : elevation;
+            double lenChild = sectPos == 0 ? len1 : len2;
+            if (CalSectBreakPositions(isAscent, steps1, steps2, stepHeight, treadWidth, cutElevation,
+                    breakAngle, len1, zChild, lenChild, sectPos == 1, out double bs, out double be))
             {
-                child1Flag = 1;
-                breakStart1 = 0.4; breakEnd1 = 0.6;
+                if (sectPos == 0) { child1Flag = target2D; c1Start = bs; c1End = be; }
+                else { child2Flag = target2D; c2Start = bs; c2End = be; }
             }
         }
-        else
-        {
-            child1Flag = 1;
-        }
 
+        uint childFlags190 = (isAscent ? 2u : 0u) | (hasSlant ? 4u : 0u);
+        int highNibble = kind != 2 ? 1 : 0;
         var segs = new List<IReadOnlyList<(double X, double Y)>>();
         var c1 = TchLineStairDecoder.Build(0, 3, 2, steps1, stepHeight,
-            (child1Flag & 0xF) | ((kind != 2 ? 1 : 0) << 4), breakStart1, breakEnd1,
-            4, 200, 120, 120, treadWidth, stairWidth1, o1.X, o1.Y, oz,
+            (child1Flag & 0xF) | (highNibble << 4), c1Start, c1End,
+            childFlags190, 200, 120, 120, treadWidth, stairWidth1, o1.X, o1.Y, oz,
             NormalizeRotation(rotation), 0, config);
         if (c1 is null) return null;
         var c2 = TchLineStairDecoder.Build(0, 3, 2, steps2, stepHeight,
-            (child2Flag & 0xF) | ((kind != 2 ? 1 : 0) << 4), 0.4, 0.6,
-            4, 200, 120, 120, treadWidth, stairWidth2, o2.X, o2.Y, elevation,
+            (child2Flag & 0xF) | (highNibble << 4), c2Start, c2End,
+            childFlags190, 200, 120, 120, treadWidth, stairWidth2, o2.X, o2.Y, elevation,
             NormalizeRotation(rotation + Pi), 0, config);
         if (c2 is null) return null;
         segs.AddRange(c1.Segments);
         segs.AddRange(c2.Segments);
 
         var slabPoly = new List<Pt> { upShift, up, origin, midShift };
-        foreach (Pt p in slabPoly)
+        if (Math.Abs(size1 - size2) > Eps)
         {
-            if (!FinitePt(p)) return null;
+            Pt a, b;
+            double ang;
+            bool smallFirst = startSide == 0
+                ? !(size1 - Eps <= size2)   // startSide0 && size1 > size2
+                : size1 < size2 - Eps;      // startSide1 && size1 < size2
+            if (smallFirst)
+            {
+                a = Polar(midShift, rotation, stairWidth1);
+                ang = rotation + HalfPi;
+            }
+            else
+            {
+                a = Polar(midShift, rotation, totalWidth - stairWidth2);
+                ang = rotation - HalfPi;
+            }
+            b = Polar(a, ang, Math.Abs(size1 - size2));
+            slabPoly.Add(a);
+            slabPoly.Add(b);
         }
+        foreach (Pt p in slabPoly) if (!FinitePt(p)) return null;
         if (SignedArea(slabPoly) > 0) slabPoly.Reverse();
         var slabOutline = new List<(double X, double Y)>(slabPoly.Count);
         foreach (Pt p in slabPoly) slabOutline.Add((p.X, p.Y));
+
+        BuildHandrail(ox, oy, oz, rotation, stepHeight, treadWidth, stairWidth1, stairWidth2,
+            steps1, steps2, kind, startSide, size1, size2, len1, len2, totalWidth,
+            elevation, cutElevation, handrailD218, handrailD220, handrailD1b0, flags,
+            c1Start, c1End, c2Start, c2End,
+            o1, o2, midShift, upShift,
+            out var handrailPolys, out var handrailSegs);
+
         return new TchRectStairGeom(ver, polyOwn, rectOwn, ox, oy, oz, rotation,
-            stepHeight, treadWidth, stairWidth1, stairWidth2, steps1, steps2,
+            stepHeight, treadWidth, stairWidth1, stairWidth2, mStairWidth, steps1, steps2,
             kind, startSide, alignment, flags, cutElevation, breakAngle,
-            size1, size2, totalWidth, segs, slabOutline);
+            size1, size2, totalWidth, segs, slabOutline, handrailPolys, handrailSegs);
+    }
+
+    private static int GetSectStairPos(bool isAscent, int steps1, int steps2, double stepHeight, double cutElev)
+    {
+        double d4 = cutElev;
+        double d5 = steps1 * stepHeight;
+        if (isAscent)
+        {
+            double d1 = d4 - d5;
+            double r = stepHeight;
+            if (Math.Abs(d1) <= r * 0.3 && r * 0.3 != Math.Abs(d1))
+            {
+                if (d1 <= Eps) d4 = d5 - r * 0.5;
+                else d4 = r * 0.5 + d5;
+            }
+        }
+        if (d4 > 0 && d4 < d5 + Eps) return 0;
+        double total = stepHeight * (steps1 + steps2);
+        if (d5 < d4 && d4 < total) return 1;
+        return -1;
     }
 
     private static bool CalSectBreakPositions(
-        double elevation, int steps1, int steps2, double stepHeight, double treadWidth,
-        double cutElevation, double breakAngle, double length1,
-        out double start, out double end)
+        bool isAscent, int steps1, int steps2, double stepHeight, double treadWidth,
+        double cutElevation, double breakAngle, double len1, double zChild, double lenChild,
+        bool second, out double start, out double end)
     {
         start = 0.4; end = 0.6;
-        // GetSectStepNum（非 ascent；cutElevation <= steps1*stepHeight 已由调用方保证）
-        double sectStep = cutElevation / stepHeight + 0.5;
-        double dVar9 = (sectStep - 0.5) * treadWidth;
-        double dVar10 = treadWidth;
+        double x = cutElevation;
+        double d5 = steps1 * stepHeight;
+        if (isAscent)
+        {
+            double d6 = x - d5;
+            double r = stepHeight;
+            if (Math.Abs(d6) <= r * 0.3 && r * 0.3 != Math.Abs(d6))
+            {
+                if (d6 <= Eps) x = d5 - r * 0.5;
+                else x = r * 0.5 + d5;
+            }
+        }
+        double dVar10 = isAscent ? len1 / steps1 : treadWidth;
+        double center = (x / stepHeight) * dVar10;
+        if (second) center -= len1;
         double cos = Math.Cos(breakAngle);
         if (Math.Abs(cos) <= 1e-9) return false;
         double tan = Math.Tan(breakAngle);
-        double dVar12 = tan * elevation * 0.5;
-        double dVar11 = Math.Abs(dVar12) + dVar9 + dVar10 / 3.0;
-        if (length1 <= dVar11 || (dVar9 - Math.Abs(dVar12) - dVar10 / 3.0) < 1e-9) return false;
-        double s = (dVar9 - dVar12) / length1;
-        double e = (dVar12 + dVar9) / length1;
+        double half = tan * zChild * 0.5;
+        double lim = Math.Abs(half) + center + dVar10 / 3.0;
+        if (lenChild <= lim || (center - Math.Abs(half) - dVar10 / 3.0) < Eps)
+        {
+            double v11 = lenChild - center;
+            double h = v11 <= center ? v11 : center;
+            h -= dVar10 * 0.5;
+            if (tan <= Eps) h = -h;
+            half = h;
+        }
+        double s = (center - half) / lenChild;
+        double e = (half + center) / lenChild;
         if (s > 0 && s < 1) start = s;
         if (e > 0 && e < 1) end = e;
+        return true;
+    }
+
+    private static void BuildHandrail(
+        double ox, double oy, double oz, double rotation, double stepHeight, double treadWidth,
+        double stairWidth1, double stairWidth2, int steps1, int steps2, int kind, int startSide,
+        double size1, double size2, double len1, double len2, double totalWidth, double elevation,
+        double cutElevation, double d218, double d220, double d1b0, uint flags,
+        double c1Start, double c1End, double c2Start, double c2End,
+        Pt o1, Pt o2, Pt midShift, Pt upShift,
+        out List<IReadOnlyList<(double X, double Y)>> polys,
+        out List<IReadOnlyList<(double X, double Y)>> segs)
+    {
+        polys = new List<IReadOnlyList<(double X, double Y)>>();
+        segs = new List<IReadOnlyList<(double X, double Y)>>();
+        bool isAscent = (flags & 2u) != 0;
+        double down = rotation - HalfPi;
+        double dVar19 = 0.0;
+        double dVar2 = d1b0 * 0.5;
+        dVar19 = dVar2 + dVar19;
+        double dVar13 = d220;
+        double dVar14 = d218;
+        if ((flags & 0x20000u) != 0)
+        {
+            dVar13 -= dVar2;
+            dVar14 -= dVar2;
+        }
+        double dVar15 = stepHeight * steps1;
+        double dVar3 = 0.0;
+        dVar2 = 0.0;
+        if (!isAscent)
+        {
+            dVar15 -= stepHeight;
+            dVar3 = stepHeight * 0.5;
+            dVar2 = treadWidth * 0.5;
+        }
+        double dVar16 = len1 > 0 ? (dVar13 / len1) * dVar15 : 0;
+        double dVar22;
+        double z = oz;
+        var path = new List<Pt>();
+        dVar15 = len2;
+
+        if (kind == 2)
+        {
+            if (Eps + size1 + len1 < size2 + len2)
+            {
+                var p = Polar(o2, down, len2);
+                dVar15 = dVar19;
+                if (startSide == 0) dVar15 = stairWidth1 - dVar19;
+                p = Polar(p, rotation + Pi, dVar15);
+                dVar15 = rotation;
+                if (startSide == 0) dVar15 += Pi;
+                p = Polar(p, dVar15, (totalWidth - (stairWidth2 + stairWidth1)) + dVar19 + dVar19);
+                if (dVar13 <= d1b0)
+                {
+                    p = Polar(p, down, dVar13 - 0.5 * d1b0);
+                }
+                path.Add(p);
+            }
+        }
+        else
+        {
+            if (kind != 0 && size2 + len2 < size1 + len1 - Eps)
+            {
+                var p = Polar(o2, down, dVar13 + len2);
+                if (startSide == 0) p = Polar(p, rotation + Pi, stairWidth2 - dVar19);
+                else p = Polar(p, rotation + Pi, dVar19);
+                path.Add(p);
+            }
+            if (kind == 1)
+            {
+                if (Eps + size1 + len1 < size2 + len2)
+                {
+                    var p = Polar(o2, down, dVar13 + dVar15);
+                    dVar15 = dVar19;
+                    if (startSide == 0) dVar15 = stairWidth1 - dVar19;
+                    p = Polar(p, rotation + Pi, dVar15);
+                    path.Add(p);
+                    dVar15 = rotation;
+                    if (startSide == 0) dVar15 += Pi;
+                    p = Polar(p, dVar15, (totalWidth - (stairWidth2 + stairWidth1)) + dVar19 + dVar19);
+                    path.Add(p);
+                }
+                else
+                {
+                    var p = Polar(o1, rotation, totalWidth - stairWidth2 + dVar19);
+                    p = Polar(p, down, dVar13);
+                    path.Add(p);
+                }
+            }
+        }
+
+        // lines 380-423
+        {
+            dVar15 = dVar19;
+            if (startSide == 0) dVar15 = stairWidth1 - dVar19;
+            var p = Polar(o1, rotation, dVar15);
+            if (kind == 2)
+            {
+                if (dVar13 < d1b0) p = Polar(p, down, dVar13 - 0.5 * d1b0);
+                path.Add(p);
+            }
+            else
+            {
+                p = Polar(p, down, dVar13);
+                if (dVar13 <= dVar2 + Eps)
+                {
+                    path.Add(p);
+                }
+                else
+                {
+                    path.Add(p);
+                    p = Polar(p, rotation + HalfPi, dVar13 - dVar2);
+                    path.Add(p);
+                }
+            }
+        }
+
+        // lines 424-457
+        {
+            dVar15 = dVar19;
+            if (startSide == 0) dVar15 = stairWidth1 - dVar19;
+            var p = Polar(o1, rotation, dVar15);
+            if (dVar14 <= dVar2 + Eps)
+            {
+                p = Polar(p, rotation + HalfPi, dVar14 + len1);
+                z = ((stepHeight * steps1 + oz) - dVar3) + dVar16;
+            }
+            else
+            {
+                p = Polar(p, rotation + HalfPi, dVar2 + len1);
+                path.Add(p);
+                p = Polar(p, rotation + HalfPi, dVar14 - dVar2);
+                z = (stepHeight * steps1 + oz) - dVar3 + dVar16;
+            }
+            dVar22 = dVar16;
+            path.Add(p);
+        }
+
+        // lines 458-500 slab-difference shape nodes
+        if (size1 - Eps <= size2)
+        {
+            if (size1 < size2 - Eps)
+            {
+                double ang = startSide != 0 ? rotation + Pi : rotation;
+                var last = path[^1];
+                var p = Polar(last, ang, (totalWidth - (stairWidth2 + stairWidth1)) + dVar19 + dVar19);
+                path.Add(p);
+            }
+        }
+        else
+        {
+            var last = path[^1];
+            path.Add(Polar(last, rotation + HalfPi, size1 - size2));
+        }
+
+        // lines 501-570
+        {
+            dVar15 = dVar19;
+            if (startSide == 0) dVar15 = stairWidth2 - dVar19;
+            var p = Polar(o2, rotation + Pi, dVar15);
+            if (dVar14 <= dVar2 + Eps)
+            {
+                p = Polar(p, rotation + HalfPi, dVar14);
+            }
+            else
+            {
+                p = Polar(p, rotation + HalfPi, dVar2);
+                path.Add(p);
+                p = Polar(p, rotation + HalfPi, dVar14 - dVar2);
+            }
+            path.Add(p);
+            dVar22 = dVar19;
+            if (startSide == 0) dVar22 = stairWidth2 - dVar19;
+            p = Polar(o2, rotation + Pi, dVar22);
+            dVar22 = dVar13;
+            if ((flags & 0x20000u) == 0 && kind == 2) dVar22 = dVar13 - d1b0 * 0.5;
+            if (dVar22 <= dVar2 + Eps)
+            {
+                p = Polar(p, down, dVar22 + len2);
+            }
+            else
+            {
+                p = Polar(p, down, dVar2 + len2);
+                path.Add(p);
+                p = Polar(p, down, dVar22 - dVar2);
+            }
+            path.Add(p);
+        }
+
+        if (kind == 2)
+        {
+            double ang = startSide == 0 ? rotation + Pi : rotation;
+            var last = path[^1];
+            path.Add(Polar(last, ang, (totalWidth - stairWidth2) + dVar19));
+        }
+
+        var baseline = CompressPath(path);
+        if (baseline.Count < 2) return;
+        double width = 60.0; // TDbHandRail ctor +0x200 默认 60mm（SetStyle 不覆盖）
+        const double halfW = 30.0;
+        if (width <= 0) return;
+        var off1 = OffsetPolyline(baseline, -halfW);
+        var off2 = OffsetPolyline(baseline, +halfW);
+        if (off1.Count < 2 || off2.Count < 2) return;
+        // 2DFlag=2 的剖面裁剪（kind==0 且 sectPos 0/1；child 2DFlag=2 时 handrail 被剖切线裁剪）
+        int sectPos = kind == 2 ? -1 : GetSectStairPos(isAscent, steps1, steps2, stepHeight, cutElevation);
+        bool clipped = kind == 0 && (sectPos == 0 || sectPos == 1);
+        if (clipped)
+        {
+            Pt co = sectPos == 0 ? o1 : o2;
+            double crot = sectPos == 0 ? rotation : rotation + Pi;
+            double cwidth = sectPos == 0 ? stairWidth1 : stairWidth2;
+            double clen = sectPos == 0 ? len1 : len2;
+            double cstart = sectPos == 0 ? c1Start : c2Start;
+            double cend = sectPos == 0 ? c1End : c2End;
+            var side1 = Polar(co, crot, cwidth);
+            var A = Polar(co, crot + HalfPi, clen * cstart);
+            var B = Polar(side1, crot + HalfPi, clen * cend);
+            off1 = ClipPolylineAtLine(off1, A, B);
+            off2 = ClipPolylineAtLine(off2, A, B);
+            if (off1.Count >= 2 && off2.Count >= 2)
+            {
+                polys.Add(ToPoints(off1));
+                polys.Add(ToPoints(off2));
+                segs.Add(new[] { (off1[0].X, off1[0].Y), (off2[0].X, off2[0].Y) });
+            }
+        }
+        else if (off1.Count >= 2 && off2.Count >= 2)
+        {
+            polys.Add(ToPoints(off1));
+            polys.Add(ToPoints(off2));
+            segs.Add(new[] { (off1[^1].X, off1[^1].Y), (off2[^1].X, off2[^1].Y) });
+            segs.Add(new[] { (off1[0].X, off1[0].Y), (off2[0].X, off2[0].Y) });
+        }
+    }
+
+    private static List<(double X, double Y)> ToPoints(List<Pt> pts)
+    {
+        var res = new List<(double X, double Y)>(pts.Count);
+        foreach (Pt p in pts) res.Add((p.X, p.Y));
+        return res;
+    }
+
+    private static List<Pt> CompressPath(List<Pt> pts)
+    {
+        var res = new List<Pt>();
+        foreach (Pt p in pts)
+        {
+            if (!FinitePt(p)) continue;
+            if (res.Count > 0 && Dist2(res[^1], p) <= 1e-18) continue;
+            res.Add(p);
+        }
+        if (res.Count > 1 && Dist2(res[0], res[^1]) <= 1e-18) res.RemoveAt(res.Count - 1);
+        return res;
+    }
+
+    private static double Dist2(Pt a, Pt b)
+    {
+        double dx = a.X - b.X, dy = a.Y - b.Y;
+        return dx * dx + dy * dy;
+    }
+
+    private static List<Pt> OffsetPolyline(List<Pt> pts, double dist)
+    {
+        var res = new List<Pt>();
+        int n = pts.Count;
+        if (n < 2) return res;
+        var normals = new Pt[n - 1];
+        for (int i = 0; i < n - 1; i++)
+        {
+            double dx = pts[i + 1].X - pts[i].X, dy = pts[i + 1].Y - pts[i].Y;
+            double len = Math.Sqrt(dx * dx + dy * dy);
+            if (!(len > 1e-12)) { normals[i] = new Pt(0, 0); continue; }
+            normals[i] = new Pt(-dy / len * dist, dx / len * dist);
+        }
+        for (int i = 0; i < n; i++)
+        {
+            Pt p;
+            if (i == 0)
+            {
+                p = new Pt(pts[0].X + normals[0].X, pts[0].Y + normals[0].Y);
+            }
+            else if (i == n - 1)
+            {
+                p = new Pt(pts[n - 1].X + normals[n - 2].X, pts[n - 1].Y + normals[n - 2].Y);
+            }
+            else
+            {
+                var a0 = new Pt(pts[i - 1].X + normals[i - 1].X, pts[i - 1].Y + normals[i - 1].Y);
+                var a1 = new Pt(pts[i].X + normals[i - 1].X, pts[i].Y + normals[i - 1].Y);
+                var b0 = new Pt(pts[i].X + normals[i].X, pts[i].Y + normals[i].Y);
+                var b1 = new Pt(pts[i + 1].X + normals[i].X, pts[i + 1].Y + normals[i].Y);
+                Pt? ip = LineIntersect(a0, a1, b0, b1);
+                p = ip ?? new Pt((a1.X + b0.X) * 0.5, (a1.Y + b0.Y) * 0.5);
+            }
+            if (!FinitePt(p)) return new List<Pt>();
+            if (res.Count == 0 || Dist2(res[^1], p) > 1e-18) res.Add(p);
+        }
+        return res;
+    }
+
+    private static Pt? LineIntersect(Pt a, Pt b, Pt c, Pt d)
+    {
+        double den = (b.X - a.X) * (d.Y - c.Y) - (b.Y - a.Y) * (d.X - c.X);
+        if (Math.Abs(den) < 1e-15) return null;
+        double t = ((c.X - a.X) * (d.Y - c.Y) - (c.Y - a.Y) * (d.X - c.X)) / den;
+        Pt p = new(a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t);
+        return FinitePt(p) ? p : null;
+    }
+
+    private static List<Pt> ClipPolylineAtLine(List<Pt> pts, Pt lineA, Pt lineB)
+    {
+        var res = new List<Pt>();
+        if (pts.Count < 2) return res;
+        for (int i = 0; i + 1 < pts.Count; i++)
+        {
+            Pt? ip = LineIntersect(pts[i], pts[i + 1], lineA, lineB);
+            if (ip is Pt hit && OnSegmentSegment(pts[i], pts[i + 1], lineA, lineB, out _))
+            {
+                res.Add(pts[i]);
+                res.Add(hit);
+                return res;
+            }
+        }
+        return new List<Pt>(pts);
+    }
+
+    private static bool OnSegmentSegment(Pt a, Pt b, Pt c, Pt d, out Pt hit)
+    {
+        hit = a;
+        double den = (b.X - a.X) * (d.Y - c.Y) - (b.Y - a.Y) * (d.X - c.X);
+        if (Math.Abs(den) < 1e-15) return false;
+        double t = ((c.X - a.X) * (d.Y - c.Y) - (c.Y - a.Y) * (d.X - c.X)) / den;
+        double u = ((c.X - a.X) * (b.Y - a.Y) - (c.Y - a.Y) * (b.X - a.X)) / den;
+        if (t < -1e-9 || t > 1 + 1e-9 || u < -1e-9 || u > 1 + 1e-9) return false;
+        hit = new Pt(a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t);
         return true;
     }
 

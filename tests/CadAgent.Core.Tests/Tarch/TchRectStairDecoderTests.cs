@@ -43,7 +43,7 @@ public class TchRectStairDecoderTests
         double totalWidth = 2650, int steps1 = 10, int steps2 = 10, int kind = 0,
         int startSide = 0, int alignment = 2, uint flags = Flags,
         double cutElev = 675, double breakAngle = Math.PI / 6,
-        double slab = 1610)
+        double slab = 1610, double? mWidth = null, double? slab1 = null, double? slab2 = null)
     {
         var w = new TchTestBitWriter();
         w.Bits(5, 8);
@@ -58,7 +58,7 @@ public class TchRectStairDecoderTests
         w.BitDouble(stepHeight);
         w.BitDouble(treadWidth);
         w.BitDouble(width1);
-        w.BitDouble(slab);
+        w.BitDouble(mWidth ?? slab);
         w.Bits((ulong)steps1, 8);
         w.Bits((ulong)steps2, 8);
         w.BitDouble(totalWidth);
@@ -73,7 +73,7 @@ public class TchRectStairDecoderTests
         w.BitDouble(462.657); w.BitDouble(887.343);
         w.Bits(0, 8); // b210
         w.BitDouble(60); w.BitDouble(60); w.BitDouble(cutElev); w.BitDouble(breakAngle);
-        w.BitDouble(3.5); w.BitDouble(slab); w.BitDouble(slab); w.BitDouble(1200); w.BitDouble(1200);
+        w.BitDouble(3.5); w.BitDouble(slab1 ?? slab); w.BitDouble(slab2 ?? slab); w.BitDouble(1200); w.BitDouble(1200);
         return w.ToArray();
     }
 
@@ -83,7 +83,7 @@ public class TchRectStairDecoderTests
         double totalWidth = 2650, int steps1 = 10, int steps2 = 10, int kind = 0,
         int startSide = 0, int alignment = 2, uint flags = Flags,
         double cutElev = 675, double breakAngle = Math.PI / 6,
-        double slab = 1610)
+        double slab = 1610, double? mWidth = null, double? slab1 = null, double? slab2 = null)
     {
         var main = new TchTestBitWriter();
         var text = new TchTestBitWriter();
@@ -106,13 +106,13 @@ public class TchRectStairDecoderTests
         main.BitDouble(oy); main.BitDouble(oz); main.BitDouble(ox); // 流序 (Y,Z,X)
         foreach (string s in new[]
         {
-            Num(rotation), Num(stepHeight), Num(treadWidth), Num(width1), Num(slab),
+            Num(rotation), Num(stepHeight), Num(treadWidth), Num(width1), Num(mWidth ?? slab),
             steps1.ToString(), steps2.ToString(), Num(totalWidth), "900",
             kind.ToString(), startSide.ToString(), alignment.ToString(), "60", "0",
             flags.ToString(),
             "200", "120", "120",
             "462.6572327259309", "887.342767274069", "0",
-            "60", "60", Num(cutElev), Num(breakAngle), "3.5", Num(slab), Num(slab), "1200", "1200", "9",
+            "60", "60", Num(cutElev), Num(breakAngle), "3.5", Num(slab1 ?? slab), Num(slab2 ?? slab), "1200", "1200", "9",
         }) text.Utf16Str(Enc(s));
         return (main.ToArray(), text.ToArray());
     }
@@ -152,6 +152,13 @@ public class TchRectStairDecoderTests
             Assert.All(s, pt => Assert.True(double.IsFinite(pt.X) && double.IsFinite(pt.Y)));
         });
         Assert.Equal(4, g.SlabOutline.Count);
+        Assert.Equal(2, g.HandrailPolylines.Count);
+        Assert.All(g.HandrailPolylines, pl =>
+        {
+            Assert.True(pl.Count >= 2);
+            Assert.All(pl, pt => Assert.True(double.IsFinite(pt.X) && double.IsFinite(pt.Y)));
+        });
+        Assert.True(g.HandrailSegments.Count >= 1);
         Assert.Equal(2650.0 * 1610.0, AbsArea(g.SlabOutline), 3);
         Assert.Contains(g.SlabOutline, p => Math.Abs(p.X - (-1650)) < 1e-6 && Math.Abs(p.Y - 2000) < 1e-6);
         Assert.Contains(g.SlabOutline, p => Math.Abs(p.X - 1000) < 1e-6 && Math.Abs(p.Y - 3610) < 1e-6);
@@ -200,12 +207,39 @@ public class TchRectStairDecoderTests
     }
 
     [Fact]
+    public void Decode_Ascent_Alignment_UnequalSlab_AndHandrailGaps()
+    {
+        TchRectStairGeom? asc = TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 2u), null);
+        Assert.NotNull(asc);
+        Assert.Equal(Flags | 2u, asc!.Flags);
+        Assert.NotEmpty(asc.Segments);
+        Assert.Equal(2, asc.HandrailPolylines.Count);
+
+        TchRectStairGeom? al = TchRectStairDecoder.Decode(
+            BuildLegacy(alignment: 1, steps1: 10, steps2: 8, mWidth: 1200, slab: 1200), null);
+        Assert.NotNull(al);
+        Assert.Equal(1, al!.Alignment);
+        Assert.Equal(1200.0, al.SlabSize1, 6);
+        Assert.Equal(1460.0, al.SlabSize2, 6);
+        Assert.Equal(6, al.SlabOutline.Count);
+        Assert.True(AbsArea(al.SlabOutline) > 0);
+        Assert.All(al.SlabOutline, p => Assert.True(double.IsFinite(p.X) && double.IsFinite(p.Y)));
+
+        TchRectStairGeom? al0 = TchRectStairDecoder.Decode(
+            BuildLegacy(alignment: 0, mWidth: 1200, slab: 1200), null);
+        Assert.NotNull(al0);
+        Assert.Equal(1200.0, al0!.SlabSize1, 6);
+        Assert.Equal(1200.0, al0.SlabSize2, 6);
+        Assert.Equal(4, al0.SlabOutline.Count);
+    }
+
+    [Fact]
     public void Decode_InvalidOrUnsupported_FailClosed()
     {
         Assert.Null(TchRectStairDecoder.Decode(null, null));
         Assert.Null(TchRectStairDecoder.Decode(Array.Empty<byte>(), null));
-        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 2u), null)); // ascent 无标本
-        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(alignment: 1), null)); // 非 alignment=2 无标本
+        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 8u), null)); // arcPlatform 未支持
+        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(flags: Flags & ~0x20000u), null)); // connectRail=false 未支持
         Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(slab: 0), null));
         Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(steps1: 1), null));
         Assert.Null(TchRectStairDecoder.Decode(BuildLegacy().Take(120).ToArray(), null));

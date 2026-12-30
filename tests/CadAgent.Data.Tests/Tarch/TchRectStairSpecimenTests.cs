@@ -72,6 +72,13 @@ public class TchRectStairSpecimenTests
                 Assert.Equal(2, s.Count);
                 Assert.All(s, p => Assert.True(double.IsFinite(p.X) && double.IsFinite(p.Y)));
             });
+            Assert.Equal(2, g.HandrailPolylines.Count);
+            Assert.All(g.HandrailPolylines, pl =>
+            {
+                Assert.True(pl.Count >= 2);
+                Assert.All(pl, p => Assert.True(double.IsFinite(p.X) && double.IsFinite(p.Y)));
+            });
+            Assert.True(g.HandrailSegments.Count >= 1);
             Assert.Equal(g.TotalWidth * g.SlabSize1, AbsArea(g.SlabOutline), 3);
         });
 
@@ -108,6 +115,8 @@ public class TchRectStairSpecimenTests
             Assert.Equal(0, g.Kind);
             Assert.Equal(0x60605u, g.Flags);
             Assert.Equal(4, g.SlabOutline.Count);
+            Assert.Equal(2, g.HandrailPolylines.Count);
+            Assert.True(g.HandrailSegments.Count >= 1);
             Assert.True(g.Segments.Count >= 20);
             Assert.Equal(g.TotalWidth * g.SlabSize1, AbsArea(g.SlabOutline), 3);
         });

@@ -132,6 +132,7 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
   - 分母与分布由 `TchLineStairSpecimenTests.TchExtra_LineStairCensus_65Of65_Ver8Ver9And2DFlag2And4` **实测钉死**（可复现，不再依赖一次性探针）：6 文件合计 total=73 / ok=65 / fail=8 / overlay=65；arch-1p-0928 6/6（ver8 6、2DFlag1 6）、arch-b17-18 6/6（ver5、2DFlag1 5 + 2DFlag3 1）、arch-b17-37 6/6（ver5、2DFlag1 5 + 2DFlag2 1）、arch-jt-19 11/11（ver5、2DFlag1 10 + 2DFlag2 1）、struct-2p-stair 36/36（ver9 mode0x10、own4/3、2DFlag1 11 + 2DFlag2 5 + 2DFlag3 15 + 2DFlag4 5）、elec-notext 0/8（ver10 stream 容器且 TextBytes 为空 → fail-closed）。新分支真实数据命中：ver8 6、ver9 36、2DFlag2 7、2DFlag4 5。
   - 全部 11 张有样标本（arch-s1/s2/s3、elec-tdbe-01/02、tch-extra 6 张）的 TDbConfig 实测 `ConfigFlags = 0x0`（bit5 单剖切控制未置位）→ 生产 `DrawingSession.LoadDwg` 传真实 config 时不丢任何 2DFlag==3 楼梯，53/53 与 65/65 分母在生产口径下成立。
 - **TCH_RECTSTAIR（s1 9、s3 8 = 17）：**已完成（Batch 24）**，见 `docs/superpowers/specs/2026-12-30-tch-rectstair-design.md`（17/17 全解；legacy V5 own4 + V10 加密流 own7；ExplodeTo 两跑 TDbLineStair 2DFlag 1/2/3 + 平台矩形轮廓入 `TchOverlay.RectStairs` 与渲染；内部栏杆/箭头符号未重建披露、非 0x60605/ascent/arc/outRail/侧梁/双 eva 等 fail-closed）。几何类点亮第 8 个（静态矩阵 23→24）。
+- **TCH_RECTSTAIR 缺口补齐（Batch 25）**：**已完成**，见 `docs/superpowers/specs/2026-12-30-tch-rectstair-gaps-design.md`（内部栏杆绑定路径+±30 偏移+端部连线+kind0 剖切线裁剪；ascent/alignment 0..3/非等长平台 6 节点/第二跑剖切；flags 允许位放宽；箭头/arcPlatform/outRail/侧梁/双 eva 仍 fail-closed 披露）。静态矩阵仍 24 条。
 - **其余文本/标注类**与**几何类**：按 §0 清单逐类 RE；几何类沿用 `TCH_WALL`/`TCH_DIMENSION2` 的 Ghidra 字段序 + 合成编码单测路径。
 
 ## 3. 实现设计（Batch 1）
