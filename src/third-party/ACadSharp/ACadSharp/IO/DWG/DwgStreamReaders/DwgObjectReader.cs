@@ -80,6 +80,12 @@ namespace ACadSharp.IO.DWG
 
 		private long _handleSectionOffset = -1;
 
+		/// <summary>句柄流位长（R2010+ 的 MC 值，含尾部填充位；旧版为 0）——CadAgent 补丁，捕获用。</summary>
+		private long _handleStreamSizeBits = 0;
+
+		/// <summary>句柄区起点位点（R2010+ 为 _handleSectionOffset；旧版由 updateHandleReader 的 RL 给出）——CadAgent 补丁，捕获用。</summary>
+		private long _handleDataStartPos = -1;
+
 		/// <summary>
 		/// Handle of the object being read（CadAgent 补丁：负载捕获用）。
 		/// </summary>
@@ -249,9 +255,11 @@ namespace ACadSharp.IO.DWG
 				//This includes the padding bits at the end of the handle stream
 				//(the padding bits make sure the object stream ends on a byte boundary).
 				ulong handleSize = this._crcReader.ReadModularChar();
+				this._handleStreamSizeBits = (long)handleSize;
 
 				//Find the handles offset
 				this._handleSectionOffset = (long)((ulong)this._crcReader.PositionInBits() + sizeInBits - handleSize);
+				this._handleDataStartPos = this._handleSectionOffset;
 
 				//Create a handler section reader
 				this._objectReader = DwgStreamReaderBase.GetStreamHandler(this._version, HugeMemoryStream.Clone(this._memoryStream), this._reader.Encoding);
@@ -273,6 +281,9 @@ namespace ACadSharp.IO.DWG
 			}
 			else
 			{
+				this._handleStreamSizeBits = 0;
+				this._handleDataStartPos = -1;
+
 				//Create a handler section reader
 				this._objectReader = DwgStreamReaderBase.GetStreamHandler(this._version, HugeMemoryStream.Clone(this._memoryStream), this._reader.Encoding);
 				this._objectReader.SetPositionInBits(this._crcReader.PositionInBits());
@@ -6083,6 +6094,67 @@ namespace ACadSharp.IO.DWG
 			return template;
 		}
 
+		/// <summary>
+		/// 三流位长（CadAgent 补丁，非上游代码）：主数据流 / 文本流 / 句柄流。
+		/// R2010+：主数据流到文本流起点（无文本流时到句柄流前 1 位文本标志）；
+		/// 文本流 = 文本起点到文本流存在标志起点；句柄流 = MC 值。
+		/// 旧版（AC1018 等）：主数据流到 RL 给出的句柄区起点；无独立文本流；句柄流 = 余下全部位。
+		/// 任何一段无法判定时该段为 0（捕获失败不得中断读取）。
+		/// </summary>
+		private (long MainBits, long TextBits, long HandleBits) getTchStreamBits()
+		{
+			try
+			{
+				long totalBits = (long)this._size * 8;
+				if (this.R2010Plus)
+				{
+					long handleBits = this._handleStreamSizeBits;
+					long handleStart = this._objectInitialPos + totalBits - handleBits;
+					long mainEnd = handleStart - 1;
+					long textBits = 0;
+					if (this._textReader != null && !this._textReader.IsEmpty)
+					{
+						long textStart = this._textReader.PositionInBits();
+						long flagEnd = handleStart - 1;
+						long flagBits = 16;
+						if (flagEnd - 16 >= 0)
+						{
+							var fr = DwgStreamReaderBase.GetStreamHandler(this._version,
+								HugeMemoryStream.Clone(this._memoryStream), this._reader.Encoding);
+							fr.SetPositionInBits(flagEnd - 16);
+							ushort s = (ushort)fr.ReadShort();
+							if ((s & 0x8000) != 0)
+								flagBits = 32;
+						}
+
+						long flagStart = flagEnd - flagBits;
+						if (flagStart >= textStart)
+						{
+							textBits = flagStart - textStart;
+							mainEnd = textStart;
+						}
+					}
+
+					long mainBits = mainEnd - this._objectInitialPos;
+					return (mainBits, textBits, handleBits);
+				}
+				else
+				{
+					long handleStart = this._handleDataStartPos;
+					if (handleStart <= 0)
+						return (0, 0, 0);
+
+					long mainBits = handleStart - this._objectInitialPos;
+					long handleBits = totalBits - mainBits;
+					return (mainBits, 0, handleBits);
+				}
+			}
+			catch
+			{
+				return (0, 0, 0);
+			}
+		}
+
 		/// <summary>非图元 TCH/TDB 对象捕获（TDbConfig 等；进 TchPayloads.Objects，不混入图元 Items）。</summary>
 		private void captureTchObjectPayload(DxfClass c, CadTemplate template)
 		{
@@ -6151,9 +6223,11 @@ namespace ACadSharp.IO.DWG
 				}
 				catch { }
 
+				var streamBits = this.getTchStreamBits();
 				this.TchCapture.AddObject(new TchRawPayload(
 					this._currentHandle, c.DxfName, raw, null,
-					textRaw, handleRaw, classRaw, 0, null));
+					textRaw, handleRaw, classRaw, 0, null,
+					streamBits.MainBits, streamBits.TextBits, streamBits.HandleBits));
 			}
 			catch { }
 		}
@@ -6254,9 +6328,11 @@ namespace ACadSharp.IO.DWG
 				}
 				catch { }
 
+				var streamBits = this.getTchStreamBits();
 				this.TchCapture.Add(new TchRawPayload(
 					this._currentHandle, c.DxfName, raw, entityTemplate.LayerHandle, textRaw, handleRaw, classRaw,
-					entityTemplate.EntityMode, entityTemplate.OwnerHandle));
+					entityTemplate.EntityMode, entityTemplate.OwnerHandle,
+					streamBits.MainBits, streamBits.TextBits, streamBits.HandleBits));
 			}
 			catch
 			{
@@ -7062,6 +7138,7 @@ namespace ACadSharp.IO.DWG
 
 			//Set the position to the handle section
 			this._handlesReader.SetPositionInBits(size + this._objectInitialPos);
+			this._handleDataStartPos = size + this._objectInitialPos;
 
 			if (this._version == ACadVersion.AC1021)
 			{

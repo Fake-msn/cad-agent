@@ -43,6 +43,11 @@ internal partial class DwgObjectWriter : DwgSectionIO
 
 	private ILookup<string, Insert> _insertsByBlockName;
 
+	/// <summary>天正 TCH 写回载荷提供器（CadAgent 补丁，非上游代码；按文档弱关联，未挂载时为 null）。</summary>
+	private TchPayloadWriteback _tchWriteback;
+
+	private bool _tchWritebackResolved;
+
 	private MemoryStream _msmain;
 
 	private Entity _next;
@@ -144,8 +149,9 @@ internal partial class DwgObjectWriter : DwgSectionIO
 
 		switch (entity)
 		{
-			case UnknownEntity:
-				return false;
+			case UnknownEntity unknown:
+				// CadAgent 补丁：仅放行「旁路 TchRawPayload 有对应载荷」的 UnknownEntity（禁止整批放行）
+				return this.getTchPayload(unknown) != null;
 			case Shape:
 				return this.WriteShapes;
 			case TableEntity when !this.R2010Plus:
@@ -157,6 +163,72 @@ internal partial class DwgObjectWriter : DwgSectionIO
 			default:
 				return true;
 		}
+	}
+
+	/// <summary>
+	/// 取实体的天正 TCH 写回载荷（CadAgent 补丁，非上游代码）。
+	/// 仅 <see cref="UnknownEntity"/> 且句柄在写回提供器中、类名一致时才返回载荷；否则 null。
+	/// </summary>
+	private TchRawPayload getTchPayload(Entity entity)
+	{
+		if (!(entity is UnknownEntity unknown))
+			return null;
+
+		if (!this._tchWritebackResolved)
+		{
+			this._tchWritebackResolved = true;
+			this._tchWriteback = TchPayloadWriteback.For(this._document);
+		}
+
+		TchRawPayload payload = this._tchWriteback?.Get(entity.Handle);
+		if (payload == null || payload.RawBytes == null || payload.RawBytes.Length == 0)
+			return null;
+
+		if (!string.Equals(unknown.DxfClass?.DxfName, payload.DxfClassName, StringComparison.OrdinalIgnoreCase))
+			return null;
+
+		return payload;
+	}
+
+	/// <summary>
+	/// 天正未列实体（TCH_*/TDb*）：把读取期捕获的整段对象数据区（RawBytes）原样写回（CadAgent 补丁，非上游代码）。
+	/// 对象数据区口径与读侧 <c>captureTchPayload</c> 一致：自对象数据起点（MS/MC 之后）起 RawBytes.Length 字节，
+	/// 内含对象类型 + 公共实体数据 + 类数据（+ R2010+ 文本流 / 句柄流）。故只重写 MS（对象字节数）与
+	/// R2010+ 的 MC（句柄流位长），数据区逐字节照抄。
+	/// </summary>
+	private void writeTchRawEntity(TchRawPayload payload)
+	{
+		byte[] raw = payload.RawBytes;
+		if (raw == null || raw.Length == 0)
+			throw new InvalidOperationException($"TCH payload handle {payload.Handle:X} has no raw object data");
+
+		if (this.R2010Plus && payload.HandleStreamBits <= 0)
+			throw new InvalidOperationException($"TCH payload handle {payload.Handle:X} missing handle stream bit length (MC) for R2010+ writeback");
+
+		if (this.Map.ContainsKey(payload.Handle))
+			throw new InvalidOperationException($"duplicate handle {payload.Handle} during TCH writeback");
+
+		// 清空合并流缓冲（Main/Text/Handle），避免上一对象残留串入
+		this._writer.ResetStream();
+
+		long position = this._stream.Position;
+		CRC8StreamHandler crc = new CRC8StreamHandler(this._stream, 0xC0C1);
+
+		//MS : Size of object, not including the CRC
+		this.writeSize(crc, (uint)raw.Length);
+
+		//R2010+:
+		if (this.R2010Plus)
+		{
+			//MC : Size in bits of the handle stream (including the padding bits)
+			this.writeSizeInBits(crc, (ulong)payload.HandleStreamBits);
+		}
+
+		//对象数据区原样写回
+		crc.Write(raw, 0, raw.Length);
+
+		this._stream.Write(LittleEndianConverter.Instance.GetBytes(crc.Seed), 0, 2);
+		this.Map.Add(payload.Handle, position);
 	}
 
 	private void registerObject(CadObject cadObject)
@@ -269,7 +341,16 @@ internal partial class DwgObjectWriter : DwgSectionIO
 				Entity e = arr[i];
 				this._next = arr.ElementAtOrDefault(i + 1);
 
-				this.writeEntity(e);
+				// CadAgent 补丁：带 TCH 原始载荷的未列实体走原始数据区原样写回（不走 writeEntity 分派）
+				TchRawPayload tchPayload = this.getTchPayload(e);
+				if (tchPayload != null)
+				{
+					this.writeTchRawEntity(tchPayload);
+				}
+				else
+				{
+					this.writeEntity(e);
+				}
 			}
 
 			this._prev = null;
