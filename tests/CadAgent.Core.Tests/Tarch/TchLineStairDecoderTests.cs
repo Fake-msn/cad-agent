@@ -353,6 +353,50 @@ public class TchLineStairDecoderTests
     }
 
     [Fact]
+    public void Decode_LegacyV5_StepNumAboveCap_FailsClosed()
+    {
+        // MaxStepNum = 1024（与本切片 MaxPolyCount / MaxHoleCount 口径一致）；
+        // 原 0xFFFF 会让单对象产出 65537 条 curve，2DFlag 2/4 下再放大到 ≈59 万段。
+        Assert.Null(TchLineStairDecoder.Decode(BuildLegacy(steps: 1025, flags170: 1), null));
+    }
+
+    [Fact]
+    public void Decode_LegacyV5_StepNumAtCap_Accepted()
+    {
+        // 接受侧边界：stepNum = 1024、isAscent=false（flags190=5）→ length = 260 × 1023；
+        // intervals = 1023、includeAllSteps = true → k=0..1023 共 1024 条踏步线 + 2 条侧边 = 1026 段。
+        TchLineStairGeom? g = TchLineStairDecoder.Decode(BuildLegacy(steps: 1024, flags170: 1), null);
+        Assert.NotNull(g);
+        Assert.Equal(1024, g!.StepNum);
+        Assert.False(g.IsAscent);
+        Assert.Equal(1026, g.Segments.Count);
+    }
+
+    [Fact]
+    public void Decode_LegacyV5_2DFlag2_BreakRatioOutOfRange_FailsClosed()
+    {
+        // BuildSection: !(1.5 >= 0 && 1.5 <= 1) → null；2DFlag 2/3/4 必须 fail-closed，
+        // 不得退回未裁剪的完整侧边+踏步几何。
+        Assert.Null(TchLineStairDecoder.Decode(
+            BuildLegacy(flags170: 2, breakStart: 1.5, breakEnd: 0.6), null));
+    }
+
+    [Fact]
+    public void Decode_LegacyV5_2DFlag3_BreakRatioOutOfRange_FailsClosed()
+    {
+        // BuildSection: !(-0.1 >= 0 && -0.1 <= 1) → null。
+        Assert.Null(TchLineStairDecoder.Decode(
+            BuildLegacy(flags170: 3, breakStart: 0.4, breakEnd: -0.1), null));
+    }
+
+    [Fact]
+    public void Decode_LegacyV5_2DFlag4_BreakRatioOutOfRange_FailsClosed()
+    {
+        Assert.Null(TchLineStairDecoder.Decode(
+            BuildLegacy(flags170: 4, breakStart: 2.0, breakEnd: 0.6), null));
+    }
+
+    [Fact]
     public void Decode_InvalidOrUnsupported_FailClosed()
     {
         Assert.Null(TchLineStairDecoder.Decode(null, null));

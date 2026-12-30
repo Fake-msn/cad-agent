@@ -984,6 +984,114 @@ public class TchOverlayStoreTests
         finally { Directory.Delete(projectDir, true); }
     }
 
+    // —— Slabs / Ruptures / LineStairs 的「显式 null」与「非法元素整份降级」两档（镜像 Openings）——
+
+    private static TchOverlay SampleOverlayWithSlab() => SampleOverlay() with
+    {
+        Slabs = new[]
+        {
+            new TchGeomRecord("52BA", "TCH_SLAB", "SLAB", null,
+                new[]
+                {
+                    new TchGeomPolyline(new[]
+                    {
+                        (0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0),
+                    }, true),
+                }),
+        },
+    };
+
+    private static TchOverlay SampleOverlayWithRupture() => SampleOverlay() with
+    {
+        Ruptures = new[]
+        {
+            new TchGeomRecord("1106", "TCH_RUPTURE", "RUPTURE", null,
+                new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (37.5, 0.0), (463.93, 210.0) }, false) }),
+        },
+    };
+
+    private static TchOverlay SampleOverlayWithLineStair() => SampleOverlay() with
+    {
+        LineStairs = new[]
+        {
+            new TchGeomRecord("2D08", "TCH_LINESTAIR", "STAIR", null,
+                new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 2340.0) }, false) }),
+        },
+    };
+
+    [Theory]
+    [InlineData("slabs")]
+    [InlineData("ruptures")]
+    [InlineData("lineStairs")]
+    public void Load_ExplicitNullSlabsRupturesLineStairs_TreatedAsEmptyList(string key)
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            TchOverlay sample = key switch
+            {
+                "slabs" => SampleOverlayWithSlab(),
+                "ruptures" => SampleOverlayWithRupture(),
+                _ => SampleOverlayWithLineStair(),
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, sample));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node[key] = null;
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            // 显式 null → 该列表为空，但 overlay 本身非空（walls/dims/texts 仍载入）。
+            Assert.Empty(loaded.Slabs);
+            Assert.Empty(loaded.Ruptures);
+            Assert.Empty(loaded.LineStairs);
+            Assert.False(loaded.IsEmpty);
+            Assert.Single(loaded.Walls);
+            Assert.Single(loaded.DimRecords);
+            Assert.Equal(21, loaded.Texts.Count);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Theory]
+    [InlineData("slabs")]
+    [InlineData("ruptures")]
+    [InlineData("lineStairs")]
+    public void Load_InvalidSlabRuptureLineStairEntries_ReturnsEmpty(string key)
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var corruptions = new (string Name, Action<JsonNode> Mutate)[]
+            {
+                ("null-element", root => root[key] = new JsonArray { null }),
+                ("blank-handle", root => root[key]![0]!["handle"] = "  "),
+                ("blank-class", root => root[key]![0]!["dxfClass"] = " "),
+                ("null-polylines", root => root[key]![0]!["polylines"] = null),
+                ("null-polyline", root => root[key]![0]!["polylines"] = new JsonArray { null }),
+                ("null-point", root => root[key]![0]!["polylines"]![0]!["points"] = new JsonArray { null }),
+            };
+            foreach (var (name, mutate) in corruptions)
+            {
+                TchOverlay sample = key switch
+                {
+                    "slabs" => SampleOverlayWithSlab(),
+                    "ruptures" => SampleOverlayWithRupture(),
+                    _ => SampleOverlayWithLineStair(),
+                };
+                Assert.True(TchOverlayStore.Save(projectDir, source, sample), name);
+                var root = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+                mutate(root);
+                File.WriteAllText(sidecarPath, root.ToJsonString());
+                // 任一坏元素 → ToGeomRecord 抛 → Load 的 catch 兜住 → 整份降级为 Empty。
+                Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty, $"{key}/{name}");
+            }
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
     [Fact]
     public void SaveThenLoad_RoundTripsSpaceHatchMetadata()
     {

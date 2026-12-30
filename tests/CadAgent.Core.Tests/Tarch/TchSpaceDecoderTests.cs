@@ -370,6 +370,7 @@ public class TchSpaceDecoderTests
         int f358 = 0, int areaType = 0,
         string s360 = "SOLID", int u368 = 256, int f408 = 0,
         string s410 = "ROOM", int n1 = 0, int n2 = 0,
+        string s348 = "", string s350 = "",
         int? holeCountOverride = null, double[][]? holesXy = null,
         double d2a0 = 0.0, double d2d8 = 3.5,
         int f419 = 0, string s420 = "", double areaRatio = 1.0,
@@ -488,8 +489,8 @@ public class TchSpaceDecoderTests
         text.Utf16Str(EO(nSoft.ToString(CultureInfo.InvariantCulture)));
         text.Utf16Str(EO("26"));
         for (int i = 0; i < 4; i++) text.Utf16Str(EO("0"));
-        text.Utf16Str("");
-        text.Utf16Str("");
+        text.Utf16Str(s348);
+        text.Utf16Str(s350);
         text.Utf16Str(EO(f358.ToString(CultureInfo.InvariantCulture)));
         text.Utf16Str(EO(areaType.ToString(CultureInfo.InvariantCulture)));
         text.Utf16Str(s360);
@@ -1062,6 +1063,122 @@ public class TchSpaceDecoderTests
         TchSpaceGeom? g = TchSpaceDecoder.Decode(main, null);
         Assert.NotNull(g);
         Assert.Equal(2, g!.Holes.Count);
+    }
+
+    // —— 孔拓扑总工作量预算守卫（fail-closed）——
+
+    private const int BudgetVertexCount = 1024;
+
+    /// <summary>正 N 边形（bulge 全 0）→ TessellateOutline 轮廓点数 = 顶点数。</summary>
+    private static double[] RegularPolygon(int n, double cx, double cy, double radius)
+    {
+        var xy = new double[n * 2];
+        for (int i = 0; i < n; i++)
+        {
+            double t = 2.0 * Math.PI * i / n;
+            xy[i * 2] = cx + radius * Math.Cos(t);
+            xy[(i * 2) + 1] = cy + radius * Math.Sin(t);
+        }
+        return xy;
+    }
+
+    [Fact]
+    public void Decode_LegacyOwn6_HoleCountTimesVerticesOverBudget_FailsClosedFast()
+    {
+        // 外轮廓 1024 点、3 个互不重叠且严格在内的 1024 点孔 → 拓扑**合法**，
+        // 但 work = 3×1024×1024 = 3 145 728、pair = 3×1024×1024 = 3 145 728，
+        // 合计 6 291 456 > 4 000 000 → 预算守卫短路返回 null。
+        // 若守卫被删（阈值改 long.MaxValue），本用例会走完整拓扑检查并**通过**（NotNull）→ 必红。
+        byte[] main = BuildLegacy(own: 6,
+            outerXy: RegularPolygon(BudgetVertexCount, 0.0, 0.0, 10000.0),
+            holesXy: new[]
+            {
+                RegularPolygon(BudgetVertexCount, 0.0, 0.0, 100.0),
+                RegularPolygon(BudgetVertexCount, 3000.0, 0.0, 100.0),
+                RegularPolygon(BudgetVertexCount, 0.0, 3000.0, 100.0),
+            });
+
+        Assert.Null(TchSpaceDecoder.Decode(main, null));
+    }
+
+    [Fact]
+    public void Decode_LegacyOwn6_TwoHolesAt1024Vertices_WithinBudget_Passes()
+    {
+        // 接受侧对照：同样 1024 点外轮廓 + 2 个 1024 点孔 →
+        // work = 2×1024×1024 = 2 097 152、pair = 1×1024×1024 = 1 048 576，合计 3 145 728 ≤ 4 000 000
+        // → 预算守卫不生效，仍由拓扑守卫判定；拓扑合法 → 必须解出。
+        byte[] main = BuildLegacy(own: 6,
+            outerXy: RegularPolygon(BudgetVertexCount, 0.0, 0.0, 10000.0),
+            holesXy: new[]
+            {
+                RegularPolygon(BudgetVertexCount, 0.0, 0.0, 100.0),
+                RegularPolygon(BudgetVertexCount, 3000.0, 0.0, 100.0),
+            });
+
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, null);
+        Assert.NotNull(g);
+        Assert.Equal(2, g!.Holes.Count);
+        Assert.Equal(BudgetVertexCount, g.Outer.Outline.Count);
+        Assert.All(g.Holes, h => Assert.Equal(BudgetVertexCount, h.Outline.Count));
+    }
+
+    // —— stream 路径语义串尾部 NUL 修剪（与 legacy 路径 ReadInlineAnsi 口径一致）——
+
+    [Fact]
+    public void Decode_StreamV10_PaddedUtf16Strings_TrimTrailingNuls()
+    {
+        var (main, text) = BuildStream(
+            own: 9,
+            s170: "1001\0", s178: "面积\0",
+            s348: "P348\0\0", s350: "P350\0",
+            s360: "SOLID\0\0", s410: "ROOM\0",
+            s420: "EXTRA\0");
+
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, text);
+
+        Assert.NotNull(g);
+        Assert.Equal("1001", g!.Str170);
+        Assert.Equal("面积", g.Str178);
+        Assert.Equal("P348", g.Str348);
+        Assert.Equal("P350", g.Str350);
+        Assert.Equal("SOLID", g.Str360);
+        Assert.Equal("ROOM", g.Str410);
+        Assert.Equal("EXTRA", g.Str420);
+        Assert.Equal("SOLID", g.HatchStyle);
+    }
+
+    // —— effectiveArea 溢出守卫 ——
+
+    [Fact]
+    public void Decode_StreamV10Own9_AreaRatioOverflow_FailsClosed()
+    {
+        // (1e300 − 0) × 1e300 = +Inf；无守卫时 FormatArea 产出 "Infinity"（+ "m²"）。
+        var (main, text) = BuildStream(own: 9, areaRatio: 1e300, grossArea: 1e300);
+        Assert.Null(TchSpaceDecoder.Decode(main, text));
+    }
+
+    // —— TchHandleReader 分支表（code 0 / 0xA / 0xC / 6 / 8）——
+
+    [Fact]
+    public void Decode_LegacyV5_HandleFormBranches_CodeAOffsetsCodeCZeroUnknownCodesFailClosed()
+    {
+        byte[] main = BuildLegacy(own: 5);
+
+        // code 0xA（相对参考句柄偏移，参考 0）→ val；code 0xC → 0（空句柄，本实现显式语义选择）。
+        TchSpaceGeom? g = TchSpaceDecoder.Decode(main, null, null, new byte[] { 0xA1, 0x51, 0xC1, 0x51 });
+        Assert.NotNull(g);
+        Assert.Equal(0x51UL, g!.TextStyleHandle);
+        Assert.Equal(0UL, g.HatchLayerHandle);
+
+        // code <= 5（含 code 0）直读绝对句柄（与上游 HandleReference 一致）。
+        TchSpaceGeom? g0 = TchSpaceDecoder.Decode(main, null, null, new byte[] { 0x01, 0x51, 0x51, 0x52 });
+        Assert.NotNull(g0);
+        Assert.Equal(0x51UL, g0!.TextStyleHandle);
+        Assert.Equal(0x52UL, g0.HatchLayerHandle);
+
+        // 未知 code（6、8）→ ReadHandle 返回 null → Decode fail-closed。
+        Assert.Null(TchSpaceDecoder.Decode(main, null, null, new byte[] { 0x61, 0x51, 0x51, 0x52 }));
+        Assert.Null(TchSpaceDecoder.Decode(main, null, null, new byte[] { 0x81, 0x51, 0x51, 0x52 }));
     }
 
 }

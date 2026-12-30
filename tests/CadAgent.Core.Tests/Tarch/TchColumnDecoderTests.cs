@@ -430,6 +430,28 @@ public class TchColumnDecoderTests
     }
 
     [Fact]
+    public void Decode_LegacyV5_PolyCountAtCap64_Accepted()
+    {
+        // 接受侧边界：正 64 边形（count 上界 64，非 2 点直段）→
+        // Build:281 的 2 点直段拒绝只在 verts.Count == 2 时触发，64 顶点不触发；
+        // TessellateOutline（bulge 全 0）→ 轮廓点数 = 顶点数。
+        // 把 `count > 64` 改成 `count > 32` 会让本用例变红（拒绝侧 65 用例仍绿）。
+        var xy = new double[64 * 2];
+        for (int i = 0; i < 64; i++)
+        {
+            double t = 2.0 * Math.PI * i / 64;
+            xy[i * 2] = 100.0 * Math.Cos(t);
+            xy[(i * 2) + 1] = 100.0 * Math.Sin(t);
+        }
+
+        TchColumnGeom? g = TchColumnDecoder.Decode(BuildLegacy(xy: xy), null);
+
+        Assert.NotNull(g);
+        Assert.Equal(64, g!.Vertices.Count);
+        Assert.Equal(64, g.Outline.Count);
+    }
+
+    [Fact]
     public void Decode_LegacyNonFiniteAndTruncated_FailsClosed()
     {
         Assert.Null(TchColumnDecoder.Decode(BuildLegacy(elev: double.NaN), null));

@@ -911,6 +911,7 @@ public class TchOverlayDecoderTests
         TchOverlay overlay = TchOverlayDecoder.Decode(
             payloads, new CadDocument(), new TchGlobalConfig(11, 19, 2));
 
+        Assert.False(overlay.ConfigMissing);
         TchGeomRecord space = Assert.Single(overlay.Spaces);
         Assert.Equal("51E", space.Handle);
         TchTextRecord area = Assert.Single(
@@ -919,5 +920,64 @@ public class TchOverlayDecoderTests
         Assert.Equal("0.00m²", area.Text);
         Assert.Equal(245.0, area.Height, 6);
         Assert.Equal(322.5, area.Y, 6); // ly 200 + 0.5*245
+    }
+
+    [Fact]
+    public void Decode_SpaceV5_WithoutConfig_ProducesNameAndUnitlessArea()
+    {
+        // config=null → RoomDisplayFlag 默认 1、AreaPrecision 默认 2：
+        // IsDimArea(1)=true、IsDimUnit(1)=false、IsDimName(1)=true、IsDimCode(1)=false
+        // → 「1 条面积 + m²」静默变成「1 条房间名 + 1 条无单位面积」。
+        // 与 Decode_SpaceV5_GlobalConfigAreaOnlyFlag_ProducesAreaTextWithUnit（1 条 "0.00m²"）形成对照。
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.SpaceV5(0x51E, null, displayFlags: 0x00),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        Assert.True(overlay.ConfigMissing);
+        Assert.Single(overlay.Spaces);
+        var texts = overlay.Texts.Where(t => t.DxfClass == "TCH_SPACE_TEXT").ToList();
+        Assert.Equal(2, texts.Count);
+        Assert.Equal("51E#T1", texts[0].Handle);
+        Assert.Equal("ROOM", texts[0].Text);
+        Assert.Equal("51E#T2", texts[1].Handle);
+        Assert.Equal("0.00", texts[1].Text);
+        Assert.DoesNotContain("m²", texts[1].Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Decode_StreamV10_PaddedSolidHatchStyle_StillSetsHatchFill()
+    {
+        // stream 路径的 HatchStyle 经 ReadUtf16String 原样返回（legacy 走已修剪的 ReadInlineAnsi），
+        // 故必须钉住：尾部 NUL 填充被修剪后 HatchFill 仍为 true（否则 SOLID 实填静默退化为仅描边）。
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.SpaceV10(0x51F, null, displayFlags: 0x80, s360: "SOLID\0\0"),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        TchGeomRecord space = Assert.Single(overlay.Spaces);
+        Assert.True(space.Hatch);
+        Assert.True(space.HatchFill);
+    }
+
+    [Fact]
+    public void Decode_StreamV10_HatchStyleWithSolidPrefixOnly_DoesNotSetHatchFill()
+    {
+        // 反向钉住「精确等值」口径：把 TchOverlayDecoder 的 string.Equals(..., "SOLID", OrdinalIgnoreCase)
+        // 改成 StartsWith("SOLID", ...) 必须让本用例变红。
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.SpaceV10(0x520, null, displayFlags: 0x80, s360: "SOLIDX"),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        TchGeomRecord space = Assert.Single(overlay.Spaces);
+        Assert.True(space.Hatch);
+        Assert.False(space.HatchFill);
     }
 }

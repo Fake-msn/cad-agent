@@ -11,7 +11,8 @@ public class TchConfigDecoderTests
     }
 
     private static (byte[] Main, byte[] Text) BuildConfig(
-        int ver = 11, int displayFlag = 19, int precision = 2, bool useText = false, int boolBits = 0)
+        int ver = 11, int displayFlag = 19, int precision = 2, bool useText = false, int boolBits = 0,
+        uint configFlags = 0)
     {
         var w = new TchTestBitWriter();
         var t = new TchTestBitWriter();
@@ -33,7 +34,10 @@ public class TchConfigDecoderTests
         w.BitDouble(4.0);
         w.Bits(4, 8);
         w.Bits(5, 8);
-        w.BitLongZero();
+        // TDbConfig +0x4c ConfigFlags（BitLong）：原夹具恒写 BitLongZero()，导致该字段解码零判别力。
+        if (configFlags == 0) w.BitLongZero();
+        else if (configFlags <= 0xFF) w.BitLong8((byte)configFlags);
+        else w.BitLong32((int)configFlags);
         w.BitDouble(5.0);
         w.BitDouble(6.0);
         for (int i = 0; i < 12; i++) Str("S" + i);
@@ -116,5 +120,48 @@ public class TchConfigDecoderTests
     {
         Assert.Equal(1, TchGlobalConfig.Default.RoomDisplayFlag);
         Assert.Equal(2, TchGlobalConfig.Default.AreaPrecision);
+    }
+
+    [Fact]
+    public void Decode_V11_NonZeroConfigFlags_RoundTripsBit5()
+    {
+        var (main, text) = BuildConfig(ver: 11, configFlags: 0x20);
+        TchGlobalConfig? cfg = TchConfigDecoder.Decode(main, text);
+        Assert.NotNull(cfg);
+        // SingleSectionControl = ((0x20 >> 5) & 1) != 0 = true
+        Assert.Equal(0x20u, cfg!.ConfigFlags);
+        Assert.True(cfg.SingleSectionControl);
+    }
+
+    [Fact]
+    public void Decode_V11_ConfigFlagsBit4Only_DoesNotSetSingleSectionControl()
+    {
+        var (main, text) = BuildConfig(ver: 11, configFlags: 0x10);
+        TchGlobalConfig? cfg = TchConfigDecoder.Decode(main, text);
+        Assert.NotNull(cfg);
+        // ((0x10 >> 5) & 1) = 0 → bit5 未置位
+        Assert.Equal(0x10u, cfg!.ConfigFlags);
+        Assert.False(cfg.SingleSectionControl);
+    }
+
+    [Fact]
+    public void Decode_V11_ConfigFlagsWideValue_RoundTripsAllBits()
+    {
+        var (main, text) = BuildConfig(ver: 11, configFlags: 0x8000_0020u);
+        TchGlobalConfig? cfg = TchConfigDecoder.Decode(main, text);
+        Assert.NotNull(cfg);
+        Assert.Equal(0x8000_0020u, cfg!.ConfigFlags);
+        Assert.True(cfg.SingleSectionControl);
+    }
+
+    [Fact]
+    public void Decode_LegacyV4_ConfigFlagsBlockNotRead_DefaultsZero()
+    {
+        // ver<7 在 +0x34 displayFlag 之后即返回，ConfigFlags 块未读 → 默认 0（SingleSectionControl=false）。
+        var (main, text) = BuildConfig(ver: 4, displayFlag: 5, configFlags: 0x20);
+        TchGlobalConfig? cfg = TchConfigDecoder.Decode(main, text);
+        Assert.NotNull(cfg);
+        Assert.Equal(0u, cfg!.ConfigFlags);
+        Assert.False(cfg.SingleSectionControl);
     }
 }

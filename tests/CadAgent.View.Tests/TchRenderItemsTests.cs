@@ -869,4 +869,46 @@ public class TchRenderItemsTests
         Assert.Equal((20.0, 20.0), hatch.Points[5]);
         Assert.Equal((30.0, 30.0), hatch.Points[7]);
     }
+
+    [Fact]
+    public void Build_SpaceHatch_ColorIsHatchLayerColor_NotHatchTrueColor()
+    {
+        // 决策钉死（选项 b）：HatchScale / HatchAngleRad / HatchTrueColor 是**披露字段**，
+        // 本切片不消费；渲染只用 HatchLayer + 该图层色。把 TchRenderItems 的
+        // `LayerColor(doc, hatchLayer)` 改成 `rec.HatchTrueColor` 必须让本用例变红。
+        var doc = new CadDocument();
+        var hatchLayer = new ACadSharp.Tables.Layer("HATCH");
+        doc.Layers.Add(hatchLayer);
+
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Spaces = new[]
+            {
+                new TchGeomRecord("51C", "TCH_SPACE", "SPACE", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[]
+                        {
+                            (0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0),
+                        }, true),
+                    })
+                {
+                    Hatch = true,
+                    HatchFill = true,
+                    HatchScale = 25.0,
+                    HatchAngleRad = 0.5,
+                    HatchTrueColor = 0xC0112233u,
+                    HatchLayer = "HATCH",
+                },
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, doc);
+
+        RenderItem hatch = Assert.Single(items);
+        Assert.Equal(RenderKind.Hatch, hatch.Kind);
+        Assert.Equal("HATCH", hatch.Layer);
+        Assert.Equal(RenderModelBuilder.LayerColorRgb(hatchLayer), hatch.ColorRgb);
+        Assert.NotEqual(0xC0112233u, hatch.ColorRgb);
+    }
 }

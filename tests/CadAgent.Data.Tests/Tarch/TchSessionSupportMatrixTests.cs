@@ -35,25 +35,22 @@ public class TchSessionSupportMatrixTests
     {
         ISupportMatrix matrix = TchSessionSupportMatrix.For(TchOverlay.Empty);
 
-        Assert.False(matrix.IsSupported("TCH_WALL"));
-        Assert.False(matrix.IsSupported("TCH_DIMENSION2"));
-        Assert.False(matrix.IsSupported("TCH_TEXT"));
-        Assert.False(matrix.IsSupported("TCH_MULTILEADER"));
-        Assert.False(matrix.IsSupported("TCH_DRAWINGNAME"));
-        Assert.False(matrix.IsSupported("TCH_ELEVATION"));
-        Assert.False(matrix.IsSupported("TCH_MTEXT"));
-        Assert.False(matrix.IsSupported("TCH_ARROW"));
-        Assert.False(matrix.IsSupported("TCH_SYMB_SECTION"));
-        Assert.False(matrix.IsSupported("TCH_RADIUSDIM"));
-        Assert.False(matrix.IsSupported("TCH_DRAWINGINDEX"));
-        Assert.False(matrix.IsSupported("TCH_INDEXPOINTER"));
-        Assert.False(matrix.IsSupported("TCH_AXIS_LABEL"));
-        Assert.False(matrix.IsSupported("TCH_COORD"));
-        Assert.False(matrix.IsSupported("TCH_ERRORMSG"));
-        Assert.False(matrix.IsSupported("TCH_NORTHTHUMB"));
-        Assert.False(matrix.IsSupported("TCH_OPENING"));
-        Assert.False(matrix.IsSupported("TCH_COLUMN"));
-        Assert.False(matrix.IsSupported("TCH_CURTAIN_WALL"));
+        // 遍历静态矩阵**全部**已点亮项（而非手写清单），避免将来新增点亮类时再次漏写。
+        // 此前只断言 19/23，漏 TCH_SPACE / TCH_RUPTURE / TCH_SLAB / TCH_LINESTAIR →
+        // 「overlay 为空却声称已点亮」的反 fail-closed 变异（IsSupported 绕过 produced.Contains）
+        // 对那 4 类不会变红。
+        IReadOnlyList<TchSupportEntry> lit = TchSupportMatrix.Instance.Supported;
+        Assert.Equal(23, lit.Count);
+        foreach (TchSupportEntry e in lit)
+        {
+            Assert.False(matrix.IsSupported(e.DxfClassName), e.DxfClassName);
+        }
+
+        // 显式点名本波补上的 4 类（判别力缺口 M1 的原始形态）。
+        Assert.False(matrix.IsSupported("TCH_SPACE"));
+        Assert.False(matrix.IsSupported("TCH_RUPTURE"));
+        Assert.False(matrix.IsSupported("TCH_SLAB"));
+        Assert.False(matrix.IsSupported("TCH_LINESTAIR"));
         Assert.False(matrix.IsSupported(null!));
     }
 

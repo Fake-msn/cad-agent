@@ -830,6 +830,102 @@ internal static class TchSyntheticPayloads
             EntityMode: entityMode, OwnerBlockHandle: ownerBlockHandle);
     }
 
+    /// <summary>
+    /// AC1027 V10 TCH_SPACE（ver=10 / ver18=0x12 / own=8|9；语义串走文本流 UTF-16）。
+    /// 与 legacy <see cref="SpaceV5"/> 的关键差别：stream 路径的语义串经
+    /// <c>TchPayloadCodec.ReadUtf16String</c> 原样返回（legacy 走已修剪的 ReadInlineAnsi），
+    /// 因此本构造器可用来钉住「尾部 NUL 填充」与「HatchStyle 精确等值」两条口径。
+    /// </summary>
+    public static TchRawPayload SpaceV10(
+        ulong handle, ulong? layerHandle,
+        double[]? outerXy = null,
+        double lx = 100.0, double ly = 200.0, double lz = 0.0,
+        int kind = 164, string s170 = "1001", string s178 = "面积",
+        int displayFlags = 0, double textHeight = 3.5,
+        string s348 = "", string s350 = "", string s360 = "SOLID",
+        int u368 = 256, double hatchScale = 100.0, double hatchAngle = 0.0,
+        string s410 = "ROOM", int own = 8, int f419 = 0, string s420 = "", double areaRatio = 1.0,
+        double scale = 100.0, double grossArea = 0.0,
+        byte entityMode = 2, ulong? ownerBlockHandle = null)
+    {
+        outerXy ??= new[] { 0.0, 0.0, 200.0, 0.0, 200.0, 100.0, 0.0, 100.0 };
+        const int ver18 = 0x12;
+        const int yKey = 0x76;
+        const int xor = 0;
+        const bool v10 = true;
+        string E(string s) => EncodedNumber(s, yKey, xor, v10);
+
+        var w = new TchBitWriter();
+        var t = new TchBitWriter();
+        w.Bits(10, 8); // ver
+        w.Bits((ulong)ver18, 8);
+        t.Utf16Str(ZeroGuid);
+        t.Utf16Str(E("100"));
+        t.Utf16Str(E("0"));
+        t.Utf16Str(E("3")); // tbf = 3（bit0/bit2 指针计数）
+        t.Utf16Str(E("5")); // bit0 存 n+5 → 0 指针
+        t.Utf16Str(E("3")); // bit1 存 n+3 → 0 指针
+        w.BitLongZero(); // TEntityFields count = 0
+        t.Utf16Str("TDBXDATAMAP_BLOCK_BEGIN_");
+        t.Utf16Str("TDBXDATAMAP_BLOCK_END_");
+        t.Utf16Str(Guid2);
+        t.Utf16Str(E("0")); // layout2
+
+        w.Bits((ulong)own, 8);
+        w.Bits((ulong)ver18, 8); // own18
+        t.Utf16Str(E(kind.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        // 主流流序 (a,b,c) → 世界 (X=c, Y=a, Z=b)：写 (Y, Z, X)。
+        w.BitDouble(ly); w.BitDouble(lz); w.BitDouble(lx);
+        t.Utf16Str(s170);
+        t.Utf16Str(s178);
+        t.Utf16Str(E(grossArea.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        for (int i = 0; i < 6; i++) t.Utf16Str(E("0"));
+        t.Utf16Str(E("0")); // clearHeight
+        for (int i = 0; i < 2; i++) t.Utf16Str(E("0"));
+        w.Bits(1, 8); // poly flags（closed）
+        WriteOpeningBitShort(w, outerXy.Length / 2);
+        for (int i = 0; i < outerXy.Length / 2; i++)
+        {
+            w.RawDouble(outerXy[i * 2]);
+            w.RawDouble(outerXy[(i * 2) + 1]);
+            w.BitDouble(0.0);
+        }
+        t.Utf16Str(E(displayFlags.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        t.Utf16Str(E(textHeight.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        t.Utf16Str(E("0")); // rotation
+        t.Utf16Str(E("0")); // floorThickness
+        t.Utf16Str(E("0")); // nSoft
+        t.Utf16Str(E("26"));
+        for (int i = 0; i < 4; i++) t.Utf16Str(E("0"));
+        t.Utf16Str(s348);
+        t.Utf16Str(s350);
+        t.Utf16Str(E("0")); // f358
+        t.Utf16Str(E("0")); // areaType
+        t.Utf16Str(s360);
+        t.Utf16Str(E(u368.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        t.Utf16Str(E(hatchScale.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        t.Utf16Str(E(hatchAngle.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        t.Utf16Str(E("0")); // f408
+        t.Utf16Str(s410);
+        t.Utf16Str(E("0")); // n1
+        t.Utf16Str(E("0")); // n2
+        t.Utf16Str(E("0")); // holeCount
+        t.Utf16Str(E("0")); // deductArea (+0x2a0)
+        t.Utf16Str(E("3.5")); // areaTextHeight (+0x2d8)
+        if (own > 8)
+        {
+            t.Utf16Str(E(f419.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            t.Utf16Str(s420);
+            t.Utf16Str(E(areaRatio.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        }
+
+        byte[] classBytes = w.ToArray();
+        byte[] textBytes = t.ToArray();
+        return new TchRawPayload(handle, "TCH_SPACE", classBytes, layerHandle,
+            TextBytes: textBytes, HandleBytes: null, ClassBytes: classBytes,
+            EntityMode: entityMode, OwnerBlockHandle: ownerBlockHandle);
+    }
+
     private static void WriteOpeningBitShort(TchBitWriter w, long v)
     {
         if (v == 0) w.Bits(0b10, 2);

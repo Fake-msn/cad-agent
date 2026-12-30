@@ -163,6 +163,46 @@ public class TchSlabDecoderTests
     }
 
     [Fact]
+    public void Decode_LegacyV5_PolyCountAtCap_Accepted()
+    {
+        // 接受侧边界：MaxPolyCount = 1024 个顶点、bulge 全 0 →
+        // TessellateOutline 对每个 |bulge| < 1e-12 的顶点只 outList.Add(p0) → 轮廓点数 = 顶点数。
+        // 把 MaxPolyCount 从 1024 改成 512 会让本用例变红（拒绝侧 1025 用例仍绿）。
+        var xy = new double[1024 * 2];
+        for (int i = 0; i < 1024; i++)
+        {
+            double t = 2.0 * Math.PI * i / 1024;
+            xy[i * 2] = 5000.0 * Math.Cos(t);
+            xy[(i * 2) + 1] = 5000.0 * Math.Sin(t);
+        }
+
+        TchSlabGeom? g = TchSlabDecoder.Decode(BuildLegacy(outerXy: xy), null);
+
+        Assert.NotNull(g);
+        Assert.Equal(1024, g!.Outer.Vertices.Count);
+        Assert.Equal(1024, g.Outer.Outline.Count);
+    }
+
+    [Fact]
+    public void Decode_LegacyV5_HoleOutsideOuter_IsKeptAsIs()
+    {
+        // 显式决策钉死：本切片**不做**孔拓扑校验（与 TchSpaceDecoder.Build 的守卫不同）。
+        // 孔完全落在外边界之外仍原样保留，并被渲染成独立闭合折线。
+        byte[] main = BuildLegacy(holesXy: new[]
+        {
+            new[] { 200.0, 200.0, 220.0, 200.0, 220.0, 220.0, 200.0, 220.0 },
+        });
+
+        TchSlabGeom? g = TchSlabDecoder.Decode(main, null);
+
+        Assert.NotNull(g);
+        Assert.Single(g!.Holes);
+        Assert.Equal(4, g.Holes[0].Vertices.Count);
+        Assert.Equal(4, g.Holes[0].Outline.Count);
+        Assert.True(g.Holes[0].Closed);
+    }
+
+    [Fact]
     public void Decode_InvalidInputs_FailClosed()
     {
         Assert.Null(TchSlabDecoder.Decode(null, null));
