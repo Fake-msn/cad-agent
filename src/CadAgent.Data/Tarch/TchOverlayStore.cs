@@ -24,7 +24,8 @@ public static class TchOverlayStore
         IReadOnlyList<WallDto>? Openings = null, IReadOnlyList<WallDto>? Columns = null,
         IReadOnlyList<WallDto>? CurtainWalls = null, IReadOnlyList<WallDto>? Spaces = null,
         IReadOnlyList<WallDto>? Ruptures = null, IReadOnlyList<WallDto>? Slabs = null,
-        IReadOnlyList<WallDto>? LineStairs = null, IReadOnlyList<WallDto>? RectStairs = null, bool? ConfigMissing = null);
+        IReadOnlyList<WallDto>? LineStairs = null, IReadOnlyList<WallDto>? RectStairs = null,
+        IReadOnlyList<WallDto>? Handrails = null, bool? ConfigMissing = null);
 
     /// <summary>写入侧车标（"CadAgent/&lt;版本&gt;"）：仅可观测；载入忽略，不参与信任判定。</summary>
     private static readonly string ProducerId =
@@ -119,10 +120,16 @@ public static class TchOverlayStore
             {
                 foreach (WallDto rs in sc.RectStairs) rectStairs.Add(ToGeomRecord(rs));
             }
+            var handrails = new List<TchGeomRecord>();
+            if (sc.Handrails is not null)
+            {
+                foreach (WallDto hr in sc.Handrails) handrails.Add(ToGeomRecord(hr));
+            }
             return new TchOverlay(walls, sc.DimRecords)
             {
                 Texts = texts, Openings = openings, Columns = columns, CurtainWalls = curtainWalls,
                 Spaces = spaces, Ruptures = ruptures, Slabs = slabs, LineStairs = lineStairs, RectStairs = rectStairs,
+                Handrails = handrails,
                 ConfigMissing = sc.ConfigMissing ?? false,
             };
         }
@@ -189,6 +196,7 @@ public static class TchOverlayStore
                 overlay.Slabs.Select(ToWallDto).ToList(),
                 overlay.LineStairs.Select(ToWallDto).ToList(),
                 overlay.RectStairs.Select(ToWallDto).ToList(),
+                overlay.Handrails.Select(ToWallDto).ToList(),
                 overlay.ConfigMissing ? true : null);
             string tmp = p + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(sc, TarchJson.Opts));

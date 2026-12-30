@@ -1172,4 +1172,66 @@ public class TchOverlayStoreTests
         }
         finally { Directory.Delete(projectDir, true); }
     }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsHandrails()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                Handrails = new[]
+                {
+                    new TchGeomRecord("5215", "TCH_HANDRAIL", "HANDRAIL", null,
+                        new[]
+                        {
+                            new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 100.0) }, false),
+                            new TchGeomPolyline(new[] { (50.0, 0.0), (50.0, 100.0) }, false),
+                            new TchGeomPolyline(new[] { (0.0, 0.0), (50.0, 0.0) }, false),
+                        }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord rail = Assert.Single(loaded.Handrails);
+            Assert.Equal("5215", rail.Handle);
+            Assert.Equal("TCH_HANDRAIL", rail.DxfClass);
+            Assert.Equal("HANDRAIL", rail.Layer);
+            Assert.Equal(3, rail.Polylines.Count);
+            Assert.All(rail.Polylines, pl => Assert.False(pl.Closed));
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutHandrails_LoadsEmptyHandrails()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                Handrails = new[]
+                {
+                    new TchGeomRecord("5215", "TCH_HANDRAIL", "HANDRAIL", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 100.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("handrails");
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.Handrails);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
 }

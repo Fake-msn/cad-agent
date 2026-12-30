@@ -946,4 +946,40 @@ public class TchRenderItemsTests
         Assert.True(items[1].Closed);
         Assert.Equal(4, items[1].Points.Count);
     }
+
+    [Fact]
+    public void Build_HandRailInjectedAsLockedOpenPolylines_BlockScopedAndShortSkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Handrails = new[]
+            {
+                new TchGeomRecord("2D07", "TCH_HANDRAIL", "HANDRAIL", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 100.0), (100.0, 100.0) }, false),
+                        new TchGeomPolyline(new[] { (30.0, 0.0), (30.0, 100.0) }, false),
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (30.0, 0.0) }, false),
+                        new TchGeomPolyline(new[] { (0.0, 0.0) }, false),
+                    }),
+                new TchGeomRecord("2D61", "TCH_HANDRAIL", "HANDRAIL", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0) }, false) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(3, items.Count);
+        Assert.Equal("tch:2D07:0", items[0].Handle);
+        Assert.Equal("tch:2D07:1", items[1].Handle);
+        Assert.Equal("tch:2D07:2", items[2].Handle);
+        Assert.All(items, i =>
+        {
+            Assert.Equal(RenderKind.Polyline, i.Kind);
+            Assert.Equal("HANDRAIL", i.Layer);
+            Assert.True(i.Locked);
+            Assert.False(i.Closed);
+        });
+        Assert.Equal(3, items[0].Points.Count);
+    }
 }
