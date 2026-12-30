@@ -7,7 +7,7 @@ namespace CadAgent.Data.Tarch;
 /// + TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER / TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM 文本标注记录
 /// + TCH_OPENING 平面轮廓几何 + TCH_COLUMN 截面轮廓几何 + TCH_CURTAIN_WALL 中心线几何 + TCH_SPACE 房间边界几何
 /// + TCH_RUPTURE 折断符号几何 + TCH_SLAB 平板边界几何 + TCH_LINESTAIR 直线楼梯几何 + TCH_RECTSTAIR 矩形楼梯几何
-/// + TCH_HANDRAIL 独立栏杆几何 + TCH_CABLETRY 桥架几何。只含已点亮类；其余天正类不进 overlay
+/// + TCH_HANDRAIL 独立栏杆几何 + TCH_CABLETRY 桥架几何 + TCH_EFITTING 电气附件几何。只含已点亮类；其余天正类不进 overlay
 /// （仍按 census 未解析披露）。不可变。
 /// </summary>
 public sealed record TchOverlay(
@@ -54,11 +54,14 @@ public sealed record TchOverlay(
     /// <summary>TCH_CABLETRY 桥架几何记录（init 默认空；句柄与 DxfClass="TCH_CABLETRY"；矩形轮廓 4 条开放边折线）。</summary>
     public IReadOnlyList<TchGeomRecord> CableTrays { get; init; } = Array.Empty<TchGeomRecord>();
 
+    /// <summary>TCH_EFITTING 电气附件几何记录（init 默认空；句柄与 DxfClass="TCH_EFITTING"；弯头 7 段 / 三通 10 段轮廓开放边折线）。</summary>
+    public IReadOnlyList<TchGeomRecord> EFittings { get; init; } = Array.Empty<TchGeomRecord>();
+
     public static readonly TchOverlay Empty =
         new(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>());
 
     public bool IsEmpty => Walls.Count == 0 && DimRecords.Count == 0 && Texts.Count == 0
         && Openings.Count == 0 && Columns.Count == 0 && CurtainWalls.Count == 0 && Spaces.Count == 0
         && Ruptures.Count == 0 && Slabs.Count == 0 && LineStairs.Count == 0 && RectStairs.Count == 0
-        && Handrails.Count == 0 && CableTrays.Count == 0;
+        && Handrails.Count == 0 && CableTrays.Count == 0 && EFittings.Count == 0;
 }

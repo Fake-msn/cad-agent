@@ -1297,4 +1297,92 @@ public class TchOverlayStoreTests
         }
         finally { Directory.Delete(projectDir, true); }
     }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsEFittings()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                EFittings = new[]
+                {
+                    new TchGeomRecord("101BBA2", "TCH_EFITTING", "CABLETRAY_WEAK", null,
+                        new[]
+                        {
+                            new TchGeomPolyline(new[] { (-120023.0, 253966.0), (-119323.0, 253966.0) }, false),
+                            new TchGeomPolyline(new[] { (-119323.0, 253966.0), (-119323.0, 253266.0) }, false),
+                        }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord fit = Assert.Single(loaded.EFittings);
+            Assert.Equal("101BBA2", fit.Handle);
+            Assert.Equal("TCH_EFITTING", fit.DxfClass);
+            Assert.Equal("CABLETRAY_WEAK", fit.Layer);
+            Assert.Equal(2, fit.Polylines.Count);
+            Assert.All(fit.Polylines, pl => Assert.False(pl.Closed));
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutEFittings_LoadsEmptyEFittings()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                EFittings = new[]
+                {
+                    new TchGeomRecord("101BBA2", "TCH_EFITTING", "CABLETRAY_WEAK", null,
+                        new[] { new TchGeomPolyline(new[] { (-120023.0, 253966.0), (-119323.0, 253966.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("eFittings");
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.EFittings);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_SidecarWithBadEFittingElement_FailClosed()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                EFittings = new[]
+                {
+                    new TchGeomRecord("101BBA2", "TCH_EFITTING", "CABLETRAY_WEAK", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["eFittings"]![0]!["dxfClass"] = "";
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
 }

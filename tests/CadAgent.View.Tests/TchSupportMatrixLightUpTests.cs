@@ -23,32 +23,39 @@ public class TchSupportMatrixLightUpTests
             var vm = new MainViewModel(work, projectDir);
             Assert.Null(vm.ErrorMessage);
 
-            // census 拆分：205 = 201 已支持（TCH_TEXT 48 + TCH_WALL 40 + TCH_DRAWINGNAME 33 + TCH_MULTILEADER 28
-            // + TCH_OPENING 20 + TCH_COLUMN 18 + TCH_CABLETRY 7 + TCH_DIMENSION2 6 + TCH_MTEXT 1）
-            // + 4 未解析（TCH_EFITTING 3 + TCH_RECT 1，几何类 4，纯标注类 0）
+            // census 拆分：205 = 204 已支持（TCH_TEXT 48 + TCH_WALL 40 + TCH_DRAWINGNAME 33 + TCH_MULTILEADER 28
+            // + TCH_OPENING 20 + TCH_COLUMN 18 + TCH_CABLETRY 7 + TCH_DIMENSION2 6 + TCH_MTEXT 1 + TCH_EFITTING 3）
+            // + 1 未解析（TCH_RECT 1，几何类 1，纯标注类 0）
             // 会话级有效矩阵：真实 DWG overlay 解出产物 → 已点亮类生效（静态矩阵不单独作为证据）。
             UnparsedCensus census = vm.Session.Unparsed;
             Assert.Equal(205, census.TotalCount);
             UnparsedSplit split = census.SplitBy(vm.Session.TchSupport);
-            Assert.Equal(201, split.SupportedCount);
-            Assert.Equal(4, split.UnsupportedCount);
+            Assert.Equal(204, split.SupportedCount);
+            Assert.Equal(1, split.UnsupportedCount);
 
             IReadOnlyList<string> notes = SupportMatrixNotes.Build(census, vm.Session.TchSupport);
-            Assert.Contains(notes, n => n == "含 4 个未解析天正几何对象，显示不完整（只读审查）");
+            Assert.Contains(notes, n => n == "含 1 个未解析天正几何对象，显示不完整（只读审查）");
             Assert.DoesNotContain(notes, n => n.Contains("未解析天正标注对象"));
-            Assert.Contains(notes, n => n == "另 201 个已支持天正对象已解析显示（TCH_TEXT 48、TCH_WALL 40、TCH_DRAWINGNAME 33、TCH_MULTILEADER 28、TCH_OPENING 20、TCH_COLUMN 18、TCH_CABLETRY 7、TCH_DIMENSION2 6、TCH_MTEXT 1）");
+            Assert.Contains(notes, n => n == "另 204 个已支持天正对象已解析显示（TCH_TEXT 48、TCH_WALL 40、TCH_DRAWINGNAME 33、TCH_MULTILEADER 28、TCH_OPENING 20、TCH_COLUMN 18、TCH_CABLETRY 7、TCH_DIMENSION2 6、TCH_EFITTING 3、TCH_MTEXT 1）");
 
             // 渲染注入：40 墙折线 + 20 门窗轮廓折线 + 18 柱截面折线 + 7×4 桥架轮廓边折线 + 25 尺寸段线（#65 golden tarchDimension2=25）
+            // + 3×7 电气附件（弯头）轮廓边折线
             // + 模型空间非空文本（TCH_TEXT 19 + TCH_MULTILEADER 28 + TCH_DRAWINGNAME 33 + TCH_MTEXT 1；
             // 纸面/块内与空文本按渲染空间规则跳过），全部 Locked
             List<RenderItem> tchItems = vm.Items.Where(i => i.Handle.StartsWith(TchRenderItems.HandlePrefix)).ToList();
-            Assert.Equal(106, tchItems.Count(i => i.Kind == RenderKind.Polyline));
+            Assert.Equal(127, tchItems.Count(i => i.Kind == RenderKind.Polyline));
             RenderItem sampleTray = tchItems.Single(i => i.Handle == "tch:101B804:0");
             Assert.Equal(RenderKind.Polyline, sampleTray.Kind);
             Assert.False(sampleTray.Closed);
             Assert.Equal(2, sampleTray.Points.Count);
             Assert.Equal("CABLETRAY_WEAK", sampleTray.Layer);
             Assert.True(sampleTray.Locked);
+            RenderItem sampleEFit = tchItems.Single(i => i.Handle == "tch:101BBA2:0");
+            Assert.Equal(RenderKind.Polyline, sampleEFit.Kind);
+            Assert.False(sampleEFit.Closed);
+            Assert.Equal(2, sampleEFit.Points.Count);
+            Assert.Equal("CABLETRAY_WEAK", sampleEFit.Layer);
+            Assert.True(sampleEFit.Locked);
             RenderItem sampleOpening = tchItems.Single(i => i.Handle == "tch:101B6BF:0");
             Assert.Equal(RenderKind.Polyline, sampleOpening.Kind);
             Assert.True(sampleOpening.Closed);
@@ -92,7 +99,7 @@ public class TchSupportMatrixLightUpTests
             var second = new MainViewModel(work, projectDir);
             Assert.Null(second.ErrorMessage);
             Assert.Equal(205, second.Session.Unparsed.TotalCount);
-            Assert.Equal(106, second.Items.Count(i => i.Handle.StartsWith(TchRenderItems.HandlePrefix) && i.Kind == RenderKind.Polyline));
+            Assert.Equal(127, second.Items.Count(i => i.Handle.StartsWith(TchRenderItems.HandlePrefix) && i.Kind == RenderKind.Polyline));
             RenderItem secondOpening = second.Items.Single(i => i.Handle == "tch:101B6BF:0");
             Assert.True(secondOpening.Closed);
             Assert.True(secondOpening.Locked);
