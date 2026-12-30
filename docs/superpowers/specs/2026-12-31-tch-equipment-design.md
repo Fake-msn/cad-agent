@@ -19,7 +19,7 @@
 - 块引用几何（`$TwtSys$…` 等块记录实体的插入变换后图形）：不解析块表/块内实体 → 未重建（披露）。
 - `GetInsertScale @0x1c043740` 当 `+0x248`（自动缩放）!=0 时依赖运行期 `PScale`/`CustomPScaleFactor`（不在载荷内）：不计算最终缩放（仅解码 `ScaleX/Field218/Field230/Field238/Field240` 原值与 autoScale 位；披露）。
 - `TDbPipeNode` 接口表（`TPipeInterface`）：202 例接口数恒 0；非 0 接口未观测 → fail-closed 拒绝。
-- legacy eqVer 0/1/2（含 XData YScale/ZScale 查找）、eqVer>=5、ver 除 5/6/10 外、ver=6/10 非空 XDataMap、TEntityFields 非空、`+0x150 != 1`、镜像位 `>3`、加密 key != 0x11、布局 GUID 非法、base 末尾字节非 0：全部 fail-closed 返回 null。
+- legacy eqVer 0/1/2（含 XData YScale/ZScale 查找）、eqVer>=5、ver 除 5/6/10 外、未观测的 `ver × eqVer` 交叉组合（ver10+eqVer3、ver5/6+eqVer4）、ver=6/10 非空 XDataMap、TEntityFields 非空、`+0x150 != 1`、镜像位 `>3`、加密 key != 0x11、布局 GUID 非法、base 末尾字节非 0：全部 fail-closed 返回 null。
 - 文本/标注/块内渲染、3D、`ExplodeOrDraw3d @0x1c042a00`/`ExplodeOrDrawPipe3d @0x1c042d90`：未重建（披露）。
 - 类字节/文本流尾部残余位（数据段后 handle 流/填充；ver6/ver10 文本流尾部 24 bit 填充）不消费。
 
@@ -78,7 +78,7 @@
 
 ## 4. 验收与测试
 
-- **Core** `TchEquipmentDecoderTests`（30 方法 / 52 执行例）：ver5 内联正向（全字段+marker）、ver6 文本流正向、ver10 加密正向（点序重排/布局 GUID/双 GUID/标量）、ver10 布局 100（Y=0xc6 分支）+ nodeVer=0 + mirror=3 正向、ver5 mirror=3 正向；负向：null/空/缺句柄流（含 ver6/10 缺文本流）、版本（0/4/7/9/11/12/255）、tbf 非零（1/2/3）、非有限 d8/d10、ver10 flags 非 0、entityFields 非 0（ver5/ver10）、非空 XDataMap（ver6/ver10）、加密 key 非法（0/0x10/0x12）、布局/基础 GUID 非法、base 字节非 0、加密串损坏（非数字/奇数长/1e400/base 字节 1e400）、nodeVer（2/3/255）、nodeFlag（0/2/255）、接口数（1/255）、eqVer（0/1/2/5/255）、eqVer4+ver6 组合、eqKey（0x10/0x12）、句柄流缺/截断/非法 form、legacy 点/方向非有限、ver10 点/方向非有限、legacy 7 标量非有限、ver10 7 标量非有限、legacy mirror（4/5/255）、ver10 加密 bool/mirror 越界、严格选择子 3、截断（ver10/ver5）。
+- **Core** `TchEquipmentDecoderTests`（32 方法 / 54 执行例）：ver5 内联正向（全字段+marker）、ver6 文本流正向、ver10 加密正向（点序重排/布局 GUID/双 GUID/标量）、ver10 布局 100（Y=0xc6 分支）+ nodeVer=0 + mirror=3 正向、ver5 mirror=3 正向；负向：null/空/缺句柄流（含 ver6/10 缺文本流）、版本（0/4/7/9/11/12/255）、tbf 非零（1/2/3）、非有限 d8/d10、ver10 flags 非 0、entityFields 非 0（ver5/ver10）、非空 XDataMap（ver6/ver10）、加密 key 非法（0/0x10/0x12）、布局/基础 GUID 非法、base 字节非 0、加密串损坏（非数字/奇数长/1e400/base 字节 1e400）、nodeVer（2/3/255）、nodeFlag（0/2/255）、接口数（1/255）、eqVer（0/1/2/5/255）、ver×eqVer 交叉组合（ver10+eqVer3、ver5+eqVer4、ver6+eqVer4）、eqKey（0x10/0x12）、句柄流缺/截断/非法 form、legacy 点/方向非有限、ver10 点/方向非有限、legacy 7 标量非有限、ver10 7 标量非有限（NaN/±Inf 明文 + 加密 `1e400` 溢出 +Inf 命中标量 `Finite` 守卫）、legacy mirror（4/5/255）、ver10 加密 bool/mirror 越界、严格选择子 3、截断（ver10/ver5）。
 - **Core** `TchSupportMatrixTests`：+2 Theory 行（大小写/空白），计数 32→33，重命名 `...WithThirtyThreeLitEntriesAndEvidence`，Evidence 断言 202/202、arch-s1 15、arch-s3 121、elec-tdbe-02 66、块引用未重建。
 - **Data** `TchEquipmentSpecimenTests`（4 例）：arch-s1 15/15（ver10 加密、点序重排、标签/句柄分布、overlay 1 点）、arch-s3 121/121（ver5 内联、d8/d208/d218/标签分布、样本 5C61/5C74、未初始化残留披露）、elec-tdbe-02 66/66（ver6 文本流、双句柄、字段常量、镜像位 0/1/2、残留值披露）、零分母 arch-s2/elec-tdbe-01 无载荷无记录。
 - **Data** `TchOverlayStoreTests`：`SaveThenLoad_RoundTripsEquipments`、`Load_OldSidecarWithoutEquipments_LoadsEmpty`、`Load_SidecarWithBadEquipmentElement_FailClosed`（空 dxfClass 与 null polylines 两形态）。
@@ -105,13 +105,13 @@
 | nodeVer | 0/1 | 2/3/255（`Decode_NodeVersionUnsupported_FailClosed`） |
 | nodeFlag +0x150 | ==1（观测子集） | 0/2/255（`Decode_NodeFlag150Unobserved_FailClosed`） |
 | 接口数 | ==0 | 1/255（`Decode_InterfaceCountNonZero_FailClosed`） |
-| eqVer | 3 / 4 | 0/1/2/5/255（`Decode_EquipmentVersionUnsupported_FailClosed`） |
-| eqVer4 + ver | 仅 ver10 | ver6+eqVer4（`Decode_EqVer4WithNonV10_FailClosed`） |
+| eqVer | 3 / 4（与 ver 的组合见下一行） | 0/1/2/5/255（`Decode_EquipmentVersionUnsupported_FailClosed`） |
+| ver × eqVer 组合 | 仅 `(ver5, eqVer3)`、`(ver6, eqVer3)`、`(ver10, eqVer4)`（三者均在标本观测） | `(ver10, eqVer3)`、`(ver5, eqVer4)`（`Decode_UnobservedVerEqVerCombos_FailClosed`）；`(ver6, eqVer4)`（`Decode_EqVer4WithNonV10_FailClosed`） |
 | eqKey | ==0x11 | 0x10/0x12（`Decode_V10EqKeyUnsupported_FailClosed`） |
 | legacy 点/方向 | 有限（严格 BitDouble 选择子） | NaN/±Inf（`Decode_LegacyNonFinitePointOrDirection_FailClosed`）；选择子 3（`Decode_StrictBitDoubleSelector3_FailClosed`） |
 | ver10 点/方向 | 有限（严格 BitDouble 选择子） | NaN/±Inf（`Decode_V10NonFinitePointOrDirection_FailClosed`） |
 | legacy 标量 d208/d210/d218/d228/d230/d238/d240 | 有限 | NaN/±Inf（`Decode_LegacyNonFiniteScalars_FailClosed`） |
-| ver10 标量（同上 7 项） | 有限 | NaN/±Inf（`Decode_V10NonFiniteScalars_FailClosed`） |
+| ver10 标量（同上 7 项） | 有限 | NaN/±Inf 明文（`Decode_V10NonFiniteScalars_FailClosed`）；加密明文 `1e400` 溢出 +Inf，经 `DecString` 白名单后由标量 `Finite` 守卫拒绝（`Decode_V10EncryptedScalarOverflow_FailClosed`） |
 | mirror 位 | 0..3（仅 bit0/bit1 被消费） | legacy 4/5/255（`Decode_LegacyMirrorFlagsUnobserved_FailClosed`）；ver10 4/-1（`Decode_V10InvalidEncryptedBoolOrMirror_FailClosed`） |
 | ver10 bool 220 / autoScale | 0/1 | 2 / -1（`Decode_V10InvalidEncryptedBoolOrMirror_FailClosed`） |
 | 截断 | — | ver10 多处长度 / ver5 多处长度（`Decode_TruncatedMain_FailClosed`） |
@@ -134,6 +134,8 @@
 - 自动缩放缩放因子：`+0x248`（autoScale）=1 时 `GetInsertScale` 依赖运行期 `PScale`/`CustomPScaleFactor`（不在载荷内）→ 不计算最终缩放；仅解码 `ScaleX(+0x208)`、`Field210(+0x210)`、`Field218(+0x218)`、`Field230(+0x230)`、`Field238(+0x238)`、`Field240(+0x240)`、`Flag220`、`MirrorFlags(+0x1b0)` 原值。
 - 文件中 `+0x228`/`+0x240` 在多数标本为未初始化残留值（arch-s3 含 1.186e-07/3117.55/8e27 等，elec-tdbe-02 含 1.75e186/-1e61；arch-s1 为 0）：按原 double 解码并披露，不归零/不裁剪（仅要求有限）。
 - 接口表（`TPipeInterface`）、`TEntityFields` 条目、XDataMap 条目语义：标本均为空，未消费；非空 fail-closed。
+- 未观测的 `ver × eqVer` 交叉组合（ver10+eqVer3、ver5/6+eqVer4）：标本中不存在（202 例仅 ver5/6+eqVer3、ver10+eqVer4），RE 未见容器版本与 eqVer 的合法性约束，故不猜测其语义，一律显式 fail-closed 拒绝（不尝试 legacy/加密支路交叉解析）；若将来标本出现此类组合再按 RE 事实放开。
+- 加密标量 `TgDataEncrypt` 串解码仅做语法解析，有限性由各使用点的 `Finite` 守卫判定（ver10 d8/d10 头部守卫、eqVer4 7 标量守卫）：明文 `1e400` 通过 `DecString` 白名单并溢出为 ±Inf 即被守卫拒绝（NaN/±Infinity 明文先被 `DecString` 白名单拒绝）。
 - 句柄目标不解析：block2d 指向的块记录内容、block3d 未解析；接口/其它句柄不暴露。
 - `TDbEquipment` 的 `GetXml @0x1c0450d0`、3D 管道/块（`ExplodeOrDraw3d`/`ExplodeOrDrawPipe3d`）、文本标注、块内/纸面渲染：未重建。
 - 类字节/文本流尾部残余位不消费（ver5 数据后 handle 流/填充；ver6/ver10 文本流尾部 24 bit 填充）。

@@ -16,8 +16,8 @@
 //   - 2D：TDbEquipment::ExplodeOrDraw2d @0x1c0428f0 → _ExplodeOrDraw2d @0x1c048aa0：块引用（+0x1a0 块记录句柄、
 //     +0x1e8 插入点、+0x1b8 方向角、GetInsertScale @0x1c043740 缩放/镜像）。块定义内容不在实体载荷内 →
 //     仅输出插入定位点（1 点折线，View 按 <2 点跳过），块引用几何不重建（披露）。
-//   - 未观测分支（其它 ver/ver18/eqVer/eqKey、非空 XDataMap/TEntityFields、接口数≠0、+0x150≠1、
-//     镜像位 >3、非有限值、点/向量/加密串损坏）一律 fail-closed 返回 null。
+//   - 未观测分支（其它 ver/ver18/eqVer/eqKey、未观测的 ver×eqVer 交叉组合、非空 XDataMap/TEntityFields、
+//     接口数≠0、+0x150≠1、镜像位 >3、非有限值、点/向量/加密串损坏）一律 fail-closed 返回 null。
 
 using System.Globalization;
 
@@ -145,6 +145,10 @@ public static class TchEquipmentDecoder
             int eqVer = (int)eqVerRaw;
             // 观测分支：eqVer==3（legacy 2/3 支路）与 eqVer==4（TgDataEncrypt 支路）。
             if (eqVer is not (3 or 4)) return null;
+            // 观测组合仅 (ver=5|6, eqVer=3) 与 (ver=10, eqVer=4)；交叉组合 (ver=10, eqVer=3) 与
+            // (ver=5|6, eqVer=4) 未观测 → fail-closed（spec §5/§7）。
+            if (eqVer == 3 && ver == 10) return null;
+            if (eqVer == 4 && ver != 10) return null;
 
             var hr = TchHandleReader.Create(handleStream)!;
             ulong? block2d = hr.ReadHandle();
@@ -201,10 +205,8 @@ public static class TchEquipmentDecoder
                 mirror = (int)mirrorRaw.Value;
                 autoScale = autoScaleBit.Value ? 1 : 0;
             }
-            else // eqVer == 4
+            else // eqVer == 4（上方组合守卫已保证 ver == 10）
             {
-                // 加密支路仅观测 ver=10（未观测 ver<10 的 eqVer=4 组合）→ fail-closed。
-                if (ver != 10) return null;
                 if (r.ReadBits(8) is not ulong eqKeyRaw || eqKeyRaw != KeyV8) return null;
                 encKey = (int)eqKeyRaw;
                 (int xKey, int yKey) = TchEncDim2Decoder.Keys(encKey, layout);
@@ -306,8 +308,10 @@ public static class TchEquipmentDecoder
     {
         string? plain = DecString(s, y, xor);
         if (plain is null) return null;
+        // 仅解析，不做有限性过滤：明文 "1e400" 通过 DecString 白名单并溢出为 ±Inf；
+        // 非有限值一律由调用方 Finite 守卫拒绝（ver10 d8/d10 头部守卫、eqVer4 标量守卫）。
         if (!double.TryParse(plain, NumberStyles.Float, CultureInfo.InvariantCulture, out double v)) return null;
-        return double.IsFinite(v) ? v : null;
+        return v;
     }
 
     private static int? TryDecInt(string? s, int y, int xor)

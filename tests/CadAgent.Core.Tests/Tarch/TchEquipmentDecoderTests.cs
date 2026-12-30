@@ -186,7 +186,8 @@ public class TchEquipmentDecoderTests
         int autoScale = 1,
         byte[]? handles = null,
         string? encD8Override = null,
-        string? encBaseByteOverride = null)
+        string? encBaseByteOverride = null,
+        string? encD208Override = null)
     {
         Vec l = loc ?? new Vec(106252.19370259097, 69157.9402377213, 0);
         Vec i = ins ?? new Vec(106252.19370259097, 69157.9402377213, 0);
@@ -222,13 +223,33 @@ public class TchEquipmentDecoderTests
         m.Bits((ulong)ifaceCount, 8);
         t.Utf16Str(nodeLabel);
         m.Bits((ulong)eqVer, 8);
+        if (eqVer == 3)
+        {
+            // 未观测的 (ver10, eqVer3) 交叉负载：按 eqVer=3 支路本体写入（串走文本流，点/标量走主流，
+            // 点序 X,Y,Z）；结构上若无组合守卫即可被解出 → 用于钉住组合守卫（删守卫此负载会被错误接受）。
+            t.Utf16Str(label);
+            WritePoint(m, l);
+            WritePoint(m, i);
+            WritePoint(m, d);
+            m.BitDouble(d208);
+            m.Bit(flag220 != 0);
+            m.Bits((ulong)mirror, 8);
+            m.BitDouble(d210);
+            m.BitDouble(d218);
+            m.BitDouble(d228);
+            m.BitDouble(d230);
+            m.BitDouble(d238);
+            m.BitDouble(d240);
+            m.Bit(autoScale != 0);
+            return (m.ToArray(), t.ToArray(), handles ?? HandleBytes(0x31, 0));
+        }
         m.Bits((ulong)eqKey, 8);
         t.Utf16Str(label);
         // 加密路 Point3d/Vector3d：主流 3×BitDouble，流内顺序 (Y, Z, X)。
         WritePoint(m, new Vec(l.Y, l.Z, l.X));
         WritePoint(m, new Vec(i.Y, i.Z, i.X));
         WritePoint(m, new Vec(d.Y, d.Z, d.X));
-        t.Utf16Str(F(d208));
+        t.Utf16Str(encD208Override ?? F(d208));
         t.Utf16Str(I(flag220));
         t.Utf16Str(I(mirror));
         t.Utf16Str(F(d210));
@@ -541,6 +562,17 @@ public class TchEquipmentDecoderTests
         Assert.Null(TchEquipmentDecoder.Decode(main, text, handles));
     }
 
+    [Fact]
+    public void Decode_UnobservedVerEqVerCombos_FailClosed()
+    {
+        // 观测组合仅 (ver=5|6, eqVer=3) 与 (ver=10, eqVer=4)；交叉组合未观测 → fail-closed。
+        // (ver10, eqVer3) 负载按 eqVer=3 支路结构写出：删组合守卫即会被错误接受（非空洞负向）。
+        var (v10main, v10text, v10handles) = BuildV10(eqVer: 3);
+        Assert.Null(TchEquipmentDecoder.Decode(v10main, v10text, v10handles));
+        var (v5main, _, v5handles) = BuildLegacy(ver: 5, eqVer: 4);
+        Assert.Null(TchEquipmentDecoder.Decode(v5main, null, v5handles));
+    }
+
     [Theory]
     [InlineData(0x10)]
     [InlineData(0x12)]
@@ -604,6 +636,17 @@ public class TchEquipmentDecoderTests
             Assert.Null(TchEquipmentDecoder.Decode(BuildLegacy(d238: bad).Main, null, DefaultHandles()));
             Assert.Null(TchEquipmentDecoder.Decode(BuildLegacy(d240: bad).Main, null, DefaultHandles()));
         }
+    }
+
+    [Fact]
+    public void Decode_V10EncryptedScalarOverflow_FailClosed()
+    {
+        // 加密明文 "1e400" 通过 DecString 白名单、double.TryParse 溢出为 +Inf → 必须由标量 Finite 守卫
+        // （d208 等 7 项）拒绝；NaN/Infinity 明文会先在 DecString 白名单被拒，命中不了该守卫。
+        (int xKey, int yKey) = TchEncDim2Decoder.Keys(KeyV8, 0);
+        int xor = (xKey >> 8) & 0xff;
+        var (main, text, handles) = BuildV10(encD208Override: Encode("1e400", yKey, xor));
+        Assert.Null(TchEquipmentDecoder.Decode(main, text, handles));
     }
 
     [Fact]
