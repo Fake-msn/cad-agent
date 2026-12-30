@@ -16,10 +16,13 @@ namespace CadAgent.Data.Writeback;
 public sealed record TchWritebackOutcome(bool Ok, string? Reason, int TchWritten, int TchExpected);
 
 /// <summary>
-/// 天正 TCH 写回服务（P1，Task 4：identity 往返）。
+/// 天正 TCH 写回服务（P1，Task 4：identity 往返；Task 5：接入往返保真门禁①②）。
 /// 路线：Gate 0 裁定整文件重写（AcDbObjects 走 LZ77 压缩，原位补丁否决）。
 /// 不变量：源 DWG 只读（先复制到临时副本再读；写前写后各记一次源 SHA256）；
 /// 写侧 TCH 载荷按句柄原样带过；任何异常/闸口不满足即 fail-closed 且不产出目标文件。
+/// 门禁（Task 5）：再读回输出后必须过 <see cref="TchRoundTripGate.Evaluate"/>
+///（载荷级①②）与 <see cref="TchRoundTripGate.EvaluateDocuments"/>（非 TCH 文档级，R-G0-d），
+/// 不通过则 Ok=false 且目标路径不落任何文件。
 /// </summary>
 public static class TchWritebackService
 {
@@ -71,6 +74,8 @@ public static class TchWritebackService
 			}
 
 			expected = payloads.Count;
+			// 门禁（R-G0-d）：源文档非 TCH 快照（类型直方图 / 句柄集合 / 文本值），写后与输出比对
+			TchDocumentSnapshot sourceSnapshot = TchRoundTripGate.Snapshot(doc);
 
 			// 写前闸：每条 TCH 载荷句柄必须在文档模型中有对应 UnknownEntity（否则写侧无从写回，fail-closed）
 			HashSet<ulong> unknownHandles = collectUnknownEntityHandles(doc);
@@ -117,21 +122,27 @@ public static class TchWritebackService
 			if (!string.Equals(shaBefore, shaAfter, StringComparison.Ordinal))
 				return new TchWritebackOutcome(false, "源 DWG 在写回期间被修改（SHA256 不一致），fail-closed", 0, expected);
 
-			// 写后闸：我方读侧再读回输出，源 TCH 载荷句柄必须全部仍在（按句柄比对）
+			// 写后闸（门禁①②）：我方读侧再读回输出，载荷级（语义 + 结构零差异）与非 TCH 文档级比对
+			// 必须全部通过；任一不过即 fail-closed（不移动临时文件）
 			int written;
 			using (var verify = new DwgReader(tempOutput))
 			{
-				verify.Read();
-				var outHandles = new HashSet<ulong>(verify.TchPayloads.Items.Select(p => p.Handle));
-				List<TchRawPayload> missing = payloads.Where(p => !outHandles.Contains(p.Handle)).ToList();
-				if (missing.Count > 0)
+				verify.Configuration = new DwgReaderConfiguration { KeepUnknownEntities = true };
+				CadDocument outputDoc = verify.Read();
+				IReadOnlyList<TchRawPayload> afterPayloads = verify.TchPayloads.Items;
+
+				TchGateResult payloadGate = TchRoundTripGate.Evaluate(
+					payloads, afterPayloads, Array.Empty<TchWritebackPlan>());
+				TchGateResult documentGate = TchRoundTripGate.EvaluateDocuments(
+					sourceSnapshot, TchRoundTripGate.Snapshot(outputDoc));
+
+				TchWritebackOutcome? rejected = RejectOnGateFailure(payloadGate, documentGate, expected);
+				if (rejected is not null)
 				{
-					return new TchWritebackOutcome(
-						false,
-						$"写后闸失败：输出缺少 {missing.Count} 条 TCH 载荷（首个句柄 {missing[0].Handle:X}，{missing[0].DxfClassName}）",
-						0, expected);
+					return rejected; // 门禁不过：不移动临时文件（目标路径不落任何文件）
 				}
 
+				var outHandles = new HashSet<ulong>(afterPayloads.Select(p => p.Handle));
 				written = payloads.Count(p => outHandles.Contains(p.Handle));
 			}
 
@@ -149,6 +160,24 @@ public static class TchWritebackService
 			tryDelete(tempSource);
 			tryDelete(tempOutput);
 		}
+	}
+
+	/// <summary>
+	/// 门禁①② 收口判定（internals 可见供测试直钉映射）：两侧门禁全过 → null（放行）；
+	/// 任一不过 → Ok=false 且 Reason 含失败码（不降级、不移动临时文件）。
+	/// </summary>
+	internal static TchWritebackOutcome? RejectOnGateFailure(
+		TchGateResult payloadGate, TchGateResult documentGate, int expected)
+	{
+		if (payloadGate.Passed && documentGate.Passed)
+			return null;
+
+		var failures = new List<string>(payloadGate.Failures.Count + documentGate.Failures.Count);
+		failures.AddRange(payloadGate.Failures);
+		failures.AddRange(documentGate.Failures);
+		string detail = string.Join("; ", failures.Take(8))
+			+ (failures.Count > 8 ? $" …（共 {failures.Count} 项）" : string.Empty);
+		return new TchWritebackOutcome(false, $"门禁①②失败：{detail}", 0, expected);
 	}
 
 	private static HashSet<ulong> collectUnknownEntityHandles(CadDocument doc)
