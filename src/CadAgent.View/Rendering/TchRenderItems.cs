@@ -101,6 +101,10 @@ public static class TchRenderItems
             uint color = LayerColor(doc, layer);
             if (rec.Hatch)
             {
+                // 填充渲染口径（显式披露，本切片不做）：只用 HatchLayer + 该图层色。
+                // TchGeomRecord 的 HatchScale / HatchAngleRad / HatchTrueColor 是**披露字段**——
+                // 已解码并随侧车持久化，但本切片不消费（比例/角度无对应渲染语义；真彩优先级
+                // 未定，见后续 ticket）。该决策由 TchRenderItemsTests.Build_SpaceHatch*_ColorIsLayerColorNotTrueColor 钉住。
                 string hatchLayer = rec.HatchLayer ?? layer;
                 uint hatchColor = LayerColor(doc, hatchLayer);
                 var pts = new List<(double X, double Y)>();

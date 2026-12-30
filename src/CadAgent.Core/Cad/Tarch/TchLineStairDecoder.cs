@@ -51,6 +51,10 @@ public static class TchLineStairDecoder
     private const double BreakPlusAngle = 2.007128639793479;   // +115°
     private const double BreakMinusAngle = 1.3089969389957472; // -75°
     private const double BreakLineAngle = 1.3089969389957472;  // angleAB + 75°
+    // 踏步数上限：与本切片其它几何上限（MaxPolyCount / MaxHoleCount = 1024）对齐。
+    // 原 0xFFFF 会让单个对象产出 65537 条 curve，2DFlag 2/4 下再被 ClipClassify 放大到
+    // ≈59 万段 / 59 万个 RenderItem；真实楼梯 6～20 步，1024 远高于观测值。
+    private const int MaxStepNum = 1024;
 
     public static TchLineStairGeom? Decode(
         byte[]? main, byte[]? textStream, TchGlobalConfig? config = null)
@@ -109,7 +113,7 @@ public static class TchLineStairDecoder
         if (r.ReadBits(8) is not ulong stairOwnRaw || stairOwnRaw > 4) return null;
         int stairOwn = (int)stairOwnRaw;
         if (stairOwn == 4) return null; // legacy 容器 own==4 无标本，fail-closed
-        if (r.ReadBitShort() is not long stepRaw || stepRaw < 2 || stepRaw > 0xFFFF) return null;
+        if (r.ReadBitShort() is not long stepRaw || stepRaw < 2 || stepRaw > MaxStepNum) return null;
         int stepNum = (int)stepRaw;
         double stepHeight = TchPayloadCodec.ReadBitDouble(r) ?? double.NaN;
         if (!double.IsFinite(stepHeight)) return null;
@@ -196,7 +200,7 @@ public static class TchLineStairDecoder
         if (stepsD is null || stepHeightD is null || flags170D is null || breakStartD is null
             || breakEndD is null || flags190D is null || d198D is null || d1a0D is null || d1a8D is null)
             return null;
-        if (!TryInt(stepsD.Value, 2, 0xFFFF, out int stepNum)) return null;
+        if (!TryInt(stepsD.Value, 2, MaxStepNum, out int stepNum)) return null;
         if (!TryInt(flags170D.Value, 0, 0xFF, out int flags170)) return null;
         if (!TryInt(flags190D.Value, 0, int.MaxValue, out int flags190Int)) return null;
         if (!double.IsFinite(stepHeightD.Value) || !double.IsFinite(breakStartD.Value)
@@ -296,7 +300,7 @@ public static class TchLineStairDecoder
         if (stepsD is null || stepHeightD is null || flags170D is null || breakStartD is null
             || breakEndD is null || flags190D is null || d198D is null || d1a0D is null || d1a8D is null)
             return null;
-        if (!TryInt(stepsD.Value, 2, 0xFFFF, out int stepNum)) return null;
+        if (!TryInt(stepsD.Value, 2, MaxStepNum, out int stepNum)) return null;
         if (!TryInt(flags170D.Value, 0, 0xFF, out int flags170)) return null;
         if (!TryInt(flags190D.Value, 0, int.MaxValue, out int flags190Int)) return null;
         if (!double.IsFinite(stepHeightD.Value) || !double.IsFinite(breakStartD.Value)
@@ -387,11 +391,12 @@ public static class TchLineStairDecoder
             if (twoDFlag == 3 && config is { SingleSectionControl: true }) return null; // 单剖切控制无标本，fail-closed
             SectionResult? sec = BuildSection(s0, e0, s1, e1, rotation, stepWidth, length,
                 breakStart, breakEnd);
-            if (sec is null)
-            {
-                segments = ToExport(curves);
-            }
-            else if (twoDFlag is 2 or 4)
+            // 2DFlag 2/3/4 的语义是「按剖切多边形裁剪 + 加剖切线」；BuildSection 返回 null
+            // （breakStart/breakEnd 越界或 LineIntersect 平行/退化）时不得退回**未裁剪**的完整
+            // 侧边+踏步几何（那会画出本不该有的踏步线），一律 fail-closed，与本文件其它
+            // 未观测分支的 `return null` 口径一致。
+            if (sec is null) return null;
+            if (twoDFlag is 2 or 4)
             {
                 var inside = new List<Seg>();
                 var boundary = new List<Seg>();

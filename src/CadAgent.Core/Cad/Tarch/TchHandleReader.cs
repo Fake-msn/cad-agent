@@ -1,6 +1,12 @@
-// DWG 句柄引用流读取（TchRawPayload.HandleBytes；DwgStreamReaderBase.HandleReference 同构）：
-//   首字节 form：高 4 位 code、低 4 位字节数；code<=5 直接绝对句柄（字节大端）；
-//   code==0xA/0xC 为相对参考句柄偏移（此处以参考 0 处理，仅用于通用解析）。
+// DWG 句柄引用流读取（TchRawPayload.HandleBytes）。首字节 form：高 4 位 code、低 4 位字节数。
+// 与上游 DwgStreamReaderBase.HandleReference 的关系（**并非完全同构**，此处显式钉住语义选择）：
+//   - code<=5：直接绝对句柄（字节大端）——与上游 `code <= 0x5` 直读一致。
+//   - code==0xA：上游为 `referenceHandle + offset`；本实现以参考 0 处理 → 返回 offset（val），
+//     与上游「参考句柄为 0」时的结果一致。
+//   - code==0xC：上游为 `referenceHandle - offset`，参考句柄为 0 时是**无符号下溢**（巨大值）；
+//     本实现显式取 0（= 空句柄）。这是一次有意的语义选择，由 TchSpaceDecoderTests 的
+//     Decode_LegacyV5_HandleFormBranches_* 用例钉住。
+//   - 其余 code（6..9、0xB、0xD..0xF）：无标本，fail-closed 返回 null。
 
 namespace CadAgent.Core.Cad.Tarch;
 

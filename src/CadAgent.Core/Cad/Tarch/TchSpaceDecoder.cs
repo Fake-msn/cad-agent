@@ -95,8 +95,11 @@ public static class TchSpaceDecoder
 {
     private const double IntTolerance = 1e-6;
     private const int ArcSegments = 16;
+    // 单字段上限（顶点/孔数各自 ≤1024）；真正的**工作量**上限由 HoleTopologyWorkBudget 承担，
+    // 因为孔拓扑检查的总功随 H·V² 增长，单字段上限给不出「有界」的保证。
     private const int MaxPolyCount = 1024;
     private const int MaxHoleCount = 1024;
+    private const long HoleTopologyWorkBudget = 4_000_000L;
     private const double AreaRoundEps = 5e-9;
 
     public static TchSpaceGeom? Decode(
@@ -303,8 +306,8 @@ public static class TchSpaceDecoder
         if (ptFlow is null) return null;
         double lx = ptFlow.Value.Z, ly = ptFlow.Value.X, lz = ptFlow.Value.Y;
         if (!double.IsFinite(lx) || !double.IsFinite(ly) || !double.IsFinite(lz)) return null;
-        string? str170 = TchPayloadCodec.ReadUtf16String(tr);
-        string? str178 = TchPayloadCodec.ReadUtf16String(tr);
+        string? str170 = TchPayloadCodec.ReadUtf16String(tr)?.TrimEnd('\0');
+        string? str178 = TchPayloadCodec.ReadUtf16String(tr)?.TrimEnd('\0');
         if (str170 is null || str178 is null) return null;
         double[]? areaMetrics = new double[10];
         for (int i = 0; i < 10; i++)
@@ -336,14 +339,14 @@ public static class TchSpaceDecoder
         {
             if (!TryFinite(Next(), out _)) return null; // +0x320..+0x340
         }
-        string? str348 = TchPayloadCodec.ReadUtf16String(tr);
-        string? str350 = TchPayloadCodec.ReadUtf16String(tr);
+        string? str348 = TchPayloadCodec.ReadUtf16String(tr)?.TrimEnd('\0');
+        string? str350 = TchPayloadCodec.ReadUtf16String(tr)?.TrimEnd('\0');
         if (str348 is null || str350 is null) return null;
         double? f358D = Next();
         if (f358D is null || !TryInt(f358D.Value, 0, int.MaxValue, out int f358)) return null;
         double? areaTypeD = Next();
         if (areaTypeD is null || !TryInt(areaTypeD.Value, -128, 127, out int areaType)) return null;
-        string? str360 = TchPayloadCodec.ReadUtf16String(tr);
+        string? str360 = TchPayloadCodec.ReadUtf16String(tr)?.TrimEnd('\0');
         if (str360 is null) return null;
         double? u368D = Next();
         if (u368D is null || !TryInt(u368D.Value, 0, 0xFFFF, out int u368)) return null;
@@ -358,7 +361,7 @@ public static class TchSpaceDecoder
         double? f408D = Next();
         if (f408D is null || !TryInt(f408D.Value, 0, 0xFF, out int f408Raw)) return null;
         bool name2Visible = f408Raw != 0;
-        string? str410 = TchPayloadCodec.ReadUtf16String(tr);
+        string? str410 = TchPayloadCodec.ReadUtf16String(tr)?.TrimEnd('\0');
         if (str410 is null) return null;
         double? n1D = Next();
         if (n1D is null || !TryInt(n1D.Value, 0, int.MaxValue, out _)) return null;
@@ -391,7 +394,7 @@ public static class TchSpaceDecoder
             double? f419D = Next();
             if (f419D is null || !TryInt(f419D.Value, 0, 0xFF, out int f419Raw)) return null;
             name3Visible = f419Raw != 0;
-            string? s420 = TchPayloadCodec.ReadUtf16String(tr);
+            string? s420 = TchPayloadCodec.ReadUtf16String(tr)?.TrimEnd('\0');
             if (s420 is null) return null;
             str420 = s420;
             if (!TryFinite(Next(), out areaRatio)) return null;
@@ -433,11 +436,22 @@ public static class TchSpaceDecoder
         double stucco = GetFieldDouble(fields, "粉刷层厚度", 0.0);
         uint trueColor = GetFieldUInt(fields, "填充真彩颜色") ?? (uint)(ushort)u368;
         double effectiveArea = (grossArea - deductArea) * areaRatio;
+        // 溢出守卫：grossArea / deductArea / areaRatio 各自只要求有限，乘积可溢出为 ±Inf；
+        // FormatArea 会把 Inf 格式化成 "Infinity"（IsDimUnit 时再拼 "m²"）→ 房间面积文本静默失真。
+        if (!double.IsFinite(effectiveArea)) return null;
         string areaText = FormatArea(effectiveArea, displayFlag, precision);
         ulong? areaLayerHandle = fields.TryGetValue("房间面积图层", out object? alh) && alh is ulong alhValue ? alhValue : null;
-        if (holes.Count > 0 && !HolesTopologyValid(outer.Outline, holes))
+        if (holes.Count > 0)
         {
-            return null;
+            // 孔拓扑检查总功约 (H + H²/2)·V²（H=孔数、V=每条轮廓点数）；MaxPolyCount / MaxHoleCount
+            // 只是**单字段**上限，乘积无界 → 不可信 DWG 可让 View/CLI 主线程同步挂死数小时。
+            // 故先按总工作量预算 fail-closed，再做真正的拓扑判定。
+            int maxHolePts = 0;
+            foreach (TchSpacePoly h in holes) maxHolePts = Math.Max(maxHolePts, h.Outline.Count);
+            long work = (long)holes.Count * outer.Outline.Count * maxHolePts;
+            long pair = (long)holes.Count * (holes.Count - 1) / 2 * maxHolePts * maxHolePts;
+            if (work + pair > HoleTopologyWorkBudget) return null;
+            if (!HolesTopologyValid(outer.Outline, holes)) return null;
         }
         IReadOnlyList<TchSpaceText> texts = BuildTexts(displayFlag, areaType, scale, d10,
             lx, ly, lz, str170, str178, str410, str420, name2Visible, name3Visible,

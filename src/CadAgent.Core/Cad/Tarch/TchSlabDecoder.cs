@@ -90,6 +90,11 @@ public static class TchSlabDecoder
 
         TchSlabPoly? outer = ReadPoly(r);
         if (outer is null) return null;
+        // 孔拓扑：**本切片显式不做校验**（与 TchSpaceDecoder.Build 的「严格在 outer 内 + 边不交 +
+        // 孔间不交/不嵌套」守卫不同）。孔按原始拓扑原样保留并被渲染成独立闭合折线，
+        // 因此孔可能越界 / 跨边界 / 重叠 / 嵌套。该决策由
+        // TchSlabDecoderTests.Decode_LegacyV5_HoleOutsideOuter_IsKeptAsIs 钉住；
+        // 若将来要对齐 TCH_SPACE 口径，需复用 HolesTopologyValid 并补 fail-closed 用例。
         if (r.ReadBitShort() is not long holeCountRaw || holeCountRaw < 0 || holeCountRaw > MaxHoleCount)
             return null;
         var holes = new List<TchSlabPoly>((int)holeCountRaw);

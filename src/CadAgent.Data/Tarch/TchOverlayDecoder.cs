@@ -289,6 +289,9 @@ public static class TchOverlayDecoder
             Texts = texts, Openings = openings, Columns = columns,
             CurtainWalls = curtainWalls, Spaces = spaces,
             Ruptures = ruptures, Slabs = slabs, LineStairs = lineStairs,
+            // TDbConfig 缺失/解码失败 → 房间文本走默认口径（displayFlag=1、precision=2），
+            // 形态与有 config 时不同；显式披露而不是静默。
+            ConfigMissing = config is null,
         };
     }
 }

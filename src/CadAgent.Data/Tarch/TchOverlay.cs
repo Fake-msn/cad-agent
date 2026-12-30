@@ -37,6 +37,13 @@ public sealed record TchOverlay(
     /// <summary>TCH_LINESTAIR 直线楼梯几何记录（init 默认空；句柄与 DxfClass="TCH_LINESTAIR"；侧边+踏步线/折断符号开放折线）。</summary>
     public IReadOnlyList<TchGeomRecord> LineStairs { get; init; } = Array.Empty<TchGeomRecord>();
 
+    /// <summary>
+    /// TDbConfig（TCH_DBCONFIG / TDbConfig）未解出或解码失败的披露标记（不参与 IsEmpty / 支持矩阵判定）。
+    /// 为 true 时房间文本按默认口径产出（RoomDisplayFlag=1、AreaPrecision=2）：即「1 条面积 + m²」
+    /// 静默变成「1 条房间名 + 1 条无单位面积」。调用方必须据此披露，不得当成与有 config 时等价。
+    /// </summary>
+    public bool ConfigMissing { get; init; }
+
     public static readonly TchOverlay Empty =
         new(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>());
 

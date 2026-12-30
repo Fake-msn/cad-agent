@@ -24,7 +24,7 @@ public static class TchOverlayStore
         IReadOnlyList<WallDto>? Openings = null, IReadOnlyList<WallDto>? Columns = null,
         IReadOnlyList<WallDto>? CurtainWalls = null, IReadOnlyList<WallDto>? Spaces = null,
         IReadOnlyList<WallDto>? Ruptures = null, IReadOnlyList<WallDto>? Slabs = null,
-        IReadOnlyList<WallDto>? LineStairs = null);
+        IReadOnlyList<WallDto>? LineStairs = null, bool? ConfigMissing = null);
 
     /// <summary>写入侧车标（"CadAgent/&lt;版本&gt;"）：仅可观测；载入忽略，不参与信任判定。</summary>
     private static readonly string ProducerId =
@@ -118,6 +118,7 @@ public static class TchOverlayStore
             {
                 Texts = texts, Openings = openings, Columns = columns, CurtainWalls = curtainWalls,
                 Spaces = spaces, Ruptures = ruptures, Slabs = slabs, LineStairs = lineStairs,
+                ConfigMissing = sc.ConfigMissing ?? false,
             };
         }
         catch { return TchOverlay.Empty; }
@@ -181,7 +182,8 @@ public static class TchOverlayStore
                 overlay.Spaces.Select(ToWallDto).ToList(),
                 overlay.Ruptures.Select(ToWallDto).ToList(),
                 overlay.Slabs.Select(ToWallDto).ToList(),
-                overlay.LineStairs.Select(ToWallDto).ToList());
+                overlay.LineStairs.Select(ToWallDto).ToList(),
+                overlay.ConfigMissing ? true : null);
             string tmp = p + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(sc, TarchJson.Opts));
             File.Move(tmp, p, overwrite: true);
