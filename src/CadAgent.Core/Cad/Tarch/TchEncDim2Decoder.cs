@@ -230,13 +230,13 @@ public static class TchEncDim2Decoder
     }
 
     /// <summary>
-    /// 读一个 origin 分量并记 span；读失败按原逻辑以 NaN 继续（与旧 <c>ReadBitDouble() ?? NaN</c> 等价），
-    /// 此时不记 span（值未知，位置不可信）。
+    /// 严格读一个 origin 分量并记 span；读失败（越界或未定义选择子 3）→ NaN 继续（沿用旧
+    /// <c>ReadBitDouble() ?? NaN</c> 的 NaN 语义），此时不记 span（值未知，位置不可信）。
     /// </summary>
     private static double ReadTrackedOrigin(TchBitReader r, List<TchFieldSpan>? trace, string field)
     {
         long start = r.Position;
-        var read = TchFieldTrace.ReadLegacyBitDouble(r);
+        var read = r.ReadBitDoubleStrict();
         if (read is null)
         {
             return double.NaN;

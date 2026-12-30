@@ -199,12 +199,16 @@ public static class TchDim2V5Decoder
             (int)ver, (int)ver2.Value, (ox, oy, oz), dir, off, segs, (int)flags.Value, texts);
     }
 
-    /// <summary>读一个 BitDouble 字段并在成功时记 span（BitStart 指向选择子首位）。</summary>
+    /// <summary>
+    /// 严格读一个 BitDouble 字段并在成功时记 span（BitStart 指向选择子首位）。
+    /// 未定义选择子 3 / 越界 → <see cref="TchBitReader.ReadBitDoubleStrict"/> 返回 null → 字段读取失败
+    /// （fail-closed，不读作幻影零值）；调用方据此返回 null。
+    /// </summary>
     private static bool TryReadBitDoubleField(
         TchBitReader r, List<TchFieldSpan>? trace, string field, int index, out double value)
     {
         long start = r.Position;
-        var read = TchFieldTrace.ReadLegacyBitDouble(r);
+        var read = r.ReadBitDoubleStrict();
         if (read is null)
         {
             value = 0;

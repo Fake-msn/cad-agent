@@ -20,31 +20,6 @@ public static class TchFieldTrace
     /// <summary>点表坐标（RawDouble）span 的固定位长。</summary>
     internal const int RawDoubleSpanBits = 64;
 
-    /// <summary>
-    /// 与 <see cref="TchBitReader.ReadBitDouble"/> 逐位等价的位读，并带出选择子供 span 记录：
-    /// 选择子 0 → 原始 double（越界 → null）；1 → 1.0；2 → 0.0；
-    /// 未定义选择子 3 → 0.0（仅消耗 2 位，同旧 ReadBitDouble 的 default 分支）。
-    /// 两路解码器共用，避免选择子 3 的旧语义分叉。
-    /// </summary>
-    internal static (double Value, byte Selector)? ReadLegacyBitDouble(TchBitReader r)
-    {
-        long start = r.Position;
-        ulong? selector = r.ReadBits(2);
-        if (selector is null)
-        {
-            return null; // 选择子越界：不推进（同旧 ReadBitDouble）
-        }
-        r.Position = start;
-        var read = r.ReadBitDoubleStrict();
-        if (read is not null)
-        {
-            return read;
-        }
-        // ReadBitDoubleStrict 对选择子 3 返回 null；旧 ReadBitDouble 的 default 分支返回 0.0。
-        // 选择子 0 但原始 double 越界仍为 null（部分推进与原 ReadRawDouble 一致）。
-        return selector.Value == 3 ? (0.0, (byte)3) : null;
-    }
-
     /// <summary>AC1027 加密路：仅主数据流明文字段（origin 三点 + flags&amp;2 点表）有 span。</summary>
     public static IReadOnlyList<TchFieldSpan> FromEnc(
         TchEncDim2Result r, byte[] main, IReadOnlyList<string> textStrings)
