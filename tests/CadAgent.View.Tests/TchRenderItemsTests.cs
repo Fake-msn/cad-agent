@@ -982,4 +982,40 @@ public class TchRenderItemsTests
         });
         Assert.Equal(3, items[0].Points.Count);
     }
+
+    [Fact]
+    public void Build_CableTrayInjectedAsLockedOpenPolylines_BlockScopedAndShortSkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            CableTrays = new[]
+            {
+                new TchGeomRecord("101B804", "TCH_CABLETRY", "CABLETRAY_WEAK", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (-100.0, 1000.0), (100.0, 1000.0) }, false),
+                        new TchGeomPolyline(new[] { (100.0, 1000.0), (100.0, 0.0) }, false),
+                        new TchGeomPolyline(new[] { (100.0, 0.0), (-100.0, 0.0) }, false),
+                        new TchGeomPolyline(new[] { (0.0, 0.0) }, false),
+                    }),
+                new TchGeomRecord("59C2F", "TCH_CABLETRY", "CABLETRAY", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0) }, false) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(3, items.Count);
+        Assert.Equal("tch:101B804:0", items[0].Handle);
+        Assert.Equal("tch:101B804:1", items[1].Handle);
+        Assert.Equal("tch:101B804:2", items[2].Handle);
+        Assert.All(items, i =>
+        {
+            Assert.Equal(RenderKind.Polyline, i.Kind);
+            Assert.Equal("CABLETRAY_WEAK", i.Layer);
+            Assert.True(i.Locked);
+            Assert.False(i.Closed);
+        });
+        Assert.Equal(2, items[0].Points.Count);
+    }
 }

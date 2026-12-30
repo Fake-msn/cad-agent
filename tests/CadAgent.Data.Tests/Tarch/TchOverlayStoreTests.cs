@@ -1234,4 +1234,67 @@ public class TchOverlayStoreTests
         }
         finally { Directory.Delete(projectDir, true); }
     }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsCableTrays()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                CableTrays = new[]
+                {
+                    new TchGeomRecord("101B804", "TCH_CABLETRY", "CABLETRAY_WEAK", null,
+                        new[]
+                        {
+                            new TchGeomPolyline(new[] { (-100.0, 1000.0), (100.0, 1000.0) }, false),
+                            new TchGeomPolyline(new[] { (100.0, 1000.0), (100.0, 0.0) }, false),
+                            new TchGeomPolyline(new[] { (100.0, 0.0), (-100.0, 0.0) }, false),
+                            new TchGeomPolyline(new[] { (-100.0, 0.0), (-100.0, 1000.0) }, false),
+                        }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord tray = Assert.Single(loaded.CableTrays);
+            Assert.Equal("101B804", tray.Handle);
+            Assert.Equal("TCH_CABLETRY", tray.DxfClass);
+            Assert.Equal("CABLETRAY_WEAK", tray.Layer);
+            Assert.Equal(4, tray.Polylines.Count);
+            Assert.All(tray.Polylines, pl => Assert.False(pl.Closed));
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutCableTrays_LoadsEmptyCableTrays()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                CableTrays = new[]
+                {
+                    new TchGeomRecord("101B804", "TCH_CABLETRY", "CABLETRAY_WEAK", null,
+                        new[] { new TchGeomPolyline(new[] { (-100.0, 0.0), (-100.0, 1000.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("cableTrays");
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.CableTrays);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
 }

@@ -65,6 +65,8 @@ public sealed class TchSupportMatrix : ISupportMatrix
             "2 有样标本 17/17（arch-s1 9、arch-s3 8；其余 0；两跑直线楼梯+平台轮廓）"),
         new("TCH_HANDRAIL", "TchHandRailDecoder",
             "2 有样标本 30/30（arch-s1 4、arch-s3 26；其余 0；两侧边折线+首尾连线）"),
+        new("TCH_CABLETRY", "TchCableTrayDecoder",
+            "2 有样标本 30/30（elec-tdbe-01 7、elec-tdbe-02 23；其余 0；矩形轮廓 4 条开放边折线）"),
     };
 
     public static readonly TchSupportMatrix Instance = new();
