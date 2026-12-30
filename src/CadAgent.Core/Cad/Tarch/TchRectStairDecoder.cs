@@ -8,6 +8,7 @@
 //     再按 TDbStair::ExplodeOrDraw2d 画两跑；本批渲染两跑楼梯 + 平台轮廓 + 内部栏杆；
 //     箭头符号（flags bit10）只重建 GetDefaultArrow @0x1c419680 的 Poly2D 路径，
 //     头部尺寸（g_nArrowLen/g_nArrowWidth 由 LoadConfig 运行期写入，不在载荷内）与「上/下」文字（TDbText）披露未重建。
+//   - evaRadius（GetEvaRadius @0x1c41aa00）：单=flags bit16、双=flags bit22，两条 90° 弧折线 + 一条连接线。
 
 namespace CadAgent.Core.Cad.Tarch;
 
@@ -39,7 +40,9 @@ public sealed record TchRectStairGeom(
     IReadOnlyList<(double X, double Y)> SlabOutline,
     IReadOnlyList<IReadOnlyList<(double X, double Y)>> HandrailPolylines,
     IReadOnlyList<IReadOnlyList<(double X, double Y)>> HandrailSegments,
-    IReadOnlyList<IReadOnlyList<(double X, double Y)>> ArrowPolylines);
+    IReadOnlyList<IReadOnlyList<(double X, double Y)>> ArrowPolylines,
+    IReadOnlyList<IReadOnlyList<(double X, double Y)>> EvaRadiusPolylines,
+    IReadOnlyList<IReadOnlyList<(double X, double Y)>> EvaRadiusSegments);
 
 public static class TchRectStairDecoder
 {
@@ -249,8 +252,8 @@ public static class TchRectStairDecoder
         double slab1, double slab2, double totalWidth, double handrailD218, double handrailD220,
         double handrailD1b0, TchGlobalConfig? config)
     {
-        const uint allowedFlags = 0x6060Fu; // bit0/1/2/3/9/10/17/18（onGround/ascent/slant/arcPlatform/manual/arrow/connectRail/showSlab）
-        if ((flags & ~allowedFlags) != 0) return null; // arcPlatform/outRail/侧梁/双 evaRadius 等仍 fail-closed
+        const uint allowedFlags = 0x47060Fu; // bit0/1/2/3/9/10/16/17/18/22（onGround/ascent/slant/arcPlatform/manual/arrow/单 evaRadius/connectRail/showSlab/双 evaRadius）
+        if ((flags & ~allowedFlags) != 0) return null; // outRail(bit13)/侧梁(bit20/21) 等仍 fail-closed
         if (!Finite(ox, oy, oz, rotation, stepHeight, treadWidth, stairWidth1, stairWidth2,
                 mStairWidth, cutElevation, breakAngle, slab1, slab2, totalWidth,
                 handrailD218, handrailD220, handrailD1b0)) return null;
@@ -385,10 +388,81 @@ public static class TchRectStairDecoder
         var arrowPolys = BuildArrows(rotation, treadWidth, stairWidth1, stairWidth2, mStairWidth,
             steps1, steps2, kind, startSide, isArc, flags, len1, len2, totalWidth, o1, o2);
 
+        var evaPolys = new List<IReadOnlyList<(double X, double Y)>>();
+        var evaSegs = new List<IReadOnlyList<(double X, double Y)>>();
+        if ((flags & 0x10000u) != 0) // IsSingleEvaRadius = flags bit16
+        {
+            BuildEvaRadius(true, rotation, treadWidth, stairWidth1, stairWidth2, mStairWidth,
+                steps1, steps2, size1, size2, totalWidth, origin, out var p1, out var s1);
+            evaPolys.AddRange(p1);
+            evaSegs.AddRange(s1);
+        }
+        if ((flags & 0x400000u) != 0) // IsDoubleEvaRadius = flags bit22
+        {
+            BuildEvaRadius(false, rotation, treadWidth, stairWidth1, stairWidth2, mStairWidth,
+                steps1, steps2, size1, size2, totalWidth, origin, out var p2, out var s2);
+            evaPolys.AddRange(p2);
+            evaSegs.AddRange(s2);
+        }
+
         return new TchRectStairGeom(ver, polyOwn, rectOwn, ox, oy, oz, rotation,
             stepHeight, treadWidth, stairWidth1, stairWidth2, mStairWidth, steps1, steps2,
             kind, startSide, alignment, flags, cutElevation, breakAngle,
-            size1, size2, totalWidth, segs, slabOutline, handrailPolys, handrailSegs, arrowPolys);
+            size1, size2, totalWidth, segs, slabOutline, handrailPolys, handrailSegs, arrowPolys,
+            evaPolys, evaSegs);
+    }
+
+    /// <summary>
+    /// TDbRectStair::GetEvaRadius @0x1c41aa00（单 evaRadius=flags bit16、双=flags bit22，可同时）。
+    /// 两条 2 节点折线（首节点 bulge=tan(π/8)=90° 弧）+ 一条连接线（p170→p188）。
+    /// GetMidLeft2d=原点 +0x178，GetUpRight2d=原点沿 rotation 偏移 totalWidth，GetSlabSize1/2 同 size1/size2。
+    /// 线型 DASH / 图层 LAY_STAIR / 颜色 GetEvaRadiusColor 不在此重建。
+    /// </summary>
+    private static void BuildEvaRadius(
+        bool single, double rotation, double treadWidth, double stairWidth1, double stairWidth2,
+        double mStairWidth, int steps1, int steps2, double size1, double size2, double totalWidth,
+        Pt origin,
+        out List<IReadOnlyList<(double X, double Y)>> polys,
+        out List<IReadOnlyList<(double X, double Y)>> segs)
+    {
+        polys = new List<IReadOnlyList<(double X, double Y)>>();
+        segs = new List<IReadOnlyList<(double X, double Y)>>();
+        Pt midLeft = Polar(origin, rotation, stairWidth1);
+        Pt upRight = Polar(Polar(origin, rotation, totalWidth), rotation, -stairWidth2);
+        double run;
+        if (single)
+        {
+            double run1 = size1 + (steps1 - 1) * treadWidth;
+            double run2 = size2 + (steps2 - 1) * treadWidth;
+            run = run1 <= Eps + run2 ? run2 : run1;
+        }
+        else
+        {
+            run = mStairWidth;
+        }
+        midLeft = Polar(midLeft, rotation - HalfPi, run);
+        upRight = Polar(upRight, rotation - HalfPi, run);
+
+        double bulge = Math.Tan(Pi / 8.0); // 0x3fda827999fcef32 ≈ tan(π/8)
+        Pt p140 = Polar(midLeft, rotation, -stairWidth1);
+        Pt p170 = Polar(midLeft, single ? rotation - HalfPi : rotation + HalfPi, stairWidth1);
+        Pt p158 = Polar(upRight, rotation, stairWidth1);
+        Pt p188 = Polar(upRight, single ? rotation - HalfPi : rotation + HalfPi, stairWidth1);
+        if (!FinitePt(p140) || !FinitePt(p170) || !FinitePt(p158) || !FinitePt(p188)) return;
+
+        polys.Add(ArcPolyline(p140, p170, bulge));
+        polys.Add(ArcPolyline(p158, p188, bulge));
+        segs.Add(new List<(double X, double Y)> { (p170.X, p170.Y), (p188.X, p188.Y) });
+    }
+
+    private static List<(double X, double Y)> ArcPolyline(Pt from, Pt to, double bulge)
+    {
+        var verts = new List<TchOutlineVertex>
+        {
+            new(from.X, from.Y, bulge),
+            new(to.X, to.Y, 0.0),
+        };
+        return TchPointScan.TessellateOutline(new TchOutline { Flags = 1, Vertices = verts }, 16);
     }
 
     /// <summary>

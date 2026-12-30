@@ -293,11 +293,45 @@ public class TchRectStairDecoderTests
     }
 
     [Fact]
+    public void Decode_EvaRadius_SingleAndDouble_EmitsTwoArcsAndLine()
+    {
+        TchRectStairGeom? single = TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 0x10000u), null);
+        Assert.NotNull(single);
+        Assert.Equal(Flags | 0x10000u, single!.Flags);
+        Assert.Equal(2, single.EvaRadiusPolylines.Count);
+        Assert.Single(single.EvaRadiusSegments);
+        Assert.All(single.EvaRadiusPolylines, pl =>
+        {
+            Assert.True(pl.Count > 2); // 90° 弧 bulge=tan(π/8) 细分
+            Assert.All(pl, p => Assert.True(double.IsFinite(p.X) && double.IsFinite(p.Y)));
+        });
+        Assert.Equal(2, single.EvaRadiusSegments[0].Count);
+
+        TchRectStairGeom? dbl = TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 0x400000u), null);
+        Assert.NotNull(dbl);
+        Assert.Equal(2, dbl!.EvaRadiusPolylines.Count);
+        Assert.Single(dbl.EvaRadiusSegments);
+        // 单 ran = 平台尺寸 + (踏步数-1)*踏步宽；双 run = mWidth
+        Assert.NotEqual(single.EvaRadiusPolylines[0][0].X, dbl.EvaRadiusPolylines[0][0].X);
+
+        TchRectStairGeom? both = TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 0x10000u | 0x400000u), null);
+        Assert.NotNull(both);
+        Assert.Equal(4, both!.EvaRadiusPolylines.Count);
+        Assert.Equal(2, both.EvaRadiusSegments.Count);
+
+        TchRectStairGeom? none = TchRectStairDecoder.Decode(BuildLegacy(), null);
+        Assert.NotNull(none);
+        Assert.Empty(none!.EvaRadiusPolylines);
+        Assert.Empty(none.EvaRadiusSegments);
+    }
+
+    [Fact]
     public void Decode_InvalidOrUnsupported_FailClosed()
     {
         Assert.Null(TchRectStairDecoder.Decode(null, null));
         Assert.Null(TchRectStairDecoder.Decode(Array.Empty<byte>(), null));
-        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 0x400000u), null)); // double evaRadius 未支持
+        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 0x200000u), null)); // 侧梁(bit21) 未支持
+        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 0x2000u), null)); // outRail(bit13) 未支持
         Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(slab: 0), null));
         Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(steps1: 1), null));
         Assert.Null(TchRectStairDecoder.Decode(BuildLegacy().Take(120).ToArray(), null));
