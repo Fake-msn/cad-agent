@@ -196,8 +196,9 @@ public class TchColumnSpecimenTests
             int payloads = reader.TchPayloads.Items.Count(p =>
                 string.Equals(p.DxfClassName, "TCH_COLUMN", StringComparison.OrdinalIgnoreCase));
             TchOverlay overlay = TchOverlayDecoder.Decode(reader.TchPayloads.Items, doc);
-            Assert.True(payloads == 0, $"{label}: TCH_COLUMN payloads={payloads}");
-            Assert.True(overlay.Columns.Count == 0, $"{label}: TCH_COLUMN overlay columns={overlay.Columns.Count}");
+            // 零分母：label 保留在循环变量里供失败定位；断言用值对比形态（禁 Assert.True(x == y)）。
+            Assert.Equal(0, payloads);
+            Assert.Empty(overlay.Columns);
         }
     }
 }

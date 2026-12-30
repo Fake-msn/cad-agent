@@ -187,8 +187,9 @@ public class TchOpeningSpecimenTests
             int payloads = reader.TchPayloads.Items.Count(p =>
                 string.Equals(p.DxfClassName, "TCH_OPENING", StringComparison.OrdinalIgnoreCase));
             TchOverlay overlay = TchOverlayDecoder.Decode(reader.TchPayloads.Items, doc);
-            Assert.True(payloads == 0, $"{label}: TCH_OPENING payloads={payloads}");
-            Assert.True(overlay.Openings.Count == 0, $"{label}: TCH_OPENING overlay openings={overlay.Openings.Count}");
+            // 零分母：label 保留在循环变量里供失败定位；断言用值对比形态（禁 Assert.True(x == y)）。
+            Assert.Equal(0, payloads);
+            Assert.Empty(overlay.Openings);
         }
     }
 }

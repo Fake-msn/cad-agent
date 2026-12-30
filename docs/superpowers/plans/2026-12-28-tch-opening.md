@@ -25,8 +25,9 @@
 ### Task 4: Data / View 测试与夹具
 - [x] `TchSyntheticPayloads.OpeningV5`；`TchOverlayDecoderTests` 4 例合成；`TchOverlayStoreTests` openings 往返/旧侧车/坏元素。
 - [x] `TchOpeningSpecimenTests`：arch-s1 63/63、arch-s3 265/265、elec-01 20/20、零分母 2 标本；3 标本样例行与轮廓断言。
-- [x] `TchSessionSupportMatrixTests`（Opening 独占点亮；未点亮夹具 `TCH_SLAB`）；`TchOverlaySourceRebuildTests`（缺 openings 重建 20 条）。
-- [x] `TchSupportMatrixTests` 17 条；`GateDetectorTests`/`UnparsedCensusTests`/`SupportMatrixNotesTests` 夹具迁至 `TCH_SLAB`；`TchRenderItemsTests` opening 渲染；`TchSupportMatrixLightUpTests` elec-01 176/29、折线 60、notes 含 `TCH_OPENING 20`。
+- [x] `TchSessionSupportMatrixTests`（Opening 独占点亮；未点亮夹具 `TCH_EQUIPMENT`）；`TchOverlaySourceRebuildTests`（缺 openings 重建 20 条）。
+- [x] `TchSupportMatrixTests` 17 条；`GateDetectorTests`/`UnparsedCensusTests`/`SupportMatrixNotesTests` 夹具迁至 `TCH_EQUIPMENT`；`TchRenderItemsTests` opening 渲染；`TchSupportMatrixLightUpTests` elec-01 176/29、折线 60、notes 含 `TCH_OPENING 20`。
+- [x] 口径订正（Batch 21 起）：本 plan 早期记录写的是「未点亮夹具 `TCH_SLAB`」，但 slab 批次点亮后三处代码实际全部迁到 `TCH_EQUIPMENT`（`GateDetectorTests.cs:174,177`、`UnparsedCensusTests.cs:112,120`、`SupportMatrixNotesTests.cs:37`）。**Batch 21 起未点亮夹具统一为 `TCH_EQUIPMENT`。**
 
 ### Task 5: 文档与门禁
 - [x] 新建本批 spec（字段序、轮廓公式、简化披露、样本表）与本计划；父 spec §2.2 回填 Batch 14 状态。
