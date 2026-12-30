@@ -238,7 +238,7 @@ public class TchHandRailDecoderTests
         TchHandRailGeom? g = TchHandRailDecoder.Decode(main, text);
 
         Assert.NotNull(g);
-        Assert.Equal(10, g!.Version);
+        Assert.Equal(ver, g!.Version);
         Assert.Equal(3, g.PolyOwn);
         Assert.Equal(3, g.HandRailOwn);
         Assert.Equal(2, g.Style);

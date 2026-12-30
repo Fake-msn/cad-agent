@@ -52,7 +52,7 @@ public static class TchHandRailDecoder
             int ver = (int)(r.ReadBits(8) ?? 0);
             if (ver >= 5 && ver < 7) return DecodeLegacy(ver, r, textStream);
             if (ver != 10 && ver != 11) return null;
-            return DecodeStream(r, textStream);
+            return DecodeStream(ver, r, textStream);
         }
         catch
         {
@@ -107,7 +107,7 @@ public static class TchHandRailDecoder
             width.Value, field208.Value, field1f8.Value, verts);
     }
 
-    private static TchHandRailGeom? DecodeStream(TchBitReader r, byte[]? textStream)
+    private static TchHandRailGeom? DecodeStream(int ver, TchBitReader r, byte[]? textStream)
     {
         if (textStream is not { Length: > 0 }) return null;
         int ver18 = (int)(r.ReadBits(8) ?? 0);
@@ -179,7 +179,7 @@ public static class TchHandRailDecoder
         if (width is null || field208 is null || field1f8 is null || alignD is null || flagsD is null) return null;
         if (!TryInt(alignD.Value, 0, 2, out int alignment)) return null;
         if (!TryInt(flagsD.Value, 0, 255, out int flags)) return null;
-        return Build(10, 3, 3, style, polyFlags, alignment, flags,
+        return Build(ver, 3, 3, style, polyFlags, alignment, flags,
             width.Value, field208.Value, field1f8.Value, verts);
     }
 
