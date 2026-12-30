@@ -40,17 +40,18 @@ public class TchSessionSupportMatrixTests
         // 「overlay 为空却声称已点亮」的反 fail-closed 变异（IsSupported 绕过 produced.Contains）
         // 对那 4 类不会变红。
         IReadOnlyList<TchSupportEntry> lit = TchSupportMatrix.Instance.Supported;
-        Assert.Equal(23, lit.Count);
+        Assert.Equal(24, lit.Count);
         foreach (TchSupportEntry e in lit)
         {
             Assert.False(matrix.IsSupported(e.DxfClassName), e.DxfClassName);
         }
 
-        // 显式点名本波补上的 4 类（判别力缺口 M1 的原始形态）。
+        // 显式点名本波补上的 4 类（判别力缺口 M1 的原始形态）+ Batch 24 点亮的 TCH_RECTSTAIR。
         Assert.False(matrix.IsSupported("TCH_SPACE"));
         Assert.False(matrix.IsSupported("TCH_RUPTURE"));
         Assert.False(matrix.IsSupported("TCH_SLAB"));
         Assert.False(matrix.IsSupported("TCH_LINESTAIR"));
+        Assert.False(matrix.IsSupported("TCH_RECTSTAIR"));
         Assert.False(matrix.IsSupported(null!));
     }
 

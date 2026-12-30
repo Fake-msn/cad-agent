@@ -75,3 +75,4 @@ else:
 - Core `TchRectStairDecoderTests` 8 例全过；Data `TchRectStairSpecimenTests` 3 例全过（17/17 标本箭头按 kind 全部命中）。
 - 全量门禁：`dotnet test CadAgent.sln -v minimal` **5244 通过 / 0 失败 / 47 跳过**（11 项目全绿；较 Batch 27 的 5243 新增 Core 1 例）。
 - 中间一次全量出现 2 例 ZWCAD live 用例失败（`FidelityE2ETests.LiveFidelity_Export_RoundTrip_AuditPackage_Anchor`、`ZwcadDrawingOpsTests.DrawingOps_LiveVendorSession_ReadBack`），该次其余 9 项目全绿；单独复跑该项目 16/16 通过，随后完整重跑全绿（`outputs/batch28-gate2.log`）。判定为真机 CAD 会话争用抖动，与本批解码改动无关。
+- 变基到 `origin/main`（PR #73 squash `2be17d7`）后重跑：`feat/tch-rectstair` 分支全量 **5274 通过 / 0 失败 / 47 跳过**（11 项目全绿；含 main 补强波新增用例）。变基时 `TchSessionSupportMatrixTests.For_EmptyOverlay_SupportsNothing` 的已点亮计数由 23 更新为 24 并显式点名 `TCH_RECTSTAIR`（main 侧改成遍历静态矩阵计数形态，本批新增 1 个点亮类）。
