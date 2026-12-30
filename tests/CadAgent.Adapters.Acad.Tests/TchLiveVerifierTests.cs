@@ -1,6 +1,7 @@
 using ACadSharp;
 using ACadSharp.Entities;
 using ACadSharp.IO;
+using CadAgent.Core.Cad;
 using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data.Tests.Tarch;
 using CadAgent.Data.Writeback;
@@ -65,11 +66,67 @@ public class TchLiveVerifierTests : IDisposable
         public void Dispose() => Disposed = true;
     }
 
+    /// <summary>记录生命周期的假会话：用于钉住「超时收口必须等 Open 返回后再 Close/Dispose」。</summary>
+    private sealed class OrderedFakeSession : TchLiveVerifier.ITchLiveCadSession
+    {
+        private readonly List<string> _events;
+        private readonly object _sync;
+        private readonly ManualResetEventSlim _gate;
+
+        public OrderedFakeSession(List<string> events, object sync, ManualResetEventSlim gate)
+        {
+            _events = events;
+            _sync = sync;
+            _gate = gate;
+        }
+
+        public bool IsAvailable => true;
+        public string UnavailableReason => "";
+        public int ProcessId => 4242;
+        public int Count { get; init; } = 5;
+
+        public bool OpenStarted { get; private set; }
+        public bool OpenEnded { get; private set; }
+        public bool CloseCalled { get; private set; }
+        public bool Disposed { get; private set; }
+        public ManualResetEventSlim CleanupDone { get; } = new(false);
+
+        public void Open(string dwgPath)
+        {
+            Record("open-start");
+            OpenStarted = true;
+            _gate.Wait();
+            OpenEnded = true;
+            Record("open-end");
+        }
+
+        public int EntityCount() => Count;
+
+        public void Close()
+        {
+            CloseCalled = true;
+            Record("close");
+        }
+
+        public void Dispose()
+        {
+            Disposed = true;
+            Record("dispose");
+            CleanupDone.Set();
+        }
+
+        private void Record(string evt)
+        {
+            lock (_sync)
+                _events.Add(evt);
+        }
+    }
+
     private FakeSession? _session;
 
-    private string SetupSeams(FakeSession session, TchLiveBaseline? baseline, Func<int, IReadOnlyList<string>>? probe = null)
+    private string SetupSeams(TchLiveVerifier.ITchLiveCadSession session, TchLiveBaseline? baseline, Func<int, IReadOnlyList<string>>? probe = null)
     {
-        _session = session;
+        _session = session as FakeSession;
         TchLiveVerifier.SessionFactory = () => session;
         TchLiveVerifier.BaselineReader = _ => baseline;
         TchLiveVerifier.RepairDialogProbe = probe ?? (_ => Array.Empty<string>());
@@ -223,6 +280,125 @@ public class TchLiveVerifierTests : IDisposable
             gate.Set();
             File.Delete(dwg);
         }
+    }
+
+    /// <summary>
+    /// 修复框探针持续抛异常（如窗口枚举被拒绝）→ 判据 1 从未被观测，不得以「没记录=没弹框」放行：
+    /// Verified=false 且 Blocked=true（即使计数守恒）。
+    /// </summary>
+    [Fact]
+    public void Verify_ProbeThrowsConsistently_ReturnsBlocked()
+    {
+        var fake = new FakeSession { ProcessId = 4242, Count = 5 };
+        string dwg = SetupSeams(
+            fake,
+            new TchLiveBaseline(5, 2),
+            _ => throw new InvalidOperationException("EnumWindows 拒绝访问"));
+        try
+        {
+            TchLiveVerdict verdict = TchLiveVerifier.Verify(dwg, TimeSpan.FromSeconds(5));
+
+            Assert.False(verdict.Verified);
+            Assert.True(verdict.Blocked);
+            Assert.Null(verdict.EntityCount);
+            Assert.Contains(verdict.Notes, n => n.Contains("探针", StringComparison.Ordinal));
+            Assert.Contains(verdict.Notes, n => n.Contains("拒绝访问", StringComparison.Ordinal));
+            Assert.True(fake.CloseCalled);
+            Assert.True(fake.Disposed);
+        }
+        finally
+        {
+            File.Delete(dwg);
+        }
+    }
+
+    /// <summary>
+    /// 每轮 ProcessId≤0（进程不可判定/未就绪）→ 探针从未有效观测 → Blocked=true（即使计数守恒）。
+    /// </summary>
+    [Fact]
+    public void Verify_ProcessIdNeverIdentified_ReturnsBlocked()
+    {
+        var fake = new FakeSession { ProcessId = 0, Count = 5 };
+        string dwg = SetupSeams(fake, new TchLiveBaseline(5, 2));
+        try
+        {
+            TchLiveVerdict verdict = TchLiveVerifier.Verify(dwg, TimeSpan.FromSeconds(5));
+
+            Assert.False(verdict.Verified);
+            Assert.True(verdict.Blocked);
+            Assert.Null(verdict.EntityCount);
+            Assert.Contains(verdict.Notes, n => n.Contains("有效观测", StringComparison.Ordinal));
+            Assert.Contains(verdict.Notes, n => n.Contains("观测证据", StringComparison.Ordinal));
+        }
+        finally
+        {
+            File.Delete(dwg);
+        }
+    }
+
+    /// <summary>
+    /// 超时路径不得与进行中的 Open 竞态收口：Verify 返回 Blocked 时 Open 仍未返回，Close/Dispose
+    /// 必须延后到 Open 返回之后（顺序 open-start → open-end → close → dispose），
+    /// 否则延迟 Open 会另起运行时打开图纸并泄漏 AutoCAD 进程。
+    /// </summary>
+    [Fact]
+    public void Verify_OpenTimeout_CleanupDeferredUntilOpenReturns_NoLateOpenAfterClose()
+    {
+        using var gate = new ManualResetEventSlim(false);
+        var events = new List<string>();
+        var sync = new object();
+        var ordered = new OrderedFakeSession(events, sync, gate);
+        string dwg = SetupSeams(ordered, new TchLiveBaseline(5, 2));
+        try
+        {
+            TchLiveVerdict verdict = TchLiveVerifier.Verify(dwg, TimeSpan.FromMilliseconds(150));
+
+            Assert.False(verdict.Verified);
+            Assert.True(verdict.Blocked);
+            Assert.Contains(verdict.Notes, n => n.Contains("超时", StringComparison.Ordinal));
+            // Open 仍阻塞：收口不得抢先 Close/Dispose（否则造成 Close 后仍有 Open 迟到）。
+            Assert.False(ordered.CloseCalled, "Open 未返回前不得 Close");
+            Assert.False(ordered.Disposed, "Open 未返回前不得 Dispose");
+
+            gate.Set(); // 放行 Open
+            Assert.True(ordered.CleanupDone.Wait(TimeSpan.FromSeconds(5)), "Open 返回后收口应在后台完成");
+
+            Assert.True(ordered.OpenStarted);
+            Assert.True(ordered.OpenEnded);
+            Assert.True(ordered.CloseCalled);
+            Assert.True(ordered.Disposed);
+            lock (sync)
+            {
+                Assert.Equal(
+                    new[] { "open-start", "open-end", "close", "dispose" },
+                    events.ToArray());
+            }
+        }
+        finally
+        {
+            gate.Set();
+            File.Delete(dwg);
+        }
+    }
+
+    /// <summary>
+    /// 真机会话生命周期守卫：Close/Dispose 之后到达的延迟 Open 被拒绝（不触达 COM、不另起运行时）。
+    /// </summary>
+    [Fact]
+    public void AcadLiveSession_OpenAfterCloseOrDispose_IsRejected()
+    {
+        string dwg = Path.Combine(Path.GetTempPath(), $"tch-live-never-{Guid.NewGuid():N}.dwg");
+
+        var closed = new TchLiveVerifier.AcadLiveSession();
+        closed.Close();
+        CadRuntimeException closeEx = Assert.Throws<CadRuntimeException>(() => closed.Open(dwg));
+        Assert.Contains("关闭", closeEx.Message, StringComparison.Ordinal);
+        closed.Dispose(); // 幂等
+
+        var disposed = new TchLiveVerifier.AcadLiveSession();
+        disposed.Dispose();
+        CadRuntimeException disposeEx = Assert.Throws<CadRuntimeException>(() => disposed.Open(dwg));
+        Assert.Contains("关闭", disposeEx.Message, StringComparison.Ordinal);
     }
 
     // —— 服务层：注入门禁③ ——

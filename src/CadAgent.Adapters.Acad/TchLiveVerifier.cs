@@ -22,8 +22,9 @@ internal sealed record TchLiveBaseline(int EntityCount, int UnknownEntityCount);
 /// <item><b>天正对象/实体计数守恒</b>：COM <c>ModelSpace().Count</c> 必须等于文件自身（我方读侧基线）
 /// 的模型空间实体数（基线已含 TCH 对象=UnknownEntity；源↔输出守恒由门禁①② 负责）。</item>
 /// </list>
-/// 门禁不降级（spec §6.3 / §9）：运行时不可用、无基线、修复框检出、计数不符、打开超时/抛错
-/// 一律 <c>Verified=false, Blocked=true</c>，绝不记为通过。
+/// 门禁不降级（spec §6.3 / §9）：运行时不可用、无基线、修复框检出、计数不符、打开超时/抛错、
+/// 修复框探针从未有效观测（ProcessId≤0）或探针持续失败 一律 <c>Verified=false, Blocked=true</c>，
+/// 绝不记为通过。
 /// 共享判定类型 <see cref="TchLiveVerdict"/> 在 Core（Data 不引用本程序集，服务经委托注入本门）。
 /// 绝不关闭/结束任何非本方进程：运行时由 <see cref="AcadRuntime"/> 启动并自带 VendorGuard 守卫与归属校验。
 /// </summary>
@@ -110,6 +111,7 @@ public static class TchLiveVerifier
         };
 
         ITchLiveCadSession? session = null;
+        bool cleanupScheduled = false;
         try
         {
             session = SessionFactory();
@@ -124,13 +126,16 @@ public static class TchLiveVerifier
             }
 
             var dialogs = new List<string>();
+            var coverage = new ProbeCoverage();
             Exception? openError = null;
             var openDone = new ManualResetEventSlim(false);
+            // 捕获副本：lambda 不得捕获随后被重新赋值的变量（超时路径不再置空 session）。
+            ITchLiveCadSession openSession = session;
             // Open 可能长时间阻塞（COM 忙/模态框/授权提示框）：放到独立线程，看门狗按 deadline
             // 轮询修复框（与 ExplodeOptions 同款 deadline 轮询语义）。
             var openThread = new Thread(() =>
             {
-                try { session.Open(dwgPath); }
+                try { openSession.Open(dwgPath); }
                 catch (Exception ex) { openError = ex; }
                 finally { openDone.Set(); }
             })
@@ -145,7 +150,7 @@ public static class TchLiveVerifier
             bool timedOut = false;
             while (!openDone.Wait(PollInterval))
             {
-                probeRepairDialogs(session, dialogs);
+                probeRepairDialogs(session, dialogs, coverage);
                 if (sw.Elapsed >= deadline)
                 {
                     timedOut = true;
@@ -157,14 +162,18 @@ public static class TchLiveVerifier
             {
                 notes.Add($"真机打开超时（deadline={deadline}，经过 {sw.Elapsed}）");
                 notes.Add("门禁③：打开未在 deadline 内返回（弹框/授权阻塞等），按未验证阻断");
-                // Open 仍未返回：COM 线程被占，Close/Dispose 可能永久阻塞——放后台 best-effort，不阻塞判定返回。
-                cleanup(session, background: true);
-                session = null;
+                // Open 仍未返回：COM 线程被占，收口必须延后到 Open 线程返回后再执行——
+                // 否则 Close/Dispose 先跑完、随后延迟执行的 Open 会另起运行时打开图纸并泄漏进程。
+                // 收口放后台线程，不阻塞判定立即返回 Blocked。
+                cleanupScheduled = true;
+                cleanupAfterOpen(openDone, session);
                 return TchLiveVerdict.Failed(notes, null);
             }
 
             // Open 返回后再探一轮：修复框可能在 Open 返回时才摆到前台。
-            probeRepairDialogs(session, dialogs);
+            probeRepairDialogs(session, dialogs, coverage);
+            notes.Add(
+                $"修复框探针：有效观测 {coverage.Observed}/{coverage.Attempts} 轮（失败 {coverage.Failures} 轮）");
 
             if (dialogs.Count > 0)
             {
@@ -178,6 +187,23 @@ public static class TchLiveVerifier
             {
                 notes.Add($"真机打开失败：{openError.GetType().Name}: {openError.Message}");
                 notes.Add("门禁③：真机不可用/打开失败 → 未验证即阻断");
+                return TchLiveVerdict.Failed(notes, null);
+            }
+
+            // 判据 1（不弹修复框）必须有观测证据：探针失败或从未拿到 pid>0 的观测轮次
+            // 都意味着「未观测」，按门禁不降级一律阻断，绝不以「没记录=没弹框」放行。
+            if (coverage.Failures > 0)
+            {
+                notes.Add(
+                    $"修复框探针失败 {coverage.Failures}/{coverage.Attempts} 轮（末次：{coverage.LastFailure}）");
+                notes.Add("门禁③：修复框探针不可靠（无法证明未弹修复框）→ 未验证即阻断");
+                return TchLiveVerdict.Failed(notes, null);
+            }
+            if (coverage.Observed == 0)
+            {
+                notes.Add(
+                    $"修复框探针从未有效观测（{coverage.Attempts} 轮均 ProcessId≤0 或未执行）");
+                notes.Add("门禁③：缺少「打开无修复框」的观测证据 → 未验证即阻断");
                 return TchLiveVerdict.Failed(notes, null);
             }
 
@@ -200,47 +226,72 @@ public static class TchLiveVerifier
         }
         finally
         {
-            if (session is not null)
-                cleanup(session, background: false);
+            if (!cleanupScheduled && session is not null)
+                cleanup(session);
         }
     }
 
-    private static void probeRepairDialogs(ITchLiveCadSession session, List<string> dialogs)
+    /// <summary>修复框探针覆盖统计：用于证明判据 1 确实被观测过（未观测/探针失败 → 阻断）。</summary>
+    private sealed class ProbeCoverage
     {
+        /// <summary>探针调用总轮数。</summary>
+        public int Attempts;
+
+        /// <summary>有效观测轮数（ProcessId&gt;0 且探针成功返回）。</summary>
+        public int Observed;
+
+        /// <summary>失败轮数（ProcessId 读取或探针抛异常）。</summary>
+        public int Failures;
+
+        /// <summary>末次失败摘要。</summary>
+        public string? LastFailure;
+    }
+
+    private static void probeRepairDialogs(
+        ITchLiveCadSession session, List<string> dialogs, ProbeCoverage coverage)
+    {
+        coverage.Attempts++;
         try
         {
             int pid = session.ProcessId;
             if (pid <= 0)
-                return; // 进程未就绪/不可判定：下一轮再探（绝不退回全桌面枚举）
+                return; // 进程未就绪/不可判定：本轮无观测覆盖，下一轮再探（绝不退回全桌面枚举）
             IReadOnlyList<string> hits = RepairDialogProbe(pid) ?? Array.Empty<string>();
+            coverage.Observed++;
             foreach (string title in hits)
             {
                 if (!string.IsNullOrWhiteSpace(title) && !dialogs.Contains(title))
                     dialogs.Add(title);
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // 探针异常（窗口枚举瞬态失败等）：按本轮未检出处理，不影响 deadline 主路径。
+            // 探针异常不再静默吞掉：计入覆盖统计，最终按「无法证明未弹修复框」阻断（fail-closed）。
+            coverage.Failures++;
+            coverage.LastFailure = $"{ex.GetType().Name}: {ex.Message}";
         }
     }
 
-    private static void cleanup(ITchLiveCadSession session, bool background)
+    /// <summary>
+    /// 超时收口：等 Open 线程返回后才 Close/Dispose。若在 Open 进行中抢先收口，
+    /// 延迟执行的 Open 会另起运行时拉起 AutoCAD，判定已返回 Blocked 却无人 Quit → 孤儿进程。
+    /// </summary>
+    private static void cleanupAfterOpen(ManualResetEventSlim openDone, ITchLiveCadSession session)
     {
-        if (background)
+        var t = new Thread(() =>
         {
-            var t = new Thread(() =>
-            {
-                try { session.Close(); } catch { /* best-effort */ }
-                try { session.Dispose(); } catch { /* best-effort */ }
-            })
-            {
-                IsBackground = true,
-                Name = "tch-live-verify-cleanup",
-            };
-            t.Start();
-            return;
-        }
+            try { openDone.Wait(); } catch { /* best-effort */ }
+            cleanup(session);
+        })
+        {
+            IsBackground = true,
+            Name = "tch-live-verify-cleanup",
+        };
+        t.Start();
+    }
+
+    private static void cleanup(ITchLiveCadSession session)
+    {
         try { session.Close(); } catch { /* 收口失败不改变已判定的结果 */ }
         try { session.Dispose(); } catch { /* 同上 */ }
     }
@@ -285,11 +336,16 @@ public static class TchLiveVerifier
     /// 可用性只看 ProgID 是否注册（零 COM 激活）；打开失败（守卫拦既有实例/激活失败/授权框）由
     /// <see cref="Open"/> 抛异常 → <see cref="Verify"/> 阻断。PID 取该机上唯一（或带主窗标题的）acad 进程，
     /// 多实例/不可判定 → 0（看门狗不猜、不扫他方窗口）。只读进程列表，绝不结束任何进程。
+    /// 生命周期加锁：<see cref="Open"/> 与 <see cref="Close"/>/<see cref="Dispose"/> 不并发——
+    /// 已关闭/已释放后到达的延迟 <see cref="Open"/> 直接拒绝（抛异常），不另起运行时。
+    /// internal 以便单测钉住「关闭/释放后拒绝延迟 Open」（该路径不触达 COM）。
     /// </summary>
-    private sealed class AcadLiveSession : ITchLiveCadSession
+    internal sealed class AcadLiveSession : ITchLiveCadSession
     {
+        private readonly object _sync = new();
         private AcadRuntime? _runtime;
         private bool _closed;
+        private bool _disposed;
 
         public bool IsAvailable => AcadRuntime.ProgIdResolver(VendorProfiles.Acad.ProgId) != null;
 
@@ -340,29 +396,54 @@ public static class TchLiveVerifier
 
         public void Open(string dwgPath)
         {
-            _runtime ??= new AcadRuntime();
-            _runtime.Open(dwgPath);
+            lock (_sync)
+            {
+                if (_closed || _disposed)
+                    throw new CadRuntimeException("门禁③会话已关闭/释放，拒绝延迟打开图纸");
+                _runtime ??= new AcadRuntime();
+                // 持锁打开：Close/Dispose 必须等本次 Open 返回后再收口，避免竞态泄漏运行时。
+                _runtime.Open(dwgPath);
+            }
         }
 
         public int EntityCount()
         {
-            if (_runtime is null)
+            AcadRuntime? runtime;
+            lock (_sync)
+            {
+                runtime = _runtime;
+            }
+            if (runtime is null)
                 throw new CadRuntimeException("无打开的图纸");
-            return _runtime.EntityCount();
+            return runtime.EntityCount();
         }
 
         public void Close()
         {
-            if (_closed)
-                return;
-            _closed = true;
-            _runtime?.Close(false);
+            AcadRuntime? runtime;
+            lock (_sync)
+            {
+                if (_closed)
+                    return;
+                _closed = true;
+                runtime = _runtime;
+            }
+            runtime?.Close(false);
         }
 
         public void Dispose()
         {
-            try { _runtime?.Dispose(); } catch { /* 收口 best-effort */ }
-            _runtime = null;
+            AcadRuntime? runtime;
+            lock (_sync)
+            {
+                if (_disposed)
+                    return;
+                _disposed = true;
+                _closed = true;
+                runtime = _runtime;
+                _runtime = null;
+            }
+            try { runtime?.Dispose(); } catch { /* 收口 best-effort */ }
         }
 
         private static int safePid(Process p)
