@@ -10,7 +10,8 @@ namespace CadAgent.Data.Tarch;
 /// + TCH_HANDRAIL 独立栏杆几何 + TCH_CABLETRY 桥架几何 + TCH_EFITTING 电气附件几何
 /// + TCH_PIPE 管线中心线几何 + TCH_PIPEFITTING 管件定位点几何
 /// + TCH_PIPEVALVE 阀门插入定位点几何 + TCH_FLANGE 法兰定位点几何 + TCH_DOUBLELINEPIPE 双线管中心线/双线几何
-/// + TCH_EQUIPMENT 设备插入定位点几何 + TCH_PATH_ARRAY 路径折线几何 + TCH_BLOCK_INSERT 块插入定位点几何。
+/// + TCH_EQUIPMENT 设备插入定位点几何 + TCH_PATH_ARRAY 路径折线几何 + TCH_BLOCK_INSERT 块插入定位点几何
+/// + TCH_WATERTANK 水箱平面矩形几何 + TCH_RECT 矩形轮廓几何。
 /// 只含已点亮类；其余天正类不进 overlay（仍按 census 未解析披露）。不可变。
 /// </summary>
 public sealed record TchOverlay(
@@ -84,6 +85,12 @@ public sealed record TchOverlay(
     /// <summary>TCH_BLOCK_INSERT 天正块插入定位点几何记录（init 默认空；DxfClass="TCH_BLOCK_INSERT"；1 点折线，块引用未重建，渲染跳过 &lt;2 点）。</summary>
     public IReadOnlyList<TchGeomRecord> BlockInserts { get; init; } = Array.Empty<TchGeomRecord>();
 
+    /// <summary>TCH_WATERTANK 水箱平面矩形几何记录（init 默认空；DxfClass="TCH_WATERTANK"；主矩形+孔矩形闭合折线；其余 DrawPlan 细节未重建）。</summary>
+    public IReadOnlyList<TchGeomRecord> WaterTanks { get; init; } = Array.Empty<TchGeomRecord>();
+
+    /// <summary>TCH_RECT 矩形轮廓几何记录（init 默认空；DxfClass="TCH_RECT"；闭合矩形轮廓折线 + RectFlag 对角线开放折线）。</summary>
+    public IReadOnlyList<TchGeomRecord> Rects { get; init; } = Array.Empty<TchGeomRecord>();
+
     public static readonly TchOverlay Empty =
         new(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>());
 
@@ -93,5 +100,6 @@ public sealed record TchOverlay(
         && Handrails.Count == 0 && CableTrays.Count == 0 && EFittings.Count == 0
         && Pipes.Count == 0 && PipeFittings.Count == 0
         && PipeValves.Count == 0 && Flanges.Count == 0 && DoubleLinePipes.Count == 0
-        && Equipments.Count == 0 && PathArrays.Count == 0 && BlockInserts.Count == 0;
+        && Equipments.Count == 0 && PathArrays.Count == 0 && BlockInserts.Count == 0
+        && WaterTanks.Count == 0 && Rects.Count == 0;
 }

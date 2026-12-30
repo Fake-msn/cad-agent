@@ -47,6 +47,10 @@ public class TchSupportMatrixTests
     [InlineData(" tch_path_array ", true)]
     [InlineData("TCH_BLOCK_INSERT", true)]
     [InlineData(" tch_block_insert ", true)]
+    [InlineData("TCH_WATERTANK", true)]
+    [InlineData(" tch_watertank ", true)]
+    [InlineData("TCH_RECT", true)]
+    [InlineData(" tch_rect ", true)]
     [InlineData("TCH_TEXT", true)]
     [InlineData("TCH_MULTILEADER", true)]
     [InlineData("TCH_DRAWINGNAME", true)]
@@ -76,11 +80,11 @@ public class TchSupportMatrixTests
     }
 
     [Fact]
-    public void Instance_ImplementsISupportMatrix_WithThirtyFiveLitEntriesAndEvidence()
+    public void Instance_ImplementsISupportMatrix_WithThirtySevenLitEntriesAndEvidence()
     {
         Assert.IsAssignableFrom<ISupportMatrix>(TchSupportMatrix.Instance);
         IReadOnlyList<TchSupportEntry> lit = TchSupportMatrix.Instance.Supported;
-        Assert.Equal(35, lit.Count);
+        Assert.Equal(37, lit.Count);
         Assert.Contains(lit, e => e.DxfClassName == "TCH_WALL" && e.Decoder.Length > 0 && e.Evidence.Length > 0);
         Assert.Contains(lit, e => e.DxfClassName == "TCH_DIMENSION2" && e.Decoder.Length > 0 && e.Evidence.Length > 0);
         Assert.Contains(lit, e => e.DxfClassName == "TCH_TEXT" && e.Decoder == "TchTextDecoder" && e.Evidence.Contains("882/882"));
@@ -124,5 +128,11 @@ public class TchSupportMatrixTests
         Assert.Contains(lit, e => e.DxfClassName == "TCH_BLOCK_INSERT" && e.Decoder == "TchBlockInsertDecoder"
             && e.Evidence.Contains("8/8") && e.Evidence.Contains("arch-s1 8")
             && e.Evidence.Contains("块引用未重建"));
+        Assert.Contains(lit, e => e.DxfClassName == "TCH_WATERTANK" && e.Decoder == "TchWaterTankDecoder"
+            && e.Evidence.Contains("1/1") && e.Evidence.Contains("arch-s3 1")
+            && e.Evidence.Contains("平面主矩形"));
+        Assert.Contains(lit, e => e.DxfClassName == "TCH_RECT" && e.Decoder == "TchRectDecoder"
+            && e.Evidence.Contains("1/1") && e.Evidence.Contains("elec-tdbe-01 1")
+            && e.Evidence.Contains("矩形轮廓"));
     }
 }

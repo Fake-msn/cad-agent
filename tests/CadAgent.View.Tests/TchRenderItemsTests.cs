@@ -1189,4 +1189,50 @@ public class TchRenderItemsTests
         Assert.Equal((405526.15, 41827.71), item.Points[0]);
         Assert.Equal((409926.15, 41827.71), item.Points[1]);
     }
+
+    [Fact]
+    public void Build_WaterTankAndRect_RenderedAsLockedClosedPolylines_BlockScopedSkipped()
+    {
+        // TCH_WATERTANK 输出主矩形+孔矩形闭合折线；TCH_RECT 输出闭合轮廓（RectFlag 对角线为开放折线）；
+        // 块内/纸面记录跳过。
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            WaterTanks = new[]
+            {
+                new TchGeomRecord("5C43", "TCH_WATERTANK", "TANK", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (0.0, 5.0) }, true),
+                        new TchGeomPolyline(new[] { (2.0, 2.0), (4.0, 2.0), (4.0, 4.0), (2.0, 4.0) }, true),
+                    }),
+                new TchGeomRecord("5C44", "TCH_WATERTANK", "TANK", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (1.0, 0.0) }, true) }),
+            },
+            Rects = new[]
+            {
+                new TchGeomRecord("101C934", "TCH_RECT", "RECT", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (0.0, 5.0) }, true),
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 5.0) }, false),
+                    }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(4, items.Count);
+        Assert.Equal("tch:5C43:0", items[0].Handle);
+        Assert.True(items[0].Closed);
+        Assert.Equal(4, items[0].Points.Count);
+        Assert.Equal("TANK", items[0].Layer);
+        Assert.Equal("tch:5C43:1", items[1].Handle);
+        Assert.True(items[1].Closed);
+        Assert.Equal("tch:101C934:0", items[2].Handle);
+        Assert.True(items[2].Closed);
+        Assert.Equal("RECT", items[2].Layer);
+        Assert.Equal("tch:101C934:1", items[3].Handle);
+        Assert.False(items[3].Closed);
+        Assert.All(items, i => Assert.True(i.Locked));
+    }
 }

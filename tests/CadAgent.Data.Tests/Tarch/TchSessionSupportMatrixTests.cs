@@ -40,7 +40,7 @@ public class TchSessionSupportMatrixTests
         // 「overlay 为空却声称已点亮」的反 fail-closed 变异（IsSupported 绕过 produced.Contains）
         // 对那 4 类不会变红。
         IReadOnlyList<TchSupportEntry> lit = TchSupportMatrix.Instance.Supported;
-        Assert.Equal(35, lit.Count);
+        Assert.Equal(37, lit.Count);
         foreach (TchSupportEntry e in lit)
         {
             Assert.False(matrix.IsSupported(e.DxfClassName), e.DxfClassName);
@@ -49,7 +49,7 @@ public class TchSessionSupportMatrixTests
         // 显式点名本波补上的 4 类（判别力缺口 M1 的原始形态）+ Batch 24 点亮的 TCH_RECTSTAIR + Task 1 TCH_HANDRAIL
         // + Task 2 TCH_CABLETRY + Task 3 TCH_EFITTING + Task 4a TCH_PIPE / TCH_PIPEFITTING
         // + Task 4b TCH_PIPEVALVE / TCH_FLANGE / TCH_DOUBLELINEPIPE + Task 5 TCH_EQUIPMENT
-        // + Task 6 TCH_PATH_ARRAY / TCH_BLOCK_INSERT。
+        // + Task 6 TCH_PATH_ARRAY / TCH_BLOCK_INSERT + Task 7 TCH_WATERTANK / TCH_RECT。
         Assert.False(matrix.IsSupported("TCH_SPACE"));
         Assert.False(matrix.IsSupported("TCH_RUPTURE"));
         Assert.False(matrix.IsSupported("TCH_SLAB"));
@@ -66,6 +66,8 @@ public class TchSessionSupportMatrixTests
         Assert.False(matrix.IsSupported("TCH_EQUIPMENT"));
         Assert.False(matrix.IsSupported("TCH_PATH_ARRAY"));
         Assert.False(matrix.IsSupported("TCH_BLOCK_INSERT"));
+        Assert.False(matrix.IsSupported("TCH_WATERTANK"));
+        Assert.False(matrix.IsSupported("TCH_RECT"));
         Assert.False(matrix.IsSupported(null!));
     }
 
@@ -93,17 +95,18 @@ public class TchSessionSupportMatrixTests
     public void For_OverlayWithUnlitClass_StillNotSupported()
     {
         // 未点亮类即使出现在 overlay 载荷里也不得被有效矩阵放行（静态矩阵合取门禁）。
+        // 37 类静态矩阵已全部点亮；改用真实存在但未点亮的 TCH_RECTCORNERSTAIR 作未支持样本。
         var overlay = new TchOverlay(
             new[]
             {
-                new TchGeomRecord("A1", "TCH_WATERTANK", "WALL", null,
+                new TchGeomRecord("A1", "TCH_RECTCORNERSTAIR", "WALL", null,
                     new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false) }),
             },
             Array.Empty<TarchDecodedRecord>());
 
         ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
 
-        Assert.False(matrix.IsSupported("TCH_WATERTANK"));
+        Assert.False(matrix.IsSupported("TCH_RECTCORNERSTAIR"));
         Assert.False(matrix.IsSupported("TCH_WALL"));
     }
 
@@ -918,6 +921,46 @@ public class TchSessionSupportMatrixTests
         Assert.True(matrix.IsSupported("TCH_BLOCK_INSERT"));
         Assert.False(matrix.IsSupported("TCH_PATH_ARRAY"));
         Assert.False(matrix.IsSupported("TCH_EQUIPMENT"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+    }
+
+    [Fact]
+    public void For_WaterTankOverlay_LightsOnlyWaterTank()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            WaterTanks = new[]
+            {
+                new TchGeomRecord("5C43", "TCH_WATERTANK", "TANK", null,
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (0.0, 5.0) }, true) }),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_WATERTANK"));
+        Assert.False(matrix.IsSupported("TCH_RECT"));
+        Assert.False(matrix.IsSupported("TCH_BLOCK_INSERT"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+    }
+
+    [Fact]
+    public void For_RectOverlay_LightsOnlyRect()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Rects = new[]
+            {
+                new TchGeomRecord("101C934", "TCH_RECT", "RECT", null,
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (0.0, 5.0) }, true) }),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_RECT"));
+        Assert.False(matrix.IsSupported("TCH_WATERTANK"));
+        Assert.False(matrix.IsSupported("TCH_BLOCK_INSERT"));
         Assert.False(matrix.IsSupported("TCH_WALL"));
     }
 }
