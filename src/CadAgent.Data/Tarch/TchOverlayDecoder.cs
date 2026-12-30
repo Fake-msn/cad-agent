@@ -132,7 +132,7 @@ public static class TchOverlayDecoder
                 foreach (var ap in rs.ArrowPolylines) polys.Add(new TchGeomPolyline(ap, false));
                 foreach (var ep in rs.EvaRadiusPolylines) polys.Add(new TchGeomPolyline(ep, false));
                 foreach (var es in rs.EvaRadiusSegments) polys.Add(new TchGeomPolyline(es, false));
-                polys.Add(new TchGeomPolyline(rs.SlabOutline, true));
+                if (rs.SlabOutline.Count >= 2) polys.Add(new TchGeomPolyline(rs.SlabOutline, true));
                 rectStairs.Add(new TchGeomRecord(p.Handle.ToString("X"), "TCH_RECTSTAIR", layer, space, polys));
                 continue;
             }

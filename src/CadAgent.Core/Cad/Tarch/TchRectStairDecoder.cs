@@ -357,8 +357,13 @@ public static class TchRectStairDecoder
         }
         foreach (Pt p in slabPoly) if (!FinitePt(p)) return null;
         bool isArc = (flags & 8u) != 0;
+        bool showSlab = (flags & 0x40000u) != 0; // ExplodeOrDraw2d: flags>>18 & 1 才画平台
         List<(double X, double Y)> slabOutline;
-        if (isArc)
+        if (!showSlab)
+        {
+            slabOutline = new List<(double X, double Y)>();
+        }
+        else if (isArc)
         {
             var verts = new List<TchOutlineVertex>(slabPoly.Count);
             for (int i = 0; i < slabPoly.Count; i++)

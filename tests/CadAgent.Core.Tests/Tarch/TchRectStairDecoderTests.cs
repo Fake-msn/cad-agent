@@ -326,6 +326,23 @@ public class TchRectStairDecoderTests
     }
 
     [Fact]
+    public void Decode_ShowSlabOff_OmitsSlabOutline()
+    {
+        uint noSlab = Flags & ~0x40000u;
+        TchRectStairGeom? g = TchRectStairDecoder.Decode(BuildLegacy(flags: noSlab), null);
+        Assert.NotNull(g);
+        Assert.Equal(noSlab, g!.Flags);
+        Assert.Empty(g.SlabOutline);
+        Assert.NotEmpty(g.Segments);
+        Assert.True(g.ArrowPolylines.Count >= 1);
+        Assert.Equal(2, g.HandrailPolylines.Count);
+
+        TchRectStairGeom? withSlab = TchRectStairDecoder.Decode(BuildLegacy(), null);
+        Assert.NotNull(withSlab);
+        Assert.Equal(4, withSlab!.SlabOutline.Count);
+    }
+
+    [Fact]
     public void Decode_InvalidOrUnsupported_FailClosed()
     {
         Assert.Null(TchRectStairDecoder.Decode(null, null));
