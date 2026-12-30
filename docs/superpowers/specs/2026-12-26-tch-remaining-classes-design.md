@@ -130,7 +130,7 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
 - **TCH_LINESTAIR**（s1 8、s3 45 = 53）：**已完成（Batch 22）**，见 `docs/superpowers/specs/2026-12-29-tch-linestair-design.md`（53/53 全解；TDbStair own3/4 + TDbLineStair own2/3 两容器；TDbLineStair::GetSideCurve2d 双侧边 + TDbStair::ExplodeOrDraw2d 踏步线，2DFlag=3 走 GetSectionPoly+PolyClip 折断符号 7 线；分段开放折线入 `TchOverlay.LineStairs` 与渲染；侧梁/箭头/XData T20d1/关联栏杆裁剪/2DFlag 2、4 留后续并 fail-closed 披露）。几何类点亮第 7 个（静态矩阵 22→23）。
 - **TCH_LINESTAIR 容器与剖切分支补齐（Batch 23）**：**已完成**，见 `docs/superpowers/specs/2026-12-29-tch-linestair-containers-design.md`（legacy ver8 内联扩展 + tbf 非零计数放行、ver9 mode0x10 文本流容器、2DFlag=2/4 GetSectionPoly+PolyClip 内侧+边界段与 5 条剖切线；`tch-extra` 新标本 73 条中 65/65 可读解出，`elec-notext` 8 条 noText 仍 fail-closed；静态矩阵仍 23 条）。
   - 分母与分布由 `TchLineStairSpecimenTests.TchExtra_LineStairCensus_65Of65_Ver8Ver9And2DFlag2And4` **实测钉死**（可复现，不再依赖一次性探针）：6 文件合计 total=73 / ok=65 / fail=8 / overlay=65；arch-1p-0928 6/6（ver8 6、2DFlag1 6）、arch-b17-18 6/6（ver5、2DFlag1 5 + 2DFlag3 1）、arch-b17-37 6/6（ver5、2DFlag1 5 + 2DFlag2 1）、arch-jt-19 11/11（ver5、2DFlag1 10 + 2DFlag2 1）、struct-2p-stair 36/36（ver9 mode0x10、own4/3、2DFlag1 11 + 2DFlag2 5 + 2DFlag3 15 + 2DFlag4 5）、elec-notext 0/8（ver10 stream 容器且 TextBytes 为空 → fail-closed）。新分支真实数据命中：ver8 6、ver9 36、2DFlag2 7、2DFlag4 5。
-  - 全部 11 张有样标本（arch-s1/s2/s3、elec-tdbe-01/02、tch-extra 6 张）的 TDbConfig 实测 `ConfigFlags = 0x0`（bit5 单剖切控制未置位）→ 生产 `DrawingSession.LoadDwg` 传真实 config 时不丢任何 2DFlag==3 楼梯，53/53 与 65/65 分母在生产口径下成立。
+  - 提交后的可执行断言覆盖 **9 张**标本（arch-s1、arch-s3、elec-tdbe-01、tch-extra 6 张）的 TDbConfig，实测 `ConfigFlags = 0x0`（bit5 单剖切控制未置位）→ 生产 `DrawingSession.LoadDwg` 传真实 config 时不丢任何 2DFlag==3 楼梯，53/53 与 65/65 分母在生产口径下成立。arch-s2 与 elec-tdbe-02 未断言 `ConfigFlags`：二者在 `TchLineStairSpecimenTests.ZeroDenominatorSpecimens_HaveNoLineStairPayloadOrOverlayRecords` 中被钉死为 TCH_LINESTAIR 零载荷、overlay 零记录，且同属 TCH_SPACE 零分母集合；而 config 在生产中只被 `TchLineStairDecoder` 与 `TchSpaceDecoder` 消费 → 即使其 bit5 为 1 也不可能造成任何丢弃，故对 C1 结论无影响。
 - **其余文本/标注类**与**几何类**：按 §0 清单逐类 RE；几何类沿用 `TCH_WALL`/`TCH_DIMENSION2` 的 Ghidra 字段序 + 合成编码单测路径。
 
 ## 3. 实现设计（Batch 1）
@@ -231,7 +231,7 @@ Batch 3–8 全量 diff 合并前审查：0 Critical / 4 Important / 7 Minor 全
 
 - **R1（C1）**：`TchLineStairSpecimenTests` 改为镜像生产 `DrawingSession.LoadDwg`——先从 `reader.TchObjects` 解 `TCH_DBCONFIG`/`TDbConfig`，再把真实 `cfg` 同时传给 `TchLineStairDecoder.Decode` 与 `TchOverlayDecoder.Decode`（此前传 `null`，`SingleSectionControl` 守卫被整条跳过，标本测试与生产不等价）。`TchConfigDecoderTests.BuildConfig` 新增 `configFlags` 参数（替掉恒写 `BitLongZero()` 的夹具），补 4 条 `ConfigFlags` 往返/边界用例。
 - **R2（I1）**：`TchSpaceDecoder` stream 路径 7 处语义 UTF-16 串补 `?.TrimEnd('\0')`（`str170`/`str178`/`str348`/`str350`/`str360`/`str410`/`str420`），与全仓 8 个解码器及本文件 legacy 路径（`ReadInlineAnsi` 已修剪）口径一致。
-- **R3（I2）**：`TchSpaceDecoder.Build` 在孔拓扑检查前加总工作量预算守卫 `work + pair > HoleTopologyWorkBudget(4_000_000) → null`（`work = H·|outer|·maxHolePts`、`pair = H(H−1)/2·maxHolePts²`）。`MaxPolyCount`/`MaxHoleCount` 只是单字段上限，注释已写明真正的工作量上限由预算守卫承担。
+- **R3（I2）**：`TchSpaceDecoder.Build` 在孔拓扑检查前加总工作量预算守卫 `work + pair > HoleTopologyWorkBudget(4_000_000) → null`（`work = H·|outer|·maxHolePts`、`pair = H(H−1)/2·maxHolePts²`）。`MaxPolyCount`/`MaxHoleCount` 只是单字段上限，注释已写明真正的工作量上限由预算守卫承担。**已知取舍（保守 fail-closed）**：守卫会拒绝拓扑合法但 `work + pair > 4e6` 的几何，失败形态是静默不进 overlay。典型被拒量级见 `TchSpaceDecoderTests.Decode_LegacyOwn6_TwelveHolesAt200Vertices_TopologicallyValidButOverBudget_FailsClosed`（outer 1024 点 + 12 孔×200 点 → work 2 457 600 + pair 2 640 000 = 5 097 600 > 4 000 000 被拒；实际运算仅约 7.6e6 次 ≈ 百毫秒级）。注意不能拿 2000 点 outer 构造该用例——`ReadPoly` 在 `MaxPolyCount=1024` 处已先 fail-closed，删守卫也不会变红。后续 ticket：按实测语料校准阈值，或改为「超预算 → 降级披露而非静默丢」。
 - **R4（I3）**：`TchLineStairDecoder` 的 `stepNum` 上限从 `0xFFFF` 降到 `MaxStepNum = 1024`（三处：legacy / ver9 / stream），与本切片 `MaxPolyCount`/`MaxHoleCount` 口径对齐。
 - **R5（I5）**：2DFlag 2/3/4 下 `BuildSection` 返回 null 时由「退回未裁剪的完整侧边+踏步几何」改为 `return null`（fail-closed），与本文件其它 6 处未观测分支一致。
 - **R10（M5）**：`TchSpaceDecoder.Build` 的 `effectiveArea` 加有限性守卫（`1e300 × 1e300 = +Inf` 会让 `AreaText` 变 `"Infinitym²"`）。
@@ -246,3 +246,8 @@ Batch 3–8 全量 diff 合并前审查：0 Critical / 4 Important / 7 Minor 全
 ### 8.3 语义选择钉死
 
 - **R11（M10）`TchHandleReader` code 0xC**：上游 `DwgStreamReaderBase.HandleReference` 为「参考句柄 − 偏移」，参考句柄为 0 时无符号下溢；本实现**显式取 0（空句柄）**。code 0xA 与上游一致（参考 0 → 偏移值）。注释已从「同构」改为逐 code 说明；钉死测试：`TchSpaceDecoderTests.Decode_LegacyV5_HandleFormBranches_CodeAOffsetsCodeCZeroUnknownCodesFailClosed`。
+
+### 8.4 后续 ticket（不阻塞，本轮不做）
+
+- **N7（D3）`ConfigFlags`（+0x4c）读取偏移独立交叉核对**：`TchConfigDecoder.cs:42-43` 的偏移只有合成往返（同位置写读，无判别力）与「9 张标本全 0」的弱反证。用 Ghidra 侧 `TDbConfig::dwgInFields` 的偏移表独立核对并写入 spec；结论正确则把注释升级为带 RE 出处的一行。误读风险定性：误读为 0 = 保留楼梯（现状行为），误读为 1 = 丢弃，不引入新风险。
+- **N10（D4）非 Tarch 测试的 `Assert.True(x == y, msg)` 清理**：约 30 处（Acceptance/Acad/Zwcad/Cli 测试），不在本 PR 改动面内；独立 ticket 处理，避免坏样板扩散到 Batch 24+。`Assert.True(code == 0, stdout + stderr)` 形态改 `Assert.Equal` 会丢诊断输出，只改无诊断消息需求的处。

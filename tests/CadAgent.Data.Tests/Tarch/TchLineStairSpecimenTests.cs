@@ -15,13 +15,15 @@ public class TchLineStairSpecimenTests
     // fail-closed 守卫被整条跳过，标本测试与生产行为不等价）。
     private static TchGlobalConfig? ReadConfig(DwgReader reader)
     {
+        TchGlobalConfig? config = null;
         foreach (var o in reader.TchObjects)
         {
             if (!o.DxfClassName.Equals("TCH_DBCONFIG", StringComparison.OrdinalIgnoreCase)
                 && !o.DxfClassName.Equals("TDbConfig", StringComparison.OrdinalIgnoreCase)) continue;
-            return TchConfigDecoder.Decode(o.ClassBytes, o.TextBytes);
+            config = TchConfigDecoder.Decode(o.ClassBytes, o.TextBytes);
+            if (config is not null) break;
         }
-        return null;
+        return config;
     }
 
     private static (int Total, int Ok, int Fail, List<TchLineStairGeom> Geoms, TchOverlay Overlay, TchGlobalConfig? Config) Scan(string path)
@@ -179,20 +181,20 @@ public class TchLineStairSpecimenTests
     [SkippableFact]
     public void TchExtra_LineStairCensus_65Of65_Ver8Ver9And2DFlag2And4()
     {
-        var files = new (string? Path, string Label, int Total, int Ok)[]
+        var files = new (string? Path, string Label, int Total, int Ok, int Ver5, int Ver8, int Ver9, int F1, int F2, int F3, int F4)[]
         {
-            (TarchSpecimens.TchExtraArch1p0928(), "arch-1p-0928", 6, 6),
-            (TarchSpecimens.TchExtraArchB1718(), "arch-b17-18", 6, 6),
-            (TarchSpecimens.TchExtraArchB1737(), "arch-b17-37", 6, 6),
-            (TarchSpecimens.TchExtraArchJt19(), "arch-jt-19", 11, 11),
-            (TarchSpecimens.TchExtraStruct2pStair(), "struct-2p-stair", 36, 36),
-            (TarchSpecimens.ElecNotext(), "elec-notext", 8, 0),
+            (TarchSpecimens.TchExtraArch1p0928(), "arch-1p-0928", 6, 6, 0, 6, 0, 6, 0, 0, 0),
+            (TarchSpecimens.TchExtraArchB1718(), "arch-b17-18", 6, 6, 6, 0, 0, 5, 0, 1, 0),
+            (TarchSpecimens.TchExtraArchB1737(), "arch-b17-37", 6, 6, 6, 0, 0, 5, 1, 0, 0),
+            (TarchSpecimens.TchExtraArchJt19(), "arch-jt-19", 11, 11, 11, 0, 0, 10, 1, 0, 0),
+            (TarchSpecimens.TchExtraStruct2pStair(), "struct-2p-stair", 36, 36, 0, 0, 36, 11, 5, 15, 5),
+            (TarchSpecimens.ElecNotext(), "elec-notext", 8, 0, 0, 0, 0, 0, 0, 0, 0),
         };
         Skip.If(files.Any(f => f.Path is null), "tch-extra 标本不在场");
 
         int total = 0, ok = 0, fail = 0, overlayCount = 0;
         var geoms = new List<TchLineStairGeom>();
-        foreach (var (path, label, expectTotal, expectOk) in files)
+        foreach (var (path, label, expectTotal, expectOk, expectVer5, expectVer8, expectVer9, expectF1, expectF2, expectF3, expectF4) in files)
         {
             var (t, o, f, gs, overlay, cfg) = Scan(path!);
             Assert.Equal(expectTotal, t);
@@ -203,6 +205,14 @@ public class TchLineStairSpecimenTests
             Assert.NotNull(cfg);
             Assert.Equal(0u, cfg!.ConfigFlags);
             Assert.False(cfg.SingleSectionControl);
+            // 逐文件分布（不只合计）：跨文件补偿性误分类会在此处变红。
+            Assert.Equal(expectVer5, gs.Count(g => g.Version == 5));
+            Assert.Equal(expectVer8, gs.Count(g => g.Version == 8));
+            Assert.Equal(expectVer9, gs.Count(g => g.Version == 9));
+            Assert.Equal(expectF1, gs.Count(g => g.TwoDFlag == 1));
+            Assert.Equal(expectF2, gs.Count(g => g.TwoDFlag == 2));
+            Assert.Equal(expectF3, gs.Count(g => g.TwoDFlag == 3));
+            Assert.Equal(expectF4, gs.Count(g => g.TwoDFlag == 4));
             total += t; ok += o; fail += f; overlayCount += overlay.LineStairs.Count;
             geoms.AddRange(gs);
         }
@@ -231,6 +241,7 @@ public class TchLineStairSpecimenTests
         Skip.If(path is null, "elec-notext 标本不在场");
         using var reader = new DwgReader(path);
         reader.Read();
+        TchGlobalConfig? cfg = ReadConfig(reader);
         var stairs = reader.TchPayloads.Items
             .Where(p => string.Equals(p.DxfClassName, "TCH_LINESTAIR", StringComparison.OrdinalIgnoreCase))
             .ToList();
@@ -240,7 +251,7 @@ public class TchLineStairSpecimenTests
         {
             Assert.Equal(10, p.ClassBytes[0]);
             Assert.True(p.TextBytes is null || p.TextBytes.Length == 0);
-            Assert.Null(TchLineStairDecoder.Decode(p.ClassBytes, p.TextBytes, null));
+            Assert.Null(TchLineStairDecoder.Decode(p.ClassBytes, p.TextBytes, cfg));
         });
     }
 }

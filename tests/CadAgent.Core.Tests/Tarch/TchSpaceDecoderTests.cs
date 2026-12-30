@@ -376,6 +376,7 @@ public class TchSpaceDecoderTests
         int f419 = 0, string s420 = "", double areaRatio = 1.0,
         bool withXData = false, int fieldMode = 0, int xDataType = 3,
         string guid1 = Guid1, string guid2 = Guid2, string layout2Text = "0",
+        string guid1Pad = "", string guid2Pad = "", string layout2Pad = "",
         int? fDisplayControl = null, int? fDisplayFlag = null, double? fStucco = null, int? fTrueColor = null,
         double scale = 100.0, double layoutRot = 0.0, double rotation = 0.0, double floorThickness = 0.0,
         double hatchScale = 100.0, double hatchAngle = 0.0, double grossArea = 0.0, double clearHeight = 0.0,
@@ -393,7 +394,7 @@ public class TchSpaceDecoderTests
         main.Bits((ulong)ver, 8);
         main.Bits((ulong)ver18, 8);
         var text = new TchTestBitWriter();
-        text.Utf16Str(guid1);
+        text.Utf16Str(guid1 + guid1Pad);
         text.Utf16Str(E(Num(scale)));
         text.Utf16Str(E(Num(layoutRot)));
         text.Utf16Str(E(tbf.ToString(CultureInfo.InvariantCulture)));
@@ -467,8 +468,8 @@ public class TchSpaceDecoderTests
             if (xDataType == 3) main.BitLong8(1);
         }
         text.Utf16Str("TDBXDATAMAP_BLOCK_END_");
-        text.Utf16Str(guid2);
-        text.Utf16Str(E(layout2Text));
+        text.Utf16Str(guid2 + guid2Pad);
+        text.Utf16Str(E(layout2Text) + layout2Pad);
 
         main.Bits((ulong)own, 8);
         main.Bits((ulong)effOwn18, 8);
@@ -1102,6 +1103,28 @@ public class TchSpaceDecoderTests
     }
 
     [Fact]
+    public void Decode_LegacyOwn6_TwelveHolesAt200Vertices_TopologicallyValidButOverBudget_FailsClosed()
+    {
+        // 误杀面钉死：拓扑完全合法，只是超出总工作量预算 → 静默 fail-closed（不进 overlay）。
+        // 外轮廓 1024 点（半径 100000，内切圆半径 ≈99999.53）+ 12 个 200 点孔（半径 500，
+        // 圆心 x = -55000 + i×10000 → 最大外延 55500 严格在外；相邻孔间隙 10000−1000=9000）。
+        // work = 12×1024×200 = 2 457 600；pair = 66×200×200 = 2 640 000；合计 5 097 600 > 4 000 000 → 守卫短路 null。
+        // 外轮廓不能取 2000 点：ReadPoly 在 MaxPolyCount=1024 处已先 fail-closed，那样删守卫也不会变红。
+        // 若守卫被删（阈值改 long.MaxValue），拓扑检查会通过（约 7.6e6 次基本运算）→ 本用例必红。
+        var holes = new double[12][];
+        for (int i = 0; i < holes.Length; i++)
+        {
+            holes[i] = RegularPolygon(200, -55000.0 + (i * 10000.0), 0.0, 500.0);
+        }
+
+        byte[] main = BuildLegacy(own: 6,
+            outerXy: RegularPolygon(BudgetVertexCount, 0.0, 0.0, 100000.0),
+            holesXy: holes);
+
+        Assert.Null(TchSpaceDecoder.Decode(main, null));
+    }
+
+    [Fact]
     public void Decode_LegacyOwn6_TwoHolesAt1024Vertices_WithinBudget_Passes()
     {
         // 接受侧对照：同样 1024 点外轮廓 + 2 个 1024 点孔 →
@@ -1145,6 +1168,27 @@ public class TchSpaceDecoderTests
         Assert.Equal("ROOM", g.Str410);
         Assert.Equal("EXTRA", g.Str420);
         Assert.Equal("SOLID", g.HatchStyle);
+    }
+
+    [Fact]
+    public void Decode_StreamV10_PaddedLayout2AndGuids_StillDecodes()
+    {
+        // padding NUL 是流里的字面 U+0000，出现在密文串之后（不是加密内容）。
+        // 两个尾部 NUL 不经 TrimEnd 会与密文字符凑成额外一对 → 解出脏字符 → sLayout2 的 double.TryParse 失败
+        // → 整条 fail-closed（召回损失）。单个 NUL 只是碰巧被 Dec 的字符对循环忽略，不可依赖。
+        var baseline = BuildStream();
+        var padded = BuildStream(guid1Pad: "\0\0", guid2Pad: "\0\0", layout2Pad: "\0\0");
+
+        TchSpaceGeom? g0 = TchSpaceDecoder.Decode(baseline.Main, baseline.Text);
+        TchSpaceGeom? g1 = TchSpaceDecoder.Decode(padded.Main, padded.Text);
+
+        Assert.NotNull(g0);
+        Assert.NotNull(g1);
+        Assert.Equal(g0!.Kind, g1!.Kind);
+        Assert.Equal(g0.Scale, g1.Scale);
+        Assert.Equal(g0.LayoutRotation, g1.LayoutRotation);
+        Assert.Equal(g0.AreaRatio, g1.AreaRatio);
+        Assert.Equal(g0.Str170, g1.Str170);
     }
 
     // —— effectiveArea 溢出守卫 ——
