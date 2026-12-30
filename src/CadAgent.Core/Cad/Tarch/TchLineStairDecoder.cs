@@ -335,7 +335,7 @@ public static class TchLineStairDecoder
 
     // —— 2D 几何重建（TDbStair::ExplodeOrDraw2d 标本分支） ——
 
-    private static TchLineStairGeom? Build(
+    internal static TchLineStairGeom? Build(
         int ver, int stairOwn, int subOwn, int stepNum, double stepHeight,
         int flags170, double breakStart, double breakEnd, uint flags190,
         double d198, double d1a0, double d1a8,

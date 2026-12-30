@@ -911,4 +911,39 @@ public class TchRenderItemsTests
         Assert.Equal(RenderModelBuilder.LayerColorRgb(hatchLayer), hatch.ColorRgb);
         Assert.NotEqual(0xC0112233u, hatch.ColorRgb);
     }
+
+    [Fact]
+    public void Build_RectStairInjectedAsLockedOpenAndClosedPolylines_BlockScopedAndShortSkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            RectStairs = new[]
+            {
+                new TchGeomRecord("5887", "TCH_RECTSTAIR", "STAIR", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 2340.0) }, false),
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (2650.0, 0.0), (2650.0, 1610.0), (0.0, 1610.0) }, true),
+                        new TchGeomPolyline(new[] { (0.0, 0.0) }, false),
+                    }),
+                new TchGeomRecord("5891", "TCH_RECTSTAIR", "STAIR", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0) }, false) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(2, items.Count);
+        Assert.Equal("tch:5887:0", items[0].Handle);
+        Assert.Equal("tch:5887:1", items[1].Handle);
+        Assert.All(items, i =>
+        {
+            Assert.Equal(RenderKind.Polyline, i.Kind);
+            Assert.Equal("STAIR", i.Layer);
+            Assert.True(i.Locked);
+        });
+        Assert.False(items[0].Closed);
+        Assert.True(items[1].Closed);
+        Assert.Equal(4, items[1].Points.Count);
+    }
 }

@@ -639,4 +639,24 @@ public class TchSessionSupportMatrixTests
         };
         Assert.False(TchSessionSupportMatrix.For(curtainOverlay).IsSupported("TCH_SPACE"));
     }
+
+    [Fact]
+    public void For_RectStairOverlay_LightsOnlyRectStair()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            RectStairs = new[]
+            {
+                new TchGeomRecord("5887", "TCH_RECTSTAIR", "STAIR", null,
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 100.0) }, false) }),
+            },
+        };
+
+        ISupportMatrix matrix = TchSessionSupportMatrix.For(overlay);
+
+        Assert.True(matrix.IsSupported("TCH_RECTSTAIR"));
+        Assert.False(matrix.IsSupported("TCH_LINESTAIR"));
+        Assert.False(matrix.IsSupported("TCH_SLAB"));
+        Assert.False(matrix.IsSupported("TCH_WALL"));
+    }
 }

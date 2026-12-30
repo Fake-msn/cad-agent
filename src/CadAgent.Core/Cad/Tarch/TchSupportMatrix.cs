@@ -61,6 +61,8 @@ public sealed class TchSupportMatrix : ISupportMatrix
         new("TCH_LINESTAIR", "TchLineStairDecoder",
             "2 有样标本 53/53（arch-s1 8、arch-s3 45；其余 0）+ tch-extra 6 标本 73 条中 65/65 可读解出"
             + "（ver8 6、ver9 36、2DFlag2 7、2DFlag4 5；elec-notext 8 条无文本流 fail-closed）；直线楼梯侧边/踏步/折断符号"),
+        new("TCH_RECTSTAIR", "TchRectStairDecoder",
+            "2 有样标本 17/17（arch-s1 9、arch-s3 8；其余 0；两跑直线楼梯+平台轮廓）"),
     };
 
     public static readonly TchSupportMatrix Instance = new();

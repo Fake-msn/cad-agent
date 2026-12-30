@@ -1139,4 +1139,37 @@ public class TchOverlayStoreTests
         }
         finally { Directory.Delete(projectDir, true); }
     }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsRectStairs()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                RectStairs = new[]
+                {
+                    new TchGeomRecord("5887", "TCH_RECTSTAIR", "STAIR", null,
+                        new[]
+                        {
+                            new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 2340.0) }, false),
+                            new TchGeomPolyline(new[] { (0.0, 0.0), (2650.0, 0.0), (2650.0, 1610.0), (0.0, 1610.0) }, true),
+                        }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord stair = Assert.Single(loaded.RectStairs);
+            Assert.Equal("5887", stair.Handle);
+            Assert.Equal("TCH_RECTSTAIR", stair.DxfClass);
+            Assert.Equal(2, stair.Polylines.Count);
+            Assert.False(stair.Polylines[0].Closed);
+            Assert.True(stair.Polylines[1].Closed);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
 }
