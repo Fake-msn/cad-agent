@@ -14,9 +14,11 @@ namespace CadAgent.Data.Tests.Writeback;
 /// 写回 P1 Task 9：spec §7 验证矩阵 V1~V5（对应 §2.8 五项未定论）落成可复跑测试。
 /// 口径：
 /// - 本实现的写回是「整段 RawBytes 原样写回」（不重序列化任何字段/句柄流），
-///   故 identity 下三流逐字节不变是硬断言；V1~V5 均以该事实为锚，再叠加各自的语义断言；
+///   故 identity 下三流逐字节不变是硬断言；标本用例（V1、V2、V3 真实、V4 真实）以该事实为锚，再叠加各自的语义断言；
 /// - 依赖标本的用例用 [SkippableFact]（标本缺席 Skip，在场必真断言）；
-/// - 合成载荷用例（非零 fieldCnt / 量测文本表 / IsBind 位已置引用为空）零标本依赖，恒跑。
+/// - 合成载荷用例（非零 fieldCnt / 量测文本表 / IsBind 位已置引用为空）零标本依赖，恒跑；
+///     V3 合成只证「双解码器 + 编辑 API 对非零 fieldCnt fail-closed」，V4/V5 合成只证等长改写不改写文本表/引用，
+///     identity 字节原样写回与门禁的证据在 Task 4 真实标本测试（<c>TchIdentityRoundTripTests</c>/<c>TchRoundTripGateSpecimenTests</c>）。
 /// 标本经 <see cref="TchVerificationIdentityFixture"/> 每标本只做一次 identity 往返（类夹具缓存在临时目录，Dispose 清理）。
 /// </summary>
 public class TchVerificationMatrixTests : IClassFixture<TchVerificationIdentityFixture>
@@ -602,8 +604,10 @@ public class TchVerificationMatrixTests : IClassFixture<TchVerificationIdentityF
     /// 实测结论（读代码 + 本用例钉死）：两个解码器对非零 fieldCnt 均 **fail-closed 拒绝**（不做按 0 coerce）：
     /// - AC1018 V5：<c>TchDim2V5Decoder.Decode</c> `if (ver &gt; 4 &amp;&amp; r.ReadBitLong() != 0) return null`；
     /// - AC1027 加密路：<c>TchEncDim2Decoder.Decode</c> `if (fieldCnt != 0) return null`。
-    /// 因此「非零 fieldCnt 往返」在本实现下的正确行为是：写回路径**不触碰字节**（identity 字节不变、门禁按字节判等通过），
-    /// 而任何试图语义解码/改写的路径一律拒绝（计划改写 fail-closed，不产出半成品）——用例逐条钉住这三点。
+    /// 因此非零 fieldCnt 载荷在真实写回路径上**不可达**：解码器先拒，编辑 API 永不进入（任何编辑一律 fail-closed 拒绝，不产出半成品）。
+    /// 本用例只钉「两个解码器拒绝 + 编辑 API 拒绝 + fieldCnt=0 正对照可解」；
+    /// 字节原样写回与门禁的 identity 证据由 Task 4 真实标本测试覆盖（<c>TchIdentityRoundTripTests</c> / <c>TchRoundTripGateSpecimenTests</c>），
+    /// 不把「空编辑原样返回同一对象」当作往返/门禁证据。
     /// </summary>
     [Fact]
     public void V3_FieldTable_NonZeroFieldCnt_Synthetic_RejectedFailClosedAndBytesUnchanged()
@@ -630,17 +634,6 @@ public class TchVerificationMatrixTests : IClassFixture<TchVerificationIdentityF
         Assert.Contains("AC1018 V5 路", error!, StringComparison.Ordinal);
         Assert.Contains("fail-closed", error!, StringComparison.Ordinal);
 
-        // identity：字节不变 + 门禁按字节判等通过（写回不重序列化字段表 → 不动字节是天然正确）
-        (TchRawPayload? identityPatched, string? identityError) = TchWritebackService.ApplyEditsToPayload(
-            v5RawOnly, Array.Empty<TchFieldEdit>());
-        Assert.Null(identityError);
-        Assert.NotNull(identityPatched);
-        Assert.Equal(v5NonZero.RawBytes, identityPatched!.RawBytes);
-        Assert.Equal(v5NonZero.HandleBytes, identityPatched.HandleBytes);
-        TchGateResult v5Gate = TchRoundTripGate.Evaluate(
-            new[] { v5RawOnly }, new[] { identityPatched }, Array.Empty<TchWritebackPlan>());
-        Assert.True(v5Gate.Passed, string.Join("; ", v5Gate.Failures.Take(5)));
-
         // —— AC1027 加密路：fieldCnt=1 拒绝，fieldCnt=0 正对照可解 ——
         TchRawPayload encNonZero = BuildEncV10Dim2(0xB3, fieldCnt: 1, 4.5, 6.5, "量测1", 8.0);
         TchRawPayload encZero = BuildEncV10Dim2(0xB4, fieldCnt: 0, 4.5, 6.5, "量测1", 8.0);
@@ -663,17 +656,7 @@ public class TchVerificationMatrixTests : IClassFixture<TchVerificationIdentityF
         Assert.NotNull(error);
         Assert.Contains("AC1027 加密路", error!, StringComparison.Ordinal);
 
-        (identityPatched, identityError) = TchWritebackService.ApplyEditsToPayload(
-            encRawOnly, Array.Empty<TchFieldEdit>());
-        Assert.Null(identityError);
-        Assert.NotNull(identityPatched);
-        Assert.Equal(encNonZero.RawBytes, identityPatched!.RawBytes);
-        Assert.Equal(encNonZero.TextBytes, identityPatched.TextBytes);
-        TchGateResult encGate = TchRoundTripGate.Evaluate(
-            new[] { encRawOnly }, new[] { identityPatched }, Array.Empty<TchWritebackPlan>());
-        Assert.True(encGate.Passed, string.Join("; ", encGate.Failures.Take(5)));
-
-        this._output.WriteLine("V3 合成：V5 与 AC1027 加密路非零 fieldCnt 均 fail-closed 拒绝；identity 字节不变、门禁通过");
+        this._output.WriteLine("V3 合成：V5 与 AC1027 加密路非零 fieldCnt 均 fail-closed 拒绝（解码器与编辑 API 双重拒绝），fieldCnt=0 正对照可解");
     }
 
     // ———————————————————————— V4 量测文本表 ————————————————————————
@@ -746,7 +729,8 @@ public class TchVerificationMatrixTests : IClassFixture<TchVerificationIdentityF
 
     /// <summary>
     /// V4（合成路径，零标本依赖）：量测文本表在写回路径上「不被重写」——
-    /// identity 字节不变且表逐条一致；仅改 origin.x 时，文本表（键/文本/顺序）、flags 与
+    /// identity 字节证据由真实标本用例（<see cref="V4_MeasurementTextTable_IdentityRoundTrip_EntriesMatchEntryByEntry"/>）覆盖；
+    /// 本用例只钉等长改写路径：仅改 origin.x 时，文本表（键/文本/顺序）、flags 与
     /// 文本表所在位区间均不变，发生变化的位只落在 origin.x 的可改写区间内。
     /// </summary>
     [Fact]
@@ -761,23 +745,9 @@ public class TchVerificationMatrixTests : IClassFixture<TchVerificationIdentityF
 
         TchRawPayload rawOnly = payload with { ClassBytes = null };
 
-        // identity：字节不变 + 门禁按字节判等通过 + 文本表逐条一致
-        (TchRawPayload? same, string? error) = TchWritebackService.ApplyEditsToPayload(
-            rawOnly, Array.Empty<TchFieldEdit>());
-        Assert.Null(error);
-        Assert.NotNull(same);
-        Assert.Equal(payload.RawBytes, same!.RawBytes);
-        TchGateResult identityGate = TchRoundTripGate.Evaluate(
-            new[] { rawOnly }, new[] { same }, Array.Empty<TchWritebackPlan>());
-        Assert.True(identityGate.Passed, string.Join("; ", identityGate.Failures.Take(5)));
-        Dim2View? afterIdentity = DecodeDim2(same);
-        Assert.NotNull(afterIdentity);
-        Assert.Equal(4, afterIdentity!.Flags);
-        Assert.True(TextEntriesEqual(expectedTexts, afterIdentity.TextEntries));
-
         // 改 origin.x：只有 origin.x 值位区间变化；文本表/flags 逐条不变
         var edits = new[] { new TchFieldEdit("origin.x", 0, 9.5) };
-        (TchRawPayload? patched, error) = TchWritebackService.ApplyEditsToPayload(rawOnly, edits);
+        (TchRawPayload? patched, string? error) = TchWritebackService.ApplyEditsToPayload(rawOnly, edits);
         Assert.Null(error);
         Assert.NotNull(patched);
         Assert.Equal(payload.RawBytes.Length, patched!.RawBytes.Length);
@@ -811,10 +781,11 @@ public class TchVerificationMatrixTests : IClassFixture<TchVerificationIdentityF
 
     /// <summary>
     /// V5（§2.8 未定论 5 / §2.7 `IsBind` 读写不等价）：构造「flags 位已置（&amp;1）但引用为空（无句柄流）」的合成载荷，
-    /// 验证往返不错位。**为何本实现的写回路径天然规避**：写侧 `writeTchRawEntity` 逐字节照抄捕获的 RawBytes
+    /// 验证写回不改写引用、不错位。**为何本实现的写回路径天然规避**：写侧 `writeTchRawEntity` 逐字节照抄捕获的 RawBytes
     /// （含句柄流原样），不重序列化任何引用（不执行「位已置就写引用」的写侧分支），因此内核那种
     /// 「写前 if (this+0x1E8==0) flags&amp;=~1；读侧见位就多读一个引用」的错位前提在本路径不存在：
-    /// identity 下字节必须不变（spec §6.2：字节流原样写回路径不适用已知例外），改写时也只动被编辑字段的位。
+    /// 等长改写只动被编辑字段的位，flags 位与引用流原样保留。
+    /// （字节原样写回的 identity 证据由 Task 4 真实标本测试覆盖，本用例不把空编辑原样返回当作证据。）
     /// </summary>
     [Fact]
     public void V5_IsBind_FlagSetWithNullReference_NoMisalignmentOnWriteback()
@@ -836,25 +807,10 @@ public class TchVerificationMatrixTests : IClassFixture<TchVerificationIdentityF
         Assert.Equal(9.0, Assert.Single(before.Segments));
         Assert.True(TextEntriesEqual(expectedTexts, before.TextEntries));
 
-        // identity：字节不变（不得凭 flags&1 去写/补引用），门禁通过，解码结果不变
-        TchRawPayload rawOnly = payload with { ClassBytes = null };
-        (TchRawPayload? same, string? error) = TchWritebackService.ApplyEditsToPayload(
-            rawOnly, Array.Empty<TchFieldEdit>());
-        Assert.Null(error);
-        Assert.NotNull(same);
-        Assert.Equal(payload.RawBytes, same!.RawBytes);
-        Assert.Null(same.HandleBytes);
-        TchGateResult identityGate = TchRoundTripGate.Evaluate(
-            new[] { rawOnly }, new[] { same }, Array.Empty<TchWritebackPlan>());
-        Assert.True(identityGate.Passed, string.Join("; ", identityGate.Failures.Take(5)));
-        Dim2View? afterIdentity = DecodeDim2(same);
-        Assert.NotNull(afterIdentity);
-        Assert.Equal(5, afterIdentity!.Flags);
-        Assert.True(TextEntriesEqual(expectedTexts, afterIdentity.TextEntries));
-
         // 等长改写（origin.x）：flags 位保持原样、引用仍空、文本表与其余字段不错位
+        TchRawPayload rawOnly = payload with { ClassBytes = null };
         var edits = new[] { new TchFieldEdit("origin.x", 0, 10.25) };
-        (TchRawPayload? patched, error) = TchWritebackService.ApplyEditsToPayload(rawOnly, edits);
+        (TchRawPayload? patched, string? error) = TchWritebackService.ApplyEditsToPayload(rawOnly, edits);
         Assert.Null(error);
         Assert.NotNull(patched);
         Assert.Equal(payload.RawBytes.Length, patched!.RawBytes.Length);
@@ -884,7 +840,7 @@ public class TchVerificationMatrixTests : IClassFixture<TchVerificationIdentityF
             new[] { rawOnly }, new[] { patched },
             new[] { new TchWritebackPlan(payload.Handle.ToString("X"), edits) });
         Assert.True(editGate.Passed, string.Join("; ", editGate.Failures.Take(5)));
-        this._output.WriteLine("V5 合成：flags&1 位已置、引用为空 → identity 字节不变，改写仅动 origin.x 位区间，无错位");
+        this._output.WriteLine("V5 合成：flags&1 位已置、引用为空 → 改写仅动 origin.x 位区间，flags 仍 5、引用仍空、无错位");
     }
 }
 

@@ -229,7 +229,7 @@ Gate 0 全部通过才进实现；任一项不过按 §9 停损/翻转。
 
 ### 12.1 验证矩阵 V1~V5 实测结论（§7 落点）
 
-测试：`tests/CadAgent.Data.Tests/Writeback/TchVerificationMatrixTests.cs`（8 条：6 条标本 `[SkippableFact]` + 2 条合成 `[Fact]`）；
+测试：`tests/CadAgent.Data.Tests/Writeback/TchVerificationMatrixTests.cs`（8 条：5 条标本 `[SkippableFact]`（V1、V2×2、V3 真实标本、V4 真实标本） + 3 条合成 `[Fact]`（V3 / V4 / V5 合成））；
 复跑 `dotnet test tests/CadAgent.Data.Tests/CadAgent.Data.Tests.csproj --filter "FullyQualifiedName~TchVerificationMatrix" -v minimal --logger "console;verbosity=detailed"` → **8 通过 / 0 失败 / 0 跳过**。
 口径背景：本实现的写回整段 `RawBytes` 原样写回（不重序列化字段/句柄流），identity 下三流逐字节不变为硬断言。
 
@@ -237,9 +237,9 @@ Gate 0 全部通过才进实现；任一项不过按 §9 停损/翻转。
 |---|---|---|
 | V1 名字编码 | 通过（不改名的间接约束） | s1 441 条 + s3 893 条名字载荷（`TCH_TEXT`/`TCH_DRAWINGNAME`/`TCH_MTEXT`/`TCH_MULTILEADER`，全部可解）四流逐字节零差异 + 解码几何按位相等；**正向改名未做**（首期无改名编辑面） |
 | V2 版本字节 | 通过 | AC1027（s1）dim2 668/668 可解，ver 全 10、ver18 全 `0x11`（V8 密钥表）、ver2=2；AC1018（s3）dim2 136/136 可解，ver 全 5、ver2 全 1；两侧逐值相等，文档头版本不变；`g_nSaveTArchVer` 漏渲染分支仍未定论 |
-| V3 字段表 | 通过（真实标本恒 0 + 非零合成 fail-closed，口径已声明） | s1+s3 共 804 条 dim2 全部 fieldCnt=0、三流逐字节不变、解码视图逐字段相等；合成 fieldCnt=1 时 `TchDim2V5Decoder.cs:55` 与 `TchEncDim2Decoder.cs:108` 均 fail-closed 拒绝（不 coerce）→ 编辑被拒、identity 字节不变且门禁通过；fieldCnt=0 正对照可解 |
+| V3 字段表 | 通过（真实标本恒 0 + 非零合成 fail-closed，口径已声明） | s1+s3 共 804 条 dim2 全部 fieldCnt=0、三流逐字节不变、解码视图逐字段相等；合成 fieldCnt=1 时 `TchDim2V5Decoder.cs:55` 与 `TchEncDim2Decoder.cs:108` 均 fail-closed 拒绝（不 coerce）→ 真实写回路径不可达（编辑 API 对非零 fieldCnt 的任何编辑亦 fail-closed 拒绝）；fieldCnt=0 正对照可解。字节原样写回与门禁的 identity 证据由 Task 4 真实标本测试覆盖（`TchIdentityRoundTripTests` / `TchRoundTripGateSpecimenTests`），合成用例不以「空编辑原样返回」作证据 |
 | V4 量测文本表 | 通过 | s1 23 条（34 项）+ s3 1 条（1 项）`flags&4` 载荷键/文本/顺序逐条一致、flags 与文本流字节不变；合成路径仅改 `origin.x` 时文本表/flags 不变、变化位全在该字段区间 |
-| V5 `IsBind` | 通过（合成载荷；写回路径天然规避） | 合成 `flags=5`（`&1` 位已置）且 `HandleBytes=null`（引用为空）：identity 字节不变、不凭空写引用、不错位；改 `origin.x` 后 flags 仍 5、其余字段与文本表不错位。原理：写侧逐字节照抄 `RawBytes`（`DwgObjectWriter.cs:199/:348`），不重序列化引用 |
+| V5 `IsBind` | 通过（合成载荷；写回路径天然规避） | 合成 `flags=5`（`&1` 位已置）且 `HandleBytes=null`（引用为空）：解码不错位；等长改写 `origin.x` 后 flags 仍 5、引用仍空（不凭空写引用）、其余字段与文本表不错位、门禁带计划通过。原理：写侧逐字节照抄 `RawBytes`（`DwgObjectWriter.cs:199/:348`），不重序列化引用（identity 字节不变由 Task 4 真实标本测试覆盖） |
 
 ### 12.2 三项目全量门禁（2026-12-31 实测）
 
