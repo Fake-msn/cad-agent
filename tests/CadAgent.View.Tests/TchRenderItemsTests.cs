@@ -1155,4 +1155,38 @@ public class TchRenderItemsTests
 
         Assert.Empty(items);
     }
+
+    [Fact]
+    public void Build_PathArrayRenderedAsLockedOpenPolyline_BlockInsertSkipped_BlockScopedSkipped()
+    {
+        // TCH_PATH_ARRAY 输出路径折线（载荷顶点，≥2 点）→ 模型空间开放折线图元；
+        // TCH_BLOCK_INSERT 仅 1 点插入定位标记（块引用未重建）→ <2 点跳过；块内/纸面记录同样跳过。
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            PathArrays = new[]
+            {
+                new TchGeomRecord("3507", "TCH_PATH_ARRAY", "ARRAY", null,
+                    new[] { new TchGeomPolyline(new[] { (405526.15, 41827.71), (409926.15, 41827.71) }, false) }),
+                new TchGeomRecord("1B47", "TCH_PATH_ARRAY", "ARRAY", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (3.05, -0.25), (9.92, -4.14) }, false) }),
+            },
+            BlockInserts = new[]
+            {
+                new TchGeomRecord("1173", "TCH_BLOCK_INSERT", "INSERT", null,
+                    new[] { new TchGeomPolyline(new[] { (-43036.55, 68651.23) }, false) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        RenderItem item = Assert.Single(items);
+        Assert.Equal(RenderKind.Polyline, item.Kind);
+        Assert.Equal("tch:3507:0", item.Handle);
+        Assert.Equal("ARRAY", item.Layer);
+        Assert.False(item.Closed);
+        Assert.True(item.Locked);
+        Assert.Equal(2, item.Points.Count);
+        Assert.Equal((405526.15, 41827.71), item.Points[0]);
+        Assert.Equal((409926.15, 41827.71), item.Points[1]);
+    }
 }

@@ -11,8 +11,8 @@ namespace CadAgent.View.Rendering;
 /// <summary>
 /// 解析支持矩阵点亮（渲染侧）：已解 TCH 几何 → 只读 RenderItem（R-4）。
 /// TCH_WALL 折线 + TCH_OPENING 平面轮廓折线 + TCH_COLUMN 截面轮廓折线 + TCH_CURTAIN_WALL 中心线折线 + TCH_SPACE 房间边界折线
-/// + TCH_RECTSTAIR / TCH_HANDRAIL / TCH_CABLETRY / TCH_EFITTING / TCH_PIPE / TCH_PIPEFITTING / TCH_PIPEVALVE / TCH_FLANGE / TCH_DOUBLELINEPIPE / TCH_EQUIPMENT 几何折线（均仅模型空间；
-/// TCH_PIPEFITTING / TCH_PIPEVALVE / TCH_FLANGE / TCH_EQUIPMENT 仅为 1 点定位标记，按 &lt;2 点规则不产出折线图元）+ TCH_DIMENSION2 量测段线/标注文本（经 DimGeomAdapter.AdaptTarch，
+/// + TCH_RECTSTAIR / TCH_HANDRAIL / TCH_CABLETRY / TCH_EFITTING / TCH_PIPE / TCH_PIPEFITTING / TCH_PIPEVALVE / TCH_FLANGE / TCH_DOUBLELINEPIPE / TCH_EQUIPMENT / TCH_PATH_ARRAY / TCH_BLOCK_INSERT 几何折线（均仅模型空间；
+/// TCH_PIPEFITTING / TCH_PIPEVALVE / TCH_FLANGE / TCH_EQUIPMENT / TCH_BLOCK_INSERT 仅为 1 点定位标记，按 &lt;2 点规则不产出折线图元）+ TCH_DIMENSION2 量测段线/标注文本（经 DimGeomAdapter.AdaptTarch，
 /// dim-audit 同口径；块内/纸面由 AdaptTarch 排除）+ TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER / TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM / TCH_DRAWINGINDEX / TCH_INDEXPOINTER / TCH_AXIS_LABEL / TCH_COORD / TCH_ERRORMSG / TCH_NORTHTHUMB 文本标注
 /// （仅模型空间、非空文本；MULTILEADER 两行以 \n 保留）。
 /// 句柄命名空间 tch:{handle}:{i} / tch:{handle}:{i}:t / tch:{handle}:t；全部 Locked=true。
@@ -50,6 +50,8 @@ public static class TchRenderItems
         AddGeometry(items, doc, overlay.Flanges);
         AddGeometry(items, doc, overlay.DoubleLinePipes);
         AddGeometry(items, doc, overlay.Equipments);
+        AddGeometry(items, doc, overlay.PathArrays);
+        AddGeometry(items, doc, overlay.BlockInserts);
 
         var scaleByHandle = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         foreach (TarchDecodedRecord rec in overlay.DimRecords)

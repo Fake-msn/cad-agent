@@ -81,6 +81,10 @@ public sealed class TchSupportMatrix : ISupportMatrix
             "1 有样标本 arch-s3 2/2（其余 4 标本 0；中心线 + ±Width/2 双线 3 条 2 点开放折线）"),
         new("TCH_EQUIPMENT", "TchEquipmentDecoder",
             "3 有样标本 202/202（arch-s1 15、arch-s3 121、elec-tdbe-02 66；其余 2 标本 0；插入定位点 1 点折线；块引用未重建）"),
+        new("TCH_PATH_ARRAY", "TchPathArrayDecoder",
+            "2 有样标本 12/12（arch-s1 3、arch-s2 9；其余 3 标本 0；路径折线开放折线；块引用阵列未重建）"),
+        new("TCH_BLOCK_INSERT", "TchBlockInsertDecoder",
+            "1 有样标本 arch-s1 8/8（其余 4 标本 0；插入定位点 1 点折线；块引用未重建）"),
     };
 
     public static readonly TchSupportMatrix Instance = new();

@@ -34,7 +34,7 @@ public class SupportMatrixNotesTests
         var census = new UnparsedCensus(new[]
         {
             new UnparsedClassBrief("TCH_WALL", 40),
-            new UnparsedClassBrief("TCH_PATH_ARRAY", 20),
+            new UnparsedClassBrief("TCH_WATERTANK", 20),
         });
 
         IReadOnlyList<string> notes = SupportMatrixNotes.Build(census, TchSupportMatrix.Instance);
