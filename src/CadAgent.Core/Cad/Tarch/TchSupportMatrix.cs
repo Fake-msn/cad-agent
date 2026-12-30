@@ -79,6 +79,8 @@ public sealed class TchSupportMatrix : ISupportMatrix
             "1 有样标本 arch-s3 4/4（其余 4 标本 0；定位点 1 点折线；terminal 焊缝/法兰线未重建）"),
         new("TCH_DOUBLELINEPIPE", "TchDoubleLinePipeDecoder",
             "1 有样标本 arch-s3 2/2（其余 4 标本 0；中心线 + ±Width/2 双线 3 条 2 点开放折线）"),
+        new("TCH_EQUIPMENT", "TchEquipmentDecoder",
+            "3 有样标本 202/202（arch-s1 15、arch-s3 121、elec-tdbe-02 66；其余 2 标本 0；插入定位点 1 点折线；块引用未重建）"),
     };
 
     public static readonly TchSupportMatrix Instance = new();

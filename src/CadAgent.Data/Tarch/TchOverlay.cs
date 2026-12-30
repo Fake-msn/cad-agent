@@ -9,7 +9,8 @@ namespace CadAgent.Data.Tarch;
 /// + TCH_RUPTURE 折断符号几何 + TCH_SLAB 平板边界几何 + TCH_LINESTAIR 直线楼梯几何 + TCH_RECTSTAIR 矩形楼梯几何
 /// + TCH_HANDRAIL 独立栏杆几何 + TCH_CABLETRY 桥架几何 + TCH_EFITTING 电气附件几何
 /// + TCH_PIPE 管线中心线几何 + TCH_PIPEFITTING 管件定位点几何
-/// + TCH_PIPEVALVE 阀门插入定位点几何 + TCH_FLANGE 法兰定位点几何 + TCH_DOUBLELINEPIPE 双线管中心线/双线几何。
+/// + TCH_PIPEVALVE 阀门插入定位点几何 + TCH_FLANGE 法兰定位点几何 + TCH_DOUBLELINEPIPE 双线管中心线/双线几何
+/// + TCH_EQUIPMENT 设备插入定位点几何。
 /// 只含已点亮类；其余天正类不进 overlay（仍按 census 未解析披露）。不可变。
 /// </summary>
 public sealed record TchOverlay(
@@ -74,6 +75,9 @@ public sealed record TchOverlay(
     /// <summary>TCH_DOUBLELINEPIPE 双线管几何记录（init 默认空；DxfClass="TCH_DOUBLELINEPIPE"；中心线 + ±Width/2 双线，3 条 2 点开放折线）。</summary>
     public IReadOnlyList<TchGeomRecord> DoubleLinePipes { get; init; } = Array.Empty<TchGeomRecord>();
 
+    /// <summary>TCH_EQUIPMENT 设备插入定位点几何记录（init 默认空；DxfClass="TCH_EQUIPMENT"；1 点折线，块引用未重建，渲染跳过 &lt;2 点）。</summary>
+    public IReadOnlyList<TchGeomRecord> Equipments { get; init; } = Array.Empty<TchGeomRecord>();
+
     public static readonly TchOverlay Empty =
         new(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>());
 
@@ -82,5 +86,6 @@ public sealed record TchOverlay(
         && Ruptures.Count == 0 && Slabs.Count == 0 && LineStairs.Count == 0 && RectStairs.Count == 0
         && Handrails.Count == 0 && CableTrays.Count == 0 && EFittings.Count == 0
         && Pipes.Count == 0 && PipeFittings.Count == 0
-        && PipeValves.Count == 0 && Flanges.Count == 0 && DoubleLinePipes.Count == 0;
+        && PipeValves.Count == 0 && Flanges.Count == 0 && DoubleLinePipes.Count == 0
+        && Equipments.Count == 0;
 }

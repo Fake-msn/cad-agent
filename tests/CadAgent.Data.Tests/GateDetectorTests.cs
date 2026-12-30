@@ -171,12 +171,12 @@ public class GateDetectorTests
         var summary = new DrawingSummary("test.dxf", "AC1027", new[] { "0" },
             new[] { new EntityBrief("1", "Line", "0") },
             new[] { new UnknownBrief("2", "TCH_WALL", "TCH_WALL", "Tangent") },
-            new[] { UnparsedBrief("TCH_WALL"), UnparsedBrief("TCH_DIMENSION2"), UnparsedBrief("TCH_EQUIPMENT") });
+            new[] { UnparsedBrief("TCH_WALL"), UnparsedBrief("TCH_DIMENSION2"), UnparsedBrief("TCH_PATH_ARRAY") });
 
         var report = GateDetector.Inspect(summary, CadAgent.Core.Cad.Tarch.TchSupportMatrix.Instance);
 
         Assert.Equal(GateLevel.Yellow, report.Level);
-        Assert.Equal("TCH_EQUIPMENT", Assert.Single(report.Unsupported).CppClassName);
+        Assert.Equal("TCH_PATH_ARRAY", Assert.Single(report.Unsupported).CppClassName);
         Assert.Contains("只读审查", report.Guidance);
     }
 

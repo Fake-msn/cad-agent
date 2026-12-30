@@ -30,6 +30,7 @@ public static class TchOverlayStore
         IReadOnlyList<WallDto>? Pipes = null, IReadOnlyList<WallDto>? PipeFittings = null,
         IReadOnlyList<WallDto>? PipeValves = null, IReadOnlyList<WallDto>? Flanges = null,
         IReadOnlyList<WallDto>? DoubleLinePipes = null,
+        IReadOnlyList<WallDto>? Equipments = null,
         bool? ConfigMissing = null);
 
     /// <summary>写入侧车标（"CadAgent/&lt;版本&gt;"）：仅可观测；载入忽略，不参与信任判定。</summary>
@@ -165,6 +166,11 @@ public static class TchOverlayStore
             {
                 foreach (WallDto dp in sc.DoubleLinePipes) doubleLinePipes.Add(ToGeomRecord(dp));
             }
+            var equipments = new List<TchGeomRecord>();
+            if (sc.Equipments is not null)
+            {
+                foreach (WallDto eq in sc.Equipments) equipments.Add(ToGeomRecord(eq));
+            }
             return new TchOverlay(walls, sc.DimRecords)
             {
                 Texts = texts, Openings = openings, Columns = columns, CurtainWalls = curtainWalls,
@@ -172,6 +178,7 @@ public static class TchOverlayStore
                 Handrails = handrails, CableTrays = cableTrays, EFittings = efittings,
                 Pipes = pipes, PipeFittings = pipeFittings,
                 PipeValves = pipeValves, Flanges = flanges, DoubleLinePipes = doubleLinePipes,
+                Equipments = equipments,
                 ConfigMissing = sc.ConfigMissing ?? false,
             };
         }
@@ -246,6 +253,7 @@ public static class TchOverlayStore
                 overlay.PipeValves.Select(ToWallDto).ToList(),
                 overlay.Flanges.Select(ToWallDto).ToList(),
                 overlay.DoubleLinePipes.Select(ToWallDto).ToList(),
+                overlay.Equipments.Select(ToWallDto).ToList(),
                 overlay.ConfigMissing ? true : null);
             string tmp = p + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(sc, TarchJson.Opts));

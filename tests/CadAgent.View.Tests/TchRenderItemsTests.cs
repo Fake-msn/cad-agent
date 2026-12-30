@@ -1134,4 +1134,25 @@ public class TchRenderItemsTests
         Assert.Equal((-150.0, 100.0), items[1].Points[1]);
         Assert.Equal((150.0, 100.0), items[2].Points[1]);
     }
+
+    [Fact]
+    public void Build_EquipmentInsertPointsSkipped_BlockScopedSkipped()
+    {
+        // TCH_EQUIPMENT 仅 1 点插入定位标记（块引用未重建）：按 <2 点规则不产出折线图元；
+        // 块内/纸面记录同样跳过。等价于不把未重建的块引用几何伪装成已渲染。
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Equipments = new[]
+            {
+                new TchGeomRecord("2C", "TCH_EQUIPMENT", "EQUIP", null,
+                    new[] { new TchGeomPolyline(new[] { (106252.19, 69157.94) }, false) }),
+                new TchGeomRecord("42950", "TCH_EQUIPMENT", "EQUIP", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (834.26, 73150.0) }, false) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Empty(items);
+    }
 }

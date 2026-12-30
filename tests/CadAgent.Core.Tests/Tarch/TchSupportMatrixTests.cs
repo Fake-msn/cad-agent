@@ -41,6 +41,8 @@ public class TchSupportMatrixTests
     [InlineData(" tch_flange ", true)]
     [InlineData("TCH_DOUBLELINEPIPE", true)]
     [InlineData(" tch_doublelinepipe ", true)]
+    [InlineData("TCH_EQUIPMENT", true)]
+    [InlineData(" tch_equipment ", true)]
     [InlineData("TCH_TEXT", true)]
     [InlineData("TCH_MULTILEADER", true)]
     [InlineData("TCH_DRAWINGNAME", true)]
@@ -70,11 +72,11 @@ public class TchSupportMatrixTests
     }
 
     [Fact]
-    public void Instance_ImplementsISupportMatrix_WithThirtyTwoLitEntriesAndEvidence()
+    public void Instance_ImplementsISupportMatrix_WithThirtyThreeLitEntriesAndEvidence()
     {
         Assert.IsAssignableFrom<ISupportMatrix>(TchSupportMatrix.Instance);
         IReadOnlyList<TchSupportEntry> lit = TchSupportMatrix.Instance.Supported;
-        Assert.Equal(32, lit.Count);
+        Assert.Equal(33, lit.Count);
         Assert.Contains(lit, e => e.DxfClassName == "TCH_WALL" && e.Decoder.Length > 0 && e.Evidence.Length > 0);
         Assert.Contains(lit, e => e.DxfClassName == "TCH_DIMENSION2" && e.Decoder.Length > 0 && e.Evidence.Length > 0);
         Assert.Contains(lit, e => e.DxfClassName == "TCH_TEXT" && e.Decoder == "TchTextDecoder" && e.Evidence.Contains("882/882"));
@@ -109,5 +111,8 @@ public class TchSupportMatrixTests
         Assert.Contains(lit, e => e.DxfClassName == "TCH_PIPEVALVE" && e.Decoder == "TchPipeValveDecoder" && e.Evidence.Contains("4/4"));
         Assert.Contains(lit, e => e.DxfClassName == "TCH_FLANGE" && e.Decoder == "TchFlangeDecoder" && e.Evidence.Contains("4/4"));
         Assert.Contains(lit, e => e.DxfClassName == "TCH_DOUBLELINEPIPE" && e.Decoder == "TchDoubleLinePipeDecoder" && e.Evidence.Contains("2/2"));
+        Assert.Contains(lit, e => e.DxfClassName == "TCH_EQUIPMENT" && e.Decoder == "TchEquipmentDecoder"
+            && e.Evidence.Contains("202/202") && e.Evidence.Contains("arch-s1 15") && e.Evidence.Contains("arch-s3 121")
+            && e.Evidence.Contains("elec-tdbe-02 66") && e.Evidence.Contains("块引用未重建"));
     }
 }
