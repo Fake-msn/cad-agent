@@ -40,6 +40,32 @@ public class TchRectStairSpecimenTests
         return Math.Abs(sum) * 0.5;
     }
 
+    /// <summary>标本 flags 均含 bit10（IsArrow）：kind0 单「上」2 点、kind2 单「下」4 点、kind1 两条。</summary>
+    private static void AssertAllArrows(TchRectStairGeom g)
+    {
+        Assert.All(g.ArrowPolylines, pl =>
+        {
+            Assert.True(pl.Count >= 2);
+            Assert.All(pl, p => Assert.True(double.IsFinite(p.X) && double.IsFinite(p.Y)));
+        });
+        if (g.Kind == 0)
+        {
+            Assert.Single(g.ArrowPolylines);
+            Assert.Equal(2, g.ArrowPolylines[0].Count);
+        }
+        else if (g.Kind == 2)
+        {
+            Assert.Single(g.ArrowPolylines);
+            Assert.Equal(4, g.ArrowPolylines[0].Count);
+        }
+        else
+        {
+            Assert.Equal(2, g.ArrowPolylines.Count);
+            Assert.Equal(2, g.ArrowPolylines[0].Count);
+            Assert.Equal(4, g.ArrowPolylines[1].Count);
+        }
+    }
+
     [SkippableFact]
     public void ArchS1_RectStairCensus_9Of9_Decoded_StreamContainer()
     {
@@ -80,6 +106,7 @@ public class TchRectStairSpecimenTests
             });
             Assert.True(g.HandrailSegments.Count >= 1);
             Assert.Equal(g.TotalWidth * g.SlabSize1, AbsArea(g.SlabOutline), 3);
+            AssertAllArrows(g);
         });
 
         TchRectStairGeom sample = geoms[0];
@@ -119,6 +146,7 @@ public class TchRectStairSpecimenTests
             Assert.True(g.HandrailSegments.Count >= 1);
             Assert.True(g.Segments.Count >= 20);
             Assert.Equal(g.TotalWidth * g.SlabSize1, AbsArea(g.SlabOutline), 3);
+            AssertAllArrows(g);
         });
         Assert.Equal(5, geoms.Count(g => g.StartSide == 1));
         Assert.Equal(3, geoms.Count(g => g.StartSide == 0));

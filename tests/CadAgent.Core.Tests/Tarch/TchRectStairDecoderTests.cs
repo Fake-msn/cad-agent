@@ -261,6 +261,38 @@ public class TchRectStairDecoderTests
     }
 
     [Fact]
+    public void Decode_ArrowFlag_EmitsUpAndDownArrowPaths()
+    {
+        TchRectStairGeom? k0 = TchRectStairDecoder.Decode(BuildLegacy(kind: 0), null);
+        Assert.NotNull(k0);
+        Assert.Single(k0!.ArrowPolylines);
+        Assert.Equal(2, k0.ArrowPolylines[0].Count);
+
+        TchRectStairGeom? k1 = TchRectStairDecoder.Decode(BuildLegacy(kind: 1), null);
+        Assert.NotNull(k1);
+        Assert.Equal(2, k1!.ArrowPolylines.Count);
+        Assert.Equal(2, k1.ArrowPolylines[0].Count);
+        Assert.Equal(4, k1.ArrowPolylines[1].Count);
+
+        TchRectStairGeom? k2 = TchRectStairDecoder.Decode(BuildLegacy(kind: 2), null);
+        Assert.NotNull(k2);
+        Assert.Single(k2!.ArrowPolylines);
+        Assert.Equal(4, k2.ArrowPolylines[0].Count);
+
+        TchRectStairGeom? noArrow = TchRectStairDecoder.Decode(BuildLegacy(flags: Flags & ~0x400u), null);
+        Assert.NotNull(noArrow);
+        Assert.Empty(noArrow!.ArrowPolylines);
+
+        TchRectStairGeom? arc = TchRectStairDecoder.Decode(
+            BuildLegacy(kind: 1, startSide: 1, flags: Flags | 8u), null);
+        Assert.NotNull(arc);
+        Assert.Equal(2, arc!.ArrowPolylines.Count);
+        Assert.True(arc.ArrowPolylines[1].Count > 4); // 第 2 节点 bulge=-π 弧细分
+        Assert.All(arc.ArrowPolylines, pl =>
+            Assert.All(pl, p => Assert.True(double.IsFinite(p.X) && double.IsFinite(p.Y))));
+    }
+
+    [Fact]
     public void Decode_InvalidOrUnsupported_FailClosed()
     {
         Assert.Null(TchRectStairDecoder.Decode(null, null));

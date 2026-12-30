@@ -135,6 +135,7 @@ if ver2 ≥ 4: 2 × TDReadItem(SoftPointerId) (句柄流)
 - **TCH_RECTSTAIR 缺口补齐（Batch 25）**：**已完成**，见 `docs/superpowers/specs/2026-12-30-tch-rectstair-gaps-design.md`（内部栏杆绑定路径+±30 偏移+端部连线+kind0 剖切线裁剪；ascent/alignment 0..3/非等长平台 6 节点/第二跑剖切；flags 允许位放宽；箭头/arcPlatform/outRail/侧梁/双 eva 仍 fail-closed 披露）。静态矩阵仍 24 条。
 - **TCH_RECTSTAIR 分体栏杆补齐（Batch 26）**：**已完成**，见 `docs/superpowers/specs/2026-12-30-tch-rectstair-split-rail-design.md`（connectRail=0 时 local_1c8/local_258 路径与 rail1/rail2 分别输出/裁剪，flags bit17 可选；其余残余仍披露）。静态矩阵仍 24 条。
 - **TCH_RECTSTAIR 弧形平台补齐（Batch 27）**：**已完成**，见 `docs/superpowers/specs/2026-12-30-tch-rectstair-arcplatform-design.md`（arcPlatform Up 节点 bulge=π + TchPointScan 细分平台轮廓，flags bit3 放开；箭头/outRail/侧梁/双 eva 仍披露）。静态矩阵仍 24 条。
+- **TCH_RECTSTAIR 箭头路径补齐（Batch 28）**：**已完成**，见 `docs/superpowers/specs/2026-12-30-tch-rectstair-arrow-design.md`（`GetDefaultArrow @0x1c419680` Poly2D 路径：kind0「上」2 点 / kind2「下」4 点 / kind1 两者，弧平台 startSide≠0 时第 2 节点 bulge=−π 细分；`GetElevation`=子跑梯段宽、`GetDistRate`=子跑旋转、`GetStairLength`=L2×踏步数已解；头部尺寸取 `g_nArrowLen`/`g_nArrowWidth`（`LoadConfig` 运行期写入，不在载荷内）与「上/下」TDbText 文字披露未重建；另识别单 evaRadius=flags bit16 仍 fail-closed）。静态矩阵仍 24 条。
 - **其余文本/标注类**与**几何类**：按 §0 清单逐类 RE；几何类沿用 `TCH_WALL`/`TCH_DIMENSION2` 的 Ghidra 字段序 + 合成编码单测路径。
 
 ## 3. 实现设计（Batch 1）

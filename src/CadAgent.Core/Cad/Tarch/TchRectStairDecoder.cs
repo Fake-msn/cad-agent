@@ -5,7 +5,9 @@
 //   - TDbRectStair::ExplodeTo @0x1c416d30：构造两跑 TDbLineStair（origin/rotation/width/steps/2DFlag），
 //     平台矩形 [UpShift, UpRight, Origin, MidShift]（slab1==slab2 的矩形特化；arcPlatform 未观测 fail-closed）。
 //   - TDbRectStair::ExplodeOrDraw2d @0x1c413aa0：CalSectPos 为第一跑设置 section 位置（标本 ascent=false→0.5/0.5），
-//     再按 TDbStair::ExplodeOrDraw2d 画两跑；本批渲染两跑楼梯 + 平台轮廓，内部栏杆/箭头符号（flags bit10/17）披露未重建。
+//     再按 TDbStair::ExplodeOrDraw2d 画两跑；本批渲染两跑楼梯 + 平台轮廓 + 内部栏杆；
+//     箭头符号（flags bit10）只重建 GetDefaultArrow @0x1c419680 的 Poly2D 路径，
+//     头部尺寸（g_nArrowLen/g_nArrowWidth 由 LoadConfig 运行期写入，不在载荷内）与「上/下」文字（TDbText）披露未重建。
 
 namespace CadAgent.Core.Cad.Tarch;
 
@@ -36,7 +38,8 @@ public sealed record TchRectStairGeom(
     IReadOnlyList<IReadOnlyList<(double X, double Y)>> Segments,
     IReadOnlyList<(double X, double Y)> SlabOutline,
     IReadOnlyList<IReadOnlyList<(double X, double Y)>> HandrailPolylines,
-    IReadOnlyList<IReadOnlyList<(double X, double Y)>> HandrailSegments);
+    IReadOnlyList<IReadOnlyList<(double X, double Y)>> HandrailSegments,
+    IReadOnlyList<IReadOnlyList<(double X, double Y)>> ArrowPolylines);
 
 public static class TchRectStairDecoder
 {
@@ -379,10 +382,82 @@ public static class TchRectStairDecoder
             o1, o2, midShift, upShift,
             out var handrailPolys, out var handrailSegs);
 
+        var arrowPolys = BuildArrows(rotation, treadWidth, stairWidth1, stairWidth2, mStairWidth,
+            steps1, steps2, kind, startSide, isArc, flags, len1, len2, totalWidth, o1, o2);
+
         return new TchRectStairGeom(ver, polyOwn, rectOwn, ox, oy, oz, rotation,
             stepHeight, treadWidth, stairWidth1, stairWidth2, mStairWidth, steps1, steps2,
             kind, startSide, alignment, flags, cutElevation, breakAngle,
-            size1, size2, totalWidth, segs, slabOutline, handrailPolys, handrailSegs);
+            size1, size2, totalWidth, segs, slabOutline, handrailPolys, handrailSegs, arrowPolys);
+    }
+
+    /// <summary>
+    /// TDbRectStair::GetDefaultArrow @0x1c419680 的 Poly2D 路径（flags bit10 = IsArrow）。
+    /// kind=0 只出「上」（2 点），kind=2 只出「下」（4 点），kind=1 两个都出；
+    /// 「下」在弧平台且 startSide≠0 时第 2 节点 bulge=-π，按弧细分。
+    /// 箭头头部尺寸取 g_nArrowLen/g_nArrowWidth（LoadConfig 运行期配置，不在载荷内）与
+    /// 文字「上/下」（TDbText，依赖文字样式/世界视口）不在此重建。
+    /// </summary>
+    private static List<IReadOnlyList<(double X, double Y)>> BuildArrows(
+        double rotation, double treadWidth, double stairWidth1, double stairWidth2, double mStairWidth,
+        int steps1, int steps2, int kind, int startSide, bool isArc, uint flags,
+        double len1, double len2, double totalWidth, Pt o1, Pt o2)
+    {
+        var polys = new List<IReadOnlyList<(double X, double Y)>>();
+        if ((flags & 0x400u) == 0) return polys;
+
+        double rot1 = NormalizeRotation(rotation);
+        double rot2 = NormalizeRotation(rotation + Pi);
+        double mBase = mStairWidth < 10.0 && !isArc ? 1200.0 : mStairWidth;
+        double d6 = isArc ? mBase : mBase * 0.5;
+
+        // 子跑梯段宽一半处起算（GetElevation 与 TDbLineStair::GetStairWidth 同址 = 子跑梯段宽）
+        Pt nodeA = Polar(Polar(o1, rotation, stairWidth1 * 0.5), rot1 - HalfPi, treadWidth * 0.5);
+        Pt nodeB = Polar(Polar(o2, rot2, stairWidth2 * 0.5), rot2 + HalfPi, len2 + treadWidth * 0.5);
+        Pt nodeC = Polar(nodeA, rotation + HalfPi, len1 * 0.5);
+        Pt nodeD = Polar(nodeC, rotation + HalfPi, treadWidth);
+
+        Pt n1110, n1128;
+        if (steps1 < steps2)
+        {
+            n1128 = Polar(nodeB, rotation + HalfPi, len2 + treadWidth * 0.5 + d6);
+            n1110 = Polar(n1128, startSide == 0 ? rotation + Pi : rotation, totalWidth - stairWidth2);
+        }
+        else
+        {
+            n1110 = Polar(nodeD, rotation + HalfPi, len1 * 0.5 - treadWidth * 0.5 + d6);
+            n1128 = Polar(n1110, startSide != 0 ? rotation + Pi : rotation, totalWidth - stairWidth2);
+        }
+        if (!FinitePt(nodeA) || !FinitePt(nodeB) || !FinitePt(nodeC) || !FinitePt(nodeD)
+            || !FinitePt(n1110) || !FinitePt(n1128)) return polys;
+
+        if (kind != 2)
+        {
+            polys.Add(new List<(double X, double Y)> { (nodeA.X, nodeA.Y), (nodeC.X, nodeC.Y) });
+        }
+        if (kind != 0)
+        {
+            double bulge = isArc && startSide != 0 ? -Pi : 0.0;
+            var verts = new List<TchOutlineVertex>
+            {
+                new(nodeB.X, nodeB.Y, 0.0),
+                new(n1128.X, n1128.Y, bulge),
+                new(n1110.X, n1110.Y, 0.0),
+                new(nodeD.X, nodeD.Y, 0.0),
+            };
+            List<(double X, double Y)> pts;
+            if (bulge == 0.0)
+            {
+                pts = new List<(double X, double Y)>(verts.Count);
+                foreach (TchOutlineVertex v in verts) pts.Add((v.X, v.Y));
+            }
+            else
+            {
+                pts = TchPointScan.TessellateOutline(new TchOutline { Flags = 1, Vertices = verts }, 16);
+            }
+            if (pts.Count >= 2) polys.Add(pts);
+        }
+        return polys;
     }
 
     private static int GetSectStairPos(bool isAscent, int steps1, int steps2, double stepHeight, double cutElev)
