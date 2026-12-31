@@ -249,4 +249,64 @@ internal static class BlockSymbolMatcher
         }
         return new BlockMatchResult(autoSeeds, suggestions, ambiguous, symbols.Count, skipped, scanned, excluded, nonFiniteDropped);
     }
+
+    /// <summary>G6-3 算量桥接（加性）：无指纹块的无变体原因（几何退化 / 关键点超限）。</summary>
+    internal const string InvariantUnavailableReason = "不变指纹不可计算（几何退化或关键点超限）";
+
+    /// <summary>
+    /// G6-3 算量接线（**加性**，不改 <see cref="MatchAndSeed"/> 的三级判定语义）：
+    /// 把遍历到的 Insert 实例扫成算量实例（句柄路径 + 旋转/镜像/缩放不变指纹）。
+    /// <para>指纹取**块定义几何**（恒等变换）：插入变换（旋转/镜像/缩放）由不变指纹吸收，
+    /// 不进实例几何——与 <see cref="BlockFingerprint"/>「插入 Scale/Rotation 不进块定义」口径一致。</para>
+    /// <para>排除块沿用 <see cref="IsExcluded"/>（图框/系统块不进算量，与扫描口径一致，不告警）；
+    /// 无指纹/预算 fail-closed 的块按块名聚合**披露进 Warnings**（不静默丢弃实例）。</para>
+    /// <para>已知边界：MINSERT 阵列实例在此按「一个 Insert 一个实例」计数（阵列副本数不进算量）。</para>
+    /// </summary>
+    internal static SymbolInstanceScan CollectSymbolInstances(IReadOnlyList<WalkedEntity> walked,
+        IDictionary<BlockRecord, BlockFingerprint.RawGeometry?>? memo = null)
+    {
+        memo ??= new Dictionary<BlockRecord, BlockFingerprint.RawGeometry?>();
+        var cache = new Dictionary<BlockRecord, (InvariantFingerprint? Fp, string? Reason)>();
+        var instances = new List<SymbolInstance>();
+        var skipped = new Dictionary<string, (string Reason, int Count)>(StringComparer.Ordinal);
+
+        foreach (var w in walked)
+        {
+            if (w.Entity is not Insert ins || ins.Block is null) continue;
+            var br = ins.Block;
+            if (IsExcluded(br)) continue;
+            if (!cache.TryGetValue(br, out var entry))
+            {
+                var raw = BlockFingerprint.CollectGeometry(br.Entities, out _, out var failure,
+                    BlockFingerprint.MaxSegments, BlockFingerprint.MaxNodes, memo);
+                var fp = InvariantSymbolFingerprint.FromRaw(raw);
+                string? reason = null;
+                if (fp is null)
+                {
+                    reason = raw is null
+                        ? NullFingerprintReason(failure, br.Entities)
+                        : raw.Lines.Count + raw.Circles.Count + raw.Arcs.Count == 0
+                            ? NullFingerprintReason(BlockFingerprintFailure.NoGeometry, br.Entities)
+                            : InvariantUnavailableReason;
+                }
+                entry = (fp, reason);
+                cache[br] = entry;
+            }
+            if (entry.Fp is null)
+            {
+                if (skipped.TryGetValue(br.Name, out var s))
+                    skipped[br.Name] = (s.Reason, s.Count + 1);
+                else
+                    skipped[br.Name] = (entry.Reason ?? InvariantUnavailableReason, 1);
+                continue;
+            }
+            instances.Add(new SymbolInstance(w.HandlePath, entry.Fp));
+        }
+
+        var warnings = skipped
+            .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+            .Select(kv => $"块 {kv.Key} 的 {kv.Value.Count} 个实例未计入算量：{kv.Value.Reason}")
+            .ToList();
+        return new SymbolInstanceScan(instances, warnings);
+    }
 }
