@@ -6,8 +6,13 @@ namespace CadAgent.Data.Tarch;
 /// DrawingSession 携带的已解 TCH 产物（点亮类）：TCH_WALL 几何 + TCH_DIMENSION2 量测记录
 /// + TCH_TEXT / TCH_MTEXT / TCH_MULTILEADER / TCH_DRAWINGNAME / TCH_ELEVATION / TCH_ARROW / TCH_SYMB_SECTION / TCH_RADIUSDIM 文本标注记录
 /// + TCH_OPENING 平面轮廓几何 + TCH_COLUMN 截面轮廓几何 + TCH_CURTAIN_WALL 中心线几何 + TCH_SPACE 房间边界几何
-/// + TCH_RUPTURE 折断符号几何 + TCH_SLAB 平板边界几何 + TCH_LINESTAIR 直线楼梯几何。只含已点亮类；其余天正类不进 overlay
-/// （仍按 census 未解析披露）。不可变。
+/// + TCH_RUPTURE 折断符号几何 + TCH_SLAB 平板边界几何 + TCH_LINESTAIR 直线楼梯几何 + TCH_RECTSTAIR 矩形楼梯几何
+/// + TCH_HANDRAIL 独立栏杆几何 + TCH_CABLETRY 桥架几何 + TCH_EFITTING 电气附件几何
+/// + TCH_PIPE 管线中心线几何 + TCH_PIPEFITTING 管件定位点几何
+/// + TCH_PIPEVALVE 阀门插入定位点几何 + TCH_FLANGE 法兰定位点几何 + TCH_DOUBLELINEPIPE 双线管中心线/双线几何
+/// + TCH_EQUIPMENT 设备插入定位点几何 + TCH_PATH_ARRAY 路径折线几何 + TCH_BLOCK_INSERT 块插入定位点几何
+/// + TCH_WATERTANK 水箱平面矩形几何 + TCH_RECT 矩形轮廓几何。
+/// 只含已点亮类；其余天正类不进 overlay（仍按 census 未解析披露）。不可变。
 /// </summary>
 public sealed record TchOverlay(
     IReadOnlyList<TchGeomRecord> Walls,
@@ -44,10 +49,57 @@ public sealed record TchOverlay(
     /// </summary>
     public bool ConfigMissing { get; init; }
 
+    /// <summary>TCH_RECTSTAIR 矩形楼梯几何记录（init 默认空；句柄与 DxfClass="TCH_RECTSTAIR"；两跑楼梯开放折线 + 平台闭合折线）。</summary>
+    public IReadOnlyList<TchGeomRecord> RectStairs { get; init; } = Array.Empty<TchGeomRecord>();
+
+    /// <summary>TCH_HANDRAIL 独立栏杆几何记录（init 默认空；句柄与 DxfClass="TCH_HANDRAIL"；两侧边开放折线 + 首尾连线）。</summary>
+    public IReadOnlyList<TchGeomRecord> Handrails { get; init; } = Array.Empty<TchGeomRecord>();
+
+    /// <summary>TCH_CABLETRY 桥架几何记录（init 默认空；句柄与 DxfClass="TCH_CABLETRY"；矩形轮廓 4 条开放边折线）。</summary>
+    public IReadOnlyList<TchGeomRecord> CableTrays { get; init; } = Array.Empty<TchGeomRecord>();
+
+    /// <summary>TCH_EFITTING 电气附件几何记录（init 默认空；句柄与 DxfClass="TCH_EFITTING"；弯头 7 段 / 三通 10 段轮廓开放边折线）。</summary>
+    public IReadOnlyList<TchGeomRecord> EFittings { get; init; } = Array.Empty<TchGeomRecord>();
+
+    /// <summary>TCH_PIPE 管线中心线几何记录（init 默认空；句柄与 DxfClass="TCH_PIPE"；Start→End 2 点开放折线）。</summary>
+    public IReadOnlyList<TchGeomRecord> Pipes { get; init; } = Array.Empty<TchGeomRecord>();
+
+    /// <summary>TCH_PIPEFITTING 管件定位点几何记录（init 默认空；句柄与 DxfClass="TCH_PIPEFITTING"；单位置点标记 1 点折线，渲染跳过 &lt;2 点）。</summary>
+    public IReadOnlyList<TchGeomRecord> PipeFittings { get; init; } = Array.Empty<TchGeomRecord>();
+
+    /// <summary>TCH_PIPEVALVE 阀门插入定位点几何记录（init 默认空；DxfClass="TCH_PIPEVALVE"；1 点折线，块引用未重建，渲染跳过 &lt;2 点）。</summary>
+    public IReadOnlyList<TchGeomRecord> PipeValves { get; init; } = Array.Empty<TchGeomRecord>();
+
+    /// <summary>TCH_FLANGE 法兰定位点几何记录（init 默认空；DxfClass="TCH_FLANGE"；1 点折线，terminal 焊缝/法兰线未重建，渲染跳过 &lt;2 点）。</summary>
+    public IReadOnlyList<TchGeomRecord> Flanges { get; init; } = Array.Empty<TchGeomRecord>();
+
+    /// <summary>TCH_DOUBLELINEPIPE 双线管几何记录（init 默认空；DxfClass="TCH_DOUBLELINEPIPE"；中心线 + ±Width/2 双线，3 条 2 点开放折线）。</summary>
+    public IReadOnlyList<TchGeomRecord> DoubleLinePipes { get; init; } = Array.Empty<TchGeomRecord>();
+
+    /// <summary>TCH_EQUIPMENT 设备插入定位点几何记录（init 默认空；DxfClass="TCH_EQUIPMENT"；1 点折线，块引用未重建，渲染跳过 &lt;2 点）。</summary>
+    public IReadOnlyList<TchGeomRecord> Equipments { get; init; } = Array.Empty<TchGeomRecord>();
+
+    /// <summary>TCH_PATH_ARRAY 路径阵列路径折线几何记录（init 默认空；DxfClass="TCH_PATH_ARRAY"；TGGePoly2D 路径顶点 open 折线，块引用阵列未重建）。</summary>
+    public IReadOnlyList<TchGeomRecord> PathArrays { get; init; } = Array.Empty<TchGeomRecord>();
+
+    /// <summary>TCH_BLOCK_INSERT 天正块插入定位点几何记录（init 默认空；DxfClass="TCH_BLOCK_INSERT"；1 点折线，块引用未重建，渲染跳过 &lt;2 点）。</summary>
+    public IReadOnlyList<TchGeomRecord> BlockInserts { get; init; } = Array.Empty<TchGeomRecord>();
+
+    /// <summary>TCH_WATERTANK 水箱平面矩形几何记录（init 默认空；DxfClass="TCH_WATERTANK"；主矩形+孔矩形闭合折线；其余 DrawPlan 细节未重建）。</summary>
+    public IReadOnlyList<TchGeomRecord> WaterTanks { get; init; } = Array.Empty<TchGeomRecord>();
+
+    /// <summary>TCH_RECT 矩形轮廓几何记录（init 默认空；DxfClass="TCH_RECT"；闭合矩形轮廓折线 + RectFlag 对角线开放折线）。</summary>
+    public IReadOnlyList<TchGeomRecord> Rects { get; init; } = Array.Empty<TchGeomRecord>();
+
     public static readonly TchOverlay Empty =
         new(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>());
 
     public bool IsEmpty => Walls.Count == 0 && DimRecords.Count == 0 && Texts.Count == 0
         && Openings.Count == 0 && Columns.Count == 0 && CurtainWalls.Count == 0 && Spaces.Count == 0
-        && Ruptures.Count == 0 && Slabs.Count == 0 && LineStairs.Count == 0;
+        && Ruptures.Count == 0 && Slabs.Count == 0 && LineStairs.Count == 0 && RectStairs.Count == 0
+        && Handrails.Count == 0 && CableTrays.Count == 0 && EFittings.Count == 0
+        && Pipes.Count == 0 && PipeFittings.Count == 0
+        && PipeValves.Count == 0 && Flanges.Count == 0 && DoubleLinePipes.Count == 0
+        && Equipments.Count == 0 && PathArrays.Count == 0 && BlockInserts.Count == 0
+        && WaterTanks.Count == 0 && Rects.Count == 0;
 }

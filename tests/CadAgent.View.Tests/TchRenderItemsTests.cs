@@ -913,4 +913,328 @@ public class TchRenderItemsTests
         Assert.Equal(RenderModelBuilder.LayerColorRgb(hatchLayer), hatch.ColorRgb);
         Assert.NotEqual(0xC0112233u, hatch.ColorRgb);
     }
+
+    [Fact]
+    public void Build_RectStairInjectedAsLockedOpenAndClosedPolylines_BlockScopedAndShortSkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            RectStairs = new[]
+            {
+                new TchGeomRecord("5887", "TCH_RECTSTAIR", "STAIR", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 2340.0) }, false),
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (2650.0, 0.0), (2650.0, 1610.0), (0.0, 1610.0) }, true),
+                        new TchGeomPolyline(new[] { (0.0, 0.0) }, false),
+                    }),
+                new TchGeomRecord("5891", "TCH_RECTSTAIR", "STAIR", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0) }, false) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(2, items.Count);
+        Assert.Equal("tch:5887:0", items[0].Handle);
+        Assert.Equal("tch:5887:1", items[1].Handle);
+        Assert.All(items, i =>
+        {
+            Assert.Equal(RenderKind.Polyline, i.Kind);
+            Assert.Equal("STAIR", i.Layer);
+            Assert.True(i.Locked);
+        });
+        Assert.False(items[0].Closed);
+        Assert.True(items[1].Closed);
+        Assert.Equal(4, items[1].Points.Count);
+    }
+
+    [Fact]
+    public void Build_HandRailInjectedAsLockedOpenPolylines_BlockScopedAndShortSkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Handrails = new[]
+            {
+                new TchGeomRecord("2D07", "TCH_HANDRAIL", "HANDRAIL", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 100.0), (100.0, 100.0) }, false),
+                        new TchGeomPolyline(new[] { (30.0, 0.0), (30.0, 100.0) }, false),
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (30.0, 0.0) }, false),
+                        new TchGeomPolyline(new[] { (0.0, 0.0) }, false),
+                    }),
+                new TchGeomRecord("2D61", "TCH_HANDRAIL", "HANDRAIL", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0) }, false) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(3, items.Count);
+        Assert.Equal("tch:2D07:0", items[0].Handle);
+        Assert.Equal("tch:2D07:1", items[1].Handle);
+        Assert.Equal("tch:2D07:2", items[2].Handle);
+        Assert.All(items, i =>
+        {
+            Assert.Equal(RenderKind.Polyline, i.Kind);
+            Assert.Equal("HANDRAIL", i.Layer);
+            Assert.True(i.Locked);
+            Assert.False(i.Closed);
+        });
+        Assert.Equal(3, items[0].Points.Count);
+    }
+
+    [Fact]
+    public void Build_CableTrayInjectedAsLockedOpenPolylines_BlockScopedAndShortSkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            CableTrays = new[]
+            {
+                new TchGeomRecord("101B804", "TCH_CABLETRY", "CABLETRAY_WEAK", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (-100.0, 1000.0), (100.0, 1000.0) }, false),
+                        new TchGeomPolyline(new[] { (100.0, 1000.0), (100.0, 0.0) }, false),
+                        new TchGeomPolyline(new[] { (100.0, 0.0), (-100.0, 0.0) }, false),
+                        new TchGeomPolyline(new[] { (0.0, 0.0) }, false),
+                    }),
+                new TchGeomRecord("59C2F", "TCH_CABLETRY", "CABLETRAY", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0) }, false) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(3, items.Count);
+        Assert.Equal("tch:101B804:0", items[0].Handle);
+        Assert.Equal("tch:101B804:1", items[1].Handle);
+        Assert.Equal("tch:101B804:2", items[2].Handle);
+        Assert.All(items, i =>
+        {
+            Assert.Equal(RenderKind.Polyline, i.Kind);
+            Assert.Equal("CABLETRAY_WEAK", i.Layer);
+            Assert.True(i.Locked);
+            Assert.False(i.Closed);
+        });
+        Assert.Equal(2, items[0].Points.Count);
+    }
+
+    [Fact]
+    public void Build_EFittingInjectedAsLockedOpenPolylines_BlockScopedAndShortSkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            EFittings = new[]
+            {
+                new TchGeomRecord("101BBA2", "TCH_EFITTING", "CABLETRAY_WEAK", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (-100.0, 1000.0), (100.0, 1000.0) }, false),
+                        new TchGeomPolyline(new[] { (100.0, 1000.0), (100.0, 0.0) }, false),
+                        new TchGeomPolyline(new[] { (0.0, 0.0) }, false),
+                    }),
+                new TchGeomRecord("59C3F", "TCH_EFITTING", "CABLETRAY", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0) }, false) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(2, items.Count);
+        Assert.Equal("tch:101BBA2:0", items[0].Handle);
+        Assert.Equal("tch:101BBA2:1", items[1].Handle);
+        Assert.All(items, i =>
+        {
+            Assert.Equal(RenderKind.Polyline, i.Kind);
+            Assert.Equal("CABLETRAY_WEAK", i.Layer);
+            Assert.True(i.Locked);
+            Assert.False(i.Closed);
+        });
+        Assert.Equal(2, items[0].Points.Count);
+    }
+
+    [Fact]
+    public void Build_PipeInjectedAsLockedOpenPolyline_PipeFittingPointSkipped_BlockScopedSkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Pipes = new[]
+            {
+                new TchGeomRecord("1826", "TCH_PIPE", "PIPE", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (-400.024, -499.984), (-270.024, -499.989) }, false),
+                    }),
+                new TchGeomRecord("5D6D", "TCH_PIPE", "PIPE", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0) }, false) }),
+            },
+            PipeFittings = new[]
+            {
+                // 定位点标记：单点折线按 <2 点规则不产出渲染图元。
+                new TchGeomRecord("17D2", "TCH_PIPEFITTING", "PIPE", null,
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0) }, false) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        RenderItem pipe = Assert.Single(items);
+        Assert.Equal("tch:1826:0", pipe.Handle);
+        Assert.Equal(RenderKind.Polyline, pipe.Kind);
+        Assert.Equal("PIPE", pipe.Layer);
+        Assert.False(pipe.Closed);
+        Assert.True(pipe.Locked);
+        Assert.Equal(2, pipe.Points.Count);
+        Assert.Equal((-400.024, -499.984), pipe.Points[0]);
+        Assert.Equal((-270.024, -499.989), pipe.Points[1]);
+    }
+
+    [Fact]
+    public void Build_PipeValveAndFlangePointsSkipped_DoubleLinePipeThreePolylinesInjected_BlockScopedSkipped()
+    {
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            PipeValves = new[]
+            {
+                new TchGeomRecord("24B3", "TCH_PIPEVALVE", "PIPE", null,
+                    new[] { new TchGeomPolyline(new[] { (26199.99, 543.78) }, false) }),
+            },
+            Flanges = new[]
+            {
+                new TchGeomRecord("5D39", "TCH_FLANGE", "PIPE", null,
+                    new[] { new TchGeomPolyline(new[] { (26199.69, -308526.97) }, false) }),
+            },
+            DoubleLinePipes = new[]
+            {
+                new TchGeomRecord("5D36", "TCH_DOUBLELINEPIPE", "PIPE", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 100.0) }, false),
+                        new TchGeomPolyline(new[] { (-150.0, 0.0), (-150.0, 100.0) }, false),
+                        new TchGeomPolyline(new[] { (150.0, 0.0), (150.0, 100.0) }, false),
+                    }),
+                new TchGeomRecord("5D6D", "TCH_DOUBLELINEPIPE", "PIPE", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (5.0, 5.0) }, false) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(3, items.Count);
+        Assert.Equal(new[] { "tch:5D36:0", "tch:5D36:1", "tch:5D36:2" }, items.Select(i => i.Handle).ToArray());
+        Assert.All(items, i =>
+        {
+            Assert.Equal(RenderKind.Polyline, i.Kind);
+            Assert.Equal("PIPE", i.Layer);
+            Assert.False(i.Closed);
+            Assert.True(i.Locked);
+            Assert.Equal(2, i.Points.Count);
+        });
+        Assert.Equal((0.0, 0.0), items[0].Points[0]);
+        Assert.Equal((-150.0, 100.0), items[1].Points[1]);
+        Assert.Equal((150.0, 100.0), items[2].Points[1]);
+    }
+
+    [Fact]
+    public void Build_EquipmentInsertPointsSkipped_BlockScopedSkipped()
+    {
+        // TCH_EQUIPMENT 仅 1 点插入定位标记（块引用未重建）：按 <2 点规则不产出折线图元；
+        // 块内/纸面记录同样跳过。等价于不把未重建的块引用几何伪装成已渲染。
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            Equipments = new[]
+            {
+                new TchGeomRecord("2C", "TCH_EQUIPMENT", "EQUIP", null,
+                    new[] { new TchGeomPolyline(new[] { (106252.19, 69157.94) }, false) }),
+                new TchGeomRecord("42950", "TCH_EQUIPMENT", "EQUIP", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (834.26, 73150.0) }, false) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Empty(items);
+    }
+
+    [Fact]
+    public void Build_PathArrayRenderedAsLockedOpenPolyline_BlockInsertSkipped_BlockScopedSkipped()
+    {
+        // TCH_PATH_ARRAY 输出路径折线（载荷顶点，≥2 点）→ 模型空间开放折线图元；
+        // TCH_BLOCK_INSERT 仅 1 点插入定位标记（块引用未重建）→ <2 点跳过；块内/纸面记录同样跳过。
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            PathArrays = new[]
+            {
+                new TchGeomRecord("3507", "TCH_PATH_ARRAY", "ARRAY", null,
+                    new[] { new TchGeomPolyline(new[] { (405526.15, 41827.71), (409926.15, 41827.71) }, false) }),
+                new TchGeomRecord("1B47", "TCH_PATH_ARRAY", "ARRAY", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (3.05, -0.25), (9.92, -4.14) }, false) }),
+            },
+            BlockInserts = new[]
+            {
+                new TchGeomRecord("1173", "TCH_BLOCK_INSERT", "INSERT", null,
+                    new[] { new TchGeomPolyline(new[] { (-43036.55, 68651.23) }, false) }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        RenderItem item = Assert.Single(items);
+        Assert.Equal(RenderKind.Polyline, item.Kind);
+        Assert.Equal("tch:3507:0", item.Handle);
+        Assert.Equal("ARRAY", item.Layer);
+        Assert.False(item.Closed);
+        Assert.True(item.Locked);
+        Assert.Equal(2, item.Points.Count);
+        Assert.Equal((405526.15, 41827.71), item.Points[0]);
+        Assert.Equal((409926.15, 41827.71), item.Points[1]);
+    }
+
+    [Fact]
+    public void Build_WaterTankAndRect_RenderedAsLockedClosedPolylines_BlockScopedSkipped()
+    {
+        // TCH_WATERTANK 输出主矩形+孔矩形闭合折线；TCH_RECT 输出闭合轮廓（RectFlag 对角线为开放折线）；
+        // 块内/纸面记录跳过。
+        var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+        {
+            WaterTanks = new[]
+            {
+                new TchGeomRecord("5C43", "TCH_WATERTANK", "TANK", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (0.0, 5.0) }, true),
+                        new TchGeomPolyline(new[] { (2.0, 2.0), (4.0, 2.0), (4.0, 4.0), (2.0, 4.0) }, true),
+                    }),
+                new TchGeomRecord("5C44", "TCH_WATERTANK", "TANK", "block:B1",
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (1.0, 0.0) }, true) }),
+            },
+            Rects = new[]
+            {
+                new TchGeomRecord("101C934", "TCH_RECT", "RECT", null,
+                    new[]
+                    {
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (0.0, 5.0) }, true),
+                        new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 5.0) }, false),
+                    }),
+            },
+        };
+
+        IReadOnlyList<RenderItem> items = TchRenderItems.Build(overlay, new CadDocument());
+
+        Assert.Equal(4, items.Count);
+        Assert.Equal("tch:5C43:0", items[0].Handle);
+        Assert.True(items[0].Closed);
+        Assert.Equal(4, items[0].Points.Count);
+        Assert.Equal("TANK", items[0].Layer);
+        Assert.Equal("tch:5C43:1", items[1].Handle);
+        Assert.True(items[1].Closed);
+        Assert.Equal("tch:101C934:0", items[2].Handle);
+        Assert.True(items[2].Closed);
+        Assert.Equal("RECT", items[2].Layer);
+        Assert.Equal("tch:101C934:1", items[3].Handle);
+        Assert.False(items[3].Closed);
+        Assert.All(items, i => Assert.True(i.Locked));
+    }
 }

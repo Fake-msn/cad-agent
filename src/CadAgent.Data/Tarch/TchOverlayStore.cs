@@ -24,7 +24,18 @@ public static class TchOverlayStore
         IReadOnlyList<WallDto>? Openings = null, IReadOnlyList<WallDto>? Columns = null,
         IReadOnlyList<WallDto>? CurtainWalls = null, IReadOnlyList<WallDto>? Spaces = null,
         IReadOnlyList<WallDto>? Ruptures = null, IReadOnlyList<WallDto>? Slabs = null,
-        IReadOnlyList<WallDto>? LineStairs = null, bool? ConfigMissing = null);
+        IReadOnlyList<WallDto>? LineStairs = null, IReadOnlyList<WallDto>? RectStairs = null,
+        IReadOnlyList<WallDto>? Handrails = null, IReadOnlyList<WallDto>? CableTrays = null,
+        IReadOnlyList<WallDto>? EFittings = null,
+        IReadOnlyList<WallDto>? Pipes = null, IReadOnlyList<WallDto>? PipeFittings = null,
+        IReadOnlyList<WallDto>? PipeValves = null, IReadOnlyList<WallDto>? Flanges = null,
+        IReadOnlyList<WallDto>? DoubleLinePipes = null,
+        IReadOnlyList<WallDto>? Equipments = null,
+        IReadOnlyList<WallDto>? PathArrays = null,
+        IReadOnlyList<WallDto>? BlockInserts = null,
+        IReadOnlyList<WallDto>? WaterTanks = null,
+        IReadOnlyList<WallDto>? Rects = null,
+        bool? ConfigMissing = null);
 
     /// <summary>写入侧车标（"CadAgent/&lt;版本&gt;"）：仅可观测；载入忽略，不参与信任判定。</summary>
     private static readonly string ProducerId =
@@ -114,10 +125,85 @@ public static class TchOverlayStore
             {
                 foreach (WallDto ls in sc.LineStairs) lineStairs.Add(ToGeomRecord(ls));
             }
+            var rectStairs = new List<TchGeomRecord>();
+            if (sc.RectStairs is not null)
+            {
+                foreach (WallDto rs in sc.RectStairs) rectStairs.Add(ToGeomRecord(rs));
+            }
+            var handrails = new List<TchGeomRecord>();
+            if (sc.Handrails is not null)
+            {
+                foreach (WallDto hr in sc.Handrails) handrails.Add(ToGeomRecord(hr));
+            }
+            var cableTrays = new List<TchGeomRecord>();
+            if (sc.CableTrays is not null)
+            {
+                foreach (WallDto ct in sc.CableTrays) cableTrays.Add(ToGeomRecord(ct));
+            }
+            var efittings = new List<TchGeomRecord>();
+            if (sc.EFittings is not null)
+            {
+                foreach (WallDto ef in sc.EFittings) efittings.Add(ToGeomRecord(ef));
+            }
+            var pipes = new List<TchGeomRecord>();
+            if (sc.Pipes is not null)
+            {
+                foreach (WallDto pi in sc.Pipes) pipes.Add(ToGeomRecord(pi));
+            }
+            var pipeFittings = new List<TchGeomRecord>();
+            if (sc.PipeFittings is not null)
+            {
+                foreach (WallDto pf in sc.PipeFittings) pipeFittings.Add(ToGeomRecord(pf));
+            }
+            var pipeValves = new List<TchGeomRecord>();
+            if (sc.PipeValves is not null)
+            {
+                foreach (WallDto pv in sc.PipeValves) pipeValves.Add(ToGeomRecord(pv));
+            }
+            var flanges = new List<TchGeomRecord>();
+            if (sc.Flanges is not null)
+            {
+                foreach (WallDto fl in sc.Flanges) flanges.Add(ToGeomRecord(fl));
+            }
+            var doubleLinePipes = new List<TchGeomRecord>();
+            if (sc.DoubleLinePipes is not null)
+            {
+                foreach (WallDto dp in sc.DoubleLinePipes) doubleLinePipes.Add(ToGeomRecord(dp));
+            }
+            var equipments = new List<TchGeomRecord>();
+            if (sc.Equipments is not null)
+            {
+                foreach (WallDto eq in sc.Equipments) equipments.Add(ToGeomRecord(eq));
+            }
+            var pathArrays = new List<TchGeomRecord>();
+            if (sc.PathArrays is not null)
+            {
+                foreach (WallDto pa in sc.PathArrays) pathArrays.Add(ToGeomRecord(pa));
+            }
+            var blockInserts = new List<TchGeomRecord>();
+            if (sc.BlockInserts is not null)
+            {
+                foreach (WallDto bi in sc.BlockInserts) blockInserts.Add(ToGeomRecord(bi));
+            }
+            var waterTanks = new List<TchGeomRecord>();
+            if (sc.WaterTanks is not null)
+            {
+                foreach (WallDto wt in sc.WaterTanks) waterTanks.Add(ToGeomRecord(wt));
+            }
+            var rects = new List<TchGeomRecord>();
+            if (sc.Rects is not null)
+            {
+                foreach (WallDto rc in sc.Rects) rects.Add(ToGeomRecord(rc));
+            }
             return new TchOverlay(walls, sc.DimRecords)
             {
                 Texts = texts, Openings = openings, Columns = columns, CurtainWalls = curtainWalls,
-                Spaces = spaces, Ruptures = ruptures, Slabs = slabs, LineStairs = lineStairs,
+                Spaces = spaces, Ruptures = ruptures, Slabs = slabs, LineStairs = lineStairs, RectStairs = rectStairs,
+                Handrails = handrails, CableTrays = cableTrays, EFittings = efittings,
+                Pipes = pipes, PipeFittings = pipeFittings,
+                PipeValves = pipeValves, Flanges = flanges, DoubleLinePipes = doubleLinePipes,
+                Equipments = equipments, PathArrays = pathArrays, BlockInserts = blockInserts,
+                WaterTanks = waterTanks, Rects = rects,
                 ConfigMissing = sc.ConfigMissing ?? false,
             };
         }
@@ -183,6 +269,20 @@ public static class TchOverlayStore
                 overlay.Ruptures.Select(ToWallDto).ToList(),
                 overlay.Slabs.Select(ToWallDto).ToList(),
                 overlay.LineStairs.Select(ToWallDto).ToList(),
+                overlay.RectStairs.Select(ToWallDto).ToList(),
+                overlay.Handrails.Select(ToWallDto).ToList(),
+                overlay.CableTrays.Select(ToWallDto).ToList(),
+                overlay.EFittings.Select(ToWallDto).ToList(),
+                overlay.Pipes.Select(ToWallDto).ToList(),
+                overlay.PipeFittings.Select(ToWallDto).ToList(),
+                overlay.PipeValves.Select(ToWallDto).ToList(),
+                overlay.Flanges.Select(ToWallDto).ToList(),
+                overlay.DoubleLinePipes.Select(ToWallDto).ToList(),
+                overlay.Equipments.Select(ToWallDto).ToList(),
+                overlay.PathArrays.Select(ToWallDto).ToList(),
+                overlay.BlockInserts.Select(ToWallDto).ToList(),
+                overlay.WaterTanks.Select(ToWallDto).ToList(),
+                overlay.Rects.Select(ToWallDto).ToList(),
                 overlay.ConfigMissing ? true : null);
             string tmp = p + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(sc, TarchJson.Opts));

@@ -23,25 +23,37 @@ public class TchSupportMatrixLightUpTests
             var vm = new MainViewModel(work, projectDir);
             Assert.Null(vm.ErrorMessage);
 
-            // census 拆分：205 = 194 已支持（TCH_TEXT 48 + TCH_WALL 40 + TCH_DRAWINGNAME 33 + TCH_MULTILEADER 28
-            // + TCH_OPENING 20 + TCH_COLUMN 18 + TCH_DIMENSION2 6 + TCH_MTEXT 1）+ 11 未解析（几何类 11，纯标注类 0）
+            // census 拆分：205 = 205 已支持（Task 7 点亮 TCH_RECT 后 elec-tdbe-01 无未解析项：
+            // TCH_TEXT 48 + TCH_WALL 40 + TCH_DRAWINGNAME 33 + TCH_MULTILEADER 28 + TCH_OPENING 20
+            // + TCH_COLUMN 18 + TCH_CABLETRY 7 + TCH_DIMENSION2 6 + TCH_EFITTING 3 + TCH_MTEXT 1 + TCH_RECT 1）
             // 会话级有效矩阵：真实 DWG overlay 解出产物 → 已点亮类生效（静态矩阵不单独作为证据）。
             UnparsedCensus census = vm.Session.Unparsed;
             Assert.Equal(205, census.TotalCount);
             UnparsedSplit split = census.SplitBy(vm.Session.TchSupport);
-            Assert.Equal(194, split.SupportedCount);
-            Assert.Equal(11, split.UnsupportedCount);
+            Assert.Equal(205, split.SupportedCount);
+            Assert.Equal(0, split.UnsupportedCount);
 
             IReadOnlyList<string> notes = SupportMatrixNotes.Build(census, vm.Session.TchSupport);
-            Assert.Contains(notes, n => n == "含 11 个未解析天正几何对象，显示不完整（只读审查）");
-            Assert.DoesNotContain(notes, n => n.Contains("未解析天正标注对象"));
-            Assert.Contains(notes, n => n == "另 194 个已支持天正对象已解析显示（TCH_TEXT 48、TCH_WALL 40、TCH_DRAWINGNAME 33、TCH_MULTILEADER 28、TCH_OPENING 20、TCH_COLUMN 18、TCH_DIMENSION2 6、TCH_MTEXT 1）");
+            Assert.Equal("另 205 个已支持天正对象已解析显示（1 点锚点类仅记录定位点、不渲染；TCH_TEXT 48、TCH_WALL 40、TCH_DRAWINGNAME 33、TCH_MULTILEADER 28、TCH_OPENING 20、TCH_COLUMN 18、TCH_CABLETRY 7、TCH_DIMENSION2 6、TCH_EFITTING 3、TCH_RECT 1、TCH_MTEXT 1）", Assert.Single(notes));
 
-            // 渲染注入：40 墙折线 + 20 门窗轮廓折线 + 18 柱截面折线 + 25 尺寸段线（#65 golden tarchDimension2=25）
+            // 渲染注入：40 墙折线 + 20 门窗轮廓折线 + 18 柱截面折线 + 7×4 桥架轮廓边折线 + 25 尺寸段线（#65 golden tarchDimension2=25）
+            // + 3×7 电气附件（弯头）轮廓边折线 + 1 矩形轮廓折线（TCH_RECT）
             // + 模型空间非空文本（TCH_TEXT 19 + TCH_MULTILEADER 28 + TCH_DRAWINGNAME 33 + TCH_MTEXT 1；
             // 纸面/块内与空文本按渲染空间规则跳过），全部 Locked
             List<RenderItem> tchItems = vm.Items.Where(i => i.Handle.StartsWith(TchRenderItems.HandlePrefix)).ToList();
-            Assert.Equal(78, tchItems.Count(i => i.Kind == RenderKind.Polyline));
+            Assert.Equal(128, tchItems.Count(i => i.Kind == RenderKind.Polyline));
+            RenderItem sampleTray = tchItems.Single(i => i.Handle == "tch:101B804:0");
+            Assert.Equal(RenderKind.Polyline, sampleTray.Kind);
+            Assert.False(sampleTray.Closed);
+            Assert.Equal(2, sampleTray.Points.Count);
+            Assert.Equal("CABLETRAY_WEAK", sampleTray.Layer);
+            Assert.True(sampleTray.Locked);
+            RenderItem sampleEFit = tchItems.Single(i => i.Handle == "tch:101BBA2:0");
+            Assert.Equal(RenderKind.Polyline, sampleEFit.Kind);
+            Assert.False(sampleEFit.Closed);
+            Assert.Equal(2, sampleEFit.Points.Count);
+            Assert.Equal("CABLETRAY_WEAK", sampleEFit.Layer);
+            Assert.True(sampleEFit.Locked);
             RenderItem sampleOpening = tchItems.Single(i => i.Handle == "tch:101B6BF:0");
             Assert.Equal(RenderKind.Polyline, sampleOpening.Kind);
             Assert.True(sampleOpening.Closed);
@@ -52,6 +64,11 @@ public class TchSupportMatrixLightUpTests
             Assert.True(sampleColumn.Closed);
             Assert.Equal(8, sampleColumn.Points.Count);
             Assert.True(sampleColumn.Locked);
+            RenderItem sampleRect = tchItems.Single(i => i.Handle == "tch:101C934:0");
+            Assert.Equal(RenderKind.Polyline, sampleRect.Kind);
+            Assert.True(sampleRect.Closed);
+            Assert.Equal(4, sampleRect.Points.Count);
+            Assert.True(sampleRect.Locked);
             Assert.Equal(25, tchItems.Count(i => i.Kind == RenderKind.Line));
             // 文本图元句柄形如 tch:{handle}:t（两冒号）；尺寸标注文本为 tch:{handle}:{seg}:t（三冒号）。
             Assert.Equal(81, tchItems.Count(i => i.Kind == RenderKind.Text && i.Handle.Count(c => c == ':') == 2));
@@ -85,7 +102,7 @@ public class TchSupportMatrixLightUpTests
             var second = new MainViewModel(work, projectDir);
             Assert.Null(second.ErrorMessage);
             Assert.Equal(205, second.Session.Unparsed.TotalCount);
-            Assert.Equal(78, second.Items.Count(i => i.Handle.StartsWith(TchRenderItems.HandlePrefix) && i.Kind == RenderKind.Polyline));
+            Assert.Equal(128, second.Items.Count(i => i.Handle.StartsWith(TchRenderItems.HandlePrefix) && i.Kind == RenderKind.Polyline));
             RenderItem secondOpening = second.Items.Single(i => i.Handle == "tch:101B6BF:0");
             Assert.True(secondOpening.Closed);
             Assert.True(secondOpening.Locked);

@@ -838,6 +838,30 @@ public class TchOverlayDecoderTests
     }
 
     [Fact]
+    public void Decode_LineStairV5_SideBeamFlag_AppendsSideBeamSegmentsInLineStairsOnly()
+    {
+        var payloads = new[]
+        {
+            TchSyntheticPayloads.LineStairV5(0x2D0A, null, steps: 10, flags170: 0x21),
+        };
+
+        TchOverlay overlay = TchOverlayDecoder.Decode(payloads, new CadDocument());
+
+        TchGeomRecord model = Assert.Single(overlay.LineStairs);
+        Assert.Empty(overlay.Walls);
+        Assert.Equal(15, model.Polylines.Count); // 2 侧边 + 3 侧梁段 + 10 踏步
+        Assert.Equal(2, model.Polylines[2].Points.Count);
+        Assert.Equal(0.0, model.Polylines[2].Points[0].X, 6);
+        Assert.Equal(0.0, model.Polylines[2].Points[0].Y, 6);
+        Assert.Equal(120.0, model.Polylines[2].Points[1].X, 6);
+        Assert.Equal(0.0, model.Polylines[2].Points[1].Y, 6);
+        Assert.Equal(120.0, model.Polylines[4].Points[0].X, 6);
+        Assert.Equal(2340.0, model.Polylines[4].Points[1].Y, 6);
+        Assert.Equal(120.0, model.Polylines[5].Points[0].X, 6);
+        Assert.Equal(1300.0, model.Polylines[5].Points[1].X, 6);
+    }
+
+    [Fact]
     public void Decode_SlabV5_ReturnsBoundaryInSlabsOnly()
     {
         var payloads = new[]
