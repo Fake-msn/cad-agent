@@ -5,6 +5,7 @@ using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data;
 using CadAgent.Data.Tarch;
 using CadAgent.Data.Tests;
+using CadAgent.Data.Tests.Tarch;
 
 namespace CadAgent.Cli.Tests;
 
@@ -63,14 +64,17 @@ public class TchOverlaySidecarCliTests : IDisposable
         UnparsedCensusStore.Save(project, dwg,
             new UnparsedCensus(new[] { new UnparsedClassBrief("TCH_WALL", 1) }));
 
-    [Fact]
-    public void LoadWithCensus_ValidTchSidecar_UsesPersistedOverlayWithoutSourceRebuild()
+    [SkippableFact]
+    public void LoadWithCensus_ValidTchSidecar_SidecarWinsOverRebuildableSource()
     {
-        string dwg = CreateProjectDwg("valid-sidecar.dwg");
+        // I1 判别：源是真实 TCH 标本，源重建「会成功」且产出与侧车不同的 overlay（40 墙，真实句柄）；
+        // 侧车是单墙合成 overlay（句柄 29E）。任何源重建都会用源校验结果覆盖 persistedTch →
+        // 断言只剩侧车这一条 29E 墙，证明 LoadWithCensus 命中侧车且未尝试/未采用源重建。
+        string? specimen = TarchSpecimens.ElecTdbe01();
+        Skip.If(specimen is null, "elec-tdbe-01.dwg 标本不在场");
+        string dwg = Path.Combine(_project, "valid-sidecar.dwg");
+        File.Copy(specimen!, dwg);
         WriteWorking(DrawingSession.WorkingPathFor(dwg));
-        // 源字节在落侧车之前即损坏（侧车源哈希对应当前字节）：任何源重建 LoadDwg 都会抛，
-        // 只有 persistedTch 有效路径能产出非空 overlay（源重建次数=0 的可观测代理）。
-        File.WriteAllBytes(dwg, new byte[] { 0x00, 0x01, 0x02, 0x03 });
         SaveCensus(_project, dwg);
         Assert.True(TchOverlayStore.Save(_project, dwg, WallOverlay()));
         Assert.False(TchOverlayStore.Load(_project, dwg).IsEmpty); // 侧车有效前提（源哈希匹配）
@@ -83,6 +87,70 @@ public class TchOverlaySidecarCliTests : IDisposable
         Assert.True(session.TchSupport.IsSupported("TCH_WALL")); // 会话级有效矩阵点亮
         Assert.Equal(1, session.Unparsed.TotalCount); // census 侧车照常命中
         Assert.Single(session.Summarize().Entities); // working 副本正常载入
+    }
+
+    [Fact]
+    public void LoadWithCensus_ValidTchSidecar_UnreadableSource_StillHonoursSidecar()
+    {
+        string dwg = CreateProjectDwg("valid-sidecar-bad-source.dwg");
+        WriteWorking(DrawingSession.WorkingPathFor(dwg));
+        // 源字节在落侧车之前即损坏（侧车源哈希对应当前字节）：源重建会抛，
+        // 侧车有效路径仍能产出 overlay（catch 回退 persistedTch，不中断 working 载入）。
+        File.WriteAllBytes(dwg, new byte[] { 0x00, 0x01, 0x02, 0x03 });
+        SaveCensus(_project, dwg);
+        Assert.True(TchOverlayStore.Save(_project, dwg, WallOverlay()));
+        Assert.False(TchOverlayStore.Load(_project, dwg).IsEmpty); // 侧车有效前提（源哈希匹配）
+
+        DrawingSession session = CommandRouter.LoadWithCensus(dwg, _agentDir);
+
+        TchGeomRecord wall = Assert.Single(session.TchOverlay.Walls);
+        Assert.Equal(WallHandle, wall.Handle);
+        Assert.Equal("TCH_WALL", wall.DxfClass);
+        Assert.True(session.TchSupport.IsSupported("TCH_WALL"));
+        Assert.Equal(1, session.Unparsed.TotalCount);
+        Assert.Single(session.Summarize().Entities);
+    }
+
+    [SkippableFact]
+    public void LoadWithCensus_RealSpecimen_MultiClassCensus_SidecarHonouredWithoutRebuild()
+    {
+        // I2：真实标本多类 census（TCH_WALL/TCH_DIMENSION2/TCH_OPENING/TCH_TEXT… 全部静态支持类），
+        // 侧车覆盖所有静态支持类且墙改为合成单墙 29E（与源 40 墙可区分）。
+        // 若缺失覆盖（missingSupported）或实现忽略 persistedTch → DrawingSession.Load 会源重建 →
+        // 返回源 40 墙；断言侧车单墙 + 其余类计数保持 = 多类样本下侧车被完整采纳、无静默源重建。
+        string? specimen = TarchSpecimens.ElecTdbe01();
+        Skip.If(specimen is null, "elec-tdbe-01.dwg 标本不在场");
+        string dwg = Path.Combine(_project, "real-multiclass.dwg");
+        File.Copy(specimen!, dwg);
+        DrawingSession first = DrawingSession.Load(dwg); // 物化 working + 真实 census/overlay
+        Assert.True(first.TchOverlay.Walls.Count >= 2); // 源重建产出的 overlay 与侧车可区分
+
+        UnparsedCensusStore.Save(_project, dwg, first.Unparsed);
+        var sidecarOverlay = first.TchOverlay with { Walls = WallOverlay().Walls };
+        Assert.True(TchOverlayStore.Save(_project, dwg, sidecarOverlay));
+
+        TchOverlay loadedSidecar = TchOverlayStore.Load(_project, dwg);
+        Assert.False(loadedSidecar.IsEmpty);
+        TchSessionSupportMatrix sidecarMatrix = TchSessionSupportMatrix.For(loadedSidecar);
+        var supportedCensus = first.Unparsed.Classes
+            .Where(c => TchSupportMatrix.Instance.IsSupported(c.CppClassName)).ToList();
+        Assert.True(supportedCensus.Count >= 3); // 多类 census 前提
+        Assert.All(supportedCensus, c => Assert.True(
+            sidecarMatrix.IsSupported(c.CppClassName),
+            $"侧车未覆盖静态支持 census 类 {c.CppClassName} → 会触发 missingSupported 源重建"));
+
+        DrawingSession session = CommandRouter.LoadWithCensus(dwg, _agentDir);
+
+        TchGeomRecord wall = Assert.Single(session.TchOverlay.Walls); // 侧车胜出（源 40 墙会在此失败）
+        Assert.Equal(WallHandle, wall.Handle);
+        Assert.Equal(first.TchOverlay.DimRecords.Count, session.TchOverlay.DimRecords.Count);
+        Assert.Equal(first.TchOverlay.Openings.Count, session.TchOverlay.Openings.Count);
+        Assert.Equal(first.TchOverlay.Texts.Count, session.TchOverlay.Texts.Count);
+        Assert.True(session.TchSupport.IsSupported("TCH_WALL"));
+        Assert.True(session.TchSupport.IsSupported("TCH_DIMENSION2"));
+        Assert.True(session.TchSupport.IsSupported("TCH_OPENING"));
+        Assert.True(session.TchSupport.IsSupported("TCH_TEXT"));
+        Assert.Equal(first.Unparsed.TotalCount, session.Unparsed.TotalCount);
     }
 
     [Fact]
