@@ -88,13 +88,10 @@ public class TchRoundTripGateSpecimenTests
 			Assert.True(strictGate.Passed, string.Join("; ", strictGate.Failures.Take(5)));
 			Assert.Empty(strictGate.Failures);
 
-			// 门禁② 豁免按句柄级（G3-2）：类型豁免恒空，句柄 = drop Handle + CollateralHandles
-			TchGateResult docGate = TchRoundTripGate.EvaluateDocuments(
-				srcSnap,
-				outSnap,
-				null,
-				outcome.Dropped.Select(d => d.Handle)
-					.Concat(outcome.Dropped.SelectMany(d => d.CollateralHandles)).ToList());
+			// 门禁② 豁免按句柄级（G3-2）：豁免参数取自生产助手（类型豁免恒空，句柄 = drop Handle + CollateralHandles）
+			var (exemptTypes, exemptHandles) = TchWritebackService.documentGateExemptions(outcome.Dropped);
+			Assert.True(exemptTypes is null || exemptTypes.Count == 0, "门禁② 对象层豁免不得再按类型");
+			TchGateResult docGate = TchRoundTripGate.EvaluateDocuments(srcSnap, outSnap, exemptTypes, exemptHandles);
 			this._output.WriteLine($"doc gate: passed={docGate.Passed} failures={docGate.Failures.Count} notes={docGate.Notes.Count} dropped={outcome.Dropped.Count}");
 			Assert.True(docGate.Passed, string.Join("; ", docGate.Failures.Take(5)));
 			Assert.Empty(docGate.Failures);
@@ -254,13 +251,10 @@ public class TchRoundTripGateSpecimenTests
 			TchGateResult strictGate = TchRoundTripGate.EvaluateDocuments(srcSnap, outSnap);
 			Assert.True(strictGate.Passed, string.Join("; ", strictGate.Failures.Take(5)));
 
-			// 门禁② 豁免按句柄级（G3-2）：类型豁免恒空，句柄 = drop Handle + CollateralHandles
-			TchGateResult docGate = TchRoundTripGate.EvaluateDocuments(
-				srcSnap,
-				outSnap,
-				null,
-				outcome.Dropped.Select(d => d.Handle)
-					.Concat(outcome.Dropped.SelectMany(d => d.CollateralHandles)).ToList());
+			// 门禁② 豁免按句柄级（G3-2）：豁免参数取自生产助手（类型豁免恒空，句柄 = drop Handle + CollateralHandles）
+			var (exemptTypes, exemptHandles) = TchWritebackService.documentGateExemptions(outcome.Dropped);
+			Assert.True(exemptTypes is null || exemptTypes.Count == 0, "门禁② 对象层豁免不得再按类型");
+			TchGateResult docGate = TchRoundTripGate.EvaluateDocuments(srcSnap, outSnap, exemptTypes, exemptHandles);
 			this._output.WriteLine($"doc gate: passed={docGate.Passed} failures={docGate.Failures.Count} notes={docGate.Notes.Count} dropped={outcome.Dropped.Count}");
 			foreach (string note in docGate.Notes)
 			{

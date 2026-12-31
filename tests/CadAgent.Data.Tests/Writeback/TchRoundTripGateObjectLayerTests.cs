@@ -112,6 +112,46 @@ public class TchRoundTripGateObjectLayerTests
         Assert.True(typeLevel.Passed);
     }
 
+    /// <summary>
+    /// G3-2 服务接线钉死后测试：调用服务真正使用的 <see cref="TchWritebackService.RunDocumentGate"/>
+    /// （而非直接拼豁免参数）。混合场景：登记的 VisualStyle|1A| + 连带 Dictionary|1B| 被豁免，
+    /// 同类型但未登记的已捕获 VisualStyle|1C| 丢失必须仍判 doc-object-set-differs 且只点名 1C。
+    /// 若服务接线退回类型级豁免（EvaluateDocuments 传 TypeFullName），本测试会因 1C 被一并豁免而变红。
+    /// </summary>
+    [Fact]
+    public void RunDocumentGate_MixedScenario_RegisteredDropExempted_UnregisteredSameTypeStillFails()
+    {
+        var dropped = new[]
+        {
+            new TchDroppedItem("object", "ACadSharp.Objects.VisualStyle", 0x1A, "probe", TchLossDisposition.RegisterLoss)
+            {
+                CollateralHandles = new ulong[] { 0x1B },
+            },
+        };
+        var before = Empty(ACadVersion.AC1027) with
+        {
+            Objects = new[]
+            {
+                "ACadSharp.Objects.VisualStyle|1A|",
+                "ACadSharp.Objects.VisualStyle|1C|",
+                "ACadSharp.Objects.Dictionary|1B|",
+                "ACadSharp.Tables.Layer|2|0",
+            },
+        };
+        var after = Empty(ACadVersion.AC1027) with
+        {
+            Objects = new[] { "ACadSharp.Tables.Layer|2|0" },
+        };
+
+        TchGateResult result = TchWritebackService.RunDocumentGate(before, after, dropped);
+
+        Assert.False(result.Passed, "登记 drop 的同类未登记对象丢失不得被类型级豁免掩盖");
+        string objectFailure = result.Failures.Single(f => f.Contains("doc-object-set-differs", StringComparison.Ordinal));
+        Assert.Contains("VisualStyle|1C|", objectFailure, StringComparison.Ordinal);
+        Assert.DoesNotContain("VisualStyle|1A|", objectFailure, StringComparison.Ordinal);
+        Assert.DoesNotContain("Dictionary|1B|", objectFailure, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void EvaluateDocuments_ObjectSetEqual_Passes()
     {

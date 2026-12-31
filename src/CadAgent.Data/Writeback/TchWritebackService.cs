@@ -306,12 +306,10 @@ public static class TchWritebackService
 					payloads, afterPayloads, plans ?? Array.Empty<TchWritebackPlan>());
 				// 门禁② 对象层豁免（G3-2）：仅按句柄——登记 drop 的 Handle + 归属连带句柄；
 				// 不再按类型豁免（有捕获+无捕获 VisualStyle 混合场景下，类型级豁免会掩盖已捕获项的意外丢失）
-				var (exemptTypes, exemptHandles) = documentGateExemptions(registeredDrops);
-				TchGateResult documentGate = TchRoundTripGate.EvaluateDocuments(
+				TchGateResult documentGate = RunDocumentGate(
 					sourceSnapshot,
 					TchRoundTripGate.Snapshot(outputDoc),
-					exemptTypes,
-					exemptHandles);
+					registeredDrops);
 				payloadGateResult = payloadGate;
 				documentGateResult = documentGate;
 
@@ -395,6 +393,21 @@ public static class TchWritebackService
 		}
 		// 豁免列表为空时按 null 传（与门禁的「无豁免」默认口径一致）
 		return (null, handles.Count == 0 ? null : handles.OrderBy(h => h).ToList());
+	}
+
+	/// <summary>
+	/// 门禁②（文档/对象层）调用接线（G3-2，internals 可见供测试直钉服务接线）：
+	/// 豁免参数只来自 <see cref="documentGateExemptions"/>（登记 drop 的 Handle + CollateralHandles，
+	/// 类型豁免恒空），再交给 <see cref="TchRoundTripGate.EvaluateDocuments"/>。
+	/// 把接线收在这里，测试调用它即可钉住「服务按句柄豁免」——退回类型级豁免会让同类型未登记对象丢失被误放行。
+	/// </summary>
+	internal static TchGateResult RunDocumentGate(
+		TchDocumentSnapshot before,
+		TchDocumentSnapshot after,
+		IReadOnlyList<TchDroppedItem> registeredDrops)
+	{
+		var (exemptTypes, exemptHandles) = documentGateExemptions(registeredDrops);
+		return TchRoundTripGate.EvaluateDocuments(before, after, exemptTypes, exemptHandles);
 	}
 
 	/// <summary>
