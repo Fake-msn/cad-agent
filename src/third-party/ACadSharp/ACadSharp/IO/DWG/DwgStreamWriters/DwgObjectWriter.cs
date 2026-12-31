@@ -48,6 +48,11 @@ internal partial class DwgObjectWriter : DwgSectionIO
 
 	private bool _tchWritebackResolved;
 
+	/// <summary>写侧无写出实现的对象（如 VisualStyle）原始字节直通提供器（CadAgent 补丁，非上游代码）。</summary>
+	private RawObjectWriteback _rawObjectWriteback;
+
+	private bool _rawObjectWritebackResolved;
+
 	private MemoryStream _msmain;
 
 	private Entity _next;
@@ -141,28 +146,24 @@ internal partial class DwgObjectWriter : DwgSectionIO
 
 	private bool isEntitySupported(Entity entity)
 	{
-		if (!entity.IsValid(CadFileFormat.DWG, this._version))
+		// CadAgent 补丁：丢弃判定与 DwgWriteDropPolicy 同源（写前闸复用同一判定，零漂移）
+		DwgWriteDropPolicy.EntityDropKind kind = DwgWriteDropPolicy.GetEntityDrop(
+			entity, this._version, this.WriteShapes, out string reason);
+
+		if (kind == DwgWriteDropPolicy.EntityDropKind.Invalid)
 		{
-			this.notify($"Invalid entity {entity.GetType().FullName} with handle {entity.Handle}", NotificationType.Warning);
+			this.notify(reason, NotificationType.Warning);
 			return false;
 		}
 
-		switch (entity)
+		if (kind == DwgWriteDropPolicy.EntityDropKind.Unsupported)
 		{
-			case UnknownEntity unknown:
-				// CadAgent 补丁：仅放行「旁路 TchRawPayload 有对应载荷」的 UnknownEntity（禁止整批放行）
-				return this.getTchPayload(unknown) != null;
-			case Shape:
-				return this.WriteShapes;
-			case TableEntity when !this.R2010Plus:
-			case Wall:
-			case MechanicalEntity:
-			case Surface:
-				this.notify($"Entity type not implemented {entity.GetType().FullName}", NotificationType.NotImplemented);
-				return false;
-			default:
-				return true;
+			this.notify(reason, NotificationType.NotImplemented);
+			return false;
 		}
+
+		// CadAgent 补丁：仅放行「旁路 TchRawPayload 有对应载荷」的 UnknownEntity（禁止整批放行）
+		return !(entity is UnknownEntity unknown) || this.getTchPayload(unknown) != null;
 	}
 
 	/// <summary>
@@ -191,22 +192,52 @@ internal partial class DwgObjectWriter : DwgSectionIO
 	}
 
 	/// <summary>
-	/// 天正未列实体（TCH_*/TDb*）：把读取期捕获的整段对象数据区（RawBytes）原样写回（CadAgent 补丁，非上游代码）。
-	/// 对象数据区口径与读侧 <c>captureTchPayload</c> 一致：自对象数据起点（MS/MC 之后）起 RawBytes.Length 字节，
-	/// 内含对象类型 + 公共实体数据 + 类数据（+ R2010+ 文本流 / 句柄流）。故只重写 MS（对象字节数）与
+	/// 取对象的原始字节直通载荷（CadAgent 补丁，非上游代码）：句柄在直通提供器中且类名与
+	/// 对象 <see cref="CadObject.ObjectName"/> 一致时返回载荷，否则 null；
+	/// 类名不一致抛异常 fail-closed（不允许把别类载荷硬写进去）。
+	/// </summary>
+	private TchRawPayload getRawObjectPayload(CadObject obj)
+	{
+		if (obj is null)
+			return null;
+
+		if (!this._rawObjectWritebackResolved)
+		{
+			this._rawObjectWritebackResolved = true;
+			this._rawObjectWriteback = RawObjectWriteback.For(this._document);
+		}
+
+		TchRawPayload payload = this._rawObjectWriteback?.Get(obj.Handle);
+		if (payload == null || payload.RawBytes == null || payload.RawBytes.Length == 0)
+			return null;
+
+		if (!string.Equals(obj.ObjectName, payload.DxfClassName, StringComparison.OrdinalIgnoreCase))
+		{
+			throw new InvalidOperationException(
+				$"raw object payload class mismatch: handle {obj.Handle:X} object '{obj.ObjectName}' payload '{payload.DxfClassName}'");
+		}
+
+		return payload;
+	}
+
+	/// <summary>
+	/// 原始字节直通写回（CadAgent 补丁，非上游代码）：把读取期捕获的整段对象数据区（RawBytes）原样写回。
+	/// 用于天正未列实体（TCH_*/TDb*）与写侧无写出实现的对象（如 VisualStyle）。
+	/// 对象数据区口径与读侧捕获一致：自对象数据起点（MS/MC 之后）起 RawBytes.Length 字节，
+	/// 内含对象类型 + 公共数据 + 类数据（+ R2010+ 文本流 / 句柄流）。故只重写 MS（对象字节数）与
 	/// R2010+ 的 MC（句柄流位长），数据区逐字节照抄。
 	/// </summary>
-	private void writeTchRawEntity(TchRawPayload payload)
+	private void writeRawObjectData(TchRawPayload payload)
 	{
 		byte[] raw = payload.RawBytes;
 		if (raw == null || raw.Length == 0)
-			throw new InvalidOperationException($"TCH payload handle {payload.Handle:X} has no raw object data");
+			throw new InvalidOperationException($"raw payload handle {payload.Handle:X} has no raw object data");
 
 		if (this.R2010Plus && payload.HandleStreamBits <= 0)
-			throw new InvalidOperationException($"TCH payload handle {payload.Handle:X} missing handle stream bit length (MC) for R2010+ writeback");
+			throw new InvalidOperationException($"raw payload handle {payload.Handle:X} missing handle stream bit length (MC) for R2010+ writeback");
 
 		if (this.Map.ContainsKey(payload.Handle))
-			throw new InvalidOperationException($"duplicate handle {payload.Handle} during TCH writeback");
+			throw new InvalidOperationException($"duplicate handle {payload.Handle} during raw writeback");
 
 		// 清空合并流缓冲（Main/Text/Handle），避免上一对象残留串入
 		this._writer.ResetStream();
@@ -345,7 +376,7 @@ internal partial class DwgObjectWriter : DwgSectionIO
 				TchRawPayload tchPayload = this.getTchPayload(e);
 				if (tchPayload != null)
 				{
-					this.writeTchRawEntity(tchPayload);
+					this.writeRawObjectData(tchPayload);
 				}
 				else
 				{
@@ -1125,9 +1156,19 @@ internal partial class DwgObjectWriter : DwgSectionIO
 	{
 		foreach (T entry in table)
 		{
-			if (!entry.IsValid(CadFileFormat.DWG, this._version))
+			// CadAgent 补丁：丢弃判定与 DwgWriteDropPolicy 同源（写前闸复用同一判定，零漂移）
+			DwgWriteDropPolicy.TableEntryDropKind dropKind = DwgWriteDropPolicy.GetTableEntryDrop(
+				entry, this._version, out string dropReason);
+
+			if (dropKind == DwgWriteDropPolicy.TableEntryDropKind.Invalid)
 			{
-				this.notify($"{entry.GetType().FullName} with name {entry.Name} is not valid for version {this._version}.", NotificationType.Warning);
+				this.notify(dropReason, NotificationType.Warning);
+				continue;
+			}
+
+			if (dropKind == DwgWriteDropPolicy.TableEntryDropKind.Unsupported)
+			{
+				this.notify(dropReason, NotificationType.NotImplemented);
 				continue;
 			}
 

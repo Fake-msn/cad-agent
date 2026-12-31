@@ -80,8 +80,20 @@ public class TchRoundTripGateSpecimenTests
 			this._output.WriteLine($"out snapshot: hist={outSnap.TypeHistogram.Count} types, handles={outSnap.Handles.Count}, texts={outSnap.TextValues.Count}");
 			Assert.NotEmpty(srcSnap.Handles);
 
-			TchGateResult docGate = TchRoundTripGate.EvaluateDocuments(srcSnap, outSnap);
-			this._output.WriteLine($"doc gate: passed={docGate.Passed} failures={docGate.Failures.Count} notes={docGate.Notes.Count}");
+			// 对象层对账：视觉样式走原始字节直通、尺寸关联走写侧写出，均不得再丢；
+			// 不给任何豁免即须全等（登记放行机制在无丢失时不应被触发）。
+			Assert.Empty(outcome.Dropped);
+			TchGateResult strictGate = TchRoundTripGate.EvaluateDocuments(srcSnap, outSnap);
+			this._output.WriteLine($"strict doc gate: passed={strictGate.Passed} failures={strictGate.Failures.Count}");
+			Assert.True(strictGate.Passed, string.Join("; ", strictGate.Failures.Take(5)));
+			Assert.Empty(strictGate.Failures);
+
+			TchGateResult docGate = TchRoundTripGate.EvaluateDocuments(
+				srcSnap,
+				outSnap,
+				outcome.Dropped.Select(d => d.TypeFullName).ToList(),
+				outcome.Dropped.SelectMany(d => d.CollateralHandles).ToList());
+			this._output.WriteLine($"doc gate: passed={docGate.Passed} failures={docGate.Failures.Count} notes={docGate.Notes.Count} dropped={outcome.Dropped.Count}");
 			Assert.True(docGate.Passed, string.Join("; ", docGate.Failures.Take(5)));
 			Assert.Empty(docGate.Failures);
 			Assert.Empty(docGate.Notes); // AC1024+ 文本值强等，无记录项
@@ -235,8 +247,17 @@ public class TchRoundTripGateSpecimenTests
 			this._output.WriteLine($"out snapshot: hist={outSnap.TypeHistogram.Count} types, handles={outSnap.Handles.Count}, texts={outSnap.TextValues.Count}");
 			Assert.NotEmpty(srcSnap.Handles);
 
-			TchGateResult docGate = TchRoundTripGate.EvaluateDocuments(srcSnap, outSnap);
-			this._output.WriteLine($"doc gate: passed={docGate.Passed} failures={docGate.Failures.Count} notes={docGate.Notes.Count}");
+			// 对象层对账：视觉样式（原始字节直通）与尺寸关联（写侧写出）均不得再丢；不给豁免即须全等
+			Assert.Empty(outcome.Dropped);
+			TchGateResult strictGate = TchRoundTripGate.EvaluateDocuments(srcSnap, outSnap);
+			Assert.True(strictGate.Passed, string.Join("; ", strictGate.Failures.Take(5)));
+
+			TchGateResult docGate = TchRoundTripGate.EvaluateDocuments(
+				srcSnap,
+				outSnap,
+				outcome.Dropped.Select(d => d.TypeFullName).ToList(),
+				outcome.Dropped.SelectMany(d => d.CollateralHandles).ToList());
+			this._output.WriteLine($"doc gate: passed={docGate.Passed} failures={docGate.Failures.Count} notes={docGate.Notes.Count} dropped={outcome.Dropped.Count}");
 			foreach (string note in docGate.Notes)
 			{
 				this._output.WriteLine("  note: " + note);

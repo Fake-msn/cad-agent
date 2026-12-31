@@ -1,8 +1,10 @@
 ﻿using CSUtilities.Text;
 using System.Text;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using ACadSharp.Classes;
 using ACadSharp.Entities;
 using ACadSharp.Tables;
 
@@ -42,7 +44,14 @@ namespace ACadSharp.IO
 		{
 			this._document.UpdateImageReactors();
 
-			this._document.UpdateDxfClasses(this.Configuration.ResetDxfClasses);
+			if (this.Configuration.PreserveClassNumbers)
+			{
+				this.updateDxfClassesPreservingClassNumbers();
+			}
+			else
+			{
+				this._document.UpdateDxfClasses(this.Configuration.ResetDxfClasses);
+			}
 
 			if (this.Configuration.UpdateDimensionsInModel)
 			{
@@ -63,6 +72,42 @@ namespace ACadSharp.IO
 			}
 
 			this._encoding = this.getListedEncoding(this._document.Header.CodePage);
+		}
+
+		/// <summary>
+		/// CadAgent 补丁（非上游代码）：保留源类号地更新 DXF 类——实例计数照常更新，
+		/// 但类号不被 <see cref="DxfClassCollection.ResetClassNumbers"/> 按插入顺序重排。
+		/// 新增类若与保留类号冲突 → 抛异常 fail-closed（写侧中止，不产出非法类表）。
+		/// </summary>
+		private void updateDxfClassesPreservingClassNumbers()
+		{
+			var sourceNumbers = new Dictionary<string, short>(StringComparer.OrdinalIgnoreCase);
+			foreach (DxfClass item in this._document.Classes)
+			{
+				sourceNumbers[item.DxfName] = item.ClassNumber;
+			}
+
+			this._document.UpdateDxfClasses(this.Configuration.ResetDxfClasses);
+
+			foreach (DxfClass item in this._document.Classes)
+			{
+				if (sourceNumbers.TryGetValue(item.DxfName, out short number))
+				{
+					item.ClassNumber = number;
+				}
+			}
+
+			var seen = new Dictionary<short, string>();
+			foreach (DxfClass item in this._document.Classes)
+			{
+				if (seen.TryGetValue(item.ClassNumber, out string? other))
+				{
+					throw new InvalidOperationException(
+						$"PreserveClassNumbers: 类号冲突 {item.ClassNumber}（{other} 与 {item.DxfName}），拒绝写出非法类表");
+				}
+
+				seen[item.ClassNumber] = item.DxfName;
+			}
 		}
 
 		protected Encoding getListedEncoding(string codePage)

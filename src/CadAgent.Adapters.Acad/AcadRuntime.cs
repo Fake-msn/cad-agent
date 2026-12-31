@@ -1320,6 +1320,35 @@ public sealed partial class AcadRuntime : ICadRuntime
         { throw new CadRuntimeException($"EntityCount 失败: {ex.Message}", ex); }
     });
 
+    /// <summary>
+    /// 句柄抽样对账（门禁③ 判据补强）：逐个句柄查 <c>Document.HandleToObject</c>（AutoCAD ActiveX），
+    /// 返回可解析的句柄子集；句柄不存在计为未命中（由调用方 fail-closed 阻断）。
+    /// </summary>
+    public IReadOnlyList<ulong> ResolveHandles(IReadOnlyList<ulong> handles) => Run<IReadOnlyList<ulong>>(() =>
+    {
+        if (_doc == null) throw new CadRuntimeException("无打开的图纸");
+        if (handles == null || handles.Count == 0) return Array.Empty<ulong>();
+
+        var found = new List<ulong>(handles.Count);
+        foreach (ulong handle in handles)
+        {
+            string hex = handle.ToString("X");
+            try
+            {
+                object? obj = RetryBusy<object?>(() => _doc.HandleToObject(hex));
+                if (obj != null)
+                {
+                    found.Add(handle);
+                }
+            }
+            catch (Exception ex) when (ex is not CadRuntimeException)
+            {
+                // 句柄不存在/无法解析 → 未命中；忙拒绝已在 RetryBusy 内重试
+            }
+        }
+        return found;
+    });
+
     // ---- 底图化（--bind）：图层读改（Task 5）----
     // COM 属性名真机核定（2026-12-16 Get-Member，AutoCAD 2014 R19.1）：LayerOn/Freeze/
     // Plottable/Color/Delete 与 spec 语义一一对应（brief 的 Plot=探测实名 Plottable，语义不动：

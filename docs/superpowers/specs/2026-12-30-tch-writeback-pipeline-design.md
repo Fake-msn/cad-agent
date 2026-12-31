@@ -266,3 +266,104 @@ Gate 0 全部通过才进实现；任一项不过按 §9 停损/翻转。
 ### 12.4 可改字段命中率实测（Task 6 数字，本任务未改）
 
 s1 1634/2302（71.0%）、s3 1990/2004（99.3%）、elec-01 49/55（89.1%）；系统性不可改唯一来源为 `origin.z`（三标本全 `Selector=2` 压缩零），另 s3 有 14/136 条 `dir` 为 `Selector=2`；AC1027 加密路 dir/off/segment 无 span（仅 AC1018 纳入）。详见 `task-6-report.md` §4。
+
+## 13 隐患收口波（2026-12-31，P1 之后；只追加，不改写 §0–§12）
+
+触发：复盘 P1 的 13 条 Rulings 时发现四条隐患，逐条落到代码核对后由一次性探针（9 个标本读→写→读回）量化。
+证据：`outputs/tch-writeback-acceptance/hazards/report.md`（gitignored）。
+
+### 13.1 探针实测（修复前）
+
+| 现象 | 实测 |
+|---|---|
+| 对象层静默丢失（门禁② 全绿、Ok=true） | s1：EvaluationGraph 2、BlockRepresentationData 2、DynamicBlockPurgePreventer 5、动态块子对象 31、VisualStyle 25；s3：BlockRepresentationData 240、DimensionAssociation 6、EvaluationGraph 8、动态块子对象 45、VisualStyle 3、CadDictionary 1333→1330、XRecord 703→700；notext 另 Layer 455→454 |
+| 写侧可挽回项 | 打开 `WriteDynamicBlockData` + `WriteShapes` 后动态块全套挽回，s1/s3 读回无损坏；仅剩 VisualStyle / DimensionAssociation / AC1018 TableEntity / 连带字典与 XRecord |
+| 写侧丢弃实体 | extra-notext（AC1018）含 `TableEntity=8` 被丢，门禁② 报 `doc-type-histogram-differs`（报错指向门禁而非根因） |
+| AC1018 文本差异 | s2/s3/jt19 门禁② `notes=[]` → 本语料无实际文本有损（机制缺失仍需补） |
+| `IsValid=false` 分支 | 9 个标本全部 0 命中 |
+
+### 13.2 政策（用户裁定）
+
+- **内容级丢失必拒**：整实体 / 整表 / 整对象 / 表条目丢失 → 写前闸 fail-closed，点名层级、类型与句柄，不产出目标文件。
+- **装饰/关联性有损登记放行**：仅 `ACadSharp.Objects.VisualStyle` 与 `ACadSharp.Objects.DimensionAssociation`；放行但强制把实际丢弃清单（含归属连带句柄）写进 `TchWritebackOutcome.Dropped`，不允许静默。
+- **动态块与 Shape 默认写出**：写侧配置 `WriteDynamicBlockData=true`、`WriteShapes=true`，写前闸与写侧共用同一份配置。
+
+### 13.3 修复
+
+1. **写侧丢弃判定同源化**：新增 `ACadSharp.IO.DwgWriteDropPolicy`（vendored 补丁），把 `DwgObjectWriter` 的三条丢弃分支（`isEntitySupported` / `skipEntry` / `writeEntries`）提取为纯函数，写侧与写前闸共用；`CadDocument` 增 internal `AllCadObjects`。重构前后 9 个标本的丢弃集合、计数与失败原因逐项一致。
+2. **写前闸（写侧丢弃闸）**：`TchWritebackService.findWriteSideDrops` 枚举实体 / 非图形对象 / 表条目，按 `TchWritebackLossPolicy` 分类；硬拒项 fail-closed，登记项进 `outcome.Dropped`。
+3. **门禁② 补对象层对账**：`TchDocumentSnapshot.Objects`（非实体对象 `类型全名|句柄|名称`）强等；登记放行类型与**归属连带句柄**（被丢对象的扩展字典及其条目，递归）豁免，无法归属的缺失一律判 `doc-object-set-differs`。
+4. **门禁观察项可见**：`TchWritebackOutcome.Notes` 回传门禁①② 的非判定观察项（成功路径亦回传），消除「只记录 = 只丢弃」。
+5. **源文件只读护栏改内容级**：`isSameContent`（源与输出 SHA256 相同即判同一文件）在最早点拦截，覆盖符号链接 / 目录 junction / 8.3 短名 / 副本等路径字符串比较挡不住的别名。
+6. **门禁③ 不得静默降级**：新增 `TchLiveGateState`（`NotInjected` / `Verified` / `Rejected`）随结果回传；新增交付入口 `WriteForDelivery`，未注入 `liveVerify` 即 fail-closed。
+
+### 13.4 对 §12.3 的覆盖关系
+
+- §12.3-6（AC1018 文本只记 Notes 不判失败）：**仍不判失败**，但 Notes 现随 `outcome.Notes` 回传调用方（不再在服务边界被丢弃）。
+- §12.3-8（门禁② 口径）：对象层现已覆盖；**类表仍未覆盖**（措辞以本节为准）。
+- §12.3-9（门禁③ opt-in）：库级调用仍为 opt-in，但结果明示 `LiveGate=NotInjected`；交付必须走 `WriteForDelivery`（未注入即阻断）。
+
+### 13.5 本波新增残差
+
+1. **连带归属按扩展字典归属判定**：若某连带对象同时被存活对象引用，豁免可能掩盖该存活对象的损失（未做引用图分析）。
+2. **表条目层丢弃分支当前不可达**：ACadSharp 表条目对 DWG 恒有效（Invalid 分支不可达），且无第 10 种表条目类型（Unsupported 分支无真实类型）；extra-notext 的 `Layer 455→454` 根因未定位，现由门禁② 对象层 fail-closed 兜住。
+3. **对象枚举基于文档注册表**（`_cadObjects`）：实测覆盖表条目与字典，但未对「注册表遗漏」做显式表枚举兜底。
+4. **符号链接护栏用例本机无权限跳过**；内容级护栏由「字节相同副本」用例证明。
+5. **Shape 写出未在含 Shape 的真实标本上验证**（本语料 0 个 Shape）。
+6. **extra-arch1p 写回仍不可用**：写后 498 条 TCH 载荷缺失（门禁① fail-closed），根因未定位。
+7. **登记放行意味着交付图会丢 VisualStyle / DimensionAssociation**：调用方必须读 `outcome.Dropped` 自行判断是否接受。
+
+## 14 残差收口波（2026-12-31；只追加，不改写 §0–§13）
+
+依据用户裁定「三条残差按建议执行（②-A/②-D → ①-C → ①-A → ②-B → ③，含各条结尾建议）」。
+
+### 14.1 三条残差的根因（实测）
+
+| 残差 | 根因（实测） |
+|---|---|
+| arch1p 门禁① 498 项失败 | `CadWriterBase.Write()` 每次写出前调 `CadDocument.UpdateDxfClasses(...)`，其内部**无条件** `Classes.ResetClassNumbers()`（`DxfClassCollection` 按字典插入顺序把类号重排为 500..N）。TCH 载荷按字节原样写回（内嵌源类号），重排后文件类表与对象内类号错位：读回时对象被映射到别的类 —— 97 条映射到已知类型解析失败被丢弃（`missing`），401 条映射到别的未列类（类名被改，`unmodified-changed`）。s1/s3 类号本就与插入顺序一致（重排为恒等）故未暴露。决定性实验：临时禁掉重置后 arch1p identity `ok=True 3257/3257`（改动已还原）。 |
+| VisualStyle / DimensionAssociation 被丢 | `DimensionAssociation` 写侧**已有** `writeDimensionAssociation`（与读侧 `readDimensionAssociation` 对称）只是被 `skipEntry` 挡住；`VisualStyle` 写侧**无**写出实现。二者被无条件跳过。 |
+| 门禁③ 无 Verified 证据 | `AcadRuntime` 自启实例 + `VendorGuard.EnsureNoForeignInstance`（存在任何 `acad` 进程即拒绝），此前既有 acad.exe（他人会话）在跑 → 必然阻断；判据仅「不弹修复框 + 计数守恒」，无逐对象证据。 |
+
+### 14.2 本波修复
+
+1. **①-C/①-A 类号不变量**：`CadWriterConfiguration.PreserveClassNumbers`（vendored 开关，默认 false 保持上游行为；启用时保留源类号、新增类撞号即抛异常 fail-closed）与 `CadWriterBase.updateDxfClassesPreservingClassNumbers`；写前闸 `validateClassNumbers`（源类号必须唯一且 ≥500；未启用保留且重排会改类号时 fail-closed 并说明原因）；门禁② 增 `TchDocumentSnapshot.ClassNumbers`（`DxfName=ClassNumber` 强等，失败码 `doc-class-numbers-differ`）；写回配置默认启用保留。
+2. **②-A DimensionAssociation 写出**：从写侧跳过表移除（`DwgWriteDropPolicy.GetObjectDrop` 不再列它）；门禁② 对象层为其加**字段指纹**（`|fp=...`，只覆盖 DWG 往返承载字段：`AssociativityFlags` / `IsTransSpace` / `RotatedDimensionType` / `Dimension` 句柄 / 四点引用 `ObjectOsnapType`+`Geometry` 句柄），同句柄字段不同即报 `doc-object-fields-differ`。
+3. **②-B VisualStyle 原始字节直通**：读侧 `DwgWriteDropPolicy.IsRawPassthroughClass`（目前仅 `VISUALSTYLE`）判定 → `captureRawObjectPayload` 捕获对象数据区 + 三流位长 → `DwgReader.RawObjectPayloads`/`RawObjects`；写侧 `RawObjectWriteback` 提供器（按文档弱关联）+ `writeRawObjectData`；`writeObject` 直通时补扩展字典入队（`obj.XDictionary`，否则字典与其条目连带丢失）；`GetObjectDrop` 增 `rawPassthroughAvailable`。
+4. **②-D 交付显式确认**：`WriteForDelivery(..., allowRegisteredLoss = false)`；`describeUnacknowledgedRegisteredLoss` 在写前拦截并回传 `Dropped`（未确认即 fail-closed、不产出目标文件）。
+5. **③ 判据补强 + 证据**：`TchLiveBaseline.SampledHandles`（模型空间句柄抽样：UnknownEntity ≤32 + 常规实体 ≤32，按句柄排序均匀取）+ `ITchLiveCadSession.ResolveHandles`（`Document.HandleToObject` 逐句柄可解析）+ `Verify` 判据 3（抽样命中率 <100% 即阻断）。真机实跑（AutoCAD 2017）：`Verify_RealAutoCad_NoRepairDialog_CountsPreserved` 通过（35 s，无修复框、计数守恒、抽样全命中）；交付全链路 `WriteForDelivery` → `ok=True liveGate=Verified written=3474/3474 dropped=0`（产物 `outputs/tch-writeback-acceptance/hazards/live-delivered-s3.dwg`，1435677 字节）。
+
+### 14.3 门禁与测试
+
+- 新增 `TchClassNumberGateTests`、`TchObjectPassthroughTests`；更新 `DwgWriteDropPolicyTests`、`TchWriteSideDropGateTests`、`TchRoundTripGateSpecimenTests`、`TchWritebackDeliveryGateTests`、`TchLiveVerifierTests`。
+- 全量门禁结果见 `outputs/tch-writeback-acceptance/hazards/final-gate3.log`（收口时回填数字，见 §14.5）。
+
+### 14.4 本波后仍存在的残差
+
+1. 类号保留只校验「唯一且 ≥500」；源类号 <500 或重复 → 写前闸 fail-closed（不写崩，但该类文件仍不可写回）。
+2. VisualStyle 直通依赖读侧捕获：读取后由调用方新增的 VisualStyle 无捕获 → 仍按 Unsupported → 写前闸 HardReject（fail-closed）。
+3. 直通对象只补扩展字典入队；其 reactor 引用对象仍由各自 owner 写出（与本波前相同）。
+4. 字段指纹只覆盖 DimensionAssociation；其余对象仍为「类型+句柄+名称」存在性对账。
+5. 门禁③ 句柄抽样上限 64（UnknownEntity 32 + 其他 32），非全量逐句柄；`HandleToObject` 未命中即阻断。
+
+### 14.5 全量门禁（收口实测）
+
+`dotnet test CadAgent.sln`（最终代码树；日志 `outputs/tch-writeback-acceptance/hazards/final-gate3.log`，`FINAL_GATE_EXIT=0`）：
+
+| 项目 | 通过 | 失败 | 跳过 |
+|---|---|---|---|
+| Core | 1262 | 0 | 0 |
+| Data | 1971 | 0 | 7 |
+| View | 927 | 0 | 3 |
+| Cli | 615 | 0 | 14 |
+| Adapters.Acad | 226 | 0 | 25 |
+| Acceptance | 194 | 0 | 0 |
+| PerfBaseline | 98 | 0 | 0 |
+| TArchBridge | 76 | 0 | 0 |
+| Llm | 43 | 0 | 0 |
+| Report | 31 | 0 | 0 |
+| Adapters.Zwcad | 16 | 0 | 0 |
+| **合计** | **5459** | **0** | **49** |
+
+- 较上一波基线（5436 / 0 / 49）：**+23 通过、跳过不变**。新增测试文件：`TchClassNumberGateTests`、`TchObjectPassthroughTests`；既有用例扩充：`DwgWriteDropPolicyTests`、`TchRoundTripGateObjectLayerTests`、`TchWritebackDeliveryGateTests`、`TchLiveVerifierTests`、`TchWriteSideDropGateTests`、`TchRoundTripGateSpecimenTests`。
+- Data 的 7 条跳过 = 既有 6 条标本/语料缺席 + 符号链接用例本机无权限；Acad 25 条与 Cli 14 条为既有真机/标本缺席跳过，与本波无关。

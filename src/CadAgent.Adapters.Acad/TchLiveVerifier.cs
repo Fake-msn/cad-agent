@@ -12,7 +12,14 @@ namespace CadAgent.Adapters.Acad;
 /// <paramref name="EntityCount"/> = 模型空间实体数（与 AutoCAD COM <c>ModelSpace().Count</c> 同口径）；
 /// <paramref name="UnknownEntityCount"/> = 其中未知图元数（TCH 对象在 ACadSharp 里为 UnknownEntity）。
 /// </summary>
-internal sealed record TchLiveBaseline(int EntityCount, int UnknownEntityCount);
+internal sealed record TchLiveBaseline(int EntityCount, int UnknownEntityCount)
+{
+    /// <summary>
+    /// 句柄抽样（判据补强）：模型空间实体句柄抽样（含天正 UnknownEntity 与常规实体，上限 64 个），
+    /// 真机打开后必须逐个可在文档数据库内解析（<c>Document.HandleToObject</c>），证明对象真的进了真机文档。
+    /// </summary>
+    public IReadOnlyList<ulong> SampledHandles { get; init; } = Array.Empty<ulong>();
+}
 
 /// <summary>
 /// 写回 P1 Task 7：门禁③（真机验证门，spec §6.1 ③ / §6.3）。
@@ -57,6 +64,9 @@ public static class TchLiveVerifier
 
         /// <summary>COM 模型空间实体数（<c>ModelSpace().Count</c>）。</summary>
         int EntityCount();
+
+        /// <summary>句柄抽样对账：返回给定句柄中在真机文档内可解析（<c>HandleToObject</c>）的子集。</summary>
+        IReadOnlyList<ulong> ResolveHandles(IReadOnlyList<ulong> handles);
 
         /// <summary>关闭文档（不存盘）。</summary>
         void Close();
@@ -216,6 +226,23 @@ public static class TchLiveVerifier
                 return TchLiveVerdict.Failed(notes, actual);
             }
 
+            // 判据 3（句柄抽样对账）：抽样句柄必须逐个在真机文档内可解析（HandleToObject），
+            // 证明天正对象（UnknownEntity）与常规实体都真的进了 AutoCAD 的文档数据库（计数守恒之外的逐对象证据）。
+            if (baseline.SampledHandles.Count > 0)
+            {
+                IReadOnlyList<ulong> resolved = session.ResolveHandles(baseline.SampledHandles)
+                    ?? Array.Empty<ulong>();
+                var resolvedSet = new HashSet<ulong>(resolved);
+                List<ulong> missingHandles = baseline.SampledHandles.Where(h => !resolvedSet.Contains(h)).ToList();
+                notes.Add($"句柄抽样对账：{baseline.SampledHandles.Count - missingHandles.Count}/{baseline.SampledHandles.Count} 命中");
+                if (missingHandles.Count > 0)
+                {
+                    notes.Add(
+                        $"门禁③：句柄抽样缺失 {missingHandles.Count} 个（样例 {string.Join(",", missingHandles.Take(5).Select(h => h.ToString("X")))}）→ 阻断交付");
+                    return TchLiveVerdict.Failed(notes, actual);
+                }
+            }
+
             notes.Add("门禁③通过：打开无修复框且实体计数守恒");
             return TchLiveVerdict.Passed(actual, notes);
         }
@@ -314,21 +341,59 @@ public static class TchLiveVerifier
         return hits;
     }
 
-    /// <summary>默认基线：我方读侧（KeepUnknownEntities）读文件自身，统计模型空间实体数与未知图元数。</summary>
-    private static TchLiveBaseline? DefaultBaselineReader(string dwgPath)
+    /// <summary>
+    /// 默认基线：我方读侧（KeepUnknownEntities）读文件自身，统计模型空间实体数与未知图元数，
+    /// 并给出句柄抽样（天正 UnknownEntity 与常规实体各最多 32 个，按句柄排序后均匀取）。
+    /// internal 以便单测钉住抽样口径（不触达 COM）。
+    /// </summary>
+    internal static TchLiveBaseline? DefaultBaselineReader(string dwgPath)
     {
         using var reader = new DwgReader(dwgPath);
         reader.Configuration = new DwgReaderConfiguration { KeepUnknownEntities = true };
         CadDocument doc = reader.Read();
         int total = 0;
         int unknown = 0;
+        var unknownHandles = new List<ulong>();
+        var otherHandles = new List<ulong>();
         foreach (Entity entity in doc.Entities)
         {
             total++;
             if (entity is UnknownEntity)
+            {
                 unknown++;
+                unknownHandles.Add(entity.Handle);
+            }
+            else
+            {
+                otherHandles.Add(entity.Handle);
+            }
         }
-        return new TchLiveBaseline(total, unknown);
+
+        unknownHandles.Sort();
+        otherHandles.Sort();
+        var sampled = new List<ulong>();
+        addSpread(sampled, unknownHandles, 32);
+        addSpread(sampled, otherHandles, 32);
+        return new TchLiveBaseline(total, unknown) { SampledHandles = sampled };
+    }
+
+    /// <summary>从有序句柄列表均匀取不超过 <paramref name="max"/> 个（用于句柄抽样对账）。</summary>
+    private static void addSpread(List<ulong> target, IReadOnlyList<ulong> source, int max)
+    {
+        if (source.Count == 0)
+            return;
+        int take = Math.Min(max, source.Count);
+        if (source.Count <= take)
+        {
+            target.AddRange(source);
+            return;
+        }
+
+        double step = (double)source.Count / take;
+        for (int i = 0; i < take; i++)
+        {
+            target.Add(source[(int)(i * step)]);
+        }
     }
 
     /// <summary>
@@ -416,6 +481,18 @@ public static class TchLiveVerifier
             if (runtime is null)
                 throw new CadRuntimeException("无打开的图纸");
             return runtime.EntityCount();
+        }
+
+        public IReadOnlyList<ulong> ResolveHandles(IReadOnlyList<ulong> handles)
+        {
+            AcadRuntime? runtime;
+            lock (_sync)
+            {
+                runtime = _runtime;
+            }
+            if (runtime is null)
+                throw new CadRuntimeException("无打开的图纸");
+            return runtime.ResolveHandles(handles);
         }
 
         public void Close()

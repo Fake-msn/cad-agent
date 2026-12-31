@@ -1,0 +1,158 @@
+using ACadSharp;
+using ACadSharp.IO;
+using CadAgent.Core.Cad.Tarch;
+using CadAgent.Data.Tests.Tarch;
+using Xunit;
+
+namespace CadAgent.Data.Tests.Writeback;
+
+/// <summary>
+/// 门禁② 对象层对账：非实体对象（表条目 / 字典 / XRecord / 视觉样式 / 动态块对象等）
+/// 的「类型+句柄+名称」集合必须写前写后强等；仅登记放行的有损类型可豁免。
+/// 补齐前门禁② 只覆盖实体，对象层静默丢失不可见。
+/// </summary>
+public class TchRoundTripGateObjectLayerTests
+{
+    private static TchDocumentSnapshot Empty(ACadVersion version) => new TchDocumentSnapshot(
+        version,
+        new Dictionary<string, int>(),
+        Array.Empty<ulong>(),
+        Array.Empty<string>());
+
+    [Fact]
+    public void EvaluateDocuments_ObjectSetDiffers_FailsWithObjectCode()
+    {
+        var before = Empty(ACadVersion.AC1027) with
+        {
+            Objects = new[] { "ACadSharp.Objects.VisualStyle|1|", "ACadSharp.Tables.Layer|2|0" },
+        };
+        var after = Empty(ACadVersion.AC1027) with
+        {
+            Objects = new[] { "ACadSharp.Objects.VisualStyle|1|" },
+        };
+
+        TchGateResult result = TchRoundTripGate.EvaluateDocuments(before, after);
+
+        Assert.False(result.Passed);
+        Assert.Contains(result.Failures, f => f.Contains("doc-object-set-differs", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void EvaluateDocuments_ObjectDiffInExemptType_FailsWithoutExemption_PassesWithIt()
+    {
+        var before = Empty(ACadVersion.AC1027) with
+        {
+            Objects = new[] { "ACadSharp.Objects.VisualStyle|1|", "ACadSharp.Tables.Layer|2|0" },
+        };
+        var after = Empty(ACadVersion.AC1027) with
+        {
+            Objects = new[] { "ACadSharp.Tables.Layer|2|0" },
+        };
+
+        TchGateResult strict = TchRoundTripGate.EvaluateDocuments(before, after);
+        Assert.False(strict.Passed);
+        Assert.Contains(strict.Failures, f => f.Contains("doc-object-set-differs", StringComparison.Ordinal));
+
+        TchGateResult exempted = TchRoundTripGate.EvaluateDocuments(
+            before, after, new[] { "ACadSharp.Objects.VisualStyle" });
+        Assert.True(exempted.Passed, string.Join("; ", exempted.Failures));
+    }
+
+    [Fact]
+    public void EvaluateDocuments_ObjectSetEqual_Passes()
+    {
+        var objects = new[] { "ACadSharp.Objects.VisualStyle|1|", "ACadSharp.Tables.Layer|2|0" };
+        var before = Empty(ACadVersion.AC1027) with { Objects = objects };
+        var after = Empty(ACadVersion.AC1027) with { Objects = objects.Reverse().ToArray() };
+
+        TchGateResult result = TchRoundTripGate.EvaluateDocuments(before, after);
+
+        Assert.True(result.Passed, string.Join("; ", result.Failures));
+    }
+
+    /// <summary>
+    /// 对象层字段级对账：同句柄同类型但字段指纹不同（写侧字段有损）必须判失败，
+    /// 不能只靠「类型+句柄+名称」的存在性检查放行。
+    /// </summary>
+    [Fact]
+    public void EvaluateDocuments_ObjectFieldsDiffer_FailsWithFieldCode()
+    {
+        var before = Empty(ACadVersion.AC1027) with
+        {
+            Objects = new[] { "ACadSharp.Objects.DimensionAssociation|2A||fp=flags=FirstPointReference;dim=10" },
+        };
+        var after = Empty(ACadVersion.AC1027) with
+        {
+            Objects = new[] { "ACadSharp.Objects.DimensionAssociation|2A||fp=flags=None;dim=10" },
+        };
+
+        TchGateResult result = TchRoundTripGate.EvaluateDocuments(before, after);
+
+        Assert.False(result.Passed);
+        Assert.Contains(result.Failures, f => f.Contains("doc-object-fields-differ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void EvaluateDocuments_ObjectFieldsEqual_Passes()
+    {
+        const string entry = "ACadSharp.Objects.DimensionAssociation|2A||fp=flags=FirstPointReference;dim=10";
+        var before = Empty(ACadVersion.AC1027) with { Objects = new[] { entry } };
+        var after = Empty(ACadVersion.AC1027) with { Objects = new[] { entry } };
+
+        TchGateResult result = TchRoundTripGate.EvaluateDocuments(before, after);
+
+        Assert.True(result.Passed, string.Join("; ", result.Failures));
+    }
+
+    [Fact]
+    public void Snapshot_DefaultDocument_ContainsNonEntityObjectsOnly()
+    {
+        var doc = new CadDocument(ACadVersion.AC1027);
+
+        TchDocumentSnapshot snapshot = TchRoundTripGate.Snapshot(doc);
+
+        Assert.NotEmpty(snapshot.Objects);
+        Assert.Contains(snapshot.Objects, o => o.StartsWith("ACadSharp.Tables.Layer|", StringComparison.Ordinal));
+        Assert.DoesNotContain(snapshot.Objects, o => o.StartsWith("ACadSharp.Entities.", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// 真实标本的反向验证：用上游默认写侧配置（动态块数据关闭）整文件重写 s1，
+    /// 动态块对象被丢弃 → 对象层对账必须变红（证明该门禁对真实对象层丢失有判别力）。
+    /// </summary>
+    [SkippableFact]
+    public void EvaluateDocuments_S1_PlainWriteWithoutDynamicFlag_FailsOnObjectLayer()
+    {
+        string? src = TarchSpecimens.ArchS1();
+        Skip.If(src is null, "标本不在场");
+
+        CadDocument source;
+        using (var reader = new DwgReader(src!))
+        {
+            reader.Configuration = new DwgReaderConfiguration { KeepUnknownEntities = true };
+            source = reader.Read();
+        }
+
+        string plain = Path.Combine(Path.GetTempPath(), $"tch-objgate-{Guid.NewGuid():N}.dwg");
+        try
+        {
+            using (var fs = File.Create(plain))
+            {
+                new DwgWriter(fs, source).Write(); // 上游默认配置：WriteDynamicBlockData=false
+            }
+
+            using var verify = new DwgReader(plain);
+            verify.Configuration = new DwgReaderConfiguration { KeepUnknownEntities = true };
+            CadDocument output = verify.Read();
+
+            TchGateResult result = TchRoundTripGate.EvaluateDocuments(
+                TchRoundTripGate.Snapshot(source), TchRoundTripGate.Snapshot(output));
+
+            Assert.Contains(result.Failures, f => f.Contains("doc-object-set-differs", StringComparison.Ordinal));
+        }
+        finally
+        {
+            File.Delete(plain);
+        }
+    }
+}

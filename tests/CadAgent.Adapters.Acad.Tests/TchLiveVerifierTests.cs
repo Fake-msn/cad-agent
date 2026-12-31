@@ -46,6 +46,7 @@ public class TchLiveVerifierTests : IDisposable
         public int Count { get; init; }
         public Exception? OpenThrows { get; init; }
         public ManualResetEventSlim? OpenGate { get; init; }
+        public Func<IReadOnlyList<ulong>, IReadOnlyList<ulong>> Resolve { get; init; } = handles => handles;
 
         public bool OpenCalled { get; private set; }
         public bool CloseCalled { get; private set; }
@@ -60,6 +61,8 @@ public class TchLiveVerifierTests : IDisposable
         }
 
         public int EntityCount() => Count;
+
+        public IReadOnlyList<ulong> ResolveHandles(IReadOnlyList<ulong> handles) => this.Resolve(handles);
 
         public void Close() => CloseCalled = true;
 
@@ -101,6 +104,8 @@ public class TchLiveVerifierTests : IDisposable
         }
 
         public int EntityCount() => Count;
+
+        public IReadOnlyList<ulong> ResolveHandles(IReadOnlyList<ulong> handles) => handles;
 
         public void Close()
         {
@@ -545,6 +550,61 @@ public class TchLiveVerifierTests : IDisposable
             File.Delete(tmpSrc);
             if (File.Exists(tmpOut)) File.Delete(tmpOut);
         }
+    }
+
+    // —— 判据补强：句柄抽样对账（天正对象/常规实体句柄必须在真机文档中可解析）——
+
+    [Fact]
+    public void Verify_SampledHandlesAllResolved_Passes()
+    {
+        var fake = new FakeSession { Count = 5 };
+        string dwg = SetupSeams(fake, new TchLiveBaseline(5, 2) { SampledHandles = new ulong[] { 0x10, 0x20 } });
+
+        TchLiveVerdict verdict = TchLiveVerifier.Verify(dwg, TimeSpan.FromSeconds(5));
+
+        Assert.True(verdict.Verified, string.Join("；", verdict.Notes));
+        Assert.Contains(verdict.Notes, n => n.Contains("句柄抽样对账", StringComparison.Ordinal));
+        Assert.Contains(verdict.Notes, n => n.Contains("2/2", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Verify_SampledHandleMissing_FailsClosed()
+    {
+        var fake = new FakeSession
+        {
+            Count = 5,
+            Resolve = handles => handles.Where(h => h != 0x20UL).ToArray(),
+        };
+        string dwg = SetupSeams(fake, new TchLiveBaseline(5, 2) { SampledHandles = new ulong[] { 0x10, 0x20 } });
+
+        TchLiveVerdict verdict = TchLiveVerifier.Verify(dwg, TimeSpan.FromSeconds(5));
+
+        Assert.False(verdict.Verified);
+        Assert.True(verdict.Blocked);
+        Assert.Contains(verdict.Notes, n => n.Contains("句柄抽样缺失", StringComparison.Ordinal));
+        Assert.Contains(verdict.Notes, n => n.Contains("20", StringComparison.Ordinal));
+    }
+
+    /// <summary>默认基线必须给出非空句柄抽样（含天正 UnknownEntity 与常规实体），且全部来自模型空间。</summary>
+    [SkippableFact]
+    public void DefaultBaselineReader_SamplesModelSpaceHandles_IncludingUnknownEntities()
+    {
+        string? src = TarchSpecimens.ArchS1();
+        Skip.If(src is null, "标本不在场");
+
+        TchLiveBaseline? baseline = TchLiveVerifier.DefaultBaselineReader(src!);
+
+        Assert.NotNull(baseline);
+        Assert.NotEmpty(baseline!.SampledHandles);
+        Assert.True(baseline.SampledHandles.Count <= 64);
+
+        using var reader = new DwgReader(src!);
+        reader.Configuration = new DwgReaderConfiguration { KeepUnknownEntities = true };
+        CadDocument doc = reader.Read();
+        var modelHandles = new HashSet<ulong>(doc.Entities.Select(e => e.Handle));
+        var unknownHandles = new HashSet<ulong>(doc.Entities.OfType<UnknownEntity>().Select(e => e.Handle));
+        Assert.All(baseline.SampledHandles, h => Assert.Contains(h, modelHandles));
+        Assert.Contains(baseline.SampledHandles, h => unknownHandles.Contains(h));
     }
 }
 

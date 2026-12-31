@@ -1,8 +1,10 @@
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using ACadSharp;
+using ACadSharp.Classes;
 using ACadSharp.Entities;
 using ACadSharp.IO;
+using ACadSharp.Objects;
 using ACadSharp.Tables;
 using CadAgent.Core.Cad.Tarch;
 
@@ -13,7 +15,26 @@ namespace CadAgent.Data.Writeback;
 /// <paramref name="TchWritten"/> 为写回后我方读侧再读回的源 TCH 载荷数，
 /// <paramref name="TchExpected"/> 为源文件 TCH 载荷数（identity 下两者必须相等）。
 /// </summary>
-public sealed record TchWritebackOutcome(bool Ok, string? Reason, int TchWritten, int TchExpected);
+public sealed record TchWritebackOutcome(bool Ok, string? Reason, int TchWritten, int TchExpected)
+{
+	/// <summary>
+	/// 登记放行的有损项（装饰/关联性，如视觉样式、尺寸关联）：写回成功时必须据此判断是否接受，
+	/// 不允许静默丢弃。内容级丢失不会出现在这里——那类一律在写前闸 fail-closed。
+	/// </summary>
+	public IReadOnlyList<TchDroppedItem> Dropped { get; init; } = Array.Empty<TchDroppedItem>();
+
+	/// <summary>
+	/// 门禁的非判定观察项（如 AC1018 文本值差异）：成功路径也必须回传，
+	/// 否则「只记录不判失败」在服务边界等于「只丢弃」，调用方无从得知。
+	/// </summary>
+	public IReadOnlyList<string> Notes { get; init; } = Array.Empty<string>();
+
+	/// <summary>
+	/// 门禁③（真机验证门）在本结果中的实际状态：库级调用为 <see cref="TchLiveGateState.NotInjected"/>，
+	/// 交付入口必须为 <see cref="TchLiveGateState.Verified"/> 才算通过。
+	/// </summary>
+	public TchLiveGateState LiveGate { get; init; } = TchLiveGateState.NotInjected;
+}
 
 /// <summary>
 /// 天正 TCH 写回服务（P1，Task 4：identity 往返；Task 5：接入往返保真门禁①②；
@@ -73,9 +94,37 @@ public static class TchWritebackService
 		return Write(sourceDwg, outputDwg, plans, liveVerify);
 	}
 
+	/// <summary>
+	/// 交付入口：必须注入门禁③（真机验证），未注入即阻断交付——
+	/// 不允许把「没跑门③」静默降级成「通过」。
+	/// 存在登记放行的有损项（装饰/关联性，如视觉样式）时，调用方必须显式确认
+	/// （<paramref name="allowRegisteredLoss"/>=true）才放行；未确认即 fail-closed 且不产出目标文件，
+	/// 同时回传实际丢弃清单。
+	/// </summary>
+	public static TchWritebackOutcome WriteForDelivery(
+		string sourceDwg,
+		string outputDwg,
+		IReadOnlyList<TchWritebackPlan>? plans,
+		Func<string, TchLiveVerdict>? liveVerify,
+		bool allowRegisteredLoss = false)
+	{
+		if (liveVerify is null)
+		{
+			return new TchWritebackOutcome(
+				false,
+				"交付路径必须注入门禁③（真机验证），未注入即阻断交付（门禁不降级）",
+				0, 0)
+			{
+				LiveGate = TchLiveGateState.Rejected,
+			};
+		}
+
+		return Write(sourceDwg, outputDwg, plans, liveVerify, allowRegisteredLoss);
+	}
+
 	private static TchWritebackOutcome Write(
 		string sourceDwg, string outputDwg, IReadOnlyList<TchWritebackPlan>? plans = null,
-		Func<string, TchLiveVerdict>? liveVerify = null)
+		Func<string, TchLiveVerdict>? liveVerify = null, bool allowRegisteredLoss = true)
 	{
 		if (string.IsNullOrWhiteSpace(sourceDwg) || !File.Exists(sourceDwg))
 			return new TchWritebackOutcome(false, $"源 DWG 不存在（只读不变量）：{sourceDwg}", 0, 0);
@@ -93,6 +142,16 @@ public static class TchWritebackService
 				0, 0);
 		}
 
+		// 内容级护栏：输出已存在且与源字节完全相同 → 同一文件的别名（符号链接 / 目录 junction /
+		// 8.3 短名 / 副本），路径字符串比较挡不住；否则末尾 File.Move(overwrite) 会覆盖源图纸。
+		if (isSameContent(sourceDwg, outputDwg))
+		{
+			return new TchWritebackOutcome(
+				false,
+				$"输出路径指向与源文件内容相同的文件（同一文件的别名或副本），拒绝覆盖（原件只读）：{outputDwg}",
+				0, 0);
+		}
+
 		string tempSource = Path.Combine(Path.GetTempPath(), $"tch-wb-src-{Guid.NewGuid():N}.dwg");
 		string tempOutput = Path.Combine(Path.GetTempPath(), $"tch-wb-out-{Guid.NewGuid():N}.dwg");
 		int expected = 0;
@@ -106,12 +165,14 @@ public static class TchWritebackService
 
 			CadDocument doc;
 			IReadOnlyList<TchRawPayload> payloads;
+			IReadOnlyList<TchRawPayload> rawObjects;
 			using (var reader = new DwgReader(tempSource))
 			{
 				// 读侧：必须物化未知图元，才能把旁路载荷按句柄挂到 UnknownEntity 上
 				reader.Configuration = new DwgReaderConfiguration { KeepUnknownEntities = true };
 				doc = reader.Read();
 				payloads = reader.TchPayloads.Items;
+				rawObjects = reader.RawObjects.ToList();
 			}
 
 			expected = payloads.Count;
@@ -143,6 +204,43 @@ public static class TchWritebackService
 					0, expected);
 			}
 
+			// 写前闸（写侧丢弃闸）：与写侧同源判定（DwgWriteDropPolicy）。
+			// 内容级丢失（整实体 / 整表 / 整对象 / 表条目）一律 fail-closed；
+			// 装饰与关联性有损（视觉样式、尺寸关联）登记放行，并强制把实际丢弃清单回传调用方。
+			DwgWriterConfiguration writerConfig = createWriterConfiguration();
+			string? classNumberError = validateClassNumbers(doc, writerConfig);
+			if (classNumberError is not null)
+			{
+				return new TchWritebackOutcome(false, classNumberError, 0, expected);
+			}
+			IReadOnlyList<TchDroppedItem> drops = findWriteSideDrops(
+				doc, writerConfig, rawObjects.Select(p => p.Handle).ToList());
+			List<TchDroppedItem> hardDrops = drops
+				.Where(d => d.Disposition == TchLossDisposition.HardReject).ToList();
+			if (hardDrops.Count > 0)
+			{
+				string listedDrops = string.Join("; ", hardDrops.Take(8)
+					.Select(d => $"{d.Layer} {d.TypeFullName}#{d.Handle:X}"));
+				if (hardDrops.Count > 8)
+					listedDrops += $" …（共 {hardDrops.Count} 项）";
+				return new TchWritebackOutcome(
+					false,
+					$"写前闸失败：写侧会丢弃 {hardDrops.Count} 项内容（整文件重写不可挽回）：{listedDrops}",
+					0, expected);
+			}
+			IReadOnlyList<TchDroppedItem> registeredDrops = drops
+				.Where(d => d.Disposition == TchLossDisposition.RegisterLoss).ToList();
+
+			// 交付闸（②-D）：存在登记放行的有损项而调用方未显式确认 → 阻断交付、不产出目标文件，并回传实际丢弃清单
+			string? unacknowledgedLoss = describeUnacknowledgedRegisteredLoss(registeredDrops, allowRegisteredLoss);
+			if (unacknowledgedLoss is not null)
+			{
+				return new TchWritebackOutcome(false, unacknowledgedLoss, 0, expected)
+				{
+					Dropped = registeredDrops,
+				};
+			}
+
 			// 计划写回（Task 6）：等长位级改写只作用于「待写出载荷」，源载荷列表原样留给门禁①做前后比对
 			IReadOnlyList<TchRawPayload> effectivePayloads = payloads;
 			if (plans is { Count: > 0 })
@@ -157,14 +255,19 @@ public static class TchWritebackService
 			foreach (TchRawPayload payload in effectivePayloads)
 				writeback.Add(payload);
 
+			var rawObjectWriteback = new RawObjectWriteback();
+			foreach (TchRawPayload rawObject in rawObjects)
+				rawObjectWriteback.Add(rawObject);
+
 			TchPayloadWriteback.Attach(doc, writeback);
+			RawObjectWriteback.Attach(doc, rawObjectWriteback);
 			try
 			{
 				try
 				{
 					using (FileStream fs = File.Create(tempOutput))
 					{
-						new DwgWriter(fs, doc).Write();
+						new DwgWriter(fs, doc) { Configuration = writerConfig }.Write();
 					}
 				}
 				catch (ArgumentException ex) when (isDuplicateHandle(ex))
@@ -180,6 +283,7 @@ public static class TchWritebackService
 			finally
 			{
 				TchPayloadWriteback.Detach(doc);
+				RawObjectWriteback.Detach(doc);
 			}
 
 			// 不变量 1 复核：写前写后源文件 SHA256 必须一致
@@ -190,6 +294,8 @@ public static class TchWritebackService
 			// 写后闸（门禁①②）：我方读侧再读回输出，载荷级（语义 + 结构零差异）与非 TCH 文档级比对
 			// 必须全部通过；任一不过即 fail-closed（不移动临时文件）
 			int written;
+			TchGateResult? payloadGateResult = null;
+			TchGateResult? documentGateResult = null;
 			using (var verify = new DwgReader(tempOutput))
 			{
 				verify.Configuration = new DwgReaderConfiguration { KeepUnknownEntities = true };
@@ -199,7 +305,12 @@ public static class TchWritebackService
 				TchGateResult payloadGate = TchRoundTripGate.Evaluate(
 					payloads, afterPayloads, plans ?? Array.Empty<TchWritebackPlan>());
 				TchGateResult documentGate = TchRoundTripGate.EvaluateDocuments(
-					sourceSnapshot, TchRoundTripGate.Snapshot(outputDoc));
+					sourceSnapshot,
+					TchRoundTripGate.Snapshot(outputDoc),
+					registeredDrops.Select(d => d.TypeFullName).ToList(),
+					registeredDrops.SelectMany(d => d.CollateralHandles).ToList());
+				payloadGateResult = payloadGate;
+				documentGateResult = documentGate;
 
 				TchWritebackOutcome? rejected = RejectOnGateFailure(payloadGate, documentGate, expected);
 				if (rejected is not null)
@@ -235,14 +346,20 @@ public static class TchWritebackService
 					return new TchWritebackOutcome(
 						false,
 						$"门禁③失败（真机验证门，未通过即阻断交付）：{describeLiveVerdict(verdict)}",
-						0, expected);
+						0, expected)
+					{
+						LiveGate = TchLiveGateState.Rejected,
+					};
 				}
 			}
 
 			// 通过全部闸口才落目标路径（原子替换；此前目标路径不存在半成品）
 			File.Move(tempOutput, outputDwg, overwrite: true);
 
-			return new TchWritebackOutcome(true, null, written, expected);
+			return ComposeSuccess(written, expected, registeredDrops, payloadGateResult, documentGateResult) with
+			{
+				LiveGate = liveVerify is null ? TchLiveGateState.NotInjected : TchLiveGateState.Verified,
+			};
 		}
 		catch (Exception ex)
 		{
@@ -270,7 +387,10 @@ public static class TchWritebackService
 		failures.AddRange(documentGate.Failures);
 		string detail = string.Join("; ", failures.Take(8))
 			+ (failures.Count > 8 ? $" …（共 {failures.Count} 项）" : string.Empty);
-		return new TchWritebackOutcome(false, $"门禁①②失败：{detail}", 0, expected);
+		return new TchWritebackOutcome(false, $"门禁①②失败：{detail}", 0, expected)
+		{
+			Notes = collectGateNotes(payloadGate, documentGate),
+		};
 	}
 
 	/// <summary>
@@ -477,6 +597,261 @@ public static class TchWritebackService
 		return unknownHandles.Where(h => !payloadHandles.Contains(h)).OrderBy(h => h).ToList();
 	}
 
+	/// <summary>
+	/// 成功结果组装：必须把门禁观察项与登记放行的丢弃清单一并回传。
+	/// </summary>
+	internal static TchWritebackOutcome ComposeSuccess(
+		int written,
+		int expected,
+		IReadOnlyList<TchDroppedItem> dropped,
+		TchGateResult? payloadGate,
+		TchGateResult? documentGate)
+		=> new TchWritebackOutcome(true, null, written, expected)
+		{
+			Dropped = dropped ?? Array.Empty<TchDroppedItem>(),
+			Notes = collectGateNotes(payloadGate, documentGate),
+		};
+
+	/// <summary>合并两档门禁的非判定观察项（保序、去空）。</summary>
+	internal static IReadOnlyList<string> collectGateNotes(TchGateResult? payloadGate, TchGateResult? documentGate)
+	{
+		var notes = new List<string>();
+		if (payloadGate?.Notes is { Count: > 0 } payloadNotes)
+		{
+			notes.AddRange(payloadNotes);
+		}
+		if (documentGate?.Notes is { Count: > 0 } documentNotes)
+		{
+			notes.AddRange(documentNotes);
+		}
+		return notes;
+	}
+
+	/// <summary>
+	/// 交付闸（②-D）判定：登记放行的有损项存在而调用方未显式确认（allowRegisteredLoss=false）→ 返回阻断原因；
+	/// 清单为空或已确认 → null。原因必须点名实际丢弃项（不允许「忘了读 outcome.Dropped」就静默交付）。
+	/// </summary>
+	internal static string? describeUnacknowledgedRegisteredLoss(
+		IReadOnlyList<TchDroppedItem> registeredDrops, bool allowRegisteredLoss)
+	{
+		if (allowRegisteredLoss || registeredDrops is null || registeredDrops.Count == 0)
+		{
+			return null;
+		}
+
+		string listed = string.Join("; ", registeredDrops.Take(8)
+			.Select(d => $"{d.Layer} {d.TypeFullName}#{d.Handle:X}"));
+		if (registeredDrops.Count > 8)
+			listed += $" …（共 {registeredDrops.Count} 项）";
+		return $"交付被阻断：写侧会登记放行 {registeredDrops.Count} 项有损内容（装饰/关联性），交付入口必须显式确认（allowRegisteredLoss=true）：{listed}";
+	}
+
+	/// <summary>
+	/// 写侧丢弃闸：枚举文档中会被写侧丢弃的实体 / 非图形对象 / 表条目，
+	/// 按 <see cref="TchWritebackLossPolicy"/> 分类为内容级必拒或登记放行。
+	/// <paramref name="rawPassthroughHandles"/> 为读侧捕获到原始字节直通载荷的对象句柄（写侧可原样写回，不判丢弃）。
+	/// </summary>
+	internal static IReadOnlyList<TchDroppedItem> findWriteSideDrops(
+		CadDocument doc, DwgWriterConfiguration config, IReadOnlyCollection<ulong>? rawPassthroughHandles = null)
+	{
+		var drops = new List<TchDroppedItem>();
+		if (doc is null)
+		{
+			return drops;
+		}
+
+		HashSet<ulong>? passthroughHandles = rawPassthroughHandles is null || rawPassthroughHandles.Count == 0
+			? null
+			: new HashSet<ulong>(rawPassthroughHandles);
+
+		ACadVersion version = doc.Header?.Version ?? ACadVersion.Unknown;
+		bool writeShapes = config?.WriteShapes ?? false;
+		bool writeXRecords = config?.WriteXRecords ?? false;
+		bool writeDynamicParameters = config?.WriteDynamicBlockData ?? false;
+
+		var seenEntities = new HashSet<ulong>();
+		foreach (BlockRecord record in doc.BlockRecords)
+		{
+			foreach (Entity entity in record.Entities)
+			{
+				if (!seenEntities.Add(entity.Handle))
+				{
+					continue;
+				}
+				addEntityDrop(drops, entity, version, writeShapes);
+			}
+		}
+
+		foreach (CadObject item in DwgWriteDropPolicy.AllObjects(doc))
+		{
+			switch (item)
+			{
+				case Entity entity:
+					// 块记录之外的实体（注册表兜底，避免漏判）
+					if (seenEntities.Add(entity.Handle))
+					{
+						addEntityDrop(drops, entity, version, writeShapes);
+					}
+					break;
+
+				case TableEntry tableEntry:
+				{
+					DwgWriteDropPolicy.TableEntryDropKind kind = DwgWriteDropPolicy.GetTableEntryDrop(
+						tableEntry, version, out string reason);
+					if (kind != DwgWriteDropPolicy.TableEntryDropKind.None)
+					{
+						addDrop(drops, "table-entry", tableEntry, reason);
+					}
+					break;
+				}
+
+				case NonGraphicalObject nonGraphical:
+				{
+					bool hasRawPassthrough = passthroughHandles is not null && passthroughHandles.Contains(nonGraphical.Handle);
+					DwgWriteDropPolicy.ObjectDropKind kind = DwgWriteDropPolicy.GetObjectDrop(
+						nonGraphical, version, writeXRecords, writeDynamicParameters, out string reason, hasRawPassthrough);
+					// Invalid = 写侧照写不丢，不计入丢弃清单
+					if (kind is not DwgWriteDropPolicy.ObjectDropKind.None
+						and not DwgWriteDropPolicy.ObjectDropKind.Invalid)
+					{
+						addDrop(drops, "object", nonGraphical, reason);
+					}
+					break;
+				}
+			}
+		}
+
+		return drops;
+	}
+
+	private static void addEntityDrop(
+		List<TchDroppedItem> drops, Entity entity, ACadVersion version, bool writeShapes)
+	{
+		DwgWriteDropPolicy.EntityDropKind kind = DwgWriteDropPolicy.GetEntityDrop(
+			entity, version, writeShapes, out string reason);
+		if (kind != DwgWriteDropPolicy.EntityDropKind.None)
+		{
+			addDrop(drops, "entity", entity, reason);
+		}
+	}
+
+	private static void addDrop(
+		List<TchDroppedItem> drops, string layer, CadObject owner, string reason)
+	{
+		string type = owner.GetType().FullName ?? "<unknown>";
+		drops.Add(new TchDroppedItem(
+			layer, type, owner.Handle, reason, TchWritebackLossPolicy.Classify(type))
+		{
+			CollateralHandles = collectCollateralHandles(owner),
+		});
+	}
+
+	/// <summary>
+	/// 归属该对象的连带句柄：其扩展字典（XDictionary）及字典内条目（递归含嵌套字典）。
+	/// 写侧丢弃主体时这些对象一并消失，门禁② 按归属豁免；无法归属的缺失仍判失败。
+	/// </summary>
+	private static IReadOnlyList<ulong> collectCollateralHandles(CadObject owner)
+	{
+		var result = new List<ulong>();
+		if (owner?.XDictionary is null)
+		{
+			return result;
+		}
+
+		var visited = new HashSet<ulong>();
+		var queue = new Queue<CadDictionary>();
+		queue.Enqueue(owner.XDictionary);
+		while (queue.Count > 0)
+		{
+			CadDictionary dictionary = queue.Dequeue();
+			if (!visited.Add(dictionary.Handle))
+			{
+				continue;
+			}
+
+			result.Add(dictionary.Handle);
+			foreach (NonGraphicalObject entry in dictionary)
+			{
+				if (entry is null || !visited.Add(entry.Handle))
+				{
+					continue;
+				}
+
+				result.Add(entry.Handle);
+				if (entry is CadDictionary nested)
+				{
+					queue.Enqueue(nested);
+				}
+			}
+		}
+
+		return result;
+	}
+
+	/// <summary>
+	/// 写侧配置：写回与写前闸共用同一份（零漂移）。
+	/// 动态块数据与 Shape 默认写出（实测 s1/s3 往返无损）；XRecord / XData 保持上游默认写出。
+	/// </summary>
+	internal static DwgWriterConfiguration createWriterConfiguration()
+		=> new DwgWriterConfiguration
+		{
+			WriteDynamicBlockData = true,
+			WriteShapes = true,
+			WriteXRecords = true,
+			WriteXData = true,
+			// 保留源类号：TCH 载荷按字节原样写回、内嵌源类号，写侧不得把类号按插入顺序重排
+			PreserveClassNumbers = true,
+		};
+
+	/// <summary>
+	/// 写前闸类号校验（①-C / ①-A）：源类号必须唯一且 ≥500（保留写出才合法）；
+	/// 若未启用保留源类号且写侧重排会改变任何类号 → fail-closed
+	///（TCH 载荷内嵌源类号，重排会让对象读回时映射到别的类）。返回 null 表示通过。
+	/// </summary>
+	internal static string? validateClassNumbers(CadDocument doc, DwgWriterConfiguration config)
+	{
+		if (doc is null || doc.Classes.Count == 0)
+		{
+			return null;
+		}
+
+		var byNumber = new Dictionary<short, string>();
+		foreach (DxfClass item in doc.Classes)
+		{
+			if (item.ClassNumber < 500)
+			{
+				return $"写前闸失败：类号 {item.ClassNumber}（{item.DxfName}）小于 500，保留写出会得到非法类表";
+			}
+
+			if (byNumber.TryGetValue(item.ClassNumber, out string? other))
+			{
+				return $"写前闸失败：类号 {item.ClassNumber} 重复（{other} 与 {item.DxfName}），保留写出会得到非法类表";
+			}
+
+			byNumber[item.ClassNumber] = item.DxfName;
+		}
+
+		bool preserve = config?.PreserveClassNumbers ?? false;
+		if (!preserve)
+		{
+			// 写侧 CadDocument.UpdateDxfClasses → ResetClassNumbers 按集合顺序重排为 500..N：模拟一次判断是否会改类号
+			int index = 0;
+			foreach (DxfClass item in doc.Classes)
+			{
+				short renumbered = (short)(500 + index);
+				if (renumbered != item.ClassNumber)
+				{
+					return $"写前闸失败：写侧类号重排会改变类号（{item.DxfName} {item.ClassNumber} → {renumbered}），"
+						+ "TCH 载荷内嵌源类号会失配；须启用 PreserveClassNumbers 或拒绝写回";
+				}
+
+				index++;
+			}
+		}
+
+		return null;
+	}
+
 	private static HashSet<ulong> collectUnknownEntityHandles(CadDocument doc)
 	{
 		var handles = new HashSet<ulong>();
@@ -516,6 +891,28 @@ public static class TchWritebackService
 		}
 		catch
 		{
+			return false;
+		}
+	}
+
+	/// <summary>
+	/// 内容级同文件护栏：输出路径已存在且与源文件字节完全相同 → 视为同一文件
+	/// （含符号链接 / 目录 junction / 8.3 短名 / 副本等路径字符串比较挡不住的别名）。
+	/// </summary>
+	internal static bool isSameContent(string sourcePath, string outputPath)
+	{
+		try
+		{
+			if (!File.Exists(sourcePath) || !File.Exists(outputPath))
+			{
+				return false;
+			}
+
+			return string.Equals(sha256(sourcePath), sha256(outputPath), StringComparison.Ordinal);
+		}
+		catch
+		{
+			// 读不到（占用/权限）→ 不判同内容，交后续步骤按既有 fail-closed 处理
 			return false;
 		}
 	}

@@ -51,6 +51,11 @@ namespace ACadSharp.IO.DWG
 		/// </summary>
 		public TchRawPayloadCapture TchCapture { get; set; }
 
+		/// <summary>
+		/// 写侧无写出实现、须按原始字节直通写回的对象捕获（目前 VisualStyle；CadAgent 补丁，非上游代码）；null 时不捕获。
+		/// </summary>
+		public TchRawPayloadCapture RawObjectCapture { get; set; }
+
 		private readonly Dictionary<short, DxfClass> _classes;
 
 		/// <summary>
@@ -6091,6 +6096,12 @@ namespace ACadSharp.IO.DWG
 				template.DxfClass = c;
 			}
 
+			// 写侧无写出实现的对象（如 VisualStyle）：捕获原始字节供写侧直通写回
+			if (template != null && !c.IsAnEntity && DwgWriteDropPolicy.IsRawPassthroughClass(c.DxfName))
+			{
+				this.captureRawObjectPayload(c);
+			}
+
 			return template;
 		}
 
@@ -6180,10 +6191,35 @@ namespace ACadSharp.IO.DWG
 		/// <summary>非图元 TCH/TDB 对象捕获（TDbConfig 等；进 TchPayloads.Objects，不混入图元 Items）。</summary>
 		private void captureTchObjectPayload(DxfClass c, CadTemplate template)
 		{
+			if (this.TchCapture == null || !TchRawPayloadCapture.IsTarchLike(c.DxfName))
+				return;
+
+			TchRawPayload payload = this.buildTchObjectPayload(c);
+			if (payload != null)
+				this.TchCapture.AddObject(payload);
+		}
+
+		/// <summary>
+		/// 写侧无写出实现的对象（<see cref="DwgWriteDropPolicy.IsRawPassthroughClass"/>）原始负载捕获
+		/// （CadAgent 补丁，非上游代码）：写侧据此按原始字节原样写回。
+		/// </summary>
+		private void captureRawObjectPayload(DxfClass c)
+		{
+			if (this.RawObjectCapture == null)
+				return;
+
+			TchRawPayload payload = this.buildTchObjectPayload(c);
+			if (payload != null)
+				this.RawObjectCapture.Add(payload);
+		}
+
+		/// <summary>非图元对象原始负载构造（对象数据区 + 三流位长）；失败返回 null，不中断读取。</summary>
+		private TchRawPayload buildTchObjectPayload(DxfClass c)
+		{
 			try
 			{
-				if (this.TchCapture == null || this._size == 0 || !TchRawPayloadCapture.IsTarchLike(c.DxfName))
-					return;
+				if (this._size == 0)
+					return null;
 
 				var sr = DwgStreamReaderBase.GetStreamHandler(this._version,
 					HugeMemoryStream.Clone(this._memoryStream), this._reader.Encoding);
@@ -6246,13 +6282,13 @@ namespace ACadSharp.IO.DWG
 				catch { }
 
 				var streamBits = this.getTchStreamBits();
-				this.TchCapture.AddObject(new TchRawPayload(
+				return new TchRawPayload(
 					this._currentHandle, c.DxfName, raw, null,
 					textRaw, handleRaw, classRaw, 0, null,
 					streamBits.MainBits, streamBits.TextBits, streamBits.HandleBits,
-					this.getTchClassDataStartBits()));
+					this.getTchClassDataStartBits());
 			}
-			catch { }
+			catch { return null; }
 		}
 
 		/// <summary>

@@ -2,9 +2,13 @@
 // 依据：docs/superpowers/specs/2026-12-30-tch-writeback-pipeline-design.md §6 / §4.2；
 //       SDD R-G0-d（identity 门追加非 TCH 文档级比对：类型直方图 / 句柄集合 / 文本值多重集）。
 
+using System.Globalization;
+using System.Text;
 using ACadSharp;
+using ACadSharp.Classes;
 using ACadSharp.Entities;
 using ACadSharp.IO;
+using ACadSharp.Objects;
 using ACadSharp.Tables;
 
 namespace CadAgent.Core.Cad.Tarch;
@@ -30,7 +34,19 @@ public sealed record TchDocumentSnapshot(
     ACadVersion Version,
     IReadOnlyDictionary<string, int> TypeHistogram,
     IReadOnlyList<ulong> Handles,
-    IReadOnlyList<string> TextValues);
+    IReadOnlyList<string> TextValues)
+{
+    /// <summary>
+    /// 非实体对象层快照：每项为 <c>类型全名|句柄(十六进制)|名称</c>，按序数排序。
+    /// </summary>
+    public IReadOnlyList<string> Objects { get; init; } = Array.Empty<string>();
+
+    /// <summary>
+    /// 类号表快照：每项为 <c>DxfName=ClassNumber</c>，按序数排序。
+    /// 写侧不得重排类号（TCH 载荷按字节原样写回、内嵌源类号）；写前写后必须强等。
+    /// </summary>
+    public IReadOnlyList<string> ClassNumbers { get; init; } = Array.Empty<string>();
+}
 
 /// <summary>
 /// 往返保真门禁①②：
@@ -449,6 +465,8 @@ public static class TchRoundTripGate
         var histogram = new SortedDictionary<string, int>(StringComparer.Ordinal);
         var handles = new List<ulong>();
         var texts = new List<string>();
+        var objects = new List<string>();
+        var classNumbers = new List<string>();
         if (doc is not null)
         {
             foreach (BlockRecord record in doc.BlockRecords)
@@ -472,18 +490,53 @@ public static class TchRoundTripGate
                     }
                 }
             }
+
+            // 对象层（表条目 / 字典 / XRecord / 视觉样式 / 动态块对象等）：实体已由上面覆盖，这里只取非实体
+            foreach (CadObject item in DwgWriteDropPolicy.AllObjects(doc))
+            {
+                if (item is Entity)
+                {
+                    continue;
+                }
+
+                string name = item is TableEntry entry ? entry.Name ?? string.Empty : string.Empty;
+                string entryText = $"{item.GetType().FullName}|{item.Handle:X}|{name}";
+                string? fingerprint = fieldFingerprint(item);
+                if (fingerprint is not null)
+                {
+                    entryText += $"|fp={fingerprint}";
+                }
+
+                objects.Add(entryText);
+            }
+
+            foreach (DxfClass dxfClass in doc.Classes)
+            {
+                classNumbers.Add($"{dxfClass.DxfName}={dxfClass.ClassNumber}");
+            }
         }
         handles.Sort();
         texts.Sort(StringComparer.Ordinal);
+        objects.Sort(StringComparer.Ordinal);
+        classNumbers.Sort(StringComparer.Ordinal);
         return new TchDocumentSnapshot(
-            doc?.Header?.Version ?? ACadVersion.Unknown, histogram, handles, texts);
+            doc?.Header?.Version ?? ACadVersion.Unknown, histogram, handles, texts)
+        {
+            Objects = objects,
+            ClassNumbers = classNumbers,
+        };
     }
 
     /// <summary>
-    /// 文档级门禁（R-G0-d）：版本不变、类型直方图强等、句柄集合强等（所有版本）；
+    /// 文档级门禁（R-G0-d）：版本不变、类型直方图强等、句柄集合强等、非实体对象集合强等（所有版本）；
     /// 文本值 AC1024+ 强等，AC1018 及更早仅记录到 <see cref="TchGateResult.Notes"/> 不判失败。
+    /// <paramref name="exemptObjectTypes"/> 为登记放行的有损类型（写前闸判定），从对象层两侧一并剔除后比对。
     /// </summary>
-    public static TchGateResult EvaluateDocuments(TchDocumentSnapshot before, TchDocumentSnapshot after)
+    public static TchGateResult EvaluateDocuments(
+        TchDocumentSnapshot before,
+        TchDocumentSnapshot after,
+        IReadOnlyCollection<string>? exemptObjectTypes = null,
+        IReadOnlyCollection<ulong>? exemptObjectHandles = null)
     {
         var failures = new List<string>();
         var notes = new List<string>();
@@ -496,6 +549,28 @@ public static class TchRoundTripGate
         if (before.Version != after.Version)
         {
             failures.Add($"doc-version-changed: 版本 {before.Version} → {after.Version}");
+        }
+
+        // 类号表（强等）：写侧不得重排类号——TCH 载荷按字节原样写回、内嵌源类号，重排会让对象读回映射到别的类
+        List<string> beforeClassNumbers = (before.ClassNumbers ?? Array.Empty<string>()).OrderBy(s => s, StringComparer.Ordinal).ToList();
+        List<string> afterClassNumbers = (after.ClassNumbers ?? Array.Empty<string>()).OrderBy(s => s, StringComparer.Ordinal).ToList();
+        if (!beforeClassNumbers.SequenceEqual(afterClassNumbers, StringComparer.Ordinal))
+        {
+            var beforeClassSet = new HashSet<string>(beforeClassNumbers, StringComparer.Ordinal);
+            var afterClassSet = new HashSet<string>(afterClassNumbers, StringComparer.Ordinal);
+            List<string> missingClasses = beforeClassNumbers.Where(s => !afterClassSet.Contains(s)).ToList();
+            List<string> extraClasses = afterClassNumbers.Where(s => !beforeClassSet.Contains(s)).ToList();
+            string classSample = string.Empty;
+            if (missingClasses.Count > 0)
+            {
+                classSample += $"；源有后无样例 {string.Join(", ", missingClasses.Take(5))}";
+            }
+            if (extraClasses.Count > 0)
+            {
+                classSample += $"；输出多出样例 {string.Join(", ", extraClasses.Take(5))}";
+            }
+            failures.Add(
+                $"doc-class-numbers-differ: 类号表不等（源 {beforeClassNumbers.Count} / 输出 {afterClassNumbers.Count}，差异 {missingClasses.Count} 项{classSample}）");
         }
 
         // 类型直方图（强等）
@@ -564,7 +639,95 @@ public static class TchRoundTripGate
             }
         }
 
+        // 对象层（非实体对象：表条目 / 字典 / XRecord / 视觉样式 / 动态块对象等）强等；
+        // 仅登记放行的有损类型（exemptObjectTypes）与其归属连带句柄（exemptObjectHandles）
+        // 从两侧一并剔除后比对——无法归属的缺失一律判失败。
+        List<string> bo = filterObjects(before.Objects, exemptObjectTypes, exemptObjectHandles);
+        List<string> ao = filterObjects(after.Objects, exemptObjectTypes, exemptObjectHandles);
+        addObjectFieldFailures(bo, ao, failures);
+        if (!bo.SequenceEqual(ao, StringComparer.Ordinal))
+        {
+            var beforeSet = new HashSet<string>(bo, StringComparer.Ordinal);
+            var afterSet = new HashSet<string>(ao, StringComparer.Ordinal);
+            List<string> missingObjects = bo.Where(o => !afterSet.Contains(o)).ToList();
+            List<string> extraObjects = ao.Where(o => !beforeSet.Contains(o)).ToList();
+            string objectSample = string.Empty;
+            if (missingObjects.Count > 0)
+            {
+                objectSample += $"；缺失样例 {string.Join(", ", missingObjects.Take(5))}";
+            }
+            if (extraObjects.Count > 0)
+            {
+                objectSample += $"；多出样例 {string.Join(", ", extraObjects.Take(5))}";
+            }
+            failures.Add(
+                $"doc-object-set-differs: 非实体对象集合不等（源 {bo.Count} / 输出 {ao.Count}，缺失 {missingObjects.Count}，多出 {extraObjects.Count}{objectSample}）");
+        }
+
         return new TchGateResult(failures.Count == 0, failures) { Notes = notes };
+    }
+
+    /// <summary>
+    /// 剔除豁免项后按序数排序；null 视为空集。
+    /// 条目形如 <c>类型全名|句柄(十六进制)|名称</c>：类型按第一段匹配豁免类型，句柄按第二段匹配豁免句柄。
+    /// </summary>
+    private static List<string> filterObjects(
+        IReadOnlyList<string>? objects,
+        IReadOnlyCollection<string>? exemptObjectTypes,
+        IReadOnlyCollection<ulong>? exemptObjectHandles)
+    {
+        var result = new List<string>();
+        if (objects is null)
+        {
+            return result;
+        }
+
+        HashSet<string>? exemptTypes = exemptObjectTypes is null || exemptObjectTypes.Count == 0
+            ? null
+            : new HashSet<string>(exemptObjectTypes, StringComparer.Ordinal);
+        HashSet<ulong>? exemptHandles = exemptObjectHandles is null || exemptObjectHandles.Count == 0
+            ? null
+            : new HashSet<ulong>(exemptObjectHandles);
+
+        foreach (string item in objects)
+        {
+            if (item is null)
+            {
+                continue;
+            }
+
+            int first = item.IndexOf('|');
+            if (first < 0)
+            {
+                result.Add(item);
+                continue;
+            }
+
+            string typeName = item.Substring(0, first);
+            if (exemptTypes is not null && exemptTypes.Contains(typeName))
+            {
+                continue;
+            }
+
+            if (exemptHandles is not null)
+            {
+                int second = item.IndexOf('|', first + 1);
+                string handleText = second > first
+                    ? item.Substring(first + 1, second - first - 1)
+                    : item.Substring(first + 1);
+                if (ulong.TryParse(handleText, System.Globalization.NumberStyles.HexNumber,
+                        System.Globalization.CultureInfo.InvariantCulture, out ulong handle)
+                    && exemptHandles.Contains(handle))
+                {
+                    continue;
+                }
+            }
+
+            result.Add(item);
+        }
+
+        result.Sort(StringComparer.Ordinal);
+        return result;
     }
 
     private static string describeTextDiff(List<string> before, List<string> after)
@@ -698,5 +861,102 @@ public static class TchRoundTripGate
             }
         }
         return true;
+    }
+
+    /// <summary>
+    /// 对象层字段指纹：只覆盖 DWG 往返真正承载的字段（读侧会写回的字段），
+    /// 用于门禁② 的字段级对账（存在性之外再保证字段不丢）。目前仅 DimensionAssociation；
+    /// 其余类型返回 null（按存在性对账）。
+    /// </summary>
+    private static string? fieldFingerprint(CadObject item)
+    {
+        if (item is not DimensionAssociation association)
+        {
+            return null;
+        }
+
+        var sb = new StringBuilder();
+        sb.Append("flags=").Append(association.AssociativityFlags.ToString());
+        sb.Append(";trans=").Append(association.IsTransSpace ? "1" : "0");
+        sb.Append(";rot=").Append(((byte)association.RotatedDimensionType).ToString(CultureInfo.InvariantCulture));
+        sb.Append(";dim=").Append(handleText(association.Dimension));
+        appendPointRef(sb, "p1", association.FirstPointRef);
+        appendPointRef(sb, "p2", association.SecondPointRef);
+        appendPointRef(sb, "p3", association.ThirdPointRef);
+        appendPointRef(sb, "p4", association.FourthPointRef);
+        return sb.ToString();
+    }
+
+    private static void appendPointRef(StringBuilder sb, string tag, DimensionAssociation.OsnapPointRef? pointRef)
+    {
+        sb.Append(';').Append(tag).Append('=');
+        if (pointRef is null)
+        {
+            sb.Append('-');
+            return;
+        }
+
+        sb.Append(((byte)pointRef.ObjectOsnapType).ToString(CultureInfo.InvariantCulture))
+            .Append('/')
+            .Append(handleText(pointRef.Geometry));
+    }
+
+    private static string handleText(CadObject? obj) => obj is null ? "-" : obj.Handle.ToString("X");
+
+    private static bool tryParseEntryHandle(string entry, out ulong handle)
+    {
+        handle = 0;
+        int first = entry.IndexOf('|');
+        if (first < 0)
+        {
+            return false;
+        }
+
+        int second = entry.IndexOf('|', first + 1);
+        if (second < 0)
+        {
+            return false;
+        }
+
+        string hex = entry.Substring(first + 1, second - first - 1);
+        return ulong.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out handle);
+    }
+
+    /// <summary>对象层字段级对账：同句柄对象两侧都在但条目不同（字段指纹变化）→ 单独失败码。</summary>
+    private static void addObjectFieldFailures(
+        List<string> beforeEntries, List<string> afterEntries, List<string> failures)
+    {
+        var beforeByHandle = new Dictionary<ulong, string>();
+        foreach (string entry in beforeEntries)
+        {
+            if (tryParseEntryHandle(entry, out ulong handle) && !beforeByHandle.ContainsKey(handle))
+            {
+                beforeByHandle[handle] = entry;
+            }
+        }
+
+        var afterByHandle = new Dictionary<ulong, string>();
+        foreach (string entry in afterEntries)
+        {
+            if (tryParseEntryHandle(entry, out ulong handle) && !afterByHandle.ContainsKey(handle))
+            {
+                afterByHandle[handle] = entry;
+            }
+        }
+
+        foreach (KeyValuePair<ulong, string> kv in beforeByHandle.OrderBy(k => k.Key))
+        {
+            if (!afterByHandle.TryGetValue(kv.Key, out string? afterEntry))
+            {
+                continue;
+            }
+
+            if (string.Equals(kv.Value, afterEntry, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            failures.Add($"doc-object-fields-differ: handle {kv.Key:X} 对象条目不同（源 {kv.Value} / 输出 {afterEntry}）");
+        }
     }
 }

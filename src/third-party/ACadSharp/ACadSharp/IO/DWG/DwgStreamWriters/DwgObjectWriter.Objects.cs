@@ -30,33 +30,29 @@ internal partial class DwgObjectWriter : DwgSectionIO
 
 	private bool skipEntry(NonGraphicalObject entry, out bool notify)
 	{
-		if (!entry.IsValid(CadFileFormat.DWG, this._version))
-		{
-			notify = false;
-			this.notify($"Invalid object {entry.GetType().FullName} with handle {entry.Handle}", NotificationType.Warning);
-			return false;
-		}
+		// CadAgent 补丁：丢弃判定与 DwgWriteDropPolicy 同源（写前闸复用同一判定，零漂移）；
+		// 有原始字节直通载荷的对象（如 VisualStyle）不跳过、原样写回。
+		DwgWriteDropPolicy.ObjectDropKind kind = DwgWriteDropPolicy.GetObjectDrop(
+			entry, this._version, this.WriteXRecords, this.WriteDynamicParameters, out string reason,
+			this.getRawObjectPayload(entry) != null);
 
-		notify = true;
-		switch (entry)
+		switch (kind)
 		{
-			case EvaluationGraph when !this.WriteDynamicParameters:
-			case BlockRepresentationData when !this.WriteDynamicParameters:
-			case DynamicBlockPurgePreventer when !this.WriteDynamicParameters:
-			case XRecord when !this.WriteXRecords:
+			case DwgWriteDropPolicy.ObjectDropKind.None:
+				notify = true;
+				return false;
+			case DwgWriteDropPolicy.ObjectDropKind.Invalid:
+				// 写侧照写不丢（与上游一致），仅告警
+				notify = false;
+				this.notify(reason, NotificationType.Warning);
+				return false;
+			case DwgWriteDropPolicy.ObjectDropKind.FlagGated:
 				notify = false;
 				return true;
-			case AecWallStyle:
-			case AecCleanupGroup:
-			case AecBinRecord:
-			case DimensionAssociation:
-			case UnknownNonGraphicalObject:
-			case VisualStyle:
-			case ProxyObject:
+			default:
+				notify = true;
 				return true;
 		}
-
-		return false;
 	}
 
 	private void write4x3Matrix(Matrix4 matrix)
@@ -1737,6 +1733,19 @@ internal partial class DwgObjectWriter : DwgSectionIO
 
 	private void writeObject(NonGraphicalObject obj)
 	{
+		// CadAgent 补丁：带原始字节直通载荷的对象原样写回（不走上游分派，写侧无写出实现的类也可保真）
+		TchRawPayload rawObjectPayload = this.getRawObjectPayload(obj);
+		if (rawObjectPayload != null)
+		{
+			this.writeRawObjectData(rawObjectPayload);
+			// 直通绕过 writeCommonNonEntityData：补上扩展字典的入队（硬拥有对象，否则字典与其条目一并丢失）
+			if (obj.XDictionary is not null)
+			{
+				this.enqueueValidObject(obj.XDictionary);
+			}
+			return;
+		}
+
 		if (this.skipEntry(obj, out bool notify))
 		{
 			if (notify)
