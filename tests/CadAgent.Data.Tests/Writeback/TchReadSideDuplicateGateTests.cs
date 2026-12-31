@@ -1,5 +1,4 @@
 using System.Reflection;
-using System.Reflection.Emit;
 using ACadSharp.IO;
 using CadAgent.Data.Tests.Tarch;
 using CadAgent.Data.Writeback;
@@ -169,128 +168,7 @@ public class TchReadSideDuplicateGateTests
 		Assert.Null(TchWritebackService.RejectOnReadSideDuplicates(notifications, 1));
 	}
 
-	// —— I2：读侧闸在 Write 里的接线判别力 ——
-
-	/// <summary>单字节/双字节（0xFE 前缀）操作码查表；<c>OneByteDefined</c> 用来区分「未定义」与 <c>nop</c>。</summary>
-	private static class IlTables
-	{
-		public static readonly OpCode[] OneByte = new OpCode[256];
-		public static readonly OpCode[] TwoByte = new OpCode[256];
-		public static readonly bool[] OneByteDefined = new bool[256];
-
-		static IlTables()
-		{
-			foreach (FieldInfo field in typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static))
-			{
-				if (field.GetValue(null) is not OpCode op)
-				{
-					continue;
-				}
-
-				ushort value = (ushort)op.Value;
-				if (value < 0x100)
-				{
-					OneByte[value] = op;
-					OneByteDefined[value] = true;
-				}
-				else if ((value & 0xFF00) == 0xFE00)
-				{
-					TwoByte[value & 0xFF] = op;
-				}
-			}
-		}
-	}
-
-	private static int OperandSize(OperandType type, byte[] il, int operandStart)
-	{
-		switch (type)
-		{
-			case OperandType.InlineNone:
-				return 0;
-			case OperandType.ShortInlineBrTarget:
-			case OperandType.ShortInlineI:
-			case OperandType.ShortInlineVar:
-				return 1;
-			case OperandType.InlineVar:
-				return 2;
-			case OperandType.InlineI:
-			case OperandType.InlineBrTarget:
-			case OperandType.InlineMethod:
-			case OperandType.InlineField:
-			case OperandType.InlineType:
-			case OperandType.InlineTok:
-			case OperandType.InlineSig:
-			case OperandType.InlineString:
-			case OperandType.ShortInlineR:
-				return 4;
-			case OperandType.InlineI8:
-			case OperandType.InlineR:
-				return 8;
-			case OperandType.InlineSwitch:
-				return 4 + (4 * BitConverter.ToInt32(il, operandStart));
-			default:
-				throw new InvalidOperationException($"未覆盖的操作数类型 {type}");
-		}
-	}
-
-	/// <summary>解码方法体 IL，返回每处 call/callvirt/newobj 的（IL 偏移，被调方法）。</summary>
-	private static List<(int Offset, MethodBase Target)> DecodeCalls(MethodInfo method)
-	{
-		byte[] il = method.GetMethodBody()?.GetILAsByteArray()
-			?? throw new InvalidOperationException($"{method.Name} 无方法体");
-		var calls = new List<(int, MethodBase)>();
-		int i = 0;
-		while (i < il.Length)
-		{
-			int offset = i;
-			byte first = il[i++];
-			OpCode op;
-			if (first == 0xFE)
-			{
-				op = IlTables.TwoByte[il[i++]];
-			}
-			else
-			{
-				if (!IlTables.OneByteDefined[first])
-				{
-					throw new InvalidOperationException($"未知操作码 0x{first:X2} @ IL_{offset:X4}");
-				}
-
-				op = IlTables.OneByte[first];
-			}
-
-			int size = OperandSize(op.OperandType, il, i);
-			if (op.Value == OpCodes.Call.Value
-				|| op.Value == OpCodes.Callvirt.Value
-				|| op.Value == OpCodes.Newobj.Value)
-			{
-				int token = BitConverter.ToInt32(il, i);
-				try
-				{
-					calls.Add((offset, method.Module.ResolveMethod(token)));
-				}
-				catch (ArgumentException)
-				{
-					// 无法解析的元数据令牌（泛型实例化等）不影响本用例的判据
-				}
-			}
-
-			i += size;
-		}
-
-		return calls;
-	}
-
-	private static int FirstCallOffset(
-		IReadOnlyList<(int Offset, MethodBase Target)> calls, string declaringType, string name)
-	{
-		var hits = calls
-			.Where(c => c.Target.Name == name
-				&& string.Equals(c.Target.DeclaringType?.FullName, declaringType, StringComparison.Ordinal))
-			.Select(c => c.Offset)
-			.ToList();
-		return hits.Count > 0 ? hits.Min() : -1;
-	}
+	// —— I2：读侧闸在 Write 里的接线判别力（IL 扫描器见 IlCallScanner） ——
 
 	/// <summary>
 	/// I2：读侧闸在 <c>Write</c> 里的**接线**必须钉住——闸调用存在，且 IL 偏移严格早于
@@ -307,9 +185,9 @@ public class TchReadSideDuplicateGateTests
 			.GetMethods(BindingFlags.NonPublic | BindingFlags.Static)
 			.Where(m => m.Name == "Write"));
 
-		List<(int Offset, MethodBase Target)> calls = DecodeCalls(write);
+		List<(int Offset, MethodBase Target)> calls = IlCallScanner.DecodeCalls(write);
 
-		int gateOffset = FirstCallOffset(
+		int gateOffset = IlCallScanner.FirstCallOffset(
 			calls, typeof(TchWritebackService).FullName!, nameof(TchWritebackService.RejectOnReadSideDuplicates));
 		Assert.True(gateOffset >= 0, "Write 未调用 RejectOnReadSideDuplicates（读侧重复句柄闸被摘掉）");
 
@@ -327,7 +205,7 @@ public class TchReadSideDuplicateGateTests
 
 		foreach ((string type, string name) in laterMarkers)
 		{
-			int offset = FirstCallOffset(calls, type, name);
+			int offset = IlCallScanner.FirstCallOffset(calls, type, name);
 			Assert.True(offset >= 0, $"Write 未调用 {type}.{name}（顺序断言失去判别力）");
 			Assert.True(gateOffset < offset,
 				$"读侧重复句柄闸（IL_{gateOffset:X4}）必须早于 {type}.{name}（IL_{offset:X4}）");

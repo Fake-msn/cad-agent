@@ -1,3 +1,4 @@
+using System.Reflection;
 using ACadSharp;
 using ACadSharp.IO;
 using CadAgent.Core.Cad.Tarch;
@@ -150,6 +151,74 @@ public class TchRoundTripGateObjectLayerTests
         Assert.Contains("VisualStyle|1C|", objectFailure, StringComparison.Ordinal);
         Assert.DoesNotContain("VisualStyle|1A|", objectFailure, StringComparison.Ordinal);
         Assert.DoesNotContain("Dictionary|1B|", objectFailure, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// G3-2 判别力反例（P0 批次 ledger `:20` 的残留）：**调用处**（<c>Write</c> 里那次门禁② 接线）若被
+    /// 内联成类型级豁免（直接调 <see cref="TchRoundTripGate.EvaluateDocuments"/> 并传
+    /// <c>TypeFullName</c> 列表），既有两条用例都仍绿——它们直接调
+    /// <see cref="TchWritebackService.documentGateExemptions"/> / <see cref="TchWritebackService.RunDocumentGate"/>，
+    /// 绕过了调用处。本用例把「混合场景行为」与「调用处接线」钉在同一条断言里：
+    /// ① 行为面：登记 drop 的同类未登记对象丢失仍判 <c>doc-object-set-differs</c> 且只点名未登记那条；
+    /// ② 接线面：<c>Write</c> 必须经 <see cref="TchWritebackService.RunDocumentGate"/> 走门禁②，
+    ///    且 <c>Write</c> 内不得出现对 <see cref="TchRoundTripGate.EvaluateDocuments"/> 的直接调用
+    ///    （调用处内联 = 类型级豁免的载体），并要求该接线早于 <c>File.Move</c> 落盘。
+    /// 说明：真实「写侧丢弃 1A 且意外丢失同类未登记 1C」的 DWG 无法用公有 API 构造
+    /// （写侧丢弃清单与门禁② 豁免同源），故接线判据以 IL 接缝断言形态钉住（与
+    /// <c>TchReadSideDuplicateGateTests</c> 的 I2 同口径），不伪造端到端输入。
+    /// </summary>
+    [Fact]
+    public void Write_DocumentGateWiring_MixedScenario_CallSiteNotInlinedAsTypeLevelExemption()
+    {
+        var dropped = new[]
+        {
+            new TchDroppedItem("object", "ACadSharp.Objects.VisualStyle", 0x1A, "probe", TchLossDisposition.RegisterLoss)
+            {
+                CollateralHandles = new ulong[] { 0x1B },
+            },
+        };
+        var before = Empty(ACadVersion.AC1027) with
+        {
+            Objects = new[]
+            {
+                "ACadSharp.Objects.VisualStyle|1A|",
+                "ACadSharp.Objects.VisualStyle|1C|",
+                "ACadSharp.Objects.Dictionary|1B|",
+                "ACadSharp.Tables.Layer|2|0",
+            },
+        };
+        var after = Empty(ACadVersion.AC1027) with
+        {
+            Objects = new[] { "ACadSharp.Tables.Layer|2|0" },
+        };
+
+        // ① 行为面（混合场景）：同类未登记对象丢失不得被类型级豁免掩盖。
+        TchGateResult result = TchWritebackService.RunDocumentGate(before, after, dropped);
+        Assert.False(result.Passed, "登记 drop 的同类未登记对象丢失不得被类型级豁免掩盖");
+        string objectFailure = result.Failures.Single(f => f.Contains("doc-object-set-differs", StringComparison.Ordinal));
+        Assert.Contains("VisualStyle|1C|", objectFailure, StringComparison.Ordinal);
+        Assert.DoesNotContain("VisualStyle|1A|", objectFailure, StringComparison.Ordinal);
+        Assert.DoesNotContain("Dictionary|1B|", objectFailure, StringComparison.Ordinal);
+
+        // ② 接线面：调用处必须经 RunDocumentGate，且不得内联 EvaluateDocuments。
+        MethodInfo write = Assert.Single(typeof(TchWritebackService)
+            .GetMethods(BindingFlags.NonPublic | BindingFlags.Static)
+            .Where(m => m.Name == "Write"));
+        List<(int Offset, MethodBase Target)> calls = IlCallScanner.DecodeCalls(write);
+
+        int wiringOffset = IlCallScanner.FirstCallOffset(
+            calls, typeof(TchWritebackService).FullName!, nameof(TchWritebackService.RunDocumentGate));
+        Assert.True(wiringOffset >= 0,
+            "Write 未调用 RunDocumentGate：门禁② 接线被摘掉或被内联替换（混合场景豁免粒度不可再由服务接线钉住）");
+
+        int inlined = IlCallScanner.CallCount(
+            calls, typeof(TchRoundTripGate).FullName!, nameof(TchRoundTripGate.EvaluateDocuments));
+        Assert.Equal(0, inlined);
+
+        int moveOffset = IlCallScanner.FirstCallOffset(calls, "System.IO.File", "Move");
+        Assert.True(moveOffset >= 0, "Write 未调用 File.Move（顺序断言失去判别力）");
+        Assert.True(wiringOffset < moveOffset,
+            $"门禁② 接线（IL_{wiringOffset:X4}）必须早于 File.Move（IL_{moveOffset:X4}）");
     }
 
     [Fact]

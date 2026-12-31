@@ -1114,6 +1114,51 @@ public class TchLiveVerifierTests : IDisposable
     }
 
     /// <summary>
+    /// 降级回落不得掩盖失败：交付调用**未抛异常**（成功路径）但证据落盘自身抛错时，
+    /// <c>DeliverAndArchive</c> 会回落到 <c>WriteNotTaken</c>（报告写「未取证」）——
+    /// 此时 <c>Error</c> 仍为 null，<see cref="TchLiveS1DeliveryHarness.Run"/> 的
+    /// <c>Assert.True(run.Error is null)</c> 放行，结果是「测试可绿而 report.md 写未取证」。
+    /// 本用例钉住：证据落盘失败必须经 <c>EvidenceError</c> 可观察（<c>Run()</c> 断言它为 null）。
+    /// 注入方式：<c>outcome.Notes = null</c> → <c>Compose</c> 读 <c>outcome.Notes.Count</c> 抛
+    /// <see cref="NullReferenceException"/>（成功路径证据写入抛错），而 <c>WriteNotTaken</c> 不读它。
+    /// </summary>
+    [Fact]
+    public void S1Evidence_DeliverAndArchive_SuccessPathEvidenceWriteFails_SurfacesEvidenceError()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"tch-live-s1-eviderr-{Guid.NewGuid():N}");
+        string artifact = TchLiveS1DeliveryEvidence.ArtifactPath(dir);
+        try
+        {
+            Directory.CreateDirectory(dir);
+            TchWritebackOutcome outcome = BlockedOutcome("注入：成功路径证据落盘失败") with { Notes = null! };
+            TchLiveVerdict verdict = TchLiveVerdict.Failed(new[] { "注入" }, null);
+
+            TchLiveS1DeliveryEvidence.S1DeliveryRun run = TchLiveS1DeliveryEvidence.DeliverAndArchive(
+                dir, "specimen.dwg", TimeSpan.FromMinutes(3), artifact,
+                () => outcome,
+                () => verdict);
+
+            // 交付本身没抛：旧断言（run.Error is null）确实会放行——所以必须有独立通道。
+            Assert.Null(run.Error);
+            Assert.NotNull(run.Outcome);
+            // 新断言：证据落盘失败必须可观察，不得被 WriteNotTaken 回落静默降级。
+            Assert.NotNull(run.EvidenceError);
+            Assert.IsType<NullReferenceException>(run.EvidenceError!);
+
+            Assert.True(File.Exists(run.ReportPath), "回落仍必须落报告");
+            string text = File.ReadAllText(run.ReportPath);
+            Assert.Contains("证据报告落盘失败", text, StringComparison.Ordinal);
+            Assert.Contains(nameof(NullReferenceException), text, StringComparison.Ordinal);
+            Assert.Contains(TchLiveS1DeliveryEvidence.NotTakenMarker, text, StringComparison.Ordinal);
+            Assert.DoesNotContain(TchLiveS1DeliveryEvidence.VerifiedMarker, text, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// R-A：母表 G3-11 行与写回 spec §17.3 发布的「written 2287 / expected 2287」必须被测试钉住——
     /// 只断 <c>TchWritten == TchExpected</c> 会让回归成 0/0 仍绿而文档错。标本缺席按既有 Skip 口径。
     /// </summary>
@@ -1317,6 +1362,11 @@ internal static class TchLiveS1DeliveryHarness
         Assert.True(
             run.Error is null,
             $"写回调用抛异常（证据已落盘 {run.ReportPath}）：{run.Error}");
+        // 证据落盘自身失败会回落「未取证」报告；此时 Error 仍为 null，不得被当成通过——
+        // 否则测试可绿而 report.md 写的是「未取证」（回落掩盖失败）。
+        Assert.True(
+            run.EvidenceError is null,
+            $"证据报告落盘失败（已回落未取证报告 {run.ReportPath}，本轮取证无效）：{run.EvidenceError}");
         Assert.NotNull(run.Outcome);
         TchWritebackOutcome outcome = run.Outcome!;
         Assert.True(outcome.Ok, outcome.Reason);
@@ -1618,14 +1668,21 @@ internal static class TchLiveS1DeliveryEvidence
         return path;
     }
 
-    /// <summary>交付 + 取证一次跑完的结果（异常路径 Outcome/Verdict 为 null，Error 非空）。</summary>
+    /// <summary>
+    /// 交付 + 取证一次跑完的结果（异常路径 Outcome/Verdict 为 null，Error 非空）。
+    /// <paramref name="EvidenceError"/>：证据落盘自身失败（成功路径或异常路径均可能）时捕获到的异常——
+    /// 回落 <c>WriteNotTaken</c> 只保证「仍有报告」，**不得**把它当成「没有失败」：
+    /// <c>Error</c> 为 null 只说明交付调用没抛，证据是否按预期落盘必须看本字段。
+    /// </summary>
     internal sealed record S1DeliveryRun(
-        TchWritebackOutcome? Outcome, TchLiveVerdict? Verdict, string ReportPath, Exception? Error);
+        TchWritebackOutcome? Outcome, TchLiveVerdict? Verdict, string ReportPath, Exception? Error,
+        Exception? EvidenceError = null);
 
     /// <summary>
     /// 异常安全的「交付 + 取证」：<paramref name="deliver"/> 抛任何异常都必须**仍写出如实证据**
     /// （异常原文 + 未通过结论 + 半截产物处置），绝不允许出现「没有 report.md 却留下半截 dwg」。
-    /// 证据落盘自身失败时退一步落「未取证」诊断（原文为落盘失败原因）；再失败才上抛（无证据即测试红）。
+    /// 证据落盘自身失败时退一步落「未取证」诊断（原文为落盘失败原因），**并把该异常经
+    /// <see cref="S1DeliveryRun.EvidenceError"/> 回传**（回落不得静默降级）；再失败才上抛（无证据即测试红）。
     /// </summary>
     public static S1DeliveryRun DeliverAndArchive(
         string directory,
@@ -1647,20 +1704,23 @@ internal static class TchLiveS1DeliveryEvidence
         }
 
         string reportPath;
+        Exception? evidenceError = null;
         try
         {
             reportPath = error is null
                 ? Write(directory, specimenPath, deadline, outcome!, verdictReader(), artifactPath)
                 : WriteFailed(directory, specimenPath, deadline, artifactPath, error);
         }
-        catch (Exception evidenceError)
+        catch (Exception ex)
         {
+            evidenceError = ex;
             reportPath = WriteNotTaken(
                 directory,
-                $"证据报告落盘失败（{evidenceError.GetType().Name}: {evidenceError.Message}）");
+                $"证据报告落盘失败（{ex.GetType().Name}: {ex.Message}）");
         }
 
-        return new S1DeliveryRun(outcome, error is null ? verdictReader() : null, reportPath, error);
+        return new S1DeliveryRun(
+            outcome, error is null ? verdictReader() : null, reportPath, error, evidenceError);
     }
 
     /// <summary>

@@ -153,6 +153,70 @@ public class TchOverlaySidecarCliTests : IDisposable
         Assert.Equal(first.Unparsed.TotalCount, session.Unparsed.TotalCount);
     }
 
+    /// <summary>
+    /// 合成对照（ledger `:28` 残留：不重建判别力标本门控）：标本缺席时仍成立的**合成**对照——
+    /// 源是**可成功重建**的合成 plain DWG（无 TCH、读得动、不抛），census 侧车声明 TCH_WALL，
+    /// TCH 侧车有效且覆盖该类 → 会话 overlay 必须正是侧车那一条 <c>29E</c> 墙。
+    /// <para/>
+    /// 判别力（标本缺席时成立）：若 <c>LoadWithCensus</c> 不再把 <c>persistedTch</c> 传给
+    /// <c>DrawingSession.Load</c>（或后者丢弃它），源重建只会得到 Empty → 本用例立刻红。
+    /// 既有合成用例用的是**损坏源**（走 catch 回退分支），本用例走的是「源可重建且成功」分支。
+    /// <para/>
+    /// 判别力边界（如实披露，不得夸大）：本用例**不能**区分「未尝试源重建」与「尝试源重建后回落到侧车」——
+    /// 无 TCH 的合成源重建结果恒为 Empty，服务按
+    /// <c>sourceOverlay.IsEmpty ? persistedTch : sourceOverlay</c> 回落到侧车，两种实现**观测等价**；
+    /// 该区分只能由标本门控的两条用例（源重建产出**不同** overlay）承担，标本缺席时仍会 Skip。
+    /// </summary>
+    [Fact]
+    public void LoadWithCensus_RebuildableSyntheticSource_SidecarStillHonoured()
+    {
+        string dwg = CreateProjectDwg("synthetic-rebuildable.dwg");
+        WriteWorking(DrawingSession.WorkingPathFor(dwg));
+        SaveCensus(_project, dwg);
+        Assert.True(TchOverlayStore.Save(_project, dwg, WallOverlay()));
+        Assert.False(TchOverlayStore.Load(_project, dwg).IsEmpty); // 侧车有效前提（源哈希匹配）
+
+        DrawingSession session = CommandRouter.LoadWithCensus(dwg, _agentDir);
+
+        TchGeomRecord wall = Assert.Single(session.TchOverlay.Walls);
+        Assert.Equal(WallHandle, wall.Handle);
+        Assert.Equal("TCH_WALL", wall.DxfClass);
+        Assert.True(session.TchSupport.IsSupported("TCH_WALL"));
+        Assert.Equal(1, session.Unparsed.TotalCount);
+        Assert.Single(session.Summarize().Entities);
+    }
+
+    /// <summary>
+    /// 回退覆盖补齐（ledger `:27` ④「fallback tests don't cover CLI-source-rebuild-with-TCH」）：
+    /// 侧车失效（损坏 → <see cref="TchOverlayStore.Load"/> fail-closed Empty）且**源重建确实含 TCH** 时，
+    /// 会话 overlay 必须来自源重建（不得停在 Empty、不得假称已解析）。
+    /// 既有回退用例都用无 TCH 的合成源（overlay 只能为 Empty），本用例钉住「回退分支里源重建真的产出 overlay」。
+    /// </summary>
+    [SkippableFact]
+    public void LoadWithCensus_CorruptTchSidecar_SourceRebuildWithTch_RebuildFillsOverlay()
+    {
+        string? specimen = TarchSpecimens.ElecTdbe01();
+        Skip.If(specimen is null, "elec-tdbe-01.dwg 标本不在场");
+        string dwg = Path.Combine(_project, "rebuild-with-tch.dwg");
+        File.Copy(specimen!, dwg);
+        DrawingSession first = DrawingSession.Load(dwg); // 物化 working + 真实 census/overlay
+        Assert.False(first.TchOverlay.IsEmpty, "标本源必须真含 TCH（否则本用例不构成「源重建含 TCH」）");
+        Assert.NotEmpty(first.TchOverlay.Walls);
+
+        UnparsedCensusStore.Save(_project, dwg, first.Unparsed);
+        Directory.CreateDirectory(_agentDir);
+        File.WriteAllText(Path.Combine(_agentDir, "tch-overlay.json"), "{not-json");
+        Assert.True(TchOverlayStore.Load(_project, dwg).IsEmpty); // 侧车损坏前提（fail-closed Empty）
+
+        DrawingSession session = CommandRouter.LoadWithCensus(dwg, _agentDir);
+
+        // 侧车失效 → persistedTch 为 Empty → 源存在 → 从源 DWG 重建 overlay（不得停在 Empty）。
+        Assert.False(session.TchOverlay.IsEmpty);
+        Assert.Equal(first.TchOverlay.Walls.Count, session.TchOverlay.Walls.Count);
+        Assert.True(session.TchSupport.IsSupported("TCH_WALL"));
+        Assert.Equal(first.Unparsed.TotalCount, session.Unparsed.TotalCount);
+    }
+
     [Fact]
     public void LoadWithCensus_CorruptTchSidecar_FallsBackSafely()
     {

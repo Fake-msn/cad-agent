@@ -316,6 +316,39 @@ public class DeepReadPreflightTests : IDisposable
         Assert.Empty(DeepReadPreflight.DiscoverUserDataCacheSupportDirs(null, null));
     }
 
+    /// <summary>
+    /// G5-2 遗留 Minor（P0 批次 ledger `:22` ⑤）：UDC 发现用例此前只断「存在 + 去重 + 计数」，
+    /// **没有顺序断言**——而 <see cref="DeepReadPreflight.DiscoverUserDataCacheSupportDirs"/> 的契约明确写
+    /// 「顺序确定（产品名/版本/语言均序数排序）」，顺序漂移（字体探测命中目录变化 → 缺字体判定变化）不可见。
+    /// 本用例钉住完整序列：① 安装目录按**入参顺序**产出 <c>UserDataCache\Support</c>（入参故意给成
+    /// 与字典序相反的 2019 → 2014，字典序实现会红）；② 漫游根下产品名序数排序（2014 先于 2017）；
+    /// ③ 每个 release 内先 <c>&lt;release&gt;\Support</c>、再按语言名序数排序的
+    /// <c>&lt;release&gt;\&lt;lang&gt;\Support</c>（R20.0 两者并存，字典序忽略大小写会把 chs 排到 Support 前 → 红）。
+    /// </summary>
+    [Fact]
+    public void DiscoverUserDataCacheSupportDirs_OrderIsDeterministic_InstallsThenRoamingSorted()
+    {
+        string install2019 = Path.Combine(_dir, "AutoCAD 2019");
+        string install2014 = Path.Combine(_dir, "AutoCAD 2014");
+        string udc2019 = Path.Combine(install2019, "UserDataCache", "Support");
+        string udc2014 = Path.Combine(install2014, "UserDataCache", "Support");
+
+        string appData = Path.Combine(_dir, "Autodesk");
+        string roamingChs = Path.Combine(appData, "AutoCAD 2014", "R19.1", "chs", "Support");
+        string roamingEnu = Path.Combine(appData, "AutoCAD 2014", "R19.1", "enu", "Support");
+        string directSupport = Path.Combine(appData, "AutoCAD 2017", "R20.0", "Support");
+        string langSupport = Path.Combine(appData, "AutoCAD 2017", "R20.0", "chs", "Support");
+
+        // 创建顺序故意与期望顺序相反（enu 先于 chs、2017 先于 2014），确保顺序来自排序而非目录枚举序。
+        foreach (string d in new[] { udc2014, udc2019, roamingEnu, roamingChs, langSupport, directSupport })
+            Directory.CreateDirectory(d);
+
+        var dirs = DeepReadPreflight.DiscoverUserDataCacheSupportDirs(
+            new[] { install2019, install2014, Path.Combine(_dir, "no-such-install") }, appData);
+
+        Assert.Equal(new[] { udc2019, udc2014, roamingChs, roamingEnu, directSupport, langSupport }, dirs);
+    }
+
     [Fact]
     public void FontSearchDirectories_OrderDedupe_AndEnvOverrideAppendedLast()
     {

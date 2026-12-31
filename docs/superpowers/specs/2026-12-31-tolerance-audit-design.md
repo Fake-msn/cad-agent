@@ -21,7 +21,7 @@
 | 1 | `src/CadAgent.Core/Cad/Affine.cs` L34 `TryInvertLinear` | `Math.Abs(det) < 1e-12` | 数值性（无量纲矩阵秩判据） | **不改** | 行列式是块缩放比（无量纲）；`ScaleContext` 派生的是图纸空间距离阈值，不适用；XML 注释已披露绝对值局限 |
 | 2 | `src/CadAgent.Core/ManualRoomGeometry.cs` L25 `Eps = 1e-6`、L72 `IsAxisAligned eps = 1e-6` | `1e-6` | 几何（但领域契约锁 mm；链走容差由调用方参数 `tolerance` 主导） | **不改** | 人工设房子系统为 mm 契约（面积 `/ 1e6` 转 m²、归一量化地板 `1e-6`）；容差由用户参数（默认 10 mm）显式给定；纯几何 API 无 `ScaleContext` 可传；无单位错判证据 |
 | 3 | `src/CadAgent.Core/SheetModel.cs` L52 `LayoutViewportContext.MinViewHeight = 1e-12`、L65 `CanMapModel` 中 `Math.Abs(TwistRadians) <= 1e-9` | `1e-12`、`1e-9` | 结构性（分母退化哨兵 / 角度弧度） | **不改** | `MinViewHeight` 是 `viewportHeight → paperHeight/viewHeight` 的除零守卫，非几何容差；`TwistRadians` 是弧度角，尺度不变；`ScaleContext` 无角度阈值，替换语义错误 |
-| 4 | `src/CadAgent.Cli/CommandRouter.NativeLive.cs` L104 `BboxTolerance = 1e-6`（`CheckReadback` L807） | `1e-6` | 结构性（精确解析平移期望 vs 读回比对） | **不改** | 判据是 `b1[i] - b0[i] - delta` 的浮点舍入残差，不是几何判定；绝对 1e-6 在整个常用坐标域（≤1e6 ulp≈1e-10；至 1e9 ulp≈2e-7）留有 3–4 个数量级余量；换成尺度相对会随图幅放宽守卫、削弱 fail-closed |
+| 4 | `src/CadAgent.Cli/CommandRouter.NativeLive.cs` L104 `BboxTolerance = 1e-6`（`CheckReadback` L807） | `1e-6` | 结构性（精确解析平移期望 vs 读回比对） | **不改** | 判据是 `b1[i] - b0[i] - delta` 的浮点舍入残差，不是几何判定；绝对 1e-6 的余量**随坐标量级递减**（按实测 ulp 口径，见 §2.4）：坐标量级≤1e6 时 ulp≈1.2e-10（余量≈3.9 个数量级）、1e8 时 ulp≈1.5e-8（约 1.8 个数量级）、1e9 时 ulp≈1.2e-7（b0/b1/delta 各带 ≤1 ulp 时最坏残差≈3.6e-7，余量仅≈2.8 倍、**不足 1 个数量级**）；常用 mm 制图纸坐标域（1e1–1e5）内余量 ≥4 个数量级；换成尺度相对会随图幅放宽守卫、削弱 fail-closed |
 
 **结论：四项均判「不改」**——`ScaleContext` 接入面已覆盖全部具备单位依赖风险的几何/比例处（`DimAudit`/`SceneBuilder`/`BlockFingerprint`/`PolygonNormalizer`）；本清单四项分别为无量纲矩阵判据、mm 契约内用户容差主导的交互判定、分母/角度哨兵、读回舍入比对，均不满足「几何/比例相关且证据充分」的替换条件。改处（0 项）的前后等价性用例要求自动满足（详见 §4）。
 
@@ -102,6 +102,7 @@ if (!(Math.Abs(b1[i] - b0[i] - deltas[i]) <= BboxTolerance))
   - `LayoutViewportContextTests`：`twist ±1e-9` 边界、视高退化、`CanMapModel`/`Scale`/互相逆。
   - `AcadNativeLiveTests`（真机/标本门控）：读回 bbox 位移容差镜像 `1e-6`。
 - 未改任何代码/测试/golden/断言 → 全量门禁行为不变（具体计数由本任务定向测试与控制器全量门禁记录；本任务不跑全量）。
+- **门禁数字来源口径**：本审计文档**不记录任何全量门禁计数**；任何全量门禁数字（通过/失败/跳过）均由 **runner（控制器全量门禁）提供**，并在对应任务报告中标注来源；本文档不得把 runner 提供的数字写死成审计结论。
 
 ## 5 残差与披露
 
