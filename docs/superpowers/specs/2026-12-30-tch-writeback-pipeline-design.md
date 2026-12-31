@@ -410,3 +410,36 @@ s1 1634/2302（71.0%）、s3 1990/2004（99.3%）、elec-01 49/55（89.1%）；�
 
 1. **含 `TableEntity` 的 AC1018 图仍不可写回**（写前闸 fail-closed、不产出目标文件）。§13.1「extra-notext（AC1018）含 `TableEntity=8` 被丢」是修复前历史实测行，本节不改写它。
 2. AC1018 文本保真仍未判定（§12.3-6）：即使将来补 `TableEntity` 写侧，AC1018 文本差异仍只记 `Notes` 不判失败。
+
+## 17 G3-11 s1（AC1027）真机取证 harness（2027-01-01，P1 Task 6；只追加，不改写 §0–§16）
+
+### 17.1 现状与边界
+
+- 母表 G3-11 的缺口（§12.3-1「门禁③ 真机 Verified 证据缺失」/ §14.1「门禁③ 无 Verified 证据」）**未闭合**：s1 的真机 Verified 证据与产物**尚未取得**。本节只记录 harness 就绪，**不把未验证写成通过**（§9 红线 / `:206`）。
+- 本节不改门禁③ 的判定逻辑、不改 `TchWritebackService.cs:309-314`、不接线 CLI、不改既有 golden 与既有断言。
+
+### 17.2 harness
+
+`tests/CadAgent.Adapters.Acad.Tests/TchLiveVerifierTests.cs`：
+
+- `TchLiveVerifierRealAutoCadTests.Deliver_ArchS1_WriteForDelivery_LiveGate_ArchivesEvidence`：交付入口 `WriteForDelivery(source, output, plans: null, liveVerify: TchLiveVerifier.Gate(deadline), allowRegisteredLoss: false)`（既有 s3 真机用例只跑 `WriteIdentity`，不覆盖交付入口）；deadline 沿用既有 s3 真机用例口径（3 分钟，不另设魔法超时）；产物落 `outputs/tch-writeback-acceptance/live-s1/live-delivered-s1.dwg`、报告落同目录 `report.md`（`outputs/` 已 gitignore）。
+- **默认 Skip**：须同时满足 `CADAGENT_RUNTIME=acad`（既有真机授权门）与本 harness 的显式开关 `CADAGENT_LIVE_S1_DELIVERY=1`；缺一即 Skip，且两门都在任何 CAD 触碰（`AcadProbe` / `AcadRuntime`）之前判定。
+- 授权已给但前置条件不满足（标本缺席 / `AcadProbe` 四态不可用）→ 先落「未取证」诊断（原文）再如实 Skip，并清掉上一轮遗留产物（避免残留 dwg 被误读成本轮产物）。
+- 证据**先落盘再断言**：断言只决定红绿，不得反过来改写证据。`TchLiveS1DeliveryEvidence` 报告逐条照抄 `Reason` / `Notes` / 门禁③ 判定原文；结论只由实际信号推出——`Ok` + `LiveGate=Verified` + 判定 `Verified && !Blocked` 三者同时成立才写「通过」，其余（未验证 / 阻断 / 门禁③ 未执行 / 未取证）一律写未通过或未取证。
+
+### 17.3 非真机可达性（实测，零 COM）
+
+- s1 经 `WriteForDelivery` **可达门禁③**：未被读侧重复句柄闸 / 写前闸（双向载荷、写侧丢弃、类号）/ 交付闸（登记放行未确认）任一先拒。注入假会话（我方读侧 `DefaultBaselineReader` 取**待验证 DWG 自身**的真实文件基线，零 COM）后：`Ok=true`、`LiveGate=Verified`、`written 2287 / expected 2287`、`Dropped` 空，门禁③ 三判据各留观测证据（修复框探针有效观测 / 真机计数 / 句柄抽样对账）。
+- 未注入 `liveVerify` → `LiveGate=Rejected`、不产出目标文件。
+- 负向（假会话计数不符）→ 由门禁③ 阻断、不产出文件，且 Reason 不含写前闸 / 读侧重复句柄闸 / 门禁①② 标记（隔离分支成立）。
+
+### 17.4 真机执行前置条件（未满足即不得执行）
+
+1. 用户关闭正在运行的 AutoCAD 2017（既有实例守卫 `VendorGuard.EnsureNoForeignInstance` 在存在任何 `acad` 进程时 10s 后抛；本机当前有 `acad.exe` 在跑）。
+2. 显式授权后设置 `CADAGENT_RUNTIME=acad` **与** `CADAGENT_LIVE_S1_DELIVERY=1`（缺一即 Skip）。
+3. 2017 授权提示框若干扰自动化存盘，按 Blocked 原文归档，不得改写。
+
+### 17.5 残差（未闭合，不得写成已修）
+
+1. **s1 的门禁③ Verified 证据与产物仍缺失**（与 §12.3-1 同源；本节未闭合它）。
+2. harness 本身未经真机实跑验证：真机授权执行待用户关闭 AutoCAD 后进行；本机验证只覆盖「编译通过 + 非真机路径单测通过 + 默认/仅授权门时确实 Skip 且未触碰 CAD 进程」。
