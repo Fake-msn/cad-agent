@@ -9,10 +9,10 @@ using Xunit.Abstractions;
 namespace CadAgent.Data.Tests.Writeback;
 
 /// <summary>
-/// G3-6：重复句柄 <c>Material</c> 根因诊断通道（零行为变更）。
-/// 判据：写崩仍必须 fail-closed 且不产出目标文件（既有断言不得放宽）；
-/// 同时 <see cref="TchWritebackOutcome.Notes"/> 必须给出可区分两类根因的条目——
-/// (a) 读侧出现 <c>Repeated handle found</c>（文件本身重复）；(b) 读侧无该告警但写侧同句柄被入队/注册 ≥2 次。
+/// G3-6：重复句柄 <c>Material</c> 根因诊断通道（写侧按句柄去重落地后，标本级用例转为正向去重断言）。
+/// 分类判据：(a) 本次写崩句柄是**读侧降级重分配句柄**（<c>TCH-READ-DEGRADED</c> 关联，文件本身重复）；
+/// (b) 写侧同句柄被入队/注册 ≥2 次且该句柄不是读侧降级重分配句柄（写侧多路径入队）；
+/// 证据不足时显式「未判定」。写崩路径仍必须 fail-closed 且不产出目标文件。
 /// 证据写入 outputs/tch-writeback-acceptance/gate0/dup-handle-diagnosis-{key}.txt（gitignored）。
 /// </summary>
 public class TchDuplicateHandleDiagnosisTests
@@ -51,15 +51,15 @@ public class TchDuplicateHandleDiagnosisTests
 	};
 
 	/// <summary>
-	/// 标本级负向用例（隔离分支）：两个电气标本整文件重写必须仍 fail-closed、不产出目标文件；
-	/// Reason 必须命中「写中重复句柄闸」——证明它确实走到写侧重复点，而不是被更早的
-	/// 写前闸 / 类号闸 / 交付闸先拒掉（那些闸的 Reason 前缀不同，逐一断言不出现）。
-	/// 同时 Notes 必须给出唯一的根因归类（根因(a) 或 根因(b)），并带十六进制句柄与来源信息。
+	/// 标本级正向用例（写侧多路径入队 → 按句柄去重）：两个电气标本的同一 <c>Material</c> 实例
+	/// 经两个字典入队，写侧按句柄去重后必须写回成功、对象守恒（written == expected），
+	/// 且去重事件必须留在 Notes（可观察，不得静默丢对象）。
+	/// 隔离分支：Ok=true 且 Reason 为空，证明没有被写前闸 / 类号闸 / 交付闸 / 门禁①② 先拒。
 	/// </summary>
 	[SkippableTheory]
 	[InlineData("elec01")]
 	[InlineData("elec02")]
-	public void Specimen_DuplicateHandle_FailsClosed_And_CarriesRootCauseDiagnosis(string key)
+	public void Specimen_WriteSideMultiPathEnqueue_IsDeduped_AndCarriesDedupNotes(string key)
 	{
 		string? src = Specimen(key);
 		Skip.If(src is null, $"标本不在场: {key}");
@@ -70,7 +70,7 @@ public class TchDuplicateHandleDiagnosisTests
 			TchWritebackOutcome outcome = TchWritebackService.WriteIdentity(tmpSrc, tmpOut);
 
 			var sb = new StringBuilder();
-			sb.AppendLine($"G3-6 duplicate-handle diagnosis {key}: specimen={src}");
+			sb.AppendLine($"G3-6 write-side dedup {key}: specimen={src}");
 			sb.AppendLine($"  ok={outcome.Ok} expected={outcome.TchExpected} written={outcome.TchWritten}");
 			sb.AppendLine($"  reason={outcome.Reason}");
 			sb.AppendLine($"  notes={outcome.Notes.Count}");
@@ -82,30 +82,22 @@ public class TchDuplicateHandleDiagnosisTests
 			FlushEvidence(key, sb.ToString());
 			this._output.WriteLine(sb.ToString());
 
-			// —— 行为零变更：写崩仍 fail-closed，且不产出任何目标文件 ——
-			Assert.False(outcome.Ok, "写侧重复句柄必须 fail-closed");
-			Assert.False(File.Exists(tmpOut), "fail-closed 不得留下半成品输出文件");
+			// —— 去重后必须写回成功且对象守恒 ——
+			Assert.True(outcome.Ok, outcome.Reason);
+			Assert.Null(outcome.Reason);
+			Assert.Equal(outcome.TchExpected, outcome.TchWritten);
+			Assert.True(File.Exists(tmpOut), "写回成功必须产出目标文件");
 
-			// —— 隔离分支：必须是写中重复句柄闸拒的，不是更早的闸 ——
-			Assert.Contains("写侧对象队列出现重复句柄", outcome.Reason!, StringComparison.Ordinal);
-			Assert.DoesNotContain("写前闸失败", outcome.Reason!, StringComparison.Ordinal);
-			Assert.DoesNotContain("交付被阻断", outcome.Reason!, StringComparison.Ordinal);
-			Assert.DoesNotContain("门禁①②失败", outcome.Reason!, StringComparison.Ordinal);
-
-			// —— 诊断通道：本次写崩句柄必须有且仅有一条根因条目，且归入 (a) 或 (b) ——
-			Assert.NotEmpty(outcome.Notes);
-			List<string> rootNotes = outcome.Notes
-				.Where(n => n.StartsWith("根因", StringComparison.Ordinal))
+			// —— 去重事件可观察：每条都要带十六进制句柄与来源信息 ——
+			List<string> dedupNotes = outcome.Notes
+				.Where(n => n.StartsWith("写侧按句柄去重", StringComparison.Ordinal))
 				.ToList();
-			Assert.Single(rootNotes);
-			Assert.True(
-				rootNotes[0].StartsWith("根因(a)", StringComparison.Ordinal)
-					|| rootNotes[0].StartsWith("根因(b)", StringComparison.Ordinal),
-				$"根因必须归入 (a) 或 (b)，实际：{rootNotes[0]}");
-
-			// 根因条目必须带十六进制句柄与来源信息（不得只写「重复句柄」）
-			Assert.Contains("0x", rootNotes[0], StringComparison.Ordinal);
-			Assert.Contains("来源", rootNotes[0], StringComparison.Ordinal);
+			Assert.NotEmpty(dedupNotes);
+			Assert.All(dedupNotes, n =>
+			{
+				Assert.Contains("0x", n, StringComparison.Ordinal);
+				Assert.Contains("来源=写侧", n, StringComparison.Ordinal);
+			});
 		}
 		finally
 		{
@@ -319,7 +311,7 @@ public class TchDuplicateHandleDiagnosisTests
 	/// 把 DXF OBJECTS 段最后一个对象的句柄改成倒数第二个对象的句柄 → 造出**文件本身重复句柄**（根因 (a) 的真实文件形态）。
 	/// 只改句柄定义，不改任何引用（引用悬空只产生告警，不影响我们要观察的读侧降级行为）。
 	/// </summary>
-	private static (string Path, string DuplicatedHandle) MakeDuplicateHandleDxf(string src)
+	internal static (string Path, string DuplicatedHandle) MakeDuplicateHandleDxf(string src)
 	{
 		string[] lines = File.ReadAllLines(src);
 

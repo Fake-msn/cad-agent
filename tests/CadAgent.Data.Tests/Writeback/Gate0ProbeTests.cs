@@ -331,11 +331,9 @@ public class Gate0ProbeTests
 				this.Record(sb, $"  stack: {ex.StackTrace}");
 				Flush(key, "g02", sb);
 
-				// 已知阻塞：写侧对象队列出现重复句柄（Material），registerObject 的 Map.Add 抛。
-				// 钉住该失败形态——写前去重闸或写侧修复落地后本断言会转红，提示同步更新。
-				Assert.IsType<ArgumentException>(ex);
-				Assert.Contains("same key", ex.Message, StringComparison.OrdinalIgnoreCase);
-				return;
+				// G3-6 写侧按句柄去重落地后：四个钉住标本的整文件重写不得再出现重复键
+				// （原「已知阻塞：Material 同句柄入队两次」已由去重消除）；此处再抛即为回归，证据已落盘。
+				throw;
 			}
 
 			long outLen = new FileInfo(tmpOut).Length;

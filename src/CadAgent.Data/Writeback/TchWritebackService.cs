@@ -182,6 +182,15 @@ public static class TchWritebackService
 			}
 
 			expected = payloads.Count;
+
+			// 读侧重复句柄闸（G3-6）：文件本身重复句柄一律 fail-closed——
+			// 写侧按句柄去重只处理「同一实例经多条路径可达」，不得放行文件本身重复句柄的文件。
+			TchWritebackOutcome? readDuplicateRejection = RejectOnReadSideDuplicates(readNotifications, expected);
+			if (readDuplicateRejection is not null)
+			{
+				return readDuplicateRejection;
+			}
+
 			// 门禁（R-G0-d）：源文档非 TCH 快照（类型直方图 / 句柄集合 / 文本值），写后与输出比对
 			TchDocumentSnapshot sourceSnapshot = TchRoundTripGate.Snapshot(doc);
 
@@ -371,9 +380,12 @@ public static class TchWritebackService
 			// 通过全部闸口才落目标路径（原子替换；此前目标路径不存在半成品）
 			File.Move(tempOutput, outputDwg, overwrite: true);
 
-			return ComposeSuccess(written, expected, registeredDrops, payloadGateResult, documentGateResult) with
+			TchWritebackOutcome success = ComposeSuccess(written, expected, registeredDrops, payloadGateResult, documentGateResult);
+			return success with
 			{
 				LiveGate = liveVerify is null ? TchLiveGateState.NotInjected : TchLiveGateState.Verified,
+				// G3-6 去重事件必须可观察（成功路径也不得静默）
+				Notes = combineNotes(success.Notes, DescribeWriteSideDedupNotes(writeNotifications)),
 			};
 		}
 		catch (Exception ex)
@@ -685,6 +697,22 @@ public static class TchWritebackService
 		{
 			notes.AddRange(documentNotes);
 		}
+		return notes;
+	}
+
+	/// <summary>按序拼接两组观察项（保序、去空、去重）。</summary>
+	internal static IReadOnlyList<string> combineNotes(
+		IReadOnlyList<string>? first, IReadOnlyList<string>? second)
+	{
+		var notes = new List<string>();
+		foreach (string note in (first ?? Array.Empty<string>()).Concat(second ?? Array.Empty<string>()))
+		{
+			if (!string.IsNullOrWhiteSpace(note) && !notes.Contains(note))
+			{
+				notes.Add(note);
+			}
+		}
+
 		return notes;
 	}
 
@@ -1018,6 +1046,11 @@ public static class TchWritebackService
 		@"TCH-DUP-REGISTER handle=0x([0-9A-Fa-f]+) type=(\S+) first=(\S+) count=(\d+)",
 		RegexOptions.Compiled);
 
+	/// <summary>写侧按句柄去重通知（DwgObjectWriter 补丁，见 <c>enqueueValidObject</c>）。</summary>
+	private static readonly Regex WriteDedupSkipRegex = new(
+		@"TCH-DUP-ENQUEUE-SKIP handle=0x([0-9A-Fa-f]+) type=(\S+) first=(\S+) again=(\S+) count=(\d+)",
+		RegexOptions.Compiled);
+
 	/// <summary>异常消息里的重复句柄（<c>Key: {十进制}</c> 或 <c>duplicate handle {十进制}</c>）；取不到返回 null。</summary>
 	private static ulong? tryExtractDuplicateHandle(string? message)
 	{
@@ -1170,20 +1203,24 @@ public static class TchWritebackService
 	/// <summary>
 	/// 根因 (a)：本次写崩句柄是**读侧为被降级的重复句柄对象重新分配的句柄**——该对象只因文件本身重复句柄而存在。
 	/// 同句柄若另有写侧重复入队证据，必须一并披露（不得静默丢弃任一侧）。
+	/// <paramref name="isFailingHandle"/>=false 时本条只是旁证：该重分配句柄不是本次写崩句柄，不得冒称根因。
 	/// </summary>
 	private static string describeDegradedRootCauseA(
-		TchReadDegradedEvent ev, TchWriteDuplicateEvent? write, string prefix, string suffix)
+		TchReadDegradedEvent ev, TchWriteDuplicateEvent? write, string prefix, string suffix, bool isFailingHandle)
 	{
 		string text =
 			$"{prefix} 文件本身含重复句柄：读侧告警「Repeated handle found {ev.DuplicateHandle}」（0x{ev.DuplicateHandle:X}）"
-			+ $"后该对象被降级，并由读侧重新分配句柄 0x{ev.NewHandle:X}（{ev.TypeFullName}）；本次写崩句柄即该重分配句柄，"
+			+ $"后该对象被降级，并由读侧重新分配句柄 0x{ev.NewHandle:X}（{ev.TypeFullName}）；"
+			+ (isFailingHandle ? "本次写崩句柄即该重分配句柄，" : "该重分配句柄非本次写崩句柄，")
 			+ "来源=读侧 DwgReader/CadDocumentBuilder.addToMap+createMissingHandles";
 		if (write is not null)
 		{
 			text += $"；同句柄写侧证据：0x{write.Handle:X}（{write.TypeFullName}）{describeWriteAction(write)}"
 				+ $"（首次来源={write.FirstSource}，再次来源={write.AgainSource}），"
 				+ "来源=写侧 DwgObjectWriter.enqueueValidObject/registerObject"
-				+ "（该句柄由读侧降级重分配产生，写侧重复入队是其后果，根因仍归 (a)）";
+				+ (isFailingHandle
+					? "（该句柄由读侧降级重分配产生，写侧重复入队是其后果，根因仍归 (a)）"
+					: "（写侧证据一并披露，不改本条归类）");
 		}
 
 		return text + suffix;
@@ -1259,7 +1296,7 @@ public static class TchWritebackService
 
 			if (degradedHere)
 			{
-				notes.Add(describeDegradedRootCauseA(degradedEvent!, writeHere ? writeEvent : null, "根因(a)", suffix));
+				notes.Add(describeDegradedRootCauseA(degradedEvent!, writeHere ? writeEvent : null, "根因(a)", suffix, true));
 			}
 			else if (writeHere)
 			{
@@ -1284,7 +1321,7 @@ public static class TchWritebackService
 				notes.Add(describeDegradedRootCauseA(
 					otherDegraded,
 					writeDuplicates.TryGetValue(handle, out TchWriteDuplicateEvent? otherWrite) ? otherWrite : null,
-					"旁证(a)", string.Empty));
+					"旁证(a)", string.Empty, false));
 				listed++;
 			}
 			else if (writeDuplicates.TryGetValue(handle, out TchWriteDuplicateEvent? ev))
@@ -1348,6 +1385,70 @@ public static class TchWritebackService
 
 	/// <summary>旁证（本次写崩句柄以外的重复句柄）逐条列出的上限，防止 Notes 无界膨胀。</summary>
 	private const int ContextNoteLimit = 8;
+
+	/// <summary>
+	/// 读侧重复句柄闸（G3-6，internals 可见供测试直钉正负两分支）：读侧出现「Repeated handle found」
+	/// 或「TCH-READ-DEGRADED」即说明**文件本身含重复句柄**——写侧按句柄去重只处理「同一实例经多条路径可达」，
+	/// 不得放行这类文件，必须 fail-closed 且不产出目标文件。返回 null 表示放行。
+	/// </summary>
+	internal static TchWritebackOutcome? RejectOnReadSideDuplicates(
+		IReadOnlyList<string>? readNotifications, int expected)
+	{
+		SortedSet<ulong> readDuplicates = parseReadDuplicateHandles(readNotifications);
+		Dictionary<ulong, TchReadDegradedEvent> degraded = parseReadDegradedEvents(readNotifications);
+		if (readDuplicates.Count == 0 && degraded.Count == 0)
+		{
+			return null;
+		}
+
+		string evidence = readDuplicates.Count > 0
+			? $"读侧告警「Repeated handle found {readDuplicates.Min}」（0x{readDuplicates.Min:X}）"
+			: $"读侧降级关联「TCH-READ-DEGRADED duplicate=0x{degraded.Values.First().DuplicateHandle:X}」";
+		return new TchWritebackOutcome(
+			false,
+			$"读侧重复句柄闸失败：文件本身重复句柄（{evidence}），整文件重写 fail-closed 中止（写侧按句柄去重不得放行）",
+			0, expected)
+		{
+			Notes = diagnoseDuplicateHandle(readNotifications, Array.Empty<string>(), null),
+		};
+	}
+
+	/// <summary>
+	/// 写侧按句柄去重事件转观察项（G3-6，internals 可见供测试直钉）：成功路径也必须回传，
+	/// 去重不得静默丢对象——每条事件点名句柄、类型、两次入队来源与入队次数。
+	/// </summary>
+	internal static IReadOnlyList<string> DescribeWriteSideDedupNotes(IReadOnlyList<string>? writeNotifications)
+	{
+		var events = new List<(ulong Handle, string Type, string First, string Again, string Count)>();
+		var seen = new HashSet<ulong>();
+		foreach (string message in writeNotifications ?? Array.Empty<string>())
+		{
+			Match match = WriteDedupSkipRegex.Match(message ?? string.Empty);
+			if (!match.Success
+				|| !ulong.TryParse(match.Groups[1].Value, System.Globalization.NumberStyles.HexNumber,
+					System.Globalization.CultureInfo.InvariantCulture, out ulong handle)
+				|| !seen.Add(handle))
+			{
+				continue;
+			}
+
+			events.Add((handle, match.Groups[2].Value, match.Groups[3].Value, match.Groups[4].Value, match.Groups[5].Value));
+		}
+
+		var notes = new List<string>();
+		foreach ((ulong handle, string type, string first, string again, string count) in events.Take(ContextNoteLimit))
+		{
+			notes.Add($"写侧按句柄去重：句柄 0x{handle:X}（{type}）经多条路径入队 {count} 次、只写出一次"
+				+ $"（首次来源={first}，再次来源={again}），来源=写侧 DwgObjectWriter.enqueueValidObject");
+		}
+
+		if (events.Count > ContextNoteLimit)
+		{
+			notes.Add($"去重事件截断：另有 {events.Count - ContextNoteLimit} 个句柄未逐条列出（逐条上限 {ContextNoteLimit}）");
+		}
+
+		return notes;
+	}
 
 	private static string sha256(string path)
 	{

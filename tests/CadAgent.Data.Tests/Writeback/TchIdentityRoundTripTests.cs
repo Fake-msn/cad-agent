@@ -118,11 +118,15 @@ public class TchIdentityRoundTripTests
 	}
 
 	/// <summary>
-	/// Ruling 1：写侧对象队列重复句柄（Gate 0 的 elec01 现象：Material 同句柄入队两次）→ fail-closed：
-	/// Ok=false、Reason 说明 duplicate handle 语义、不得留下半成品输出文件。
+	/// G3-6 去重后：elec01 的同一 <c>Material</c> 实例经两个字典入队（写侧多路径入队），
+	/// 按句柄去重后必须写回成功、对象守恒（written == expected）且载荷逐字节相等；
+	/// 去重事件必须留在 Notes（不得静默丢对象）。
+	/// （原断言「必须 fail-closed」因本任务的行为变更而更新：Task 1 已取证根因为写侧多路径入队，
+	///   文件本身无重复句柄——读侧告警 0 条，故去重是正确的最小修复；
+	///   文件本身重复句柄的 fail-closed 由读侧重复句柄闸另行钉住，见 TchReadSideDuplicateGateTests。）
 	/// </summary>
 	[SkippableFact]
-	public void WriteIdentity_Elec01_DuplicateHandle_FailsClosed()
+	public void WriteIdentity_Elec01_WriteSideMultiPathEnqueue_IsDeduped()
 	{
 		string? src = TarchSpecimens.ElecTdbe01();
 		Skip.If(src is null, "标本不在场");
@@ -130,11 +134,12 @@ public class TchIdentityRoundTripTests
 		try
 		{
 			var outcome = TchWritebackService.WriteIdentity(tmpSrc, tmpOut);
-			this._output.WriteLine($"outcome ok={outcome.Ok} reason={outcome.Reason}");
-			Assert.False(outcome.Ok, "elec01 写侧存在重复句柄，必须 fail-closed");
-			Assert.False(string.IsNullOrWhiteSpace(outcome.Reason));
-			Assert.Contains("duplicate handle", outcome.Reason!, StringComparison.OrdinalIgnoreCase);
-			Assert.False(File.Exists(tmpOut), "fail-closed 不得留下半成品输出文件");
+			this._output.WriteLine($"outcome ok={outcome.Ok} written={outcome.TchWritten} expected={outcome.TchExpected} reason={outcome.Reason}");
+			Assert.True(outcome.Ok, outcome.Reason);
+			Assert.Equal(outcome.TchExpected, outcome.TchWritten);
+			Assert.Contains(outcome.Notes, n => n.StartsWith("写侧按句柄去重", StringComparison.Ordinal));
+
+			AssertTchPayloadsByteIdentical(tmpSrc, tmpOut, this._output);
 		}
 		finally
 		{

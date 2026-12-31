@@ -62,9 +62,16 @@ internal partial class DwgObjectWriter : DwgSectionIO
 
 	/// <summary>
 	/// CadAgent 补丁（G3-6 诊断，非上游代码）：写侧入队来源记录（句柄 → 入队来源标签序列）。
-	/// 仅用于重复入队/重复注册时 notify 诊断证据，**不去重、不改变任何写出行为**。
+	/// 用于重复入队/重复注册时 notify 诊断证据。
 	/// </summary>
 	private readonly Dictionary<ulong, List<string>> _enqueueSources = new Dictionary<ulong, List<string>>();
+
+	/// <summary>
+	/// CadAgent 补丁（G3-6 去重，非上游代码）：已入队的对象实例（句柄 → 实例），用于按句柄去重。
+	/// 只有**同一实例**的重复入队才跳过（写一次即可，引用按句柄解析，不丢对象）；
+	/// 同句柄的**不同实例**不去重——那是「文件本身重复句柄」在写侧的表现，必须继续 fail-closed。
+	/// </summary>
+	private readonly Dictionary<ulong, NonGraphicalObject> _enqueuedObjects = new Dictionary<ulong, NonGraphicalObject>();
 
 	private Entity _prev;
 
@@ -123,9 +130,29 @@ internal partial class DwgObjectWriter : DwgSectionIO
 
 	private void enqueueValidObject(NonGraphicalObject obj, [CallerMemberName] string source = null)
 	{
-		// CadAgent 补丁（G3-6 诊断，非上游代码）：记录入队来源标签；同一句柄被入队 ≥2 次只 notify，
-		// 不去重、不改队列顺序、不改变任何写出行为（写崩仍由 registerObject 的 Map.Add 抛出）。
-		this.recordEnqueueSource(obj, source ?? "<unknown>");
+		string label = source ?? "<unknown>";
+
+		// CadAgent 补丁（G3-6 诊断，非上游代码）：记录入队来源标签；同一句柄被入队 ≥2 次必 notify。
+		this.recordEnqueueSource(obj, label);
+
+		// CadAgent 补丁（G3-6 去重，非上游代码）：同一实例经多条路径可达时只入队一次。
+		// 去重事件 notify（可观察），不静默丢对象：对象已写出/已入队，其余引用按句柄解析即可。
+		if (obj is not null
+			&& this._enqueuedObjects.TryGetValue(obj.Handle, out NonGraphicalObject enqueued)
+			&& ReferenceEquals(enqueued, obj))
+		{
+			this._enqueueSources.TryGetValue(obj.Handle, out List<string> sources);
+			this.notify(
+				$"TCH-DUP-ENQUEUE-SKIP handle=0x{obj.Handle:X} type={obj.GetType().FullName ?? "<unknown>"} first={(sources is { Count: > 0 } ? sources[0] : "<unknown>")} again={label} count={sources?.Count ?? 0}",
+				NotificationType.Warning);
+			return;
+		}
+
+		if (obj is not null && !this._enqueuedObjects.ContainsKey(obj.Handle))
+		{
+			this._enqueuedObjects[obj.Handle] = obj;
+		}
+
 		this._objects.Enqueue(obj);
 	}
 
