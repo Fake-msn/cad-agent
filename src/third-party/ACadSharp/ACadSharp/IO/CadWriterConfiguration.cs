@@ -27,6 +27,16 @@ public class CadWriterConfiguration
 	public bool ResetDxfClasses { get; set; } = false;
 
 	/// <summary>
+	/// 保留源类号（CadAgent 补丁，非上游代码）：写出时不把 <see cref="DxfClass.ClassNumber"/> 按插入顺序重排为 500..N，
+	/// 而是保留文档中已有的源类号（新增类若与保留类号冲突则 fail-closed 抛异常）。
+	/// 用于按字节原样写回对象数据的场景（天正 TCH 载荷内嵌源类号；类号重排会让对象读回时映射到别的类）。
+	/// </summary>
+	/// <value>
+	/// default: false
+	/// </value>
+	public bool PreserveClassNumbers { get; set; } = false;
+
+	/// <summary>
 	///  Update the blocks that visualize the dimensions in the model space.
 	/// </summary>
 	/// <remarks>

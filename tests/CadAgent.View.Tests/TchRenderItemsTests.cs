@@ -876,6 +876,8 @@ public class TchRenderItemsTests
         // 决策钉死（选项 b）：HatchScale / HatchAngleRad / HatchTrueColor 是**披露字段**，
         // 本切片不消费；渲染只用 HatchLayer + 该图层色。把 TchRenderItems 的
         // `LayerColor(doc, hatchLayer)` 改成 `rec.HatchTrueColor` 必须让本用例变红。
+        // 判别力边界：期望值 LayerColorRgb(hatchLayer) 与生产共用同一 helper，故 LayerColor 自身被改坏时
+        // 本用例不会红；R12 目标变异（→ rec.HatchTrueColor）由 Assert.NotEqual(0xC0112233u, …) 独立钉住。
         var doc = new CadDocument();
         var hatchLayer = new ACadSharp.Tables.Layer("HATCH");
         doc.Layers.Add(hatchLayer);

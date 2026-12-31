@@ -213,6 +213,23 @@ public class CadDocument : IHandledCadObject
 
 	internal ViewportEntityControl VEntityControl { get; set; }
 
+	/// <summary>
+	/// 文档注册表中的全部对象（CadAgent 补丁）：供写前闸与对象层快照枚举，不改变注册语义。
+	/// </summary>
+	internal IEnumerable<CadObject> AllCadObjects
+	{
+		get
+		{
+			foreach (IHandledCadObject item in this._cadObjects.Values)
+			{
+				if (item is CadObject cadObject)
+				{
+					yield return cadObject;
+				}
+			}
+		}
+	}
+
 	//Contains all the objects in the document
 	private readonly Dictionary<ulong, IHandledCadObject> _cadObjects = new Dictionary<ulong, IHandledCadObject>();
 
