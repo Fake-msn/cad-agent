@@ -513,6 +513,28 @@ public class TchLineStairDecoderTests
     }
 
     [Fact]
+    public void Decode_LegacyV5_Own2NoSideBeamBits_Accepted()
+    {
+        // 正对照：与 Decode_InvalidOrUnsupported_FailClosed 中 `stairOwn<=2 + 侧梁位` 负向配对。
+        // 同一 own<=2 载荷在不带侧梁位（flags170=1、无 flags190 块）时须正常解码，
+        // 防止回归把 legacy own<=2 整体拒掉。
+        TchLineStairGeom? g = TchLineStairDecoder.Decode(
+            BuildLegacy(stairOwn: 2, subOwn: 2, flags170: 1), null);
+        Assert.NotNull(g);
+        Assert.Equal(2, g!.StairOwn);
+        Assert.Equal(2, g.LineOwn);
+        Assert.Equal(1, g.TwoDFlag);
+        Assert.Equal(12, g.Segments.Count); // 2 侧边 + 10 踏步
+        Assert.All(g.Segments, s =>
+        {
+            Assert.Equal(2, s.Count);
+            Assert.All(s, p => Assert.True(double.IsFinite(p.X) && double.IsFinite(p.Y)));
+        });
+        AssertPt(g.Segments[0][0], 0, 0);
+        AssertPt(g.Segments[0][1], 0, 2340);
+    }
+
+    [Fact]
     public void Decode_InvalidOrUnsupported_FailClosed()
     {
         Assert.Null(TchLineStairDecoder.Decode(null, null));
