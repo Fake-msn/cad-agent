@@ -397,12 +397,152 @@ public class TchLineStairDecoderTests
     }
 
     [Fact]
+    public void Decode_LegacyV5_2DFlag1_SideBeamOffsetsSideAndTreads()
+    {
+        // GetSideBeam(0)=3DFlag&2（flags170 0x20）：TDbStair::ExplodeOrDraw2d 341–521 直线分支，
+        // side0 沿 angle(p1→p2)−π/2=rotation 平移 +d1a0(=120)，追加 P1/P2 连线与偏移侧曲线，踏步改连偏移侧。
+        TchLineStairGeom? g0 = TchLineStairDecoder.Decode(BuildLegacy(flags170: 0x21), null);
+        Assert.NotNull(g0);
+        Assert.Equal(1, g0!.TwoDFlag);
+        Assert.Equal(15, g0.Segments.Count); // 2 侧边 + 3 侧梁段 + 10 踏步
+        AssertPt(g0.Segments[0][0], 0, 0);
+        AssertPt(g0.Segments[0][1], 0, 2340);
+        AssertPt(g0.Segments[1][0], 1300, 0);
+        AssertPt(g0.Segments[2][0], 0, 0);
+        AssertPt(g0.Segments[2][1], 120, 0);
+        AssertPt(g0.Segments[3][0], 0, 2340);
+        AssertPt(g0.Segments[3][1], 120, 2340);
+        AssertPt(g0.Segments[4][0], 120, 0);
+        AssertPt(g0.Segments[4][1], 120, 2340);
+        AssertPt(g0.Segments[5][0], 120, 0);
+        AssertPt(g0.Segments[5][1], 1300, 0);
+        AssertPt(g0.Segments[6][0], 120, 260);
+        AssertPt(g0.Segments[6][1], 1300, 260);
+        AssertPt(g0.Segments[14][0], 120, 2340);
+        AssertPt(g0.Segments[14][1], 1300, 2340);
+
+        // GetSideBeam(1)=3DFlag&4（flags170 0x40）：side1 平移 −d1a0（x=1180）。
+        TchLineStairGeom? g1 = TchLineStairDecoder.Decode(BuildLegacy(flags170: 0x41), null);
+        Assert.NotNull(g1);
+        Assert.Equal(15, g1!.Segments.Count);
+        AssertPt(g1.Segments[2][0], 1300, 0);
+        AssertPt(g1.Segments[2][1], 1180, 0);
+        AssertPt(g1.Segments[3][0], 1300, 2340);
+        AssertPt(g1.Segments[3][1], 1180, 2340);
+        AssertPt(g1.Segments[4][0], 1180, 0);
+        AssertPt(g1.Segments[4][1], 1180, 2340);
+        AssertPt(g1.Segments[5][0], 0, 0);
+        AssertPt(g1.Segments[5][1], 1180, 0);
+        AssertPt(g1.Segments[14][0], 0, 2340);
+        AssertPt(g1.Segments[14][1], 1180, 2340);
+
+        // 双侧重梁（3DFlag=6）：两段连线各 2 + 偏移侧各 1 + 两原始侧 + 10 踏步 = 18 段。
+        TchLineStairGeom? gb = TchLineStairDecoder.Decode(BuildLegacy(flags170: 0x61), null);
+        Assert.NotNull(gb);
+        Assert.Equal(18, gb!.Segments.Count);
+        AssertPt(gb.Segments[4][0], 120, 0);
+        AssertPt(gb.Segments[4][1], 120, 2340);
+        AssertPt(gb.Segments[7][0], 1180, 0);
+        AssertPt(gb.Segments[7][1], 1180, 2340);
+        AssertPt(gb.Segments[8][0], 120, 0);
+        AssertPt(gb.Segments[8][1], 1180, 0);
+        AssertPt(gb.Segments[17][0], 120, 2340);
+        AssertPt(gb.Segments[17][1], 1180, 2340);
+    }
+
+    [Fact]
+    public void Decode_SideBeam_RotatedOffsetDirection_UsesCurveAngleMinusHalfPi()
+    {
+        // rotation=π：侧曲线 p1→p2 方向 3π/2，angle−π/2=π → offset(+d1a0) 沿 (-1,0) 平移 120。
+        TchLineStairGeom? g = TchLineStairDecoder.Decode(
+            BuildLegacy(flags170: 0x21, ox: 100.0, oy: 200.0, rotation: Math.PI), null);
+        Assert.NotNull(g);
+        Assert.Equal(15, g!.Segments.Count);
+        AssertPt(g.Segments[2][0], 100, 200);
+        AssertPt(g.Segments[2][1], -20, 200);
+        AssertPt(g.Segments[3][0], 100, 200 - 2340);
+        AssertPt(g.Segments[3][1], -20, 200 - 2340);
+        AssertPt(g.Segments[4][0], -20, 200);
+        AssertPt(g.Segments[4][1], -20, 200 - 2340);
+        AssertPt(g.Segments[5][0], -20, 200);
+        AssertPt(g.Segments[5][1], 100 - 1300, 200);
+    }
+
+    [Fact]
+    public void Decode_StreamV10_SideBeam_MatchesLegacyGeometry()
+    {
+        var (main, text) = BuildStream(flags170: 0x21);
+        TchLineStairGeom? s = TchLineStairDecoder.Decode(main, text);
+        TchLineStairGeom? l = TchLineStairDecoder.Decode(BuildLegacy(flags170: 0x21), null);
+        Assert.NotNull(s);
+        Assert.NotNull(l);
+        Assert.Equal(15, s!.Segments.Count);
+        Assert.Equal(l!.Segments.Count, s.Segments.Count);
+        for (int i = 0; i < l.Segments.Count; i++)
+        {
+            AssertPt(s.Segments[i][0], l.Segments[i][0].X, l.Segments[i][0].Y);
+            AssertPt(s.Segments[i][1], l.Segments[i][1].X, l.Segments[i][1].Y);
+        }
+        AssertPt(s.Segments[4][0], 120, 0);
+        AssertPt(s.Segments[4][1], 120, 2340);
+    }
+
+    [Fact]
+    public void Decode_SideBeam_WithSectionFlags_ClipsSameCurveList()
+    {
+        // 2DFlag=2/3/4 的剖切多边形由原始侧曲线构造（native 在裁剪前还原），侧梁曲线同在曲线表内一并裁剪。
+        TchLineStairGeom? g2 = TchLineStairDecoder.Decode(BuildLegacy(flags170: 0x22), null);
+        Assert.NotNull(g2);
+        Assert.Equal(2, g2!.TwoDFlag);
+        Assert.All(g2.Segments, s =>
+        {
+            Assert.Equal(2, s.Count);
+            Assert.All(s, p => Assert.True(double.IsFinite(p.X) && double.IsFinite(p.Y)));
+        });
+        Assert.True(g2.Segments.Count > 8);
+
+        TchLineStairGeom? g3 = TchLineStairDecoder.Decode(BuildLegacy(flags170: 0x23), null);
+        Assert.NotNull(g3);
+        Assert.Equal(3, g3!.TwoDFlag);
+        Assert.True(g3.Segments.Count > 7);
+        Assert.All(g3.Segments, s =>
+        {
+            Assert.Equal(2, s.Count);
+            Assert.All(s, p => Assert.True(double.IsFinite(p.X) && double.IsFinite(p.Y)));
+        });
+    }
+
+    [Fact]
+    public void Decode_LegacyV5_Own2NoSideBeamBits_Accepted()
+    {
+        // 正对照：与 Decode_InvalidOrUnsupported_FailClosed 中 `stairOwn<=2 + 侧梁位` 负向配对。
+        // 同一 own<=2 载荷在不带侧梁位（flags170=1、无 flags190 块）时须正常解码，
+        // 防止回归把 legacy own<=2 整体拒掉。
+        TchLineStairGeom? g = TchLineStairDecoder.Decode(
+            BuildLegacy(stairOwn: 2, subOwn: 2, flags170: 1), null);
+        Assert.NotNull(g);
+        Assert.Equal(2, g!.StairOwn);
+        Assert.Equal(2, g.LineOwn);
+        Assert.Equal(1, g.TwoDFlag);
+        Assert.Equal(12, g.Segments.Count); // 2 侧边 + 10 踏步
+        Assert.All(g.Segments, s =>
+        {
+            Assert.Equal(2, s.Count);
+            Assert.All(s, p => Assert.True(double.IsFinite(p.X) && double.IsFinite(p.Y)));
+        });
+        AssertPt(g.Segments[0][0], 0, 0);
+        AssertPt(g.Segments[0][1], 0, 2340);
+    }
+
+    [Fact]
     public void Decode_InvalidOrUnsupported_FailClosed()
     {
         Assert.Null(TchLineStairDecoder.Decode(null, null));
         Assert.Null(TchLineStairDecoder.Decode(Array.Empty<byte>(), null));
         Assert.Null(TchLineStairDecoder.Decode(BuildLegacy(flags170: 5), null)); // 2DFlag=5
-        Assert.Null(TchLineStairDecoder.Decode(BuildLegacy(flags170: 0x21), null)); // GetSideBeam
+        Assert.Null(TchLineStairDecoder.Decode(BuildLegacy(flags170: 0x68), null)); // 2DFlag=8（含侧梁位仍拒绝）
+        Assert.Null(TchLineStairDecoder.Decode(BuildLegacy(stairOwn: 2, subOwn: 2, flags170: 0x21), null)); // 侧梁偏移 d1a0 未随载荷读入（own<=2）fail-closed
+        Assert.Null(TchLineStairDecoder.Decode(BuildLegacy(flags170: 0x21, flags190: 5 | 0x80), null)); // 侧梁 + 未知 flags190 位
         Assert.Null(TchLineStairDecoder.Decode(BuildLegacy(flags190: 5 | 0x400), null)); // arrow
         Assert.Null(TchLineStairDecoder.Decode(BuildLegacy(flags190: 5 | 0x80), null)); // unknown flag
         Assert.Null(TchLineStairDecoder.Decode(BuildLegacy(steps: 1), null));

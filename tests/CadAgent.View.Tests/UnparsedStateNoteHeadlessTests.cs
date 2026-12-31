@@ -134,7 +134,7 @@ public class UnparsedStateNoteHeadlessTests
         {
             Assert.NotNull(window.StateNote);
             Assert.Contains("含 1 个未解析天正几何对象，显示不完整（只读审查）", window.StateNote!.Text);
-            Assert.Contains("另 2 个已支持天正对象已解析显示（TCH_WALL 2）", window.StateNote.Text);
+            Assert.Contains("另 2 个已支持天正对象已解析显示（1 点锚点类仅记录定位点、不渲染；TCH_WALL 2）", window.StateNote.Text);
         }
         finally { window.Close(); }
     }

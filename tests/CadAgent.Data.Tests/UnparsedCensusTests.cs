@@ -109,7 +109,7 @@ public class UnparsedCensusTests
         {
             new UnparsedClassBrief("TCH_WALL", 40),
             new UnparsedClassBrief("TCH_DIMENSION2", 6),
-            new UnparsedClassBrief("TCH_EQUIPMENT", 20),
+            new UnparsedClassBrief("TCH_RECTCORNERSTAIR", 20),
         });
 
         UnparsedSplit split = census.SplitBy(CadAgent.Core.Cad.Tarch.TchSupportMatrix.Instance);
@@ -117,7 +117,7 @@ public class UnparsedCensusTests
         Assert.Equal(46, split.SupportedCount);
         Assert.Equal(20, split.UnsupportedCount);
         Assert.Equal(2, split.Supported.Count);
-        Assert.Equal("TCH_EQUIPMENT", Assert.Single(split.Unsupported).CppClassName);
+        Assert.Equal("TCH_RECTCORNERSTAIR", Assert.Single(split.Unsupported).CppClassName);
 
         UnparsedSplit none = census.SplitBy(new CadAgent.Core.EmptySupportMatrix());
         Assert.Equal(0, none.SupportedCount);

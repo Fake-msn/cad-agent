@@ -1148,4 +1148,915 @@ public class TchOverlayStoreTests
         }
         finally { Directory.Delete(projectDir, true); }
     }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsRectStairs()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                RectStairs = new[]
+                {
+                    new TchGeomRecord("5887", "TCH_RECTSTAIR", "STAIR", null,
+                        new[]
+                        {
+                            new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 2340.0) }, false),
+                            new TchGeomPolyline(new[] { (0.0, 0.0), (2650.0, 0.0), (2650.0, 1610.0), (0.0, 1610.0) }, true),
+                        }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord stair = Assert.Single(loaded.RectStairs);
+            Assert.Equal("5887", stair.Handle);
+            Assert.Equal("TCH_RECTSTAIR", stair.DxfClass);
+            Assert.Equal(2, stair.Polylines.Count);
+            Assert.False(stair.Polylines[0].Closed);
+            Assert.True(stair.Polylines[1].Closed);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutRectStairs_KeepsWalls()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(
+                new[] { new TchGeomRecord("29E", "TCH_WALL", "WALL", null,
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false) }) },
+                Array.Empty<TarchDecodedRecord>())
+            {
+                RectStairs = new[] { new TchGeomRecord("5887", "TCH_RECTSTAIR", "STAIR", null,
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 100.0) }, false) }) },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("rectStairs");
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Equal("29E", Assert.Single(loaded.Walls).Handle);
+            Assert.Empty(loaded.RectStairs);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_SidecarWithBadRectStairsElement_FailClosed()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                RectStairs = new[]
+                {
+                    new TchGeomRecord("5887", "TCH_RECTSTAIR", "STAIR", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 100.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["rectStairs"]![0]!["dxfClass"] = "";
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.True(loaded.IsEmpty);
+            Assert.Empty(loaded.RectStairs);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsHandrails()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                Handrails = new[]
+                {
+                    new TchGeomRecord("5215", "TCH_HANDRAIL", "HANDRAIL", null,
+                        new[]
+                        {
+                            new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 100.0) }, false),
+                            new TchGeomPolyline(new[] { (50.0, 0.0), (50.0, 100.0) }, false),
+                            new TchGeomPolyline(new[] { (0.0, 0.0), (50.0, 0.0) }, false),
+                        }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord rail = Assert.Single(loaded.Handrails);
+            Assert.Equal("5215", rail.Handle);
+            Assert.Equal("TCH_HANDRAIL", rail.DxfClass);
+            Assert.Equal("HANDRAIL", rail.Layer);
+            Assert.Equal(3, rail.Polylines.Count);
+            Assert.All(rail.Polylines, pl => Assert.False(pl.Closed));
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutHandrails_LoadsEmptyHandrails()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                Handrails = new[]
+                {
+                    new TchGeomRecord("5215", "TCH_HANDRAIL", "HANDRAIL", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 100.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("handrails");
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.Handrails);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsCableTrays()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                CableTrays = new[]
+                {
+                    new TchGeomRecord("101B804", "TCH_CABLETRY", "CABLETRAY_WEAK", null,
+                        new[]
+                        {
+                            new TchGeomPolyline(new[] { (-100.0, 1000.0), (100.0, 1000.0) }, false),
+                            new TchGeomPolyline(new[] { (100.0, 1000.0), (100.0, 0.0) }, false),
+                            new TchGeomPolyline(new[] { (100.0, 0.0), (-100.0, 0.0) }, false),
+                            new TchGeomPolyline(new[] { (-100.0, 0.0), (-100.0, 1000.0) }, false),
+                        }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord tray = Assert.Single(loaded.CableTrays);
+            Assert.Equal("101B804", tray.Handle);
+            Assert.Equal("TCH_CABLETRY", tray.DxfClass);
+            Assert.Equal("CABLETRAY_WEAK", tray.Layer);
+            Assert.Equal(4, tray.Polylines.Count);
+            Assert.All(tray.Polylines, pl => Assert.False(pl.Closed));
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutCableTrays_LoadsEmptyCableTrays()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                CableTrays = new[]
+                {
+                    new TchGeomRecord("101B804", "TCH_CABLETRY", "CABLETRAY_WEAK", null,
+                        new[] { new TchGeomPolyline(new[] { (-100.0, 0.0), (-100.0, 1000.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("cableTrays");
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.CableTrays);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsEFittings()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                EFittings = new[]
+                {
+                    new TchGeomRecord("101BBA2", "TCH_EFITTING", "CABLETRAY_WEAK", null,
+                        new[]
+                        {
+                            new TchGeomPolyline(new[] { (-120023.0, 253966.0), (-119323.0, 253966.0) }, false),
+                            new TchGeomPolyline(new[] { (-119323.0, 253966.0), (-119323.0, 253266.0) }, false),
+                        }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord fit = Assert.Single(loaded.EFittings);
+            Assert.Equal("101BBA2", fit.Handle);
+            Assert.Equal("TCH_EFITTING", fit.DxfClass);
+            Assert.Equal("CABLETRAY_WEAK", fit.Layer);
+            Assert.Equal(2, fit.Polylines.Count);
+            Assert.All(fit.Polylines, pl => Assert.False(pl.Closed));
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutEFittings_LoadsEmptyEFittings()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                EFittings = new[]
+                {
+                    new TchGeomRecord("101BBA2", "TCH_EFITTING", "CABLETRAY_WEAK", null,
+                        new[] { new TchGeomPolyline(new[] { (-120023.0, 253966.0), (-119323.0, 253966.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("eFittings");
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.EFittings);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_SidecarWithBadEFittingElement_FailClosed()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                EFittings = new[]
+                {
+                    new TchGeomRecord("101BBA2", "TCH_EFITTING", "CABLETRAY_WEAK", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["eFittings"]![0]!["dxfClass"] = "";
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsPipesAndPipeFittings()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                Pipes = new[]
+                {
+                    new TchGeomRecord("1826", "TCH_PIPE", "PIPE", null,
+                        new[]
+                        {
+                            new TchGeomPolyline(new[] { (-400.024, -499.984), (-270.024, -499.989) }, false),
+                        }),
+                },
+                PipeFittings = new[]
+                {
+                    new TchGeomRecord("17D2", "TCH_PIPEFITTING", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord pipe = Assert.Single(loaded.Pipes);
+            Assert.Equal("1826", pipe.Handle);
+            Assert.Equal("TCH_PIPE", pipe.DxfClass);
+            Assert.Equal("PIPE", pipe.Layer);
+            Assert.Single(pipe.Polylines);
+            Assert.False(pipe.Polylines[0].Closed);
+            Assert.Equal(2, pipe.Polylines[0].Points.Count);
+            TchGeomRecord fitting = Assert.Single(loaded.PipeFittings);
+            Assert.Equal("17D2", fitting.Handle);
+            Assert.Equal("TCH_PIPEFITTING", fitting.DxfClass);
+            Assert.Single(fitting.Polylines);
+            Assert.Single(fitting.Polylines[0].Points);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutPipesAndPipeFittings_LoadsEmpty()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                Pipes = new[]
+                {
+                    new TchGeomRecord("1826", "TCH_PIPE", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false) }),
+                },
+                PipeFittings = new[]
+                {
+                    new TchGeomRecord("17D2", "TCH_PIPEFITTING", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("pipes");
+            node.Remove("pipeFittings");
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.Pipes);
+            Assert.Empty(loaded.PipeFittings);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_SidecarWithBadPipeElement_FailClosed()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                Pipes = new[]
+                {
+                    new TchGeomRecord("1826", "TCH_PIPE", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false) }),
+                },
+                PipeFittings = new[]
+                {
+                    new TchGeomRecord("17D2", "TCH_PIPEFITTING", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["pipes"]![0]!["dxfClass"] = "";
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.True(loaded.IsEmpty);
+
+            node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["pipes"]![0]!["dxfClass"] = "TCH_PIPE";
+            node["pipeFittings"]![0]!["polylines"]![0]!["points"] = null;
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsPipeValvesFlangesAndDoubleLinePipes()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                PipeValves = new[]
+                {
+                    new TchGeomRecord("24B3", "TCH_PIPEVALVE", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (26199.99, 543.78) }, false) }),
+                },
+                Flanges = new[]
+                {
+                    new TchGeomRecord("5D39", "TCH_FLANGE", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (26199.69, -308526.97) }, false) }),
+                },
+                DoubleLinePipes = new[]
+                {
+                    new TchGeomRecord("5D36", "TCH_DOUBLELINEPIPE", "PIPE", null,
+                        new[]
+                        {
+                            new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 100.0) }, false),
+                            new TchGeomPolyline(new[] { (-50.0, 0.0), (-50.0, 100.0) }, false),
+                            new TchGeomPolyline(new[] { (50.0, 0.0), (50.0, 100.0) }, false),
+                        }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord valve = Assert.Single(loaded.PipeValves);
+            Assert.Equal("24B3", valve.Handle);
+            Assert.Equal("TCH_PIPEVALVE", valve.DxfClass);
+            Assert.Single(valve.Polylines);
+            Assert.Single(valve.Polylines[0].Points);
+            TchGeomRecord flange = Assert.Single(loaded.Flanges);
+            Assert.Equal("5D39", flange.Handle);
+            Assert.Equal("TCH_FLANGE", flange.DxfClass);
+            Assert.Single(flange.Polylines[0].Points);
+            TchGeomRecord dlp = Assert.Single(loaded.DoubleLinePipes);
+            Assert.Equal("5D36", dlp.Handle);
+            Assert.Equal("TCH_DOUBLELINEPIPE", dlp.DxfClass);
+            Assert.Equal(3, dlp.Polylines.Count);
+            Assert.Equal(2, dlp.Polylines[0].Points.Count);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutPipeValvesFlangesAndDoubleLinePipes_LoadsEmpty()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                PipeValves = new[]
+                {
+                    new TchGeomRecord("24B3", "TCH_PIPEVALVE", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0) }, false) }),
+                },
+                Flanges = new[]
+                {
+                    new TchGeomRecord("5D39", "TCH_FLANGE", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0) }, false) }),
+                },
+                DoubleLinePipes = new[]
+                {
+                    new TchGeomRecord("5D36", "TCH_DOUBLELINEPIPE", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 10.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("pipeValves");
+            node.Remove("flanges");
+            node.Remove("doubleLinePipes");
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.PipeValves);
+            Assert.Empty(loaded.Flanges);
+            Assert.Empty(loaded.DoubleLinePipes);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_SidecarWithBadPipeValveFlangeAndDoubleLinePipeElement_FailClosed()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                PipeValves = new[]
+                {
+                    new TchGeomRecord("24B3", "TCH_PIPEVALVE", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0) }, false) }),
+                },
+                Flanges = new[]
+                {
+                    new TchGeomRecord("5D39", "TCH_FLANGE", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0) }, false) }),
+                },
+                DoubleLinePipes = new[]
+                {
+                    new TchGeomRecord("5D36", "TCH_DOUBLELINEPIPE", "PIPE", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 10.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["pipeValves"]![0]!["dxfClass"] = "";
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+
+            node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["pipeValves"]![0]!["dxfClass"] = "TCH_PIPEVALVE";
+            node["flanges"]![0]!["polylines"]![0]!["points"] = null;
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+
+            node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["flanges"]![0]!["polylines"]![0]!["points"] = new System.Text.Json.Nodes.JsonArray(
+                new System.Text.Json.Nodes.JsonObject { ["x"] = 0.0, ["y"] = 0.0 });
+            node["doubleLinePipes"]![0]!["polylines"] = null;
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsEquipments()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                Equipments = new[]
+                {
+                    new TchGeomRecord("2C", "TCH_EQUIPMENT", "EQUIP", null,
+                        new[] { new TchGeomPolyline(new[] { (106252.19, 69157.94) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord eq = Assert.Single(loaded.Equipments);
+            Assert.Equal("2C", eq.Handle);
+            Assert.Equal("TCH_EQUIPMENT", eq.DxfClass);
+            Assert.Equal("EQUIP", eq.Layer);
+            Assert.Single(eq.Polylines);
+            Assert.False(eq.Polylines[0].Closed);
+            Assert.Single(eq.Polylines[0].Points);
+            Assert.Equal(106252.19, eq.Polylines[0].Points[0].X, 2);
+            Assert.Equal(69157.94, eq.Polylines[0].Points[0].Y, 2);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutEquipments_LoadsEmpty()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                Equipments = new[]
+                {
+                    new TchGeomRecord("2C", "TCH_EQUIPMENT", "EQUIP", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("equipments");
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.Equipments);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_SidecarWithBadEquipmentElement_FailClosed()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                Equipments = new[]
+                {
+                    new TchGeomRecord("2C", "TCH_EQUIPMENT", "EQUIP", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["equipments"]![0]!["dxfClass"] = "";
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+
+            node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["equipments"]![0]!["dxfClass"] = "TCH_EQUIPMENT";
+            node["equipments"]![0]!["polylines"] = null;
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsPathArraysAndBlockInserts()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                PathArrays = new[]
+                {
+                    new TchGeomRecord("3507", "TCH_PATH_ARRAY", "ARRAY", null,
+                        new[]
+                        {
+                            new TchGeomPolyline(new[] { (405526.15, 41827.71), (409926.15, 41827.71) }, false),
+                        }),
+                },
+                BlockInserts = new[]
+                {
+                    new TchGeomRecord("1173", "TCH_BLOCK_INSERT", "INSERT", null,
+                        new[] { new TchGeomPolyline(new[] { (-43036.55, 68651.23) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord pa = Assert.Single(loaded.PathArrays);
+            Assert.Equal("3507", pa.Handle);
+            Assert.Equal("TCH_PATH_ARRAY", pa.DxfClass);
+            Assert.Equal("ARRAY", pa.Layer);
+            Assert.Single(pa.Polylines);
+            Assert.False(pa.Polylines[0].Closed);
+            Assert.Equal(2, pa.Polylines[0].Points.Count);
+            Assert.Equal(405526.15, pa.Polylines[0].Points[0].X, 2);
+            Assert.Equal(41827.71, pa.Polylines[0].Points[0].Y, 2);
+            TchGeomRecord bi = Assert.Single(loaded.BlockInserts);
+            Assert.Equal("1173", bi.Handle);
+            Assert.Equal("TCH_BLOCK_INSERT", bi.DxfClass);
+            Assert.Single(bi.Polylines);
+            Assert.Single(bi.Polylines[0].Points);
+            Assert.Equal(-43036.55, bi.Polylines[0].Points[0].X, 2);
+            Assert.Equal(68651.23, bi.Polylines[0].Points[0].Y, 2);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutPathArraysOrBlockInserts_LoadsEmpty()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                PathArrays = new[]
+                {
+                    new TchGeomRecord("3507", "TCH_PATH_ARRAY", "ARRAY", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false) }),
+                },
+                BlockInserts = new[]
+                {
+                    new TchGeomRecord("1173", "TCH_BLOCK_INSERT", "INSERT", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("pathArrays");
+            node.Remove("blockInserts");
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.PathArrays);
+            Assert.Empty(loaded.BlockInserts);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_SidecarWithBadPathArrayOrBlockInsertElement_FailClosed()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                PathArrays = new[]
+                {
+                    new TchGeomRecord("3507", "TCH_PATH_ARRAY", "ARRAY", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false) }),
+                },
+                BlockInserts = new[]
+                {
+                    new TchGeomRecord("1173", "TCH_BLOCK_INSERT", "INSERT", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["pathArrays"]![0]!["dxfClass"] = "";
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+
+            node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["pathArrays"]![0]!["dxfClass"] = "TCH_PATH_ARRAY";
+            node["pathArrays"]![0]!["polylines"] = null;
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+
+            node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["pathArrays"]![0]!["polylines"] = new JsonArray();
+            node["blockInserts"]![0]!["dxfClass"] = "";
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+
+            node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["blockInserts"]![0]!["dxfClass"] = "TCH_BLOCK_INSERT";
+            node["blockInserts"]![0]!["polylines"] = null;
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsWaterTanksAndRects()
+    {
+        var (projectDir, source) = MakeSource();
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                WaterTanks = new[]
+                {
+                    new TchGeomRecord("5C43", "TCH_WATERTANK", "TANK", null,
+                        new[]
+                        {
+                            new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (0.0, 5.0) }, true),
+                            new TchGeomPolyline(new[] { (2.0, 2.0), (4.0, 2.0), (4.0, 4.0), (2.0, 4.0) }, true),
+                        }),
+                },
+                Rects = new[]
+                {
+                    new TchGeomRecord("101C934", "TCH_RECT", "RECT", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (0.0, 5.0) }, true) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            TchGeomRecord wt = Assert.Single(loaded.WaterTanks);
+            Assert.Equal("5C43", wt.Handle);
+            Assert.Equal("TCH_WATERTANK", wt.DxfClass);
+            Assert.Equal("TANK", wt.Layer);
+            Assert.Equal(2, wt.Polylines.Count);
+            Assert.True(wt.Polylines[0].Closed);
+            Assert.Equal(4, wt.Polylines[0].Points.Count);
+            Assert.True(wt.Polylines[1].Closed);
+            TchGeomRecord rc = Assert.Single(loaded.Rects);
+            Assert.Equal("101C934", rc.Handle);
+            Assert.Equal("TCH_RECT", rc.DxfClass);
+            Assert.Equal("RECT", rc.Layer);
+            Assert.Single(rc.Polylines);
+            Assert.True(rc.Polylines[0].Closed);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_OldSidecarWithoutWaterTanksOrRects_LoadsEmpty()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                WaterTanks = new[]
+                {
+                    new TchGeomRecord("5C43", "TCH_WATERTANK", "TANK", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, true) }),
+                },
+                Rects = new[]
+                {
+                    new TchGeomRecord("101C934", "TCH_RECT", "RECT", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, true) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("waterTanks");
+            node.Remove("rects");
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Empty(loaded.WaterTanks);
+            Assert.Empty(loaded.Rects);
+            Assert.True(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_SidecarWithBadWaterTankOrRectElement_FailClosed()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                WaterTanks = new[]
+                {
+                    new TchGeomRecord("5C43", "TCH_WATERTANK", "TANK", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, true) }),
+                },
+                Rects = new[]
+                {
+                    new TchGeomRecord("101C934", "TCH_RECT", "RECT", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, true) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["waterTanks"]![0]!["dxfClass"] = "";
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+
+            node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["waterTanks"]![0]!["dxfClass"] = "TCH_WATERTANK";
+            node["waterTanks"]![0]!["polylines"] = null;
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+
+            node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["waterTanks"]![0]!["polylines"] = new JsonArray(
+                new JsonObject
+                {
+                    ["points"] = new JsonArray(new JsonObject { ["x"] = 0.0, ["y"] = 0.0 }),
+                    ["closed"] = true,
+                });
+            node["rects"]![0]!["dxfClass"] = "";
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+            Assert.True(TchOverlayStore.Load(projectDir, source).IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
 }
