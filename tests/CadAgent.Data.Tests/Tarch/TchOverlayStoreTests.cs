@@ -1174,6 +1174,63 @@ public class TchOverlayStoreTests
     }
 
     [Fact]
+    public void Load_OldSidecarWithoutRectStairs_KeepsWalls()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(
+                new[] { new TchGeomRecord("29E", "TCH_WALL", "WALL", null,
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, false) }) },
+                Array.Empty<TarchDecodedRecord>())
+            {
+                RectStairs = new[] { new TchGeomRecord("5887", "TCH_RECTSTAIR", "STAIR", null,
+                    new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 100.0) }, false) }) },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node.Remove("rectStairs");
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.Equal("29E", Assert.Single(loaded.Walls).Handle);
+            Assert.Empty(loaded.RectStairs);
+            Assert.False(loaded.IsEmpty);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
+    public void Load_SidecarWithBadRectStairsElement_FailClosed()
+    {
+        var (projectDir, source) = MakeSource();
+        string sidecarPath = Path.Combine(projectDir, ".cadagent", "tch-overlay.json");
+        try
+        {
+            var overlay = new TchOverlay(Array.Empty<TchGeomRecord>(), Array.Empty<TarchDecodedRecord>())
+            {
+                RectStairs = new[]
+                {
+                    new TchGeomRecord("5887", "TCH_RECTSTAIR", "STAIR", null,
+                        new[] { new TchGeomPolyline(new[] { (0.0, 0.0), (0.0, 100.0) }, false) }),
+                },
+            };
+            Assert.True(TchOverlayStore.Save(projectDir, source, overlay));
+            var node = JsonNode.Parse(File.ReadAllText(sidecarPath))!.AsObject();
+            node["rectStairs"]![0]!["dxfClass"] = "";
+            File.WriteAllText(sidecarPath, node.ToJsonString());
+
+            TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
+
+            Assert.True(loaded.IsEmpty);
+            Assert.Empty(loaded.RectStairs);
+        }
+        finally { Directory.Delete(projectDir, true); }
+    }
+
+    [Fact]
     public void SaveThenLoad_RoundTripsHandrails()
     {
         var (projectDir, source) = MakeSource();

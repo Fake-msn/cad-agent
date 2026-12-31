@@ -266,6 +266,8 @@ public static class TchRectStairDecoder
         if (!Finite(ox, oy, oz, rotation, stepHeight, treadWidth, stairWidth1, stairWidth2,
                 mStairWidth, cutElevation, breakAngle, slab1, slab2, totalWidth,
                 handrailD218, handrailD220, handrailD1b0, handrailD1b8, rectD1c8, rectD1d0)) return null;
+        // d1b8 只参与 outRail 的 kind2 门控；内栏杆 dVar19 的 d1b8 加项未建模（标本 d1b8=0 等价）→ 非零 fail-closed。
+        if (handrailD1b8 != 0.0) return null;
         if (!(stepHeight > 0) || !(treadWidth > 0) || !(stairWidth1 > 0) || !(stairWidth2 > 0)
             || !(mStairWidth > 0) || !(totalWidth > 0)) return null;
         if (kind is < 0 or > 2 || startSide is < 0 or > 1 || alignment is < 0 or > 3) return null;
@@ -445,7 +447,7 @@ public static class TchRectStairDecoder
     /// （startSide≠0 取负）后的两端点 P1/P2，再按 ±π/2 极坐标叠加 v22(=d220，kind2 有修正) /
     /// dVar14(=d218，bit17 减 d1b0/2) / dVar2(非 ascent 的 treadWidth/2) 生成 1–2 节点。
     /// 绘制复用 EmitRail（宽度默认 60 → ±30；temp stair 2DFlag 2/4 裁剪；
-    /// TDbHandRail::ExplodeOrDraw2d 不看 style）。d1b8 只参与 kind2 分支门控（dVar19 的 d1b8 项未建模）。
+    /// TDbHandRail::ExplodeOrDraw2d 不看 style）。d1b8 只参与 kind2 分支门控（dVar19 的 d1b8 项未建模，非零由 Build 入口 fail-closed）。
     /// </summary>
     private static void BuildOutRail(
         double rotation, double treadWidth, double stairWidth1, double stairWidth2,

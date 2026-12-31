@@ -66,6 +66,33 @@ public class TchRectStairSpecimenTests
         }
     }
 
+    /// <summary>
+    /// TchOverlayDecoder 的 TCH_RECTSTAIR 分支逐条接线：Segments→HandrailPolylines→HandrailSegments→
+    /// ArrowPolylines→EvaRadiusPolylines→EvaRadiusSegments→OutRailPolylines→OutRailSegments→闭合平台轮廓。
+    /// </summary>
+    private static void AssertOverlayWiring(List<TchRectStairGeom> geoms, TchOverlay overlay)
+    {
+        Assert.Equal(overlay.RectStairs.Count, geoms.Count);
+        for (int i = 0; i < geoms.Count; i++)
+        {
+            TchRectStairGeom g = geoms[i];
+            TchGeomRecord r = overlay.RectStairs[i];
+            int extra = g.HandrailPolylines.Count + g.HandrailSegments.Count
+                      + g.ArrowPolylines.Count + g.EvaRadiusPolylines.Count + g.EvaRadiusSegments.Count
+                      + g.OutRailPolylines.Count + g.OutRailSegments.Count
+                      + (g.SlabOutline.Count >= 2 ? 1 : 0);
+            Assert.Equal(g.Segments.Count + extra, r.Polylines.Count);
+            for (int k = 0; k < g.Segments.Count; k++)
+            {
+                Assert.Equal(g.Segments[k][0], r.Polylines[k].Points[0]);
+                Assert.Equal(g.Segments[k][1], r.Polylines[k].Points[1]);
+            }
+            Assert.True(r.Polylines[^1].Closed);           // 平台轮廓：闭合
+            Assert.Equal(4, r.Polylines[^1].Points.Count); // 标本 slab1==slab2 → 4 点
+            Assert.Equal(g.SlabOutline[0], r.Polylines[^1].Points[0]);
+        }
+    }
+
     [SkippableFact]
     public void ArchS1_RectStairCensus_9Of9_Decoded_StreamContainer()
     {
@@ -119,6 +146,7 @@ public class TchRectStairSpecimenTests
         Assert.Equal(25, sample.Segments.Count);
         Assert.Equal(2650.0 * 1610.0, AbsArea(sample.SlabOutline), 3);
         Assert.Contains(sample.SlabOutline, p => Math.Abs(p.X - 99673.85743550037) < 1e-6 && Math.Abs(p.Y - 67417.9402377219) < 1e-6);
+        AssertOverlayWiring(geoms, overlay);
     }
 
     [SkippableFact]
@@ -159,6 +187,7 @@ public class TchRectStairSpecimenTests
         Assert.Equal(1500.0, sample.SlabSize1, 6);
         Assert.Equal(25, sample.Segments.Count);
         Assert.Equal(2700.0 * 1500.0, AbsArea(sample.SlabOutline), 3);
+        AssertOverlayWiring(geoms, overlay);
     }
 
     [SkippableFact]

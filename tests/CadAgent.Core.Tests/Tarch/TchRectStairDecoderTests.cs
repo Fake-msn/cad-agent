@@ -43,7 +43,8 @@ public class TchRectStairDecoderTests
         double totalWidth = 2650, int steps1 = 10, int steps2 = 10, int kind = 0,
         int startSide = 0, int alignment = 2, uint flags = Flags,
         double cutElev = 675, double breakAngle = Math.PI / 6,
-        double slab = 1610, double? mWidth = null, double? slab1 = null, double? slab2 = null)
+        double slab = 1610, double? mWidth = null, double? slab1 = null, double? slab2 = null,
+        double d218 = 60, double d220 = 60, double d1b8 = 0)
     {
         var w = new TchTestBitWriter();
         w.Bits(5, 8);
@@ -66,13 +67,13 @@ public class TchRectStairDecoderTests
         w.Bits((ulong)kind, 8);
         w.Bits((ulong)startSide, 8);
         w.Bits((ulong)alignment, 8);
-        w.BitDouble(60);
-        w.BitDouble(0);
+        w.BitDouble(60); // d1b0
+        w.BitDouble(d1b8);
         WriteBitLong(w, flags);
         w.BitDouble(200); w.BitDouble(120); w.BitDouble(120);
         w.BitDouble(462.657); w.BitDouble(887.343);
         w.Bits(0, 8); // b210
-        w.BitDouble(60); w.BitDouble(60); w.BitDouble(cutElev); w.BitDouble(breakAngle);
+        w.BitDouble(d218); w.BitDouble(d220); w.BitDouble(cutElev); w.BitDouble(breakAngle);
         w.BitDouble(3.5); w.BitDouble(slab1 ?? slab); w.BitDouble(slab2 ?? slab); w.BitDouble(1200); w.BitDouble(1200);
         return w.ToArray();
     }
@@ -207,6 +208,37 @@ public class TchRectStairDecoderTests
     }
 
     [Fact]
+    public void Decode_SectionInSecondFlight_AndNoSection_IsolatesFlights()
+    {
+        // 正对照：cutElev=675 → sectPos=0，第一跑 2DFlag=2 被剖切（25=13+12），首跑整段侧边线被切分
+        TchRectStairGeom? c0 = TchRectStairDecoder.Decode(BuildLegacy(kind: 0, cutElev: 675), null);
+        Assert.NotNull(c0);
+        Assert.Equal(25, c0!.Segments.Count);
+        Assert.Equal(13, c0.Segments.Count(s => s.All(p => p.X >= -275 - 1e-6)));
+        Assert.False(HasSeg(c0, 1000, 5950, 1000, 3610));
+
+        // sectPos=1：1500 < 2250 < 3000 → 第二跑剖切；第一跑 2DFlag=1 完整（12 段），首跑 side0 整段保留
+        TchRectStairGeom? c1 = TchRectStairDecoder.Decode(BuildLegacy(kind: 0, cutElev: 2250), null);
+        Assert.NotNull(c1);
+        Assert.Equal(12, c1!.Segments.Count(s => s.All(p => p.X >= -275 - 1e-6)));
+        Assert.True(HasSeg(c1, 1000, 5950, 1000, 3610));
+        Assert.Equal(28, c1.Segments.Count); // 首跑 12 段 + 次跑被剖切 16 段（含 5 条 param3 剖切线）
+        // CalSectBreakPositions(second=true)：center=(2250/150)*260−len1=1560，half=tan(π/6)*1500*0.5
+        // → 次跑 side0 切于 y=4736.9873、side1 切于 y=5603.0127（减 len1 才能得到该位置）
+        Assert.False(HasSeg(c1, -1650, 3610, -1650, 5950));
+        Assert.Contains(c1.Segments, s => s.All(p => Math.Abs(p.X + 1650) < 1e-6)
+            && Math.Abs(s.Max(p => p.Y) - 4736.987298107781) < 1e-3);
+        Assert.Contains(c1.Segments, s => s.All(p => Math.Abs(p.X + 375) < 1e-6)
+            && Math.Abs(s.Max(p => p.Y) - 5603.012701892219) < 1e-3);
+
+        // sectPos=-1：2250→3100 ≥ total(3000) → 两跑 2DFlag=1（24 段），不得退回 2DFlag=2
+        TchRectStairGeom? c2 = TchRectStairDecoder.Decode(BuildLegacy(kind: 0, cutElev: 3100), null);
+        Assert.NotNull(c2);
+        Assert.Equal(24, c2!.Segments.Count);
+        Assert.True(HasSeg(c2, 1000, 5950, 1000, 3610));
+    }
+
+    [Fact]
     public void Decode_Ascent_Alignment_UnequalSlab_AndHandrailGaps()
     {
         TchRectStairGeom? asc = TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 2u), null);
@@ -231,6 +263,29 @@ public class TchRectStairDecoderTests
         Assert.Equal(1200.0, al0!.SlabSize1, 6);
         Assert.Equal(1200.0, al0.SlabSize2, 6);
         Assert.Equal(4, al0.SlabOutline.Count);
+    }
+
+    [Fact]
+    public void Decode_Ascent_LengthUsesSteps_AndFlagsPassToChildren()
+    {
+        TchRectStairGeom? asc = TchRectStairDecoder.Decode(BuildLegacy(kind: 2, flags: Flags | 2u), null);
+        TchRectStairGeom? ref0 = TchRectStairDecoder.Decode(BuildLegacy(kind: 2), null);
+        Assert.NotNull(asc); Assert.NotNull(ref0);
+        Assert.Equal(Flags | 2u, asc!.Flags);
+        // ascent + Flags 已含 slant(bit2) → 子跑 includeAllSteps，每跑 11 踏步线 + 2 侧边 = 13 段（26）
+        Assert.Equal(26, asc.Segments.Count);
+        // 非 ascent：n=9 → 10 踏步线 + 2 侧边 = 12 段/跑（24）
+        Assert.Equal(24, ref0!.Segments.Count);
+        // ascent 两跑等步：diff=0 → 平台矩形 1610×1610（n1 若误用 steps1-1 会令 size1=1870、6 节点）
+        Assert.Equal(1610.0, asc.SlabSize1, 6);
+        Assert.Equal(1610.0, asc.SlabSize2, 6);
+        Assert.Equal(4, asc.SlabOutline.Count);
+        // ascent: len = steps*tread = 2600 → 首跑 o1=(1000,6210) 走 −Y 到 3610；次跑 (−1650,3610) 走 +Y 到 6210
+        Assert.Equal(6210.0, asc.Segments.Max(s => s.Max(p => p.Y)), 6);
+        Assert.Equal(3610.0, asc.Segments.Min(s => s.Min(p => p.Y)), 6);
+        // 正对照：非 ascent len = 9*260 = 2340 → Y 上界 5950
+        Assert.Equal(5950.0, ref0.Segments.Max(s => s.Max(p => p.Y)), 6);
+        Assert.Equal(3610.0, ref0.Segments.Min(s => s.Min(p => p.Y)), 6);
     }
 
     [Fact]
@@ -443,5 +498,77 @@ public class TchRectStairDecoderTests
         Assert.Null(TchRectStairDecoder.Decode(m, t.Take(t.Length / 2).ToArray()));
         byte[] truncated = m.Take(m.Length - 10).ToArray();
         Assert.Null(TchRectStairDecoder.Decode(truncated, t));
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void Decode_NonFiniteScalar_FailClosed(double bad)
+    {
+        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(breakAngle: bad), null));
+        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(cutElev: bad), null));
+        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(d218: bad), null));
+        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(d220: bad), null));
+        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(ox: bad), null)); // 冗余守卫正对照
+        Assert.NotNull(TchRectStairDecoder.Decode(BuildLegacy(), null));     // 同夹具正值可解
+    }
+
+    [Fact]
+    public void Decode_EnumAndRangeGuards_FailClosed()
+    {
+        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(kind: 3), null));            // kind > 2
+        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(startSide: 2), null));        // startSide > 1
+        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(alignment: 4), null));        // alignment > 3
+        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 2u, steps2: 1), null)); // steps2 < 2（ascent 夹具）
+        // stream 8 位之外的步数上界（legacy 8 位写不出 256）：BuildStream steps1 名称串传 "256" → null
+        var (m, t) = BuildStream(steps1: 256);
+        Assert.Null(TchRectStairDecoder.Decode(m, t));
+    }
+
+    [Fact]
+    public void Decode_Alignment3_SlabGuard_Isolated()
+    {
+        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(alignment: 3, slab: 1610, slab1: 0), null));      // mWidth>0 通过，命中 size1<=0
+        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(alignment: 3, slab: 1610, slab2: -1), null));     // 命中 size2<=0
+        TchRectStairGeom? ok = TchRectStairDecoder.Decode(BuildLegacy(alignment: 3, slab: 1610, slab1: 1500, slab2: 1400), null);
+        Assert.NotNull(ok);
+        Assert.Equal(1500.0, ok!.SlabSize1, 6);
+        Assert.Equal(1400.0, ok.SlabSize2, 6);
+        Assert.Equal(6, ok.SlabOutline.Count); // slab1!=slab2 → 6 节点
+    }
+
+    [Fact]
+    public void Decode_AllowedInertBits_DoNotChangeGeometry()
+    {
+        // Flags=0x60605 已含 bit0(onGround) 与 bit9；两者在 allowedFlags 内但解码器未消费 →
+        // 置位接受、清零同样接受，且几何与基准逐点一致（钉住“不消费”）。
+        TchRectStairGeom? baseG = TchRectStairDecoder.Decode(BuildLegacy(), null);
+        TchRectStairGeom? b0 = TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 0x1u), null);
+        TchRectStairGeom? b9 = TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 0x200u), null);
+        TchRectStairGeom? no0 = TchRectStairDecoder.Decode(BuildLegacy(flags: Flags & ~0x1u), null);
+        TchRectStairGeom? no9 = TchRectStairDecoder.Decode(BuildLegacy(flags: Flags & ~0x200u), null);
+        Assert.NotNull(baseG); Assert.NotNull(b0); Assert.NotNull(b9);
+        Assert.NotNull(no0); Assert.NotNull(no9);
+        Assert.Equal(Flags | 0x1u, b0!.Flags);
+        Assert.Equal(Flags | 0x200u, b9!.Flags);
+        Assert.Equal(Flags & ~0x1u, no0!.Flags);
+        Assert.Equal(Flags & ~0x200u, no9!.Flags);
+        foreach (TchRectStairGeom g in new[] { b0, b9, no0, no9 })
+        {
+            Assert.Equal(baseG!.Segments.Count, g.Segments.Count);
+            Assert.Equal(baseG.SlabOutline, g.SlabOutline);
+            Assert.Equal(baseG.HandrailPolylines.Count, g.HandrailPolylines.Count);
+            Assert.Equal(baseG.ArrowPolylines.Count, g.ArrowPolylines.Count);
+        }
+    }
+
+    [Fact]
+    public void Decode_NonZeroHandrailD1b8_FailClosed_ZeroDecodes()
+    {
+        // d1b8（内栏杆 outRail 的 dVar19 加项）未建模：非零即静默偏差 → fail-closed；
+        // 标本 d1b8=0 时与既有几何等价（正对照）。
+        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(d1b8: 30.0), null));
+        Assert.NotNull(TchRectStairDecoder.Decode(BuildLegacy(d1b8: 0.0), null));
     }
 }
