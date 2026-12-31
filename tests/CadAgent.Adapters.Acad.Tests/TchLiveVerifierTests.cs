@@ -973,6 +973,174 @@ public class TchLiveVerifierTests : IDisposable
             if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
         }
     }
+
+    /// <summary>
+    /// I1(b)：遗留产物「清不掉」且路径上**没有普通文件**（此处以同名目录占用路径：<c>File.Exists</c>=false、
+    /// <c>File.Delete</c> 抛）时，<c>WriteNotTaken</c> 仍必须写出如实报告——
+    /// 不得因读产物大小抛 <c>FileNotFoundException</c> 而落成「没有证据」。
+    /// </summary>
+    [Fact]
+    public void S1Evidence_WriteNotTaken_ArtifactPathNotAFile_StillWritesHonestReport()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"tch-live-s1-notafile-{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(dir);
+            string artifact = TchLiveS1DeliveryEvidence.ArtifactPath(dir);
+            Directory.CreateDirectory(artifact); // 产物路径被同名目录占用
+            Assert.False(
+                TchLiveS1DeliveryEvidence.ClearStaleArtifact(artifact),
+                "前置：路径被目录占用时 ClearStaleArtifact 必须报告为清不掉");
+
+            string path = TchLiveS1DeliveryEvidence.WriteNotTaken(dir, "注入：前置条件不满足");
+
+            Assert.True(File.Exists(path), "清不掉且路径上无普通文件时仍必须落报告");
+            string text = File.ReadAllText(path);
+            Assert.Contains("注入：前置条件不满足", text, StringComparison.Ordinal);
+            Assert.Contains("不是本轮产物", text, StringComparison.Ordinal);
+            Assert.Contains(TchLiveS1DeliveryEvidence.NotTakenMarker, text, StringComparison.Ordinal);
+            Assert.DoesNotContain(TchLiveS1DeliveryEvidence.VerifiedMarker, text, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// I1(a)：交付调用抛异常时**仍必须落如实证据**（异常原文 + 未通过结论），
+    /// 且不得留下无说明的半截产物（能清则清）。
+    /// </summary>
+    [Fact]
+    public void S1Evidence_DeliverAndArchive_DeliveryThrows_StillWritesHonestEvidence()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"tch-live-s1-throw-{Guid.NewGuid():N}");
+        string artifact = TchLiveS1DeliveryEvidence.ArtifactPath(dir);
+        try
+        {
+            Directory.CreateDirectory(dir);
+            File.WriteAllBytes(artifact, new byte[] { 0x41, 0x43, 0x41, 0x44 }); // 模拟写盘中途崩溃留下的半截产物
+
+            var boom = new InvalidOperationException("注入：交付调用崩溃（模拟写盘中途异常）");
+            TchLiveS1DeliveryEvidence.S1DeliveryRun run = TchLiveS1DeliveryEvidence.DeliverAndArchive(
+                dir, "specimen.dwg", TimeSpan.FromMinutes(3), artifact,
+                () => throw boom,
+                () => null);
+
+            Assert.Same(boom, run.Error);
+            Assert.Null(run.Outcome);
+            Assert.Null(run.Verdict);
+            Assert.True(File.Exists(run.ReportPath), "异常路径必须仍落证据报告");
+
+            string text = File.ReadAllText(run.ReportPath);
+            Assert.Contains("注入：交付调用崩溃", text, StringComparison.Ordinal);
+            Assert.Contains(nameof(InvalidOperationException), text, StringComparison.Ordinal);
+            Assert.Contains(TchLiveS1DeliveryEvidence.NotVerifiedMarker, text, StringComparison.Ordinal);
+            Assert.DoesNotContain(TchLiveS1DeliveryEvidence.VerifiedMarker, text, StringComparison.Ordinal);
+            Assert.False(File.Exists(artifact), "异常路径的半截产物必须被清除（不得无说明地留下）");
+            Assert.Contains("异常路径下未留下任何产物", text, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// I1(a) 续：异常路径下半截产物**清不掉**（被占用）时，报告必须点名并声明不是已验证交付物——
+    /// 「清不掉」同样不得变成「没有证据」。
+    /// </summary>
+    [SkippableFact]
+    public void S1Evidence_DeliverAndArchive_ThrowsWithUnclearableArtifact_ReportDisclosesIt()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "文件占用语义按 Windows 口径");
+        string dir = Path.Combine(Path.GetTempPath(), $"tch-live-s1-throwlocked-{Guid.NewGuid():N}");
+        string artifact = TchLiveS1DeliveryEvidence.ArtifactPath(dir);
+        try
+        {
+            Directory.CreateDirectory(dir);
+            using (FileStream _ = File.Create(artifact))
+            {
+                TchLiveS1DeliveryEvidence.S1DeliveryRun run = TchLiveS1DeliveryEvidence.DeliverAndArchive(
+                    dir, "specimen.dwg", TimeSpan.FromMinutes(3), artifact,
+                    () => throw new InvalidOperationException("注入：交付调用崩溃"),
+                    () => null);
+
+                Assert.NotNull(run.Error);
+                Assert.True(File.Exists(run.ReportPath), "异常路径必须仍落证据报告");
+                string text = File.ReadAllText(run.ReportPath);
+                Assert.Contains("注入：交付调用崩溃", text, StringComparison.Ordinal);
+                Assert.Contains("不是已验证交付物", text, StringComparison.Ordinal);
+                Assert.Contains(TchLiveS1DeliveryEvidence.NotVerifiedMarker, text, StringComparison.Ordinal);
+                Assert.DoesNotContain(TchLiveS1DeliveryEvidence.VerifiedMarker, text, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>正对照：交付未抛异常时 <c>DeliverAndArchive</c> 照常归档并回传 outcome / 判定。</summary>
+    [Fact]
+    public void S1Evidence_DeliverAndArchive_NoThrow_ArchivesAndReturnsOutcome()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"tch-live-s1-ok-{Guid.NewGuid():N}");
+        string artifact = TchLiveS1DeliveryEvidence.ArtifactPath(dir);
+        try
+        {
+            TchWritebackOutcome outcome = BlockedOutcome("门禁③失败（真机验证门，未通过即阻断交付）：真机不可用");
+            TchLiveVerdict verdict = TchLiveVerdict.Failed(new[] { "真机打开失败：CadRuntimeException: 注入" }, null);
+
+            TchLiveS1DeliveryEvidence.S1DeliveryRun run = TchLiveS1DeliveryEvidence.DeliverAndArchive(
+                dir, "specimen.dwg", TimeSpan.FromMinutes(3), artifact,
+                () => outcome,
+                () => verdict);
+
+            Assert.Null(run.Error);
+            Assert.Same(outcome, run.Outcome);
+            Assert.Same(verdict, run.Verdict);
+            Assert.True(File.Exists(run.ReportPath));
+            string text = File.ReadAllText(run.ReportPath);
+            Assert.Contains("真机不可用", text, StringComparison.Ordinal);
+            Assert.Contains("真机打开失败：CadRuntimeException: 注入", text, StringComparison.Ordinal);
+            Assert.Contains(TchLiveS1DeliveryEvidence.NotVerifiedMarker, text, StringComparison.Ordinal);
+            Assert.DoesNotContain(TchLiveS1DeliveryEvidence.VerifiedMarker, text, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// R-A：母表 G3-11 行与写回 spec §17.3 发布的「written 2287 / expected 2287」必须被测试钉住——
+    /// 只断 <c>TchWritten == TchExpected</c> 会让回归成 0/0 仍绿而文档错。标本缺席按既有 Skip 口径。
+    /// </summary>
+    [SkippableFact]
+    public void WriteForDelivery_ArchS1_FakeLiveSession_PinsDocumentedTchCounts()
+    {
+        string? src = TarchSpecimens.ArchS1();
+        Skip.If(src is null, "标本不在场");
+        SetupBaselineEchoSeams();
+        string tmpSrc = CopySpecimen(src!, "counts");
+        string tmpOut = Path.Combine(Path.GetTempPath(), $"tch-live-s1-out-{Guid.NewGuid():N}.dwg");
+        try
+        {
+            TchWritebackOutcome outcome = TchWritebackService.WriteForDelivery(
+                tmpSrc, tmpOut, null, TchLiveVerifier.Gate(TimeSpan.FromSeconds(5)),
+                allowRegisteredLoss: false);
+
+            Assert.True(outcome.Ok, outcome.Reason);
+            Assert.Equal(2287, outcome.TchExpected);
+            Assert.Equal(2287, outcome.TchWritten);
+        }
+        finally
+        {
+            File.Delete(tmpSrc);
+            if (File.Exists(tmpOut)) File.Delete(tmpOut);
+        }
+    }
 }
 
 /// <summary>
@@ -1023,21 +1191,53 @@ public class TchLiveVerifierRealAutoCadTests
     /// <para/>
     /// **默认 Skip**：必须同时给出 <c>CADAGENT_RUNTIME=acad</c> 与本 harness 的显式开关
     /// <c>CADAGENT_LIVE_S1_DELIVERY=1</c>，缺一即 Skip（不激活 COM、不启停任何 CAD 进程）。
-    /// 授权已给但前置条件不满足（标本缺席 / AutoCAD 探针四态不可用）时，先落「未取证」诊断（原文）再如实 Skip。
-    /// 证据**先落盘再断言**：Blocked / 未取证一律落原文，绝不把未验证改写成通过。
+    /// 授权已给但前置条件不满足（标本缺席 / 既有 AutoCAD 实例在场 / 探针四态不可用）时，
+    /// 先落「未取证」诊断（原文）再如实 Skip。证据**先落盘再断言**：Blocked / 未取证 / 异常一律落原文，
+    /// 绝不把未验证改写成通过。
+    /// <para/>
+    /// 本用例体全部委托给 <see cref="TchLiveS1DeliveryHarness.Run"/>——授权门是该方法的**第一条语句**，
+    /// 由 <c>TchLiveS1DeliveryEvidenceTests</c> 钉住（未授权：不进入真机路径、不创建证据目录、不求值 <c>AcadProbe</c>）。
     /// </summary>
     [SkippableFact]
     public void Deliver_ArchS1_WriteForDelivery_LiveGate_ArchivesEvidence()
+        => TchLiveS1DeliveryHarness.Run();
+}
+
+/// <summary>
+/// G3-11 s1 真机取证 harness 本体（异常安全 + 授权门前置）。
+/// <para/>
+/// **R-B（对既有 AutoCAD 实例的行为，读码结论；未在本机验证过真机路径）**：
+/// <list type="bullet">
+/// <item>真机路径 = <c>TchLiveVerifier.AcadLiveSession.Open</c> → <c>AcadRuntime.Open</c> →
+/// <c>EnsureApp()</c>（<c>src/CadAgent.Adapters.Acad/AcadRuntime.cs:860/412</c>），
+/// **不走** <c>EnsureAppTArch</c>（故 <c>ProcessLauncher</c>/<c>CleanupTArchFailure</c>/
+/// <c>DefaultTarchProcessCleanup</c>（CloseMainWindow→Kill，<c>AcadRuntime.cs:736-808</c>）在本路径**不可达**）。</item>
+/// <item><c>EnsureApp</c> 第一步即 <c>VendorGuard.EnsureNoForeignInstance</c>（<c>AcadRuntime.cs:419</c> →
+/// <c>src/CadAgent.Core/Cad/VendorGuard.cs:18-29</c>）：存在任何 <c>acad</c> 进程时等待 10s 后**抛异常**，
+/// 即对既有实例**既不附着、也不启动、也不退出、也不杀死**；异常经 <c>Open</c> 上抛后由
+/// <c>TchLiveVerifier.Verify</c> 收成 <c>Blocked</c>（<c>TchLiveVerifier.cs:196-201</c>）。</item>
+/// <item>守卫通过（干净窗口）时 <c>Activator.CreateInstance</c>（<c>AcadRuntime.cs:424</c>）**启动新实例**；
+/// 收尾 <c>AcadRuntime.Dispose</c>（<c>AcadRuntime.cs:2361-2393</c>）对本方实例 <c>Quit</c> 并
+/// <c>VendorGuard.WaitForProcessExit</c>（只等不杀）。</item>
+/// <item>**残留风险（必须披露）**：守卫检查与 <c>CreateInstance</c> 之间存在竞态窗口
+/// （<c>AcadRuntime.cs:419→424</c>；<c>AcadProbe.cs:31→41</c>）。若窗口内出现他方 acad 进程，
+/// COM 激活可能返回**既有实例**，随后 <c>AcadProbe</c> 的 <c>app.Quit()</c>（<c>AcadProbe.cs:56/71</c>）
+/// 或 <c>AcadRuntime.Dispose</c> 的 <c>_app?.Quit()</c>（<c>AcadRuntime.cs:2380</c>）就会**退出既有实例**，
+/// 与本机纪律「只附着、不退出既有实例」冲突。故本 harness 增加**既有实例前置拒绝**
+/// （<c>TchLiveS1DeliveryEvidence.ExistingAcadInstance</c>，只读进程枚举）：检出即落「未取证」并 Skip，
+/// 不进入 <c>AcadProbe</c>。**仍需用户确认项**：执行前必须先关闭 AutoCAD 2017（PID 25656）。</item>
+/// <item>只读面：<c>AcadLiveSession.ProcessId</c>（<c>TchLiveVerifier.cs:429-469</c>）与修复框探针
+/// <c>AcadWindows.WindowsOfProcess</c>（EnumWindows + GetWindowTextW）**只读**；
+/// 发 WM_CLOSE 的 <c>AcadWindows.DismissDialogs</c> 在本路径不可达（<c>_launchedProc</c> 为 null → PID 0 早退）。</item>
+/// </list>
+/// </summary>
+internal static class TchLiveS1DeliveryHarness
+{
+    public static void Run()
     {
-        // ⓪ 真机授权门 + 本 harness 显式开关（两者缺一即 Skip；两门都在任何 CAD 触碰之前）
-        Skip.IfNot(
-            Environment.GetEnvironmentVariable(TchLiveS1DeliveryEvidence.RuntimeEnvVar)
-                == TchLiveS1DeliveryEvidence.RuntimeEnvValue,
-            "未设 CADAGENT_RUNTIME=acad：真机授权门");
-        Skip.IfNot(
-            Environment.GetEnvironmentVariable(TchLiveS1DeliveryEvidence.SwitchEnvVar)
-                == TchLiveS1DeliveryEvidence.SwitchEnvValue,
-            $"未设 {TchLiveS1DeliveryEvidence.SwitchEnvVar}=1：s1 交付取证显式开关（默认 Skip）");
+        // ⓪ 授权门（**第一条语句**）：真机授权门 + 本 harness 显式开关，两者缺一即 Skip。
+        //    纯读环境变量：未授权时不触碰 TchLiveVerifier / AcadProbe，也不创建证据目录。
+        TchLiveS1DeliveryEvidence.EnsureAuthorizedOrSkip();
 
         string dir = TchLiveS1DeliveryEvidence.EvidenceDirectory();
         string artifact = TchLiveS1DeliveryEvidence.ArtifactPath(dir);
@@ -1054,7 +1254,19 @@ public class TchLiveVerifierRealAutoCadTests
             return;
         }
 
-        // ② AutoCAD 探针（四态原因如实；既有实例由探针第四态守卫，不并发激活）
+        // ② 既有 AutoCAD 实例前置拒绝（R-B）：只读进程枚举；检出即拒绝本轮，不进入 AcadProbe。
+        if (TchLiveS1DeliveryEvidence.ExistingAcadInstance(out string existingDetail))
+        {
+            string why =
+                $"检测到既有 AutoCAD 进程（{existingDetail}）：本 harness 拒绝执行——"
+                + "真机路径在守卫竞态窗口内可能附着并 Quit 既有实例（与「只附着、不退出既有实例」纪律冲突），"
+                + "须先关闭 AutoCAD 后再授权执行";
+            TchLiveS1DeliveryEvidence.WriteNotTaken(dir, why);
+            Skip.If(true, why);
+            return;
+        }
+
+        // ③ AutoCAD 探针（四态原因如实；无既有实例时探针会激活并收尾**本方**实例）
         if (!AcadProbe.Available)
         {
             string why = AcadProbe.SkipReason;
@@ -1073,39 +1285,51 @@ public class TchLiveVerifierRealAutoCadTests
         }
 
         string tmpSrc = Path.Combine(Path.GetTempPath(), $"tch-live-s1-real-src-{Guid.NewGuid():N}.dwg");
-        File.Copy(src!, tmpSrc);
         TchLiveVerdict? verdict = null;
-        TchWritebackOutcome outcome;
+        TchLiveS1DeliveryEvidence.S1DeliveryRun run;
         try
         {
-            outcome = TchWritebackService.WriteForDelivery(
-                tmpSrc, artifact, null,
-                path =>
+            // 异常安全：File.Copy 与交付调用都在 DeliverAndArchive 的 try 内——
+            // 任何异常都必须仍落如实证据（异常原文 + 未通过结论 + 半截产物处置），不得出现「无报告却留半截 dwg」。
+            run = TchLiveS1DeliveryEvidence.DeliverAndArchive(
+                dir, src!, deadline, artifact,
+                () =>
                 {
-                    verdict = TchLiveVerifier.Gate(deadline)(path);
-                    return verdict;
+                    File.Copy(src!, tmpSrc);
+                    return TchWritebackService.WriteForDelivery(
+                        tmpSrc, artifact, null,
+                        path =>
+                        {
+                            verdict = TchLiveVerifier.Gate(deadline)(path);
+                            return verdict;
+                        },
+                        allowRegisteredLoss: false);
                 },
-                allowRegisteredLoss: false);
+                () => verdict);
         }
         finally
         {
-            File.Delete(tmpSrc);
+            try { File.Delete(tmpSrc); } catch { /* 临时副本清理失败不改变证据 */ }
         }
 
-        // 证据先落盘（Blocked 落原文），再由断言决定红绿——断言不得反过来改写证据。
-        string reportPath = TchLiveS1DeliveryEvidence.Write(dir, src!, deadline, outcome, verdict, artifact);
-
-        Assert.True(File.Exists(reportPath), "证据报告必须落盘");
+        // 证据已先落盘（Blocked / 异常一律落原文），再由断言决定红绿——断言不得反过来改写证据。
+        Assert.True(File.Exists(run.ReportPath), "证据报告必须落盘");
+        Assert.True(
+            run.Error is null,
+            $"写回调用抛异常（证据已落盘 {run.ReportPath}）：{run.Error}");
+        Assert.NotNull(run.Outcome);
+        TchWritebackOutcome outcome = run.Outcome!;
         Assert.True(outcome.Ok, outcome.Reason);
         Assert.Equal(TchLiveGateState.Verified, outcome.LiveGate);
-        Assert.NotNull(verdict);
-        Assert.False(verdict!.Blocked, string.Join("；", verdict.Notes));
-        Assert.True(verdict.Verified, string.Join("；", verdict.Notes));
-        Assert.NotNull(verdict.EntityCount);
+        Assert.NotNull(run.Verdict);
+        TchLiveVerdict gate3 = run.Verdict!;
+        Assert.False(gate3.Blocked, string.Join("；", gate3.Notes));
+        Assert.True(gate3.Verified, string.Join("；", gate3.Notes));
+        Assert.NotNull(gate3.EntityCount);
         // 三判据各留观测证据（判据 1 的探针有效观测、判据 2 的计数、判据 3 的句柄抽样对账）
-        Assert.Contains(verdict.Notes, n => n.Contains("修复框探针：有效观测", StringComparison.Ordinal));
-        Assert.Contains(verdict.Notes, n => n.Contains("真机计数", StringComparison.Ordinal));
-        Assert.Contains(verdict.Notes, n => n.Contains("句柄抽样对账", StringComparison.Ordinal));
+        Assert.Contains(gate3.Notes, n => n.Contains("修复框探针：有效观测", StringComparison.Ordinal));
+        Assert.Contains(gate3.Notes, n => n.Contains("真机计数", StringComparison.Ordinal));
+        Assert.Contains(gate3.Notes, n => n.Contains("句柄抽样对账", StringComparison.Ordinal));
         Assert.True(File.Exists(artifact), "门禁③ 通过必须产出交付产物");
     }
 }
@@ -1149,6 +1373,75 @@ internal static class TchLiveS1DeliveryEvidence
     /// <summary>交付产物路径（门禁③ 未通过时服务不落任何文件）。</summary>
     public static string ArtifactPath(string directory) => Path.Combine(directory, "live-delivered-s1.dwg");
 
+    /// <summary>
+    /// 授权判定（本 harness 的**唯一**真机入口条件）：真机授权门与本 harness 显式开关必须**同时**满足。
+    /// 纯读环境变量——不触碰 <see cref="TchLiveVerifier"/> / <see cref="AcadProbe"/> 类型，
+    /// 不创建证据目录，不启动/附着/结束任何进程。
+    /// </summary>
+    public static bool IsAuthorized() =>
+        Environment.GetEnvironmentVariable(RuntimeEnvVar) == RuntimeEnvValue
+        && Environment.GetEnvironmentVariable(SwitchEnvVar) == SwitchEnvValue;
+
+    /// <summary>未授权原因（原文；缺哪一门说哪一门，与既有 Skip 文案逐字一致）。</summary>
+    public static string UnauthorizedReason() =>
+        Environment.GetEnvironmentVariable(RuntimeEnvVar) != RuntimeEnvValue
+            ? $"未设 {RuntimeEnvVar}={RuntimeEnvValue}：真机授权门"
+            : $"未设 {SwitchEnvVar}={SwitchEnvValue}：s1 交付取证显式开关（默认 Skip）";
+
+    /// <summary>
+    /// 授权门（harness 的第一条语句）：未授权即抛 <see cref="SkipException"/>。
+    /// 结构保证：本方法只读环境变量，故未授权时既不进入真机路径、不创建证据目录，
+    /// 也不触发 <see cref="AcadProbe"/> 的 Lazy 求值（=不 COM 激活 AutoCAD）。
+    /// </summary>
+    public static void EnsureAuthorizedOrSkip()
+    {
+        if (!IsAuthorized())
+            throw new SkipException(UnauthorizedReason());
+    }
+
+    /// <summary>
+    /// 既有 AutoCAD 实例前置检查（**只读进程枚举**：不附着、不启动、不结束任何进程）。
+    /// 本机纪律是「只附着、不退出既有实例」，而真机路径在守卫竞态窗口内存在附着并 Quit 既有实例的可能
+    /// （见 <see cref="TchLiveS1DeliveryHarness"/> 的 R-B 说明），故本 harness 一旦检出既有 acad 进程
+    /// 即拒绝执行本轮。枚举失败按 fail-closed 视为「有既有实例」（无法证明干净窗口即不执行）。
+    /// </summary>
+    public static bool ExistingAcadInstance(out string detail)
+    {
+        try
+        {
+            System.Diagnostics.Process[] procs =
+                System.Diagnostics.Process.GetProcessesByName(VendorProfiles.Acad.ProcessName);
+            try
+            {
+                if (procs.Length == 0)
+                {
+                    detail = "无";
+                    return false;
+                }
+
+                var pids = new List<string>();
+                foreach (System.Diagnostics.Process p in procs)
+                {
+                    try { pids.Add(p.Id.ToString()); } catch { pids.Add("?"); }
+                }
+                detail = $"PID {string.Join(",", pids)}";
+                return true;
+            }
+            finally
+            {
+                foreach (System.Diagnostics.Process p in procs)
+                {
+                    try { p.Dispose(); } catch { /* best-effort */ }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            detail = $"进程枚举失败（{ex.GetType().Name}: {ex.Message}）——无法证明干净窗口，按 fail-closed 拒绝执行";
+            return true;
+        }
+    }
+
     /// <summary>结论判定：全部信号一致为真才允许写「通过」。</summary>
     public static bool IsVerified(TchWritebackOutcome outcome, TchLiveVerdict? verdict)
         => outcome.Ok
@@ -1158,6 +1451,8 @@ internal static class TchLiveS1DeliveryEvidence
     /// <summary>
     /// 清除上一轮遗留产物（本轮证据独占）。返回是否已确保「无遗留产物」——
     /// 清不掉时返回 false，调用方必须据此拒绝执行本轮（否则阻断轮次里残留的 dwg 会被误读成本轮产物）。
+    /// 产物路径被**同名目录**占用时同样按「清不掉」处理（fail-closed）：
+    /// <c>File.Exists</c> 对目录恒为 false，故原实现会误报「已清除」，而后续落盘必然失败。
     /// </summary>
     public static bool ClearStaleArtifact(string artifactPath)
     {
@@ -1165,7 +1460,7 @@ internal static class TchLiveS1DeliveryEvidence
         {
             if (File.Exists(artifactPath))
                 File.Delete(artifactPath);
-            return !File.Exists(artifactPath);
+            return !File.Exists(artifactPath) && !Directory.Exists(artifactPath);
         }
         catch
         {
@@ -1225,9 +1520,7 @@ internal static class TchLiveS1DeliveryEvidence
         lines.Add(string.Empty);
         lines.Add("## 产物");
         lines.Add(string.Empty);
-        lines.Add(File.Exists(artifactPath)
-            ? $"- {artifactPath}（{new FileInfo(artifactPath).Length} 字节）"
-            : "- 无：目标路径不落任何文件（闸口未全过 / 本轮未执行）");
+        lines.Add(ArtifactLine(artifactPath, "- 无：目标路径不落任何文件（闸口未全过 / 本轮未执行）"));
 
         lines.Add(string.Empty);
         lines.Add(IsVerified(outcome, verdict) ? VerifiedMarker : NotVerifiedMarker);
@@ -1250,7 +1543,12 @@ internal static class TchLiveS1DeliveryEvidence
         return path;
     }
 
-    /// <summary>已授权但前置条件不满足：落「未取证」诊断（原文），并清掉上一轮遗留产物。</summary>
+    /// <summary>
+    /// 已授权但前置条件不满足：落「未取证」诊断（原文），并清掉上一轮遗留产物。
+    /// **绝不抛异常**：<see cref="ClearStaleArtifact"/> 在 <c>File.Delete</c> 因任何原因抛错时返回 false
+    /// （含「路径上根本没有普通文件」的情形：目录占用 / ACL / 超长路径），此时必须仍写出如实报告，
+    /// 不得因读产物大小失败而落成「没有证据」。
+    /// </summary>
     public static string WriteNotTaken(string directory, string reason)
     {
         Directory.CreateDirectory(directory);
@@ -1268,7 +1566,7 @@ internal static class TchLiveS1DeliveryEvidence
             string.Empty,
             cleared
                 ? "- 无：本轮未执行，上一轮遗留产物已清除。"
-                : $"- 上一轮遗留产物仍在（清除失败）：{artifact}（{new FileInfo(artifact).Length} 字节）——**不是本轮产物**。",
+                : $"- 上一轮遗留产物仍在（清除失败）：{artifact}（{ArtifactSizeText(artifact)}）——**不是本轮产物**。",
             string.Empty,
             NotTakenMarker,
             string.Empty,
@@ -1278,5 +1576,239 @@ internal static class TchLiveS1DeliveryEvidence
         return path;
     }
 
+    /// <summary>
+    /// 异常路径取证：交付调用抛异常时**仍必须落如实证据**（异常原文 + 未通过结论），
+    /// 且不得留下无说明的半截产物——先尝试清除；清不掉则在报告里点名并声明**不是已验证交付物**。
+    /// </summary>
+    public static string WriteFailed(
+        string directory,
+        string specimenPath,
+        TimeSpan deadline,
+        string artifactPath,
+        Exception error)
+    {
+        Directory.CreateDirectory(directory);
+        bool cleared = ClearStaleArtifact(artifactPath);
+        var lines = new List<string>
+        {
+            "# G3-11 s1 真机取证报告（门禁③ / WriteForDelivery）",
+            string.Empty,
+            $"- 取证时间（UTC）：{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}",
+            $"- 标本：{specimenPath}",
+            $"- 门禁③ deadline：{deadline}",
+            "- 本轮交付调用**抛出异常**：未取得写回结果，也未取得门禁③ 判定（原文见下）。",
+            string.Empty,
+            "## 异常（原文）",
+            string.Empty,
+            "```",
+            error.ToString(),
+            "```",
+            string.Empty,
+            "## 产物",
+            string.Empty,
+            cleared
+                ? "- 无：异常路径下未留下任何产物（半截产物已清除）。"
+                : $"- 异常路径残留产物仍在（清除失败）：{artifactPath}（{ArtifactSizeText(artifactPath)}）——**未经门禁③ 验证，不是已验证交付物**。",
+            string.Empty,
+            NotVerifiedMarker,
+            string.Empty,
+        };
+        string path = ReportPath(directory);
+        File.WriteAllText(path, normalize(string.Join("\n", lines)));
+        return path;
+    }
+
+    /// <summary>交付 + 取证一次跑完的结果（异常路径 Outcome/Verdict 为 null，Error 非空）。</summary>
+    internal sealed record S1DeliveryRun(
+        TchWritebackOutcome? Outcome, TchLiveVerdict? Verdict, string ReportPath, Exception? Error);
+
+    /// <summary>
+    /// 异常安全的「交付 + 取证」：<paramref name="deliver"/> 抛任何异常都必须**仍写出如实证据**
+    /// （异常原文 + 未通过结论 + 半截产物处置），绝不允许出现「没有 report.md 却留下半截 dwg」。
+    /// 证据落盘自身失败时退一步落「未取证」诊断（原文为落盘失败原因）；再失败才上抛（无证据即测试红）。
+    /// </summary>
+    public static S1DeliveryRun DeliverAndArchive(
+        string directory,
+        string specimenPath,
+        TimeSpan deadline,
+        string artifactPath,
+        Func<TchWritebackOutcome> deliver,
+        Func<TchLiveVerdict?> verdictReader)
+    {
+        TchWritebackOutcome? outcome = null;
+        Exception? error = null;
+        try
+        {
+            outcome = deliver();
+        }
+        catch (Exception ex)
+        {
+            error = ex;
+        }
+
+        string reportPath;
+        try
+        {
+            reportPath = error is null
+                ? Write(directory, specimenPath, deadline, outcome!, verdictReader(), artifactPath)
+                : WriteFailed(directory, specimenPath, deadline, artifactPath, error);
+        }
+        catch (Exception evidenceError)
+        {
+            reportPath = WriteNotTaken(
+                directory,
+                $"证据报告落盘失败（{evidenceError.GetType().Name}: {evidenceError.Message}）");
+        }
+
+        return new S1DeliveryRun(outcome, error is null ? verdictReader() : null, reportPath, error);
+    }
+
+    /// <summary>
+    /// 产物行（绝不抛异常）：存在给字节数；不存在给 <paramref name="absentText"/>；
+    /// 大小读不到（占用 / ACL / 超长路径 / 已消失）给异常原文——证据写入路径不得因读产物而失败。
+    /// </summary>
+    private static string ArtifactLine(string artifactPath, string absentText)
+    {
+        try
+        {
+            var info = new FileInfo(artifactPath);
+            if (!info.Exists)
+                return absentText;
+            return $"- {artifactPath}（{info.Length} 字节）";
+        }
+        catch (Exception ex)
+        {
+            return $"- {artifactPath}（大小不可读：{ex.GetType().Name}: {ex.Message}）";
+        }
+    }
+
+    /// <summary>产物大小描述（绝不抛异常；读不到就写原文）。</summary>
+    private static string ArtifactSizeText(string artifactPath)
+    {
+        try
+        {
+            var info = new FileInfo(artifactPath);
+            return info.Exists ? $"{info.Length} 字节" : "路径上无普通文件";
+        }
+        catch (Exception ex)
+        {
+            return $"大小不可读：{ex.GetType().Name}: {ex.Message}";
+        }
+    }
+
     private static string normalize(string text) => text.Replace("\r\n", "\n").Replace("\r", "\n");
+}
+
+/// <summary>
+/// 授权门钉住（I2）：harness 的「默认 Skip / 绝不触碰 CAD」是本任务最承重的性质，必须由测试钉住，
+/// 不能只靠代码审查 + 一次手工实跑。
+/// <para/>
+/// **必须与真机用例同属 <c>AcadLive</c> 集合**：本类会临时改写进程级环境变量；若与
+/// <see cref="TchLiveVerifierRealAutoCadTests"/> 并行，可能把真机 harness 误判成「已授权」而触碰 CAD。
+/// </summary>
+[Trait("Category", "RequiresAutoCAD")]
+[Collection("AcadLive")]
+public class TchLiveS1DeliveryEvidenceTests
+{
+    /// <summary>证据现状快照（目录存在性 + report.md 存在性/字节/写入时间）：未授权调用前后必须完全一致。</summary>
+    private static (bool DirExists, bool ReportExists, byte[]? ReportBytes, DateTime ReportWriteUtc) Snapshot(
+        string evidenceDir)
+    {
+        string reportPath = TchLiveS1DeliveryEvidence.ReportPath(evidenceDir);
+        bool reportExists = File.Exists(reportPath);
+        return (
+            Directory.Exists(evidenceDir),
+            reportExists,
+            reportExists ? File.ReadAllBytes(reportPath) : null,
+            File.GetLastWriteTimeUtc(reportPath));
+    }
+
+    private static bool SameBytes(byte[]? a, byte[]? b)
+        => a is null ? b is null : b is not null && a.AsSpan().SequenceEqual(b);
+
+    /// <summary>
+    /// 四种组合：双门齐备 / 仅真机授权门 / 仅本 harness 开关 / 都无。
+    /// 未授权时调用 harness 本体，必须在**第一条语句**被授权门拦下：
+    /// 不进入真机路径、不创建/改写证据、不求值 <see cref="AcadProbe"/>（=不 COM 激活 AutoCAD）。
+    /// </summary>
+    [Theory]
+    [InlineData(null, null, false, "未设 CADAGENT_RUNTIME=acad：真机授权门")]
+    [InlineData("acad", null, false, "未设 CADAGENT_LIVE_S1_DELIVERY=1：s1 交付取证显式开关（默认 Skip）")]
+    [InlineData(null, "1", false, "未设 CADAGENT_RUNTIME=acad：真机授权门")]
+    [InlineData("acad", "1", true, "")]
+    public void Authorization_RequiresBothEnvVars_AndUnauthorizedRunTouchesNothing(
+        string? runtimeValue, string? switchValue, bool expectedAuthorized, string expectedSkipReason)
+    {
+        string? prevRuntime = Environment.GetEnvironmentVariable(TchLiveS1DeliveryEvidence.RuntimeEnvVar);
+        string? prevSwitch = Environment.GetEnvironmentVariable(TchLiveS1DeliveryEvidence.SwitchEnvVar);
+        string evidenceDir = TchLiveS1DeliveryEvidence.EvidenceDirectory();
+        (bool DirExists, bool ReportExists, byte[]? ReportBytes, DateTime ReportWriteUtc) before = Snapshot(evidenceDir);
+        int probeEvaluationsBefore = AcadProbe.Evaluations;
+        try
+        {
+            Environment.SetEnvironmentVariable(TchLiveS1DeliveryEvidence.RuntimeEnvVar, runtimeValue);
+            Environment.SetEnvironmentVariable(TchLiveS1DeliveryEvidence.SwitchEnvVar, switchValue);
+
+            Assert.Equal(expectedAuthorized, TchLiveS1DeliveryEvidence.IsAuthorized());
+
+            if (expectedAuthorized)
+                return; // 已授权：此处**不得**调用 harness 本体（会触碰真机）
+
+            SkipException skip = Assert.Throws<SkipException>(() => TchLiveS1DeliveryHarness.Run());
+            Assert.Equal(expectedSkipReason, skip.Message);
+
+            (bool DirExists, bool ReportExists, byte[]? ReportBytes, DateTime ReportWriteUtc) after = Snapshot(evidenceDir);
+            Assert.True(before.DirExists == after.DirExists, "未授权时不得创建证据目录");
+            Assert.True(before.ReportExists == after.ReportExists, "未授权时不得产出报告");
+            Assert.True(SameBytes(before.ReportBytes, after.ReportBytes), "未授权时不得改写已有报告");
+            Assert.True(
+                before.ReportWriteUtc == after.ReportWriteUtc,
+                "未授权时不得重写已有报告（写入时间变了）");
+            Assert.True(
+                probeEvaluationsBefore == AcadProbe.Evaluations,
+                "未授权时不得触达真机探针（AcadProbe 求值会 COM 激活 AutoCAD）");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(TchLiveS1DeliveryEvidence.RuntimeEnvVar, prevRuntime);
+            Environment.SetEnvironmentVariable(TchLiveS1DeliveryEvidence.SwitchEnvVar, prevSwitch);
+        }
+    }
+
+    /// <summary>
+    /// 授权门不得被后续代码越过：即使前置条件全部不满足（标本缺席 / 既有实例在场），未授权时也不得写任何证据
+    /// （授权门在「标本 / 既有实例 / 探针 / 清遗留」全部检查之前）。
+    /// </summary>
+    [Fact]
+    public void Unauthorized_NeverWritesEvidence_EvenWhenPreconditionsWouldFail()
+    {
+        string? prevRuntime = Environment.GetEnvironmentVariable(TchLiveS1DeliveryEvidence.RuntimeEnvVar);
+        string? prevSwitch = Environment.GetEnvironmentVariable(TchLiveS1DeliveryEvidence.SwitchEnvVar);
+        string evidenceDir = TchLiveS1DeliveryEvidence.EvidenceDirectory();
+        (bool DirExists, bool ReportExists, byte[]? ReportBytes, DateTime ReportWriteUtc) before = Snapshot(evidenceDir);
+        int probeEvaluationsBefore = AcadProbe.Evaluations;
+        try
+        {
+            Environment.SetEnvironmentVariable(TchLiveS1DeliveryEvidence.RuntimeEnvVar, null);
+            Environment.SetEnvironmentVariable(TchLiveS1DeliveryEvidence.SwitchEnvVar, null);
+
+            Assert.Throws<SkipException>(() => TchLiveS1DeliveryHarness.Run());
+
+            (bool DirExists, bool ReportExists, byte[]? ReportBytes, DateTime ReportWriteUtc) after = Snapshot(evidenceDir);
+            Assert.True(before.DirExists == after.DirExists, "未授权时不得创建证据目录");
+            Assert.True(before.ReportExists == after.ReportExists, "未授权时不得产出报告");
+            Assert.True(SameBytes(before.ReportBytes, after.ReportBytes), "未授权时不得改写已有报告");
+            Assert.True(
+                before.ReportWriteUtc == after.ReportWriteUtc,
+                "未授权时不得重写已有报告（写入时间变了）");
+            Assert.True(
+                probeEvaluationsBefore == AcadProbe.Evaluations,
+                "未授权时不得触达真机探针");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(TchLiveS1DeliveryEvidence.RuntimeEnvVar, prevRuntime);
+            Environment.SetEnvironmentVariable(TchLiveS1DeliveryEvidence.SwitchEnvVar, prevSwitch);
+        }
+    }
 }

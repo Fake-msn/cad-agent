@@ -16,8 +16,18 @@ namespace CadAgent.Adapters.Acad.Tests;
 /// </summary>
 internal static class AcadProbe
 {
+    private static int _evaluations;
+
+    /// <summary>
+    /// 探针 Lazy 求值次数（**只读计数器：读它不触发求值**）——
+    /// 供「未授权时真机探针不被触碰」的用例钉住：先记 before、调用被测入口、再断 unchanged。
+    /// 求值即意味着可能 COM 激活 AutoCAD，故该计数是「是否触达真机探针」的可断言信号。
+    /// </summary>
+    internal static int Evaluations => Volatile.Read(ref _evaluations);
+
     private static readonly Lazy<(bool Ok, string Reason)> _probe = new(() =>
     {
+        Interlocked.Increment(ref _evaluations);
         var type = Type.GetTypeFromProgID(VendorProfiles.Acad.ProgId);
         if (type == null)
         {
