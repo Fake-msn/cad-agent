@@ -1159,6 +1159,195 @@ public class TchLiveVerifierTests : IDisposable
     }
 
     /// <summary>
+    /// D1：交付调用时证据目录必须**已存在**。写回成功路径以
+    /// <c>File.Move(tempOutput, outputDwg)</c> 落目标路径，目标目录不存在时抛
+    /// <see cref="DirectoryNotFoundException"/>，产品按 fail-closed 记为失败——
+    /// 那是**正确的产品行为**，交付方负责建目录（<c>TchWritebackService</c> 全程不建目录）。
+    /// 首轮真机取证就是这样红的：目录只在报告写入时才被创建，晚于交付。
+    /// </summary>
+    [Fact]
+    public void S1Evidence_DeliverAndArchive_EvidenceDirectoryExistsBeforeDelivery()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"tch-live-s1-d1-{Guid.NewGuid():N}");
+        string artifact = TchLiveS1DeliveryEvidence.ArtifactPath(dir);
+        try
+        {
+            Assert.False(Directory.Exists(dir), "前置：证据目录尚未创建");
+
+            bool? dirExistedAtDelivery = null;
+            TchWritebackOutcome outcome = BlockedOutcome("注入：交付未过（仅用于观察目录状态）");
+            TchLiveS1DeliveryEvidence.S1DeliveryRun run = TchLiveS1DeliveryEvidence.DeliverAndArchive(
+                dir, "specimen.dwg", TimeSpan.FromMinutes(3), artifact,
+                () =>
+                {
+                    dirExistedAtDelivery = Directory.Exists(dir);
+                    return outcome;
+                },
+                () => null);
+
+            Assert.True(
+                dirExistedAtDelivery is true,
+                "交付调用时证据目录必须已存在——否则写回成功路径的 File.Move 必然 DirectoryNotFoundException");
+            Assert.True(File.Exists(run.ReportPath), "证据报告必须落盘");
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// D1 边界：建**父**目录不得让「产物路径被同名目录占用」的遗留产物情形静默通过——
+    /// <c>ClearStaleArtifact</c> 对目录占用必须仍报「清不掉」，交付前也不得把它清掉。
+    /// </summary>
+    [Fact]
+    public void S1Evidence_DeliverAndArchive_CreatingParentDirectory_DoesNotMaskStaleArtifactPath()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"tch-live-s1-d1stale-{Guid.NewGuid():N}");
+        string artifact = TchLiveS1DeliveryEvidence.ArtifactPath(dir);
+        try
+        {
+            Directory.CreateDirectory(dir);
+            Directory.CreateDirectory(artifact); // 产物路径被同名目录占用
+            Assert.False(
+                TchLiveS1DeliveryEvidence.ClearStaleArtifact(artifact),
+                "前置：路径被目录占用时 ClearStaleArtifact 必须报告为清不掉");
+
+            bool? staleStillThere = null;
+            TchWritebackOutcome outcome = BlockedOutcome("注入：交付未过");
+            TchLiveS1DeliveryEvidence.DeliverAndArchive(
+                dir, "specimen.dwg", TimeSpan.FromMinutes(3), artifact,
+                () =>
+                {
+                    staleStillThere = Directory.Exists(artifact);
+                    return outcome;
+                },
+                () => null);
+
+            Assert.True(staleStillThere is true, "建父目录不得清掉/掩盖产物路径上的遗留占用");
+            Assert.False(
+                TchLiveS1DeliveryEvidence.ClearStaleArtifact(artifact),
+                "调用后遗留占用仍必须报告为清不掉");
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// D2：判定非空时报告必须**明说门禁③ 已执行**，不得让人把
+    /// <c>LiveGate=NotInjected</c>（fail-closed 异常路径的默认值——成功赋值只在成功路径）
+    /// 读成「门禁③ 没跑」。同时不得反向过度声称：结论仍为未通过，
+    /// 门禁③ 判定通过**不构成**已验证交付，G3-11 仍未闭合。
+    /// </summary>
+    [Fact]
+    public void S1Evidence_Compose_VerdictPresentWithNotInjectedLiveGate_ReportStatesGate3Ran()
+    {
+        TchWritebackOutcome outcome = new(
+            false,
+            "写回失败（fail-closed）：DirectoryNotFoundException: Could not find a part of the path.",
+            0, 2287)
+        {
+            LiveGate = TchLiveGateState.NotInjected,
+        };
+        TchLiveVerdict verdict = TchLiveVerdict.Passed(
+            6628, new[] { "门禁③通过：打开无修复框且实体计数守恒" });
+
+        string report = TchLiveS1DeliveryEvidence.Compose(
+            "specimen.dwg", TimeSpan.FromMinutes(3), outcome, verdict, "no-such-artifact.dwg");
+
+        Assert.Contains("门禁③ 执行状态：**已执行**", report, StringComparison.Ordinal);
+        // 门禁③ 相关的任何一处都不得再出现「未执行」口径（产物行的「本轮未执行」说的是产物，不是门禁③）。
+        Assert.DoesNotContain("门禁③ 执行状态：**未执行**", report, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "未执行：交付入口在门禁③ 之前已被更早的闸口阻断", report, StringComparison.Ordinal);
+        Assert.Contains("不构成已验证交付", report, StringComparison.Ordinal);
+        // 不得反向过度声称：交付未完成 → 结论仍为未通过，且不得出现「通过」结论标记。
+        Assert.Contains(TchLiveS1DeliveryEvidence.NotVerifiedMarker, report, StringComparison.Ordinal);
+        Assert.DoesNotContain(TchLiveS1DeliveryEvidence.VerifiedMarker, report, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// D2 续：交付方回传了门禁③ 回调入参路径时，报告必须**原文照抄该路径**并说明它是写回后的临时产物、
+    /// 不是最终交付路径——不得让读者以为门禁③ 验的是最终交付物。
+    /// </summary>
+    [Fact]
+    public void S1Evidence_DeliverAndArchive_RecordedGateTargetPath_IsStatedVerbatim_NotTheArtifactPath()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"tch-live-s1-d2path-{Guid.NewGuid():N}");
+        string artifact = TchLiveS1DeliveryEvidence.ArtifactPath(dir);
+        const string tempOutput = @"C:\Temp\tch-wb-out-injected.dwg";
+        try
+        {
+            TchWritebackOutcome outcome = new(
+                false,
+                "写回失败（fail-closed）：DirectoryNotFoundException: Could not find a part of the path.",
+                0, 2287)
+            {
+                LiveGate = TchLiveGateState.NotInjected,
+            };
+            TchLiveVerdict verdict = TchLiveVerdict.Passed(
+                6628, new[] { "门禁③通过：打开无修复框且实体计数守恒" });
+
+            TchLiveS1DeliveryEvidence.S1DeliveryRun run = TchLiveS1DeliveryEvidence.DeliverAndArchive(
+                dir, "specimen.dwg", TimeSpan.FromMinutes(3), artifact,
+                () => outcome,
+                () => verdict,
+                () => tempOutput);
+
+            string text = File.ReadAllText(run.ReportPath);
+            Assert.Contains("门禁③ 执行状态：**已执行**", text, StringComparison.Ordinal);
+            Assert.Contains(tempOutput, text, StringComparison.Ordinal);
+            Assert.Contains("写回后的临时产物", text, StringComparison.Ordinal);
+            Assert.Contains("**不是**最终交付路径", text, StringComparison.Ordinal);
+            Assert.Contains(TchLiveS1DeliveryEvidence.NotVerifiedMarker, text, StringComparison.Ordinal);
+            Assert.DoesNotContain(TchLiveS1DeliveryEvidence.VerifiedMarker, text, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// D2 续（异常路径）：门禁③ 已跑完、交付调用才抛异常时，报告不得沿用「也未取得门禁③ 判定」
+    /// 把门禁③ 说成没跑；同时 <c>run.Verdict</c> 仍为 null（既有语义不变）、结论仍为未通过。
+    /// </summary>
+    [Fact]
+    public void S1Evidence_DeliverAndArchive_ThrowsAfterGateRan_ReportStatesGate3Ran()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"tch-live-s1-d2throw-{Guid.NewGuid():N}");
+        string artifact = TchLiveS1DeliveryEvidence.ArtifactPath(dir);
+        const string tempOutput = @"C:\Temp\tch-wb-out-thrown.dwg";
+        try
+        {
+            Directory.CreateDirectory(dir);
+            TchLiveVerdict verdict = TchLiveVerdict.Passed(
+                6628, new[] { "门禁③通过：打开无修复框且实体计数守恒" });
+
+            TchLiveS1DeliveryEvidence.S1DeliveryRun run = TchLiveS1DeliveryEvidence.DeliverAndArchive(
+                dir, "specimen.dwg", TimeSpan.FromMinutes(3), artifact,
+                () => throw new InvalidOperationException("注入：门禁③ 之后交付崩溃"),
+                () => verdict,
+                () => tempOutput);
+
+            Assert.NotNull(run.Error);
+            Assert.Null(run.Verdict); // 既有语义不变：异常路径不回传判定
+            string text = File.ReadAllText(run.ReportPath);
+            Assert.Contains("门禁③ 执行状态：**已执行**", text, StringComparison.Ordinal);
+            Assert.Contains(tempOutput, text, StringComparison.Ordinal);
+            Assert.DoesNotContain("也未取得门禁③ 判定", text, StringComparison.Ordinal);
+            Assert.Contains(TchLiveS1DeliveryEvidence.NotVerifiedMarker, text, StringComparison.Ordinal);
+            Assert.DoesNotContain(TchLiveS1DeliveryEvidence.VerifiedMarker, text, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// R-A：母表 G3-11 行与写回 spec §17.3 发布的「written 2287 / expected 2287」必须被测试钉住——
     /// 只断 <c>TchWritten == TchExpected</c> 会让回归成 0/0 仍绿而文档错。标本缺席按既有 Skip 口径。
     /// </summary>
@@ -1331,11 +1520,14 @@ internal static class TchLiveS1DeliveryHarness
 
         string tmpSrc = Path.Combine(Path.GetTempPath(), $"tch-live-s1-real-src-{Guid.NewGuid():N}.dwg");
         TchLiveVerdict? verdict = null;
+        // D2：记录门禁③ 回调实际收到的入参路径（写回后的临时产物），供报告如实写明门禁③ 跑在什么上。
+        string? gateTargetPath = null;
         TchLiveS1DeliveryEvidence.S1DeliveryRun run;
         try
         {
             // 异常安全：File.Copy 与交付调用都在 DeliverAndArchive 的 try 内——
             // 任何异常都必须仍落如实证据（异常原文 + 未通过结论 + 半截产物处置），不得出现「无报告却留半截 dwg」。
+            // D1：证据目录由 DeliverAndArchive 在**交付前**创建（授权门之后），成功写回才能真的落产物。
             run = TchLiveS1DeliveryEvidence.DeliverAndArchive(
                 dir, src!, deadline, artifact,
                 () =>
@@ -1345,12 +1537,14 @@ internal static class TchLiveS1DeliveryHarness
                         tmpSrc, artifact, null,
                         path =>
                         {
+                            gateTargetPath = path;
                             verdict = TchLiveVerifier.Gate(deadline)(path);
                             return verdict;
                         },
                         allowRegisteredLoss: false);
                 },
-                () => verdict);
+                () => verdict,
+                () => gateTargetPath);
         }
         finally
         {
@@ -1518,13 +1712,19 @@ internal static class TchLiveS1DeliveryEvidence
         }
     }
 
-    /// <summary>拼装取证报告（纯函数；LF 行尾）。</summary>
+    /// <summary>
+    /// 拼装取证报告（纯函数；LF 行尾）。
+    /// <paramref name="gateTargetPath"/>：门禁③ 回调（<c>liveVerify</c>）**实际收到的入参路径**
+    /// （写回流程内部的临时产物 <c>tempOutput</c>），由交付方记录后回传；未记录时报告如实写「未记录」，
+    /// **不**据此推断门禁③ 跑在最终交付路径上。
+    /// </summary>
     public static string Compose(
         string specimenPath,
         TimeSpan deadline,
         TchWritebackOutcome outcome,
         TchLiveVerdict? verdict,
-        string artifactPath)
+        string artifactPath,
+        string? gateTargetPath = null)
     {
         var lines = new List<string>
         {
@@ -1555,7 +1755,9 @@ internal static class TchLiveS1DeliveryEvidence
         lines.Add(string.Empty);
         if (verdict is null)
         {
-            lines.Add("- 未执行：交付入口在门禁③ 之前已被更早的闸口阻断（原文见上），门禁③ 判定为空。");
+            lines.Add(string.IsNullOrWhiteSpace(gateTargetPath)
+                ? "- 未执行：交付入口在门禁③ 之前已被更早的闸口阻断（原文见上），门禁③ 判定为空。"
+                : $"- 判定为空：门禁③ 回调入参（原文）：{gateTargetPath}；调用未返回判定（抛异常），执行状态见下节。");
         }
         else
         {
@@ -1566,6 +1768,16 @@ internal static class TchLiveS1DeliveryEvidence
             foreach (string note in verdict.Notes)
                 lines.Add($"  - {note}");
         }
+
+        // D2：门禁③ 是否执行**只看判定是否为空**——不看 outcome.LiveGate
+        //（成功赋值只在成功路径；fail-closed / 异常路径一律回落默认 NotInjected）。
+        lines.Add(string.Empty);
+        lines.Add("## 门禁③ 执行状态与结论依据");
+        lines.Add(string.Empty);
+        lines.Add(GateExecutionLine(verdict, gateTargetPath));
+        lines.Add(GateTargetLine(verdict, gateTargetPath, artifactPath));
+        lines.Add(LiveGateCaveatLine(outcome, verdict));
+        lines.Add(ConclusionBasisLine(outcome, verdict));
 
         lines.Add(string.Empty);
         lines.Add("## 产物");
@@ -1578,6 +1790,58 @@ internal static class TchLiveS1DeliveryEvidence
         return string.Join("\n", lines);
     }
 
+    /// <summary>
+    /// D2：门禁③ 执行状态行。判定非空 ⇒ **已执行**（原文照抄在前节）；
+    /// 判定为空但回调入参已记录 ⇒ **已调用但未取得判定**；两者皆空 ⇒ **未执行**。
+    /// </summary>
+    private static string GateExecutionLine(TchLiveVerdict? verdict, string? gateTargetPath)
+    {
+        if (verdict is not null)
+            return "- 门禁③ 执行状态：**已执行**（本轮门禁③ 判定非空，原文见「门禁③ 判定」节）——不得读作「门禁③ 没跑」。";
+        if (!string.IsNullOrWhiteSpace(gateTargetPath))
+            return $"- 门禁③ 执行状态：**已调用但未取得判定**（回调入参原文：{gateTargetPath}）——"
+                + "不得读作「门禁③ 通过」，也不得读作「门禁③ 没跑」。";
+        return "- 门禁③ 执行状态：**未执行**（本轮未触达门禁③ 回调，判定为空）。";
+    }
+
+    /// <summary>D2：门禁③ 判定对象行——记录了就写原文路径；没记录就如实写「未记录」，不得推断成最终交付路径。</summary>
+    private static string GateTargetLine(TchLiveVerdict? verdict, string? gateTargetPath, string artifactPath)
+    {
+        if (string.IsNullOrWhiteSpace(gateTargetPath))
+        {
+            return verdict is null
+                ? "- 门禁③ 判定对象：无（本轮无判定）。"
+                : $"- 门禁③ 判定对象：调用方未回传门禁③ 回调入参路径（未记录）——"
+                    + $"不得据此认为门禁③ 判定针对最终交付路径 {artifactPath}。";
+        }
+
+        if (verdict is null)
+            return $"- 门禁③ 判定对象：回调入参（原文）{gateTargetPath}；未取得判定。";
+
+        return string.Equals(gateTargetPath, artifactPath, StringComparison.OrdinalIgnoreCase)
+            ? $"- 门禁③ 判定对象（原文）：{gateTargetPath}（即最终交付路径）。"
+            : $"- 门禁③ 判定对象（原文）：{gateTargetPath}——写回流程内部 liveVerify 的入参（写回后的临时产物），"
+                + $"**不是**最终交付路径 {artifactPath}。";
+    }
+
+    /// <summary>D2：LiveGate 口径行——成功赋值只在成功路径，故它不足以说明门禁③ 有没有跑。</summary>
+    private static string LiveGateCaveatLine(TchWritebackOutcome outcome, TchLiveVerdict? verdict)
+    {
+        if (verdict is null)
+            return $"- LiveGate 口径：outcome.LiveGate={outcome.LiveGate}；本轮无门禁③ 判定，结论以写回结果为准。";
+        return $"- LiveGate 口径：outcome.LiveGate={outcome.LiveGate} 只说明交付结果有没有带上「门禁③ 通过」状态"
+            + "（成功赋值只在成功路径），**不说明门禁③ 有没有跑**；门禁③ 是否执行以判定是否为空为准。";
+    }
+
+    /// <summary>D2：结论依据行——门禁③ 判定通过**不构成**已验证交付；G3-11 未闭合。</summary>
+    private static string ConclusionBasisLine(TchWritebackOutcome outcome, TchLiveVerdict? verdict)
+    {
+        if (IsVerified(outcome, verdict))
+            return "- 结论依据：交付成功（Ok=True）+ LiveGate=Verified + 门禁③ 判定 Verified 且未 Blocked，三者一致。";
+        return "- 结论依据：交付未完成或门禁③ 判定未放行（原文见上）；门禁③ 判定结果**不构成已验证交付**，"
+            + "G3-11 仍未闭合。";
+    }
+
     /// <summary>把报告落盘（UTF-8 无 BOM、LF），返回报告路径。</summary>
     public static string Write(
         string directory,
@@ -1585,11 +1849,13 @@ internal static class TchLiveS1DeliveryEvidence
         TimeSpan deadline,
         TchWritebackOutcome outcome,
         TchLiveVerdict? verdict,
-        string artifactPath)
+        string artifactPath,
+        string? gateTargetPath = null)
     {
         Directory.CreateDirectory(directory);
         string path = ReportPath(directory);
-        File.WriteAllText(path, normalize(Compose(specimenPath, deadline, outcome, verdict, artifactPath)));
+        File.WriteAllText(
+            path, normalize(Compose(specimenPath, deadline, outcome, verdict, artifactPath, gateTargetPath)));
         return path;
     }
 
@@ -1629,16 +1895,23 @@ internal static class TchLiveS1DeliveryEvidence
     /// <summary>
     /// 异常路径取证：交付调用抛异常时**仍必须落如实证据**（异常原文 + 未通过结论），
     /// 且不得留下无说明的半截产物——先尝试清除；清不掉则在报告里点名并声明**不是已验证交付物**。
+    /// <para/>
+    /// D2：异常抛出**前**若门禁③ 已被调用（<paramref name="gateTargetPath"/> 有记录）或已取得判定
+    /// （<paramref name="verdict"/> 非空），报告必须明说「已执行 / 已调用」，不得沿用
+    /// 「也未取得门禁③ 判定」的旧措辞把门禁③ 说成没跑；反之也不得据此声称已验证交付。
     /// </summary>
     public static string WriteFailed(
         string directory,
         string specimenPath,
         TimeSpan deadline,
         string artifactPath,
-        Exception error)
+        Exception error,
+        TchLiveVerdict? verdict = null,
+        string? gateTargetPath = null)
     {
         Directory.CreateDirectory(directory);
         bool cleared = ClearStaleArtifact(artifactPath);
+        bool gateTouched = verdict is not null || !string.IsNullOrWhiteSpace(gateTargetPath);
         var lines = new List<string>
         {
             "# G3-11 s1 真机取证报告（门禁③ / WriteForDelivery）",
@@ -1646,7 +1919,9 @@ internal static class TchLiveS1DeliveryEvidence
             $"- 取证时间（UTC）：{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}",
             $"- 标本：{specimenPath}",
             $"- 门禁③ deadline：{deadline}",
-            "- 本轮交付调用**抛出异常**：未取得写回结果，也未取得门禁③ 判定（原文见下）。",
+            gateTouched
+                ? "- 本轮交付调用**抛出异常**：未取得写回结果（原文见下）；门禁③ 执行状态见「门禁③ 执行状态与结论依据」节。"
+                : "- 本轮交付调用**抛出异常**：未取得写回结果，也未取得门禁③ 判定（原文见下）。",
             string.Empty,
             "## 异常（原文）",
             string.Empty,
@@ -1654,15 +1929,32 @@ internal static class TchLiveS1DeliveryEvidence
             error.ToString(),
             "```",
             string.Empty,
-            "## 产物",
+            "## 门禁③ 执行状态与结论依据",
             string.Empty,
-            cleared
-                ? "- 无：异常路径下未留下任何产物（半截产物已清除）。"
-                : $"- 异常路径残留产物仍在（清除失败）：{artifactPath}（{ArtifactSizeText(artifactPath)}）——**未经门禁③ 验证，不是已验证交付物**。",
-            string.Empty,
-            NotVerifiedMarker,
-            string.Empty,
+            GateExecutionLine(verdict, gateTargetPath),
+            GateTargetLine(verdict, gateTargetPath, artifactPath),
+            "- 结论依据：交付调用抛异常（原文见上）；门禁③ 判定结果**不构成已验证交付**，G3-11 仍未闭合。",
         };
+        if (verdict is not null)
+        {
+            lines.Add($"- Verified：{verdict.Verified}");
+            lines.Add($"- Blocked：{verdict.Blocked}");
+            lines.Add($"- EntityCount：{(verdict.EntityCount is int count ? count.ToString() : "<null>")}");
+            lines.Add($"- Notes（原文，{verdict.Notes.Count} 项）：");
+            foreach (string note in verdict.Notes)
+                lines.Add($"  - {note}");
+        }
+
+        lines.Add(string.Empty);
+        lines.Add("## 产物");
+        lines.Add(string.Empty);
+        lines.Add(cleared
+            ? "- 无：异常路径下未留下任何产物（半截产物已清除）。"
+            : $"- 异常路径残留产物仍在（清除失败）：{artifactPath}（{ArtifactSizeText(artifactPath)}）——**未经门禁③ 验证，不是已验证交付物**。");
+        lines.Add(string.Empty);
+        lines.Add(NotVerifiedMarker);
+        lines.Add(string.Empty);
+
         string path = ReportPath(directory);
         File.WriteAllText(path, normalize(string.Join("\n", lines)));
         return path;
@@ -1683,6 +1975,14 @@ internal static class TchLiveS1DeliveryEvidence
     /// （异常原文 + 未通过结论 + 半截产物处置），绝不允许出现「没有 report.md 却留下半截 dwg」。
     /// 证据落盘自身失败时退一步落「未取证」诊断（原文为落盘失败原因），**并把该异常经
     /// <see cref="S1DeliveryRun.EvidenceError"/> 回传**（回落不得静默降级）；再失败才上抛（无证据即测试红）。
+    /// <para/>
+    /// D1：**交付前**必须确保证据目录存在。写回成功路径以 <c>File.Move(tempOutput, outputDwg)</c>
+    /// 落目标路径，目标目录缺失时抛 <see cref="DirectoryNotFoundException"/>，产品按 fail-closed 记为失败
+    /// （正确的产品行为——<c>TchWritebackService</c> 全程不建目录，交付方负责建目录）。
+    /// 目录建不出来即**不交付**（交付必然失败），按异常路径落证据。
+    /// <para/>
+    /// D2：<paramref name="gateTargetReader"/> 回传门禁③ 回调实际收到的入参路径（写回后的临时产物），
+    /// 供报告如实写明门禁③ 跑在什么上；回传失败不改变证据（按未记录处理）。
     /// </summary>
     public static S1DeliveryRun DeliverAndArchive(
         string directory,
@@ -1690,17 +1990,42 @@ internal static class TchLiveS1DeliveryEvidence
         TimeSpan deadline,
         string artifactPath,
         Func<TchWritebackOutcome> deliver,
-        Func<TchLiveVerdict?> verdictReader)
+        Func<TchLiveVerdict?> verdictReader,
+        Func<string?>? gateTargetReader = null)
     {
-        TchWritebackOutcome? outcome = null;
+        // D1：先建证据目录，再交付。只建**父**目录——产物路径上的遗留占用（同名目录）不动，
+        // 「清不掉」的语义由 ClearStaleArtifact 保持，不因建父目录而静默放行。
         Exception? error = null;
         try
         {
-            outcome = deliver();
+            Directory.CreateDirectory(directory);
         }
         catch (Exception ex)
         {
             error = ex;
+        }
+
+        TchWritebackOutcome? outcome = null;
+        if (error is null)
+        {
+            try
+            {
+                outcome = deliver();
+            }
+            catch (Exception ex)
+            {
+                error = ex;
+            }
+        }
+
+        string? gateTargetPath = null;
+        try
+        {
+            gateTargetPath = gateTargetReader?.Invoke();
+        }
+        catch
+        {
+            gateTargetPath = null; // 记录判定对象失败不得改变证据（按未记录如实写）
         }
 
         string reportPath;
@@ -1708,8 +2033,10 @@ internal static class TchLiveS1DeliveryEvidence
         try
         {
             reportPath = error is null
-                ? Write(directory, specimenPath, deadline, outcome!, verdictReader(), artifactPath)
-                : WriteFailed(directory, specimenPath, deadline, artifactPath, error);
+                ? Write(directory, specimenPath, deadline, outcome!, verdictReader(), artifactPath, gateTargetPath)
+                : WriteFailed(
+                    directory, specimenPath, deadline, artifactPath, error,
+                    SafeReadVerdict(verdictReader), gateTargetPath);
         }
         catch (Exception ex)
         {
@@ -1721,6 +2048,19 @@ internal static class TchLiveS1DeliveryEvidence
 
         return new S1DeliveryRun(
             outcome, error is null ? verdictReader() : null, reportPath, error, evidenceError);
+    }
+
+    /// <summary>读判定（仅用于异常路径的报告披露）：读失败按「未取得判定」处理，绝不牵连证据落盘。</summary>
+    private static TchLiveVerdict? SafeReadVerdict(Func<TchLiveVerdict?> reader)
+    {
+        try
+        {
+            return reader();
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     /// <summary>
