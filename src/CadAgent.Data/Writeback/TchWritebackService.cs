@@ -378,10 +378,10 @@ public static class TchWritebackService
 		}
 		catch (Exception ex)
 		{
-			// G3-6 诊断：仅当写侧确实捕获到重复入队/注册通知时才回传根因分类
-			//（如原始字节直通守卫「duplicate handle … during raw writeback」走的是本分支）；
-			// 无重复证据的失败一律不加 Notes（Notes 是观测通道，不得冒充判定）。
-			IReadOnlyList<string> notes = hasWriteSideDuplicateEvidence(writeNotifications)
+			// G3-6 诊断：仅当「异常消息本身点名重复句柄」且「读/写侧确有重复证据」时才回传根因分类
+			//（如原始字节直通守卫「duplicate handle … during raw writeback」或 RawObjectWriteback 同句柄重复键）；
+			// 无关异常一律不加 Notes（Notes 是观测通道，不得把无关失败误归因，也不得冒充判定）。
+			IReadOnlyList<string> notes = shouldAttachDuplicateDiagnosis(readNotifications, writeNotifications, ex.Message)
 				? diagnoseDuplicateHandle(readNotifications, writeNotifications, tryExtractDuplicateHandle(ex.Message))
 				: Array.Empty<string>();
 			return new TchWritebackOutcome(false, $"写回失败（fail-closed）：{ex.GetType().Name}: {ex.Message}", 0, expected)
@@ -998,6 +998,16 @@ public static class TchWritebackService
 	private static readonly Regex ReadDuplicateRegex =
 		new(@"Repeated handle found\s+(\d+)", RegexOptions.Compiled);
 
+	/// <summary>
+	/// 读侧降级关联通知（CadDocumentBuilder 补丁，见 <c>createMissingHandles</c>）：
+	/// <c>TCH-READ-DEGRADED duplicate=0x{原句柄} new=0x{重分配句柄} type={fullName}</c>。
+	/// 真实管线里被降级对象的句柄必被清零并重新分配，故**写崩句柄 ≠ 告警句柄**；
+	/// 只有这条关联能把写崩句柄归因到「文件本身重复句柄」(a)。
+	/// </summary>
+	private static readonly Regex ReadDegradedRegex = new(
+		@"TCH-READ-DEGRADED duplicate=0x([0-9A-Fa-f]+) new=0x([0-9A-Fa-f]+) type=(\S+)",
+		RegexOptions.Compiled);
+
 	/// <summary>写侧重复入队通知（DwgObjectWriter 补丁，见 <c>recordEnqueueSource</c>）。</summary>
 	private static readonly Regex WriteDuplicateEnqueueRegex = new(
 		@"TCH-DUP-ENQUEUE handle=0x([0-9A-Fa-f]+) type=(\S+) first=(\S+) again=(\S+) count=(\d+)",
@@ -1048,6 +1058,35 @@ public static class TchWritebackService
 	/// <summary>写侧单个句柄的重复入队/注册证据（入队与注册通知按句柄合并，计数取大）。</summary>
 	internal sealed record TchWriteDuplicateEvent(
 		ulong Handle, string TypeFullName, string FirstSource, string AgainSource, int Count, bool Registered);
+
+	/// <summary>读侧降级重分配证据：文件里重复句柄 <see cref="DuplicateHandle"/> 的对象被降级后重新分配为 <see cref="NewHandle"/>。</summary>
+	internal sealed record TchReadDegradedEvent(ulong NewHandle, ulong DuplicateHandle, string TypeFullName);
+
+	private static Dictionary<ulong, TchReadDegradedEvent> parseReadDegradedEvents(
+		IReadOnlyList<string>? readNotifications)
+	{
+		var events = new Dictionary<ulong, TchReadDegradedEvent>();
+		foreach (string message in readNotifications ?? Array.Empty<string>())
+		{
+			Match match = ReadDegradedRegex.Match(message ?? string.Empty);
+			if (!match.Success)
+			{
+				continue;
+			}
+
+			if (!ulong.TryParse(match.Groups[1].Value, System.Globalization.NumberStyles.HexNumber,
+					System.Globalization.CultureInfo.InvariantCulture, out ulong duplicated)
+				|| !ulong.TryParse(match.Groups[2].Value, System.Globalization.NumberStyles.HexNumber,
+					System.Globalization.CultureInfo.InvariantCulture, out ulong reassigned))
+			{
+				continue;
+			}
+
+			events[reassigned] = new TchReadDegradedEvent(reassigned, duplicated, match.Groups[3].Value);
+		}
+
+		return events;
+	}
 
 	private static SortedSet<ulong> parseReadDuplicateHandles(IReadOnlyList<string>? readNotifications)
 	{
@@ -1119,27 +1158,75 @@ public static class TchWritebackService
 		return events;
 	}
 
-	private static string describeRootCauseA(ulong handle, string prefix, string suffix)
+	private static string describeReadDuplicateWarning(ulong handle, string prefix, string suffix)
 		=> $"{prefix} 文件本身含重复句柄：读侧告警「Repeated handle found {handle}」（0x{handle:X}），"
 			+ $"来源=读侧 DwgReader/CadDocumentBuilder.addToMap{suffix}";
 
-	private static string describeRootCauseB(TchWriteDuplicateEvent ev, string prefix, string suffix)
-	{
-		string action = ev.Registered
+	private static string describeWriteAction(TchWriteDuplicateEvent ev)
+		=> ev.Registered
 			? $"在写侧被入队 {ev.Count} 次并触发重复注册（Map.Add 抛重复键）"
 			: $"在写侧被入队 {ev.Count} 次";
-		return $"{prefix} 写侧多路径入队：读侧无该句柄的「Repeated handle found」告警；"
-			+ $"句柄 0x{ev.Handle:X}（{ev.TypeFullName}）{action}"
-			+ $"（首次来源={ev.FirstSource}，再次来源={ev.AgainSource}），"
-			+ $"来源=写侧 DwgObjectWriter.enqueueValidObject/registerObject{suffix}";
-	}
 
 	/// <summary>
-	/// 重复句柄根因分类（G3-6，internals 可见供测试直钉）：把读侧告警与写侧通知折成可区分的两类结论。
-	/// (a) 读侧出现 <c>Repeated handle found</c> → 文件本身重复；
-	/// (b) 读侧无该句柄告警但写侧同句柄被入队/注册 ≥2 次 → 写侧多路径入队。
-	/// 本次写崩句柄（<paramref name="failingHandle"/>）恒有且仅有一条根因条目，两侧都无证据时显式「未判定」，
-	/// 不得冒充 (a)/(b)，也不得只写「重复句柄」。其余句柄只作旁证（逐条上限 <see cref="ContextNoteLimit"/>）。
+	/// 根因 (a)：本次写崩句柄是**读侧为被降级的重复句柄对象重新分配的句柄**——该对象只因文件本身重复句柄而存在。
+	/// 同句柄若另有写侧重复入队证据，必须一并披露（不得静默丢弃任一侧）。
+	/// </summary>
+	private static string describeDegradedRootCauseA(
+		TchReadDegradedEvent ev, TchWriteDuplicateEvent? write, string prefix, string suffix)
+	{
+		string text =
+			$"{prefix} 文件本身含重复句柄：读侧告警「Repeated handle found {ev.DuplicateHandle}」（0x{ev.DuplicateHandle:X}）"
+			+ $"后该对象被降级，并由读侧重新分配句柄 0x{ev.NewHandle:X}（{ev.TypeFullName}）；本次写崩句柄即该重分配句柄，"
+			+ "来源=读侧 DwgReader/CadDocumentBuilder.addToMap+createMissingHandles";
+		if (write is not null)
+		{
+			text += $"；同句柄写侧证据：0x{write.Handle:X}（{write.TypeFullName}）{describeWriteAction(write)}"
+				+ $"（首次来源={write.FirstSource}，再次来源={write.AgainSource}），"
+				+ "来源=写侧 DwgObjectWriter.enqueueValidObject/registerObject"
+				+ "（该句柄由读侧降级重分配产生，写侧重复入队是其后果，根因仍归 (a)）";
+		}
+
+		return text + suffix;
+	}
+
+	private static string describeRootCauseB(
+		TchWriteDuplicateEvent ev, bool readWarningOnSameHandle, string prefix, string suffix)
+	{
+		string text = readWarningOnSameHandle
+			? $"{prefix} 写侧多路径入队：句柄 0x{ev.Handle:X}（{ev.TypeFullName}）{describeWriteAction(ev)}"
+				+ $"（首次来源={ev.FirstSource}，再次来源={ev.AgainSource}），"
+				+ "来源=写侧 DwgObjectWriter.enqueueValidObject/registerObject"
+			: $"{prefix} 写侧多路径入队：读侧无该句柄的「Repeated handle found」告警；"
+				+ $"句柄 0x{ev.Handle:X}（{ev.TypeFullName}）{describeWriteAction(ev)}"
+				+ $"（首次来源={ev.FirstSource}，再次来源={ev.AgainSource}），"
+				+ "来源=写侧 DwgObjectWriter.enqueueValidObject/registerObject";
+		if (readWarningOnSameHandle)
+		{
+			text += $"；同句柄读侧证据：读侧确有「Repeated handle found {ev.Handle}」（0x{ev.Handle:X}）告警，"
+				+ "来源=读侧 DwgReader/CadDocumentBuilder.addToMap"
+				+ "（该句柄是未被降级的幸存对象，读侧告警不足以把本次写崩归因于文件重复，故根因仍归 (b)；读侧证据一并披露）";
+		}
+
+		return text + suffix;
+	}
+
+	private static string describeUndetermined(ulong failing, bool readWarningOnSameHandle, string suffix)
+		=> readWarningOnSameHandle
+			? $"根因未判定：句柄 0x{failing:X} 未捕获写侧重复入队/注册通知，也不是读侧降级重分配句柄；"
+				+ $"但读侧确有「Repeated handle found {failing}」（0x{failing:X}）告警，"
+				+ "来源=读侧 DwgReader/CadDocumentBuilder.addToMap"
+				+ $"（读侧告警不足以判定写崩根因，证据不足，不硬判 (a)/(b)）{suffix}"
+			: $"根因未判定：句柄 0x{failing:X} 读侧无「Repeated handle found」告警、写侧也未捕获重复入队/注册通知"
+				+ $"（诊断通道未覆盖该路径，需人工排查）{suffix}";
+
+	/// <summary>
+	/// 重复句柄根因分类（G3-6，internals 可见供测试直钉）：把读侧告警/降级关联与写侧通知折成可区分的结论。
+	/// (a) 本次写崩句柄是**读侧为被降级的重复句柄对象重新分配的句柄**（文件本身重复）；
+	///     真实管线里被降级对象的句柄必被清零重分配，故「写崩句柄 == 告警句柄」不是可达的 (a) 判据。
+	/// (b) 写侧同句柄被入队/注册 ≥2 次，且该句柄不是读侧降级重分配句柄 → 写侧多路径入队。
+	/// 本次写崩句柄（<paramref name="failingHandle"/>）恒有且仅有一条根因条目；证据不足时显式「未判定」，
+	/// 不得冒充 (a)/(b)，也不得只写「重复句柄」。同句柄的读侧与写侧证据必须同时可见，不得静默丢弃任一侧。
+	/// 其余句柄只作旁证（逐条上限 <see cref="ContextNoteLimit"/>）。
 	/// </summary>
 	internal static IReadOnlyList<string> diagnoseDuplicateHandle(
 		IReadOnlyList<string>? readNotifications,
@@ -1147,10 +1234,16 @@ public static class TchWritebackService
 		ulong? failingHandle)
 	{
 		SortedSet<ulong> readDuplicates = parseReadDuplicateHandles(readNotifications);
+		Dictionary<ulong, TchReadDegradedEvent> degraded = parseReadDegradedEvents(readNotifications);
 		Dictionary<ulong, TchWriteDuplicateEvent> writeDuplicates = parseWriteDuplicateEvents(writeNotifications);
 
 		var notes = new List<string>();
 		var others = new SortedSet<ulong>(readDuplicates);
+		foreach (ulong handle in degraded.Keys)
+		{
+			others.Add(handle);
+		}
+
 		foreach (ulong handle in writeDuplicates.Keys)
 		{
 			others.Add(handle);
@@ -1160,19 +1253,21 @@ public static class TchWritebackService
 		{
 			others.Remove(failing);
 			const string suffix = "（本次写崩句柄）";
-			if (readDuplicates.Contains(failing))
+			bool degradedHere = degraded.TryGetValue(failing, out TchReadDegradedEvent? degradedEvent);
+			bool writeHere = writeDuplicates.TryGetValue(failing, out TchWriteDuplicateEvent? writeEvent);
+			bool readWarningHere = readDuplicates.Contains(failing);
+
+			if (degradedHere)
 			{
-				notes.Add(describeRootCauseA(failing, "根因(a)", suffix));
+				notes.Add(describeDegradedRootCauseA(degradedEvent!, writeHere ? writeEvent : null, "根因(a)", suffix));
 			}
-			else if (writeDuplicates.TryGetValue(failing, out TchWriteDuplicateEvent? ev))
+			else if (writeHere)
 			{
-				notes.Add(describeRootCauseB(ev, "根因(b)", suffix));
+				notes.Add(describeRootCauseB(writeEvent!, readWarningHere, "根因(b)", suffix));
 			}
 			else
 			{
-				notes.Add(
-					$"根因未判定：句柄 0x{failing:X} 读侧无「Repeated handle found」告警、写侧也未捕获重复入队/注册通知"
-					+ $"（诊断通道未覆盖该路径，需人工排查）{suffix}");
+				notes.Add(describeUndetermined(failing, readWarningHere, suffix));
 			}
 		}
 
@@ -1184,14 +1279,22 @@ public static class TchWritebackService
 				break;
 			}
 
-			if (readDuplicates.Contains(handle))
+			if (degraded.TryGetValue(handle, out TchReadDegradedEvent? otherDegraded))
 			{
-				notes.Add(describeRootCauseA(handle, "旁证(a)", string.Empty));
+				notes.Add(describeDegradedRootCauseA(
+					otherDegraded,
+					writeDuplicates.TryGetValue(handle, out TchWriteDuplicateEvent? otherWrite) ? otherWrite : null,
+					"旁证(a)", string.Empty));
 				listed++;
 			}
 			else if (writeDuplicates.TryGetValue(handle, out TchWriteDuplicateEvent? ev))
 			{
-				notes.Add(describeRootCauseB(ev, "旁证(b)", string.Empty));
+				notes.Add(describeRootCauseB(ev, readDuplicates.Contains(handle), "旁证(b)", string.Empty));
+				listed++;
+			}
+			else if (readDuplicates.Contains(handle))
+			{
+				notes.Add(describeReadDuplicateWarning(handle, "旁证(a)", string.Empty));
 				listed++;
 			}
 		}
@@ -1210,11 +1313,37 @@ public static class TchWritebackService
 		else
 		{
 			notes.Add(
-				$"诊断汇总：读侧重复句柄告警 {readDuplicates.Count} 个、写侧重复入队/注册句柄 {writeDuplicates.Count} 个"
+				$"诊断汇总：读侧重复句柄告警 {readDuplicates.Count} 个（其中降级重分配 {degraded.Count} 个）、"
+				+ $"写侧重复入队/注册句柄 {writeDuplicates.Count} 个"
 				+ (failingHandle is ulong f ? $"；本次写崩句柄 0x{f:X}" : string.Empty));
 		}
 
 		return notes;
+	}
+
+	/// <summary>
+	/// 外层兜底 catch 是否挂重复句柄根因诊断（G3-6，internals 可见供测试直钉正负两分支）：
+	/// 必须同时满足 ① 异常消息本身点名重复句柄（<c>Key: N</c> / <c>duplicate handle N</c>）
+	/// ② 读侧或写侧确有重复证据。
+	/// 只看「有证据」会把与重复句柄无关的后续异常误挂根因（误归因）；只看「消息点名」则会在无证据时凭空产 Notes。
+	/// </summary>
+	internal static bool shouldAttachDuplicateDiagnosis(
+		IReadOnlyList<string>? readNotifications,
+		IReadOnlyList<string>? writeNotifications,
+		string? exceptionMessage)
+	{
+		if (tryExtractDuplicateHandle(exceptionMessage) is null)
+		{
+			return false;
+		}
+
+		if (hasWriteSideDuplicateEvidence(writeNotifications))
+		{
+			return true;
+		}
+
+		return parseReadDuplicateHandles(readNotifications).Count > 0
+			|| parseReadDegradedEvents(readNotifications).Count > 0;
 	}
 
 	/// <summary>旁证（本次写崩句柄以外的重复句柄）逐条列出的上限，防止 Notes 无界膨胀。</summary>
