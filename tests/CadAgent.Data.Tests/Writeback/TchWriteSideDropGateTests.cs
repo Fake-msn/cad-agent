@@ -125,6 +125,39 @@ public class TchWriteSideDropGateTests
             && d.Disposition == TchLossDisposition.HardReject);
     }
 
+    /// <summary>
+    /// G3-7 负向隔离：标本的硬拒项**只有** TableEntity（没有其它丢类抢先成为拒绝原因），每条 reason 都点名版本门槛；
+    /// 且前置的类号闸必须通过（返回 null）——证明写前闸的拒绝确实来自 AC1018 的 TableEntity。
+    /// </summary>
+    [SkippableFact]
+    public void FindWriteSideDrops_Notext_HardRejectsAreOnlyTableEntities_AndClassNumberGatePasses()
+    {
+        string? src = TarchSpecimens.ElecNotext();
+        Skip.If(src is null, "标本不在场");
+        using var reader = new DwgReader(src!);
+        reader.Configuration = new DwgReaderConfiguration { KeepUnknownEntities = true };
+        CadDocument doc = reader.Read();
+
+        // 版本前提：AC1018（低于 AC1024 门槛），否则本用例的负向判据失去意义
+        Assert.Equal(ACadVersion.AC1018, doc.Header.Version);
+
+        DwgWriterConfiguration config = TchWritebackService.createWriterConfiguration();
+        IReadOnlyList<TchDroppedItem> drops = TchWritebackService.findWriteSideDrops(doc, config);
+
+        List<TchDroppedItem> hardDrops = drops
+            .Where(d => d.Disposition == TchLossDisposition.HardReject).ToList();
+        Assert.NotEmpty(hardDrops);
+        Assert.All(hardDrops, d =>
+        {
+            Assert.Equal("entity", d.Layer);
+            Assert.Equal("ACadSharp.Entities.TableEntity", d.TypeFullName);
+            Assert.Contains("需 AC1024+", d.Reason, StringComparison.Ordinal);
+        });
+
+        // 前置闸不是拒绝原因：类号闸通过
+        Assert.Null(TchWritebackService.validateClassNumbers(doc, config));
+    }
+
     [SkippableFact]
     public void FindWriteSideDrops_S3_CollateralCoversObjectLayerLossOfPlainWrite()
     {
@@ -173,6 +206,11 @@ public class TchWriteSideDropGateTests
 
     // —— 服务级 ——
 
+    /// <summary>
+    /// G3-7 标本负向：含 TableEntity 的 AC1018 图不可写回——报错必须点名类型 + 句柄 + 版本门槛，
+    /// 且不产出目标文件。隔离分支：Reason 必须来自「写侧丢弃闸」，不得是更早的闸口
+    /// （读侧重复句柄闸 / 双向载荷闸 / 类号闸）。
+    /// </summary>
     [SkippableFact]
     public void WriteIdentity_Notext_FailsAtPreWriteGate_NamingTableEntity()
     {
@@ -186,6 +224,16 @@ public class TchWriteSideDropGateTests
             Assert.False(outcome.Ok);
             Assert.Contains("写前闸", outcome.Reason!, StringComparison.Ordinal);
             Assert.Contains("TableEntity", outcome.Reason!, StringComparison.Ordinal);
+            // 拒绝来自写侧丢弃闸（该前缀只在这一道闸产生）
+            Assert.Contains("写前闸失败：写侧会丢弃", outcome.Reason!, StringComparison.Ordinal);
+            // 点名句柄与版本门槛（版本门槛由写侧丢弃判定的 reason 透传）
+            Assert.Matches(@"ACadSharp\.Entities\.TableEntity#[0-9A-F]+", outcome.Reason!);
+            Assert.Contains("需 AC1024+", outcome.Reason!, StringComparison.Ordinal);
+            // 隔离：更早的闸口都不是拒绝原因
+            Assert.DoesNotContain("读侧重复句柄闸", outcome.Reason!, StringComparison.Ordinal);
+            Assert.DoesNotContain("无对应 UnknownEntity", outcome.Reason!, StringComparison.Ordinal);
+            Assert.DoesNotContain("无载荷未知图元", outcome.Reason!, StringComparison.Ordinal);
+            Assert.DoesNotContain("类号", outcome.Reason!, StringComparison.Ordinal);
             Assert.False(File.Exists(tmpOut), "写前闸 fail-closed 不得产出目标文件");
         }
         finally

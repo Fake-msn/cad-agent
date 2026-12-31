@@ -383,3 +383,30 @@ s1 1634/2302（71.0%）、s3 1990/2004（99.3%）、elec-01 49/55（89.1%）；�
 | Minor | M-5 | 测试对 `WriteForDelivery` 登记放行确认只做判定函数层验证（标本已无登记放行项） | 接受（分支逻辑由 `describeUnacknowledgedRegisteredLoss` 三例覆盖） |
 
 修复后定向测试：`TchRoundTripGateObjectLayerTests` 7/7、`TchLiveVerifierTests` 19/19；全量门禁复跑 `dotnet test CadAgent.sln`：**5461 通过 / 0 失败 / 49 跳过**（`final-gate4.log`，`FINAL_GATE_EXIT=0`；较 §14.5 +2 通过 = 新增两例抽样 fail-closed 用例，Adapters.Acad 226→228）。
+
+## 16 G3-7 AC1018 `TableEntity` 写侧口径定案（2026-12-31，P1 Task 3；只追加，不改写 §0–§15）
+
+### 16.1 定案：选项 b——明确不支持 + fail-closed（不做选项 a）
+
+`DwgWriteDropPolicy.GetEntityDrop`（`src/third-party/ACadSharp/ACadSharp/IO/DwgWriteDropPolicy.cs:86-88`）对 `TableEntity when version < ACadVersion.AC1024` 判 `EntityDropKind.Unsupported`，reason 含「{version} 不支持 TableEntity，需 AC1024+」；写侧 `isEntitySupported` 与写前闸共用同一判定（零漂移），写前闸按内容级丢失 fail-closed 且不产出目标文件。**本次不改判定语义**，只补判别力测试与写前闸文案的 reason 透传。
+
+**定案理由（写侧真根因）**：写侧 pre-R2010 分支直接 `throw new NotImplementedException()`（`DwgObjectWriter.Entities.cs:2841`，分支范围 `:2753-2842`）；现有 `writeTableCell`（`:2535-2602`）是 R2010+ 单元格式，与读侧 AC1018 单元布局**不同构**；`HasLinkedData` 亦直接 throw（`:2553-2565`）；读侧 overrides 仍有 TODO（`DwgObjectReader.Entities.cs:1079`）；且 AC1018 文本保真本就未判定（本 spec §12.3-6 / §13.1）。
+
+**不做选项 a 的成本论证**：补写侧＝新增三段（表头/逐格/overrides）写实现 + 真实 AC1018 TableEntity 往返 + 门禁②直方图 + 真机门③，成本与保真风险远高于收益。**不需要 `KeepUnknownEntities`**（TableEntity 已物化为已知实体）。
+
+### 16.2 写前闸文案（最小改动，判定不变）
+
+写侧丢弃闸的 Reason 原先每项只点名「层级 + 类型 + 句柄」，不点名丢弃原因，调用方无从判断该图能否写回；现每项附带写侧丢弃判定的 reason（与写侧同源），形如
+`entity ACadSharp.Entities.TableEntity#1395：Entity type not implemented ACadSharp.Entities.TableEntity with handle 5013（AC1018 不支持 TableEntity，需 AC1024+）`。
+硬拒项计数、闸口顺序、fail-closed 与「不产出目标文件」行为均不变。
+
+### 16.3 判别力测试
+
+- 纯函数版本边界（正负成对）：`GetEntityDrop(tableEntity, AC1018 / AC1021)` → `Unsupported` 且 reason 点名类型、句柄与「需 AC1024+」；`GetEntityDrop(tableEntity, AC1024 / AC1027)` → `None`（证明是版本门槛而非无条件拒）。
+- 标本负向（`outputs/specimens/tch-extra/elec-notext.dwg`，缺席则 Skip）：`Ok=false`、Reason 点名 TableEntity + 句柄 + 版本门槛、**不产出文件**；隔离分支——Reason 必须来自写侧丢弃闸（`写前闸失败：写侧会丢弃`），且不含读侧重复句柄闸 / 双向载荷闸 / 类号闸的标记；另钉住该标本的硬拒项**只有** TableEntity（8 项）且类号闸通过。
+- 正向对照：不含 TableEntity 的 AC1018 仍可写回（s3 identity 既有覆盖，断言未改）。
+
+### 16.4 残差（未闭合，不得写成已修）
+
+1. **含 `TableEntity` 的 AC1018 图仍不可写回**（写前闸 fail-closed、不产出目标文件）。§13.1「extra-notext（AC1018）含 `TableEntity=8` 被丢」是修复前历史实测行，本节不改写它。
+2. AC1018 文本保真仍未判定（§12.3-6）：即使将来补 `TableEntity` 写侧，AC1018 文本差异仍只记 `Notes` 不判失败。

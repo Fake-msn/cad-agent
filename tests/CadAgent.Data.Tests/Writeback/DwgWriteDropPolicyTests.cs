@@ -79,6 +79,46 @@ public class DwgWriteDropPolicyTests
         Assert.True(string.IsNullOrEmpty(reason));
     }
 
+    /// <summary>
+    /// G3-7 定案（选项 b：明确不支持 + fail-closed）的版本边界负向：AC1024 以下（含紧邻的 AC1021）
+    /// 一律判 <c>Unsupported</c>，且 reason 必须点名类型、句柄与版本门槛——写前闸文案靠这条 reason 透传。
+    /// </summary>
+    [Theory]
+    [InlineData(ACadVersion.AC1018)]
+    [InlineData(ACadVersion.AC1021)]
+    public void GetEntityDrop_TableEntityBelowAc1024_IsUnsupported_NamingTypeHandleAndVersionThreshold(ACadVersion version)
+    {
+        var doc = NewDoc(version);
+        var table = new TableEntity(doc.ModelSpace);
+        doc.ModelSpace.Entities.Add(table);
+
+        var kind = DwgWriteDropPolicy.GetEntityDrop(table, version, writeShapes: false, out string reason);
+
+        Assert.Equal(DwgWriteDropPolicy.EntityDropKind.Unsupported, kind);
+        Assert.Contains("ACadSharp.Entities.TableEntity", reason, StringComparison.Ordinal);
+        Assert.Contains($"with handle {table.Handle}", reason, StringComparison.Ordinal);
+        Assert.Contains("需 AC1024+", reason, StringComparison.Ordinal);
+        Assert.Contains(version.ToString(), reason, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// G3-7 版本边界正向对照：AC1024 及以上不判丢弃（证明上例是版本门槛而非无条件拒）。
+    /// </summary>
+    [Theory]
+    [InlineData(ACadVersion.AC1024)]
+    [InlineData(ACadVersion.AC1027)]
+    public void GetEntityDrop_TableEntityAtOrAboveAc1024_IsNone(ACadVersion version)
+    {
+        var doc = NewDoc(version);
+        var table = new TableEntity(doc.ModelSpace);
+        doc.ModelSpace.Entities.Add(table);
+
+        var kind = DwgWriteDropPolicy.GetEntityDrop(table, version, writeShapes: false, out string reason);
+
+        Assert.Equal(DwgWriteDropPolicy.EntityDropKind.None, kind);
+        Assert.True(string.IsNullOrEmpty(reason));
+    }
+
     [Fact]
     public void GetEntityDrop_Shape_RespectsWriteShapesFlag()
     {

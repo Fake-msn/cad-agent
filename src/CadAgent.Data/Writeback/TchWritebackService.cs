@@ -234,8 +234,10 @@ public static class TchWritebackService
 				.Where(d => d.Disposition == TchLossDisposition.HardReject).ToList();
 			if (hardDrops.Count > 0)
 			{
+				// 每项附带写侧丢弃判定的 reason（与写侧同源）：类型 + 句柄只说明「丢了什么」，
+				// reason 才说明「为什么丢」（如 AC1018 不支持 TableEntity，需 AC1024+），否则调用方无从判断该图能否写回。
 				string listedDrops = string.Join("; ", hardDrops.Take(8)
-					.Select(d => $"{d.Layer} {d.TypeFullName}#{d.Handle:X}"));
+					.Select(d => $"{d.Layer} {d.TypeFullName}#{d.Handle:X}：{d.Reason}"));
 				if (hardDrops.Count > 8)
 					listedDrops += $" …（共 {hardDrops.Count} 项）";
 				return new TchWritebackOutcome(
