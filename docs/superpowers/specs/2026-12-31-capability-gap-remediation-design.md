@@ -69,7 +69,12 @@
 | 编号 | 缺口/残差 | 影响 | 整改方案（建议） | 验收口径 |
 |---|---|---|---|---|
 | G5-1 | 未移植 `shx_font.rs`（离线渲染/量字高不可用） | **中–高**（仅当脱离 AutoCAD 离线渲染/量字高时）；AutoCAD 桥在时低 | 有离线需求再立独立 spec：只从 v11.7.0 worktree 取码 + `THIRD-PARTY-NOTICES` 条目 | 字形对比 golden；内容抽取不受影响 |
-| G5-2 | 字体目录发现不全（缺 `C:\Tangent\TElecT20V5\sys` 与 `…\AutoCAD 2014\UserDataCache\Support`；需 `CADAGENT_FONT_PATHS` 补） | **中**：字体门误报缺、深读被关停 | 补 `DeepReadPreflight` 的搜索路径（含天正 SYS 与 UserDataCache），并保留 `CADAGENT_FONT_PATHS` 覆盖 | 5 标本字体门缺报减少；深读不再因缺字体被关 |
+| G5-2 | 字体目录发现不全（缺 `C:\Tangent\TElecT20V5\sys` 与 `…\AutoCAD 2014\UserDataCache\Support`；需 `CADAGENT_FONT_PATHS` 补） | **中**：字体门误报缺、深读被关停 | 补 `DeepReadPreflight` 的搜索路径（含天正 SYS 与 UserDataCache），并保留 `CADAGENT_FONT_PATHS` 覆盖（**已闭合**，2026-12-31） | 5 标本字体门缺报减少；深读不再因缺字体被关 |
+
+**G5-2 收口口径（2026-12-31）**：`FontSearchDirectories` 在原有源（图纸目录 → Windows Fonts → `<INSTALLDIR>\Fonts`）之后、`CADAGENT_FONT_PATHS` 之前新增两类发现（存在才加、确定性顺序、大小写不敏感去重、任何异常不抛）：
+- 天正 SYS：`<root>\*\sys*`（`DiscoverTangentSysDirs`，根 = `C:\Tangent` + `CADAGENT_TANGENT_ROOTS` 追加；如 `TElecT20V5\sys`、`TArchT20V10\sys24x64`）；
+- AutoCAD UserDataCache/漫游 Support：注册表 `INSTALLDIR` 下 `<INSTALLDIR>\UserDataCache\Support` + `%APPDATA%\Autodesk\AutoCAD <ver>\<release>[\<lang>]\Support`（`DiscoverUserDataCacheSupportDirs`）。
+既有 `InstalledFontDirs` seam 保留；新增测试 seam `TangentFontRoots` / `UserDataCacheFontDirs`。钉住在 `tests/CadAgent.Cli.Tests/DeepReadPreflightTests.cs`。缺字体提示文案同步列出新来源。
 | G5-3 | 8 项字体缺口靠替代映射（内容零影响、字形替代） | **低**（已披露） | 维持替代 + 披露；新缺字体按同规则 | 披露在字体门输出 |
 
 ### 1.6 图框批量拆分 + 图签提取、符号算量、描边 OCR
@@ -89,7 +94,7 @@
 | 优先级 | 编号 | 事项 | 严重度 | 静默风险 | 阻断点 |
 |---|---|---|---|---|---|
 | P0 | G3-2 | VisualStyle 类型级豁免 → 改句柄级（**已闭合**，2026-12-31） | 低 | 无（改句柄级后混合场景不再掩盖） | 无（域很窄） |
-| P0 | G5-2 | 字体目录发现不全 | 中 | 有（深读被关停） | 深读链 |
+| P0 | G5-2 | 字体目录发现不全（**已闭合**，2026-12-31） | 中 | 无（已补天正 SYS 与 UserDataCache/漫游 Support 发现） | 无 |
 | P0 | G3-11 | 真机 Verified 只 s3 | 中 | 无（门禁阻断） | 交付（多标本） |
 | P0 | G4-1 | 路线史文档改写 | 低 | 无 | 无 |
 | P0 | G2-1 | 四项容差清单审 | 低–中 | 有（单位异常图错判） | 几何/比例 |

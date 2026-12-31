@@ -33,8 +33,27 @@ public static class DeepReadPreflight
     /// </summary>
     internal static Func<IEnumerable<string>> InstalledFontDirs { get; set; } = DefaultInstalledFontDirs;
 
+    /// <summary>
+    /// 测试 seam：天正（Tangent）安装根枚举（默认 <see cref="DefaultTangentFontRoots"/>：<c>C:\Tangent</c>
+    /// + <see cref="TangentRootsVariable"/> 追加根）。发现逻辑按 <c>&lt;root&gt;\*\sys*</c> 扫描各产品
+    /// SYS 目录（见 <see cref="DiscoverTangentSysDirs"/>）；测试注入临时根即可钉住发现，
+    /// 不依赖本机是否装了天正。默认实现**绝不抛**。
+    /// </summary>
+    internal static Func<IEnumerable<string>> TangentFontRoots { get; set; } = DefaultTangentFontRoots;
+
+    /// <summary>
+    /// 测试 seam：AutoCAD 的 <c>UserDataCache\Support</c> 与漫游用户 <c>Support</c> 字体目录
+    /// （默认 <see cref="DefaultUserDataCacheFontDirs"/>：注册表安装目录下
+    /// <c>&lt;INSTALLDIR&gt;\UserDataCache\Support</c> + <c>%APPDATA%\Autodesk\AutoCAD &lt;ver&gt;\&lt;release&gt;[\&lt;lang&gt;]\Support</c>）。
+    /// 只返回**存在**的目录；默认实现**绝不抛**。
+    /// </summary>
+    internal static Func<IEnumerable<string>> UserDataCacheFontDirs { get; set; } = DefaultUserDataCacheFontDirs;
+
     /// <summary>字体搜索的额外目录环境变量名（分号分隔）。</summary>
     internal const string FontPathsVariable = "CADAGENT_FONT_PATHS";
+
+    /// <summary>天正安装根追加环境变量名（分号分隔；与默认 <c>C:\Tangent</c> 合并去重）。</summary>
+    internal const string TangentRootsVariable = "CADAGENT_TANGENT_ROOTS";
 
     /// <summary>
     /// 人工「忽略缺失 SHX」显式开关（协议 §1 的人工决定项）：设 <c>1</c> 即人工决定
@@ -54,6 +73,7 @@ public static class DeepReadPreflight
     /// <summary>
     /// 字体前置检查（best-effort）：<c>TextStyle.Filename</c>/<c>BigFontFilename</c> 若在
     /// 图纸目录 / Windows Fonts / 已安装 AutoCAD 的 <c>&lt;INSTALLDIR&gt;\Fonts</c> /
+    /// AutoCAD <c>UserDataCache\Support</c> 与漫游 <c>Support</c> / 天正 <c>&lt;root&gt;\*\sys*</c> /
     /// <see cref="FontPathsVariable"/>（分号）都找不到 → Ok=false。AutoCAD 样式字体名**不带
     /// 扩展名**（TXT、SIMPLEX…），磁盘文件是 <c>TXT.shx</c> 等——无扩展名时按
     /// <c>.shx/.SHX/.ttf</c> 变体一并探测（Windows 下 <c>File.Exists</c> 大小写不敏感，
@@ -78,7 +98,7 @@ public static class DeepReadPreflight
             }
         }
         if (missing.Count == 0) return new FontPreflight(true, null);
-        string hint = string.Join("、", missing) + "（图纸目录/Windows Fonts/AutoCAD Fonts/" + FontPathsVariable +
+        string hint = string.Join("、", missing) + "（图纸目录/Windows Fonts/AutoCAD Fonts/UserDataCache/天正 SYS/" + FontPathsVariable +
             " 均未找到）（可将 SHX 所在目录加入 " + FontPathsVariable + "）";
         // 人工「忽略」开关（协议 §1）：显式设 1 即记录在案的决定 → 门放行；
         // 缺失清单仍随 MissingHint 下行，供指引/证据/审计披露——决定被披露，绝不静默。
@@ -114,10 +134,12 @@ public static class DeepReadPreflight
 
     /// <summary>
     /// 字体搜索目录（按序去重）：图纸目录 → Windows Fonts → 已安装 AutoCAD 的
-    /// <c>&lt;AcadLocation&gt;\Fonts</c> → CADAGENT_FONT_PATHS 各项。
-    /// 不存在的目录也保留（File.Exists 组合探测自然失败），无可搜索时返回空集。
+    /// <c>&lt;INSTALLDIR&gt;\Fonts</c> → AutoCAD <c>UserDataCache\Support</c> / 漫游 <c>Support</c> →
+    /// 天正 <c>&lt;root&gt;\*\sys*</c> → CADAGENT_FONT_PATHS 各项。
+    /// 前两类旧源不存在的目录也保留（File.Exists 组合探测自然失败）；后两类发现源只收已存在目录；
+    /// 无可搜索时返回空集。<c>internal</c> 仅为测试钉住顺序与去重。
     /// </summary>
-    private static List<string> FontSearchDirectories(DrawingSession drawing)
+    internal static List<string> FontSearchDirectories(DrawingSession drawing)
     {
         var dirs = new List<string>();
         void Add(string? dir)
@@ -140,10 +162,108 @@ public static class DeepReadPreflight
                 Add(dir);
         }
         catch { /* 注册表/枚举异常→该来源缺失，不得让字体探测整体失败 */ }
+        // AutoCAD 的 UserDataCache\Support（实测 …\AutoCAD 2014\UserDataCache\Support）与漫游用户
+        // Support（…\Roaming\Autodesk\AutoCAD 2014\R19.1\chs\Support）带随安装下发的 SHX——
+        // 不在 <INSTALLDIR>\Fonts 里，缺该源会把真图误判为缺字体并关停深读。
+        try
+        {
+            foreach (string dir in UserDataCacheFontDirs() ?? Array.Empty<string>())
+                Add(dir);
+        }
+        catch { /* 漫游/安装目录不可读→该来源缺失，不得让字体探测整体失败 */ }
+        // 天正（Tangent）把 SHX 随产品放在 <root>\<产品>\sys*（如 TElecT20V5\sys、TArchT20V10\sys24x64），
+        // 既不在 %WINDIR%\Fonts 也不在 AutoCAD Fonts——缺该源会把天正图误判为缺字体并关停深读。
+        try
+        {
+            foreach (string dir in DiscoverTangentSysDirs(TangentFontRoots()))
+                Add(dir);
+        }
+        catch { /* 天正根不可读→该来源缺失，不得让字体探测整体失败 */ }
         string? extra = Environment.GetEnvironmentVariable(FontPathsVariable);
         if (!string.IsNullOrWhiteSpace(extra))
             foreach (string part in extra.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 Add(part);
+        return dirs;
+    }
+
+    /// <summary>
+    /// 天正 SYS 字体目录发现（<c>&lt;root&gt;\*\sys*</c>）：天正把 SHX 放在各产品版本的
+    /// <c>sys*</c> 子目录（<c>sys</c>、<c>sys18x64</c>…<c>sys24x64</c>）。只返回**已存在**的目录，
+    /// 顺序确定（根序 → 产品名序 → SYS 目录名序，均序数忽略大小写排序），大小写不敏感去重；
+    /// 枚举/权限异常安静跳过——**绝不抛**。
+    /// </summary>
+    internal static List<string> DiscoverTangentSysDirs(IEnumerable<string>? roots)
+    {
+        var dirs = new List<string>();
+        if (roots == null) return dirs;
+        string[] rootList;
+        try { rootList = roots.ToArray(); } catch { return dirs; }
+        foreach (string root in rootList)
+        {
+            if (string.IsNullOrWhiteSpace(root)) continue;
+            string[] products;
+            try { products = Directory.GetDirectories(root); } catch { continue; } // 根不存在/不可读→跳过
+            Array.Sort(products, StringComparer.OrdinalIgnoreCase);
+            foreach (string product in products)
+            {
+                string[] sysDirs;
+                try { sysDirs = Directory.GetDirectories(product, "sys*"); } catch { continue; }
+                Array.Sort(sysDirs, StringComparer.OrdinalIgnoreCase);
+                foreach (string sys in sysDirs)
+                    if (!dirs.Contains(sys, StringComparer.OrdinalIgnoreCase)) dirs.Add(sys);
+            }
+        }
+        return dirs;
+    }
+
+    /// <summary>
+    /// AutoCAD <c>UserDataCache\Support</c> 字体目录发现：每个安装目录下
+    /// <c>&lt;INSTALLDIR&gt;\UserDataCache\Support</c>；<paramref name="appDataAutodeskRoot"/>
+    /// （通常 <c>%APPDATA%\Autodesk</c>）下 <c>AutoCAD &lt;ver&gt;\&lt;release&gt;\Support</c> 与
+    /// <c>AutoCAD &lt;ver&gt;\&lt;release&gt;\&lt;lang&gt;\Support</c>（实测 AutoCAD 2014：R19.1\chs\Support）。
+    /// 只返回**已存在**的目录，顺序确定（产品名/版本/语言均序数排序），大小写不敏感去重；
+    /// 异常安静跳过——**绝不抛**。
+    /// </summary>
+    internal static List<string> DiscoverUserDataCacheSupportDirs(IEnumerable<string>? installDirs, string? appDataAutodeskRoot)
+    {
+        var dirs = new List<string>();
+        void AddExisting(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+            try { if (!Directory.Exists(path)) return; } catch { return; }
+            if (!dirs.Contains(path, StringComparer.OrdinalIgnoreCase)) dirs.Add(path);
+        }
+
+        string[] installs;
+        try { installs = (installDirs ?? Array.Empty<string>()).ToArray(); } catch { installs = Array.Empty<string>(); }
+        foreach (string install in installs)
+        {
+            if (string.IsNullOrWhiteSpace(install)) continue;
+            try { AddExisting(Path.Combine(install, "UserDataCache", "Support")); } catch { /* 非法安装路径→跳过 */ }
+        }
+
+        if (string.IsNullOrWhiteSpace(appDataAutodeskRoot)) return dirs;
+        string[] products;
+        try { products = Directory.GetDirectories(appDataAutodeskRoot, "AutoCAD *"); } catch { return dirs; }
+        Array.Sort(products, StringComparer.OrdinalIgnoreCase);
+        foreach (string product in products)
+        {
+            string[] releases;
+            try { releases = Directory.GetDirectories(product); } catch { continue; }
+            Array.Sort(releases, StringComparer.OrdinalIgnoreCase);
+            foreach (string release in releases)
+            {
+                // 兼容 <release>\Support 与 <release>\<lang>\Support 两种布局。
+                try { AddExisting(Path.Combine(release, "Support")); } catch { /* 非法路径→跳过 */ }
+                string[] langs;
+                try { langs = Directory.GetDirectories(release); } catch { continue; }
+                Array.Sort(langs, StringComparer.OrdinalIgnoreCase);
+                foreach (string lang in langs)
+                {
+                    try { AddExisting(Path.Combine(lang, "Support")); } catch { /* 非法路径→跳过 */ }
+                }
+            }
+        }
         return dirs;
     }
 
@@ -219,6 +339,26 @@ public static class DeepReadPreflight
     private static IEnumerable<string> DefaultInstalledFontDirs()
     {
         var fontDirs = new List<string>();
+        foreach (string installDir in AcadInstallDirs())
+        {
+            try
+            {
+                string dir = Path.Combine(installDir, "Fonts");
+                if (!fontDirs.Contains(dir, StringComparer.OrdinalIgnoreCase)) fontDirs.Add(dir);
+            }
+            catch { /* 非法安装路径→跳过 */ }
+        }
+        return fontDirs;
+    }
+
+    /// <summary>
+    /// 注册表扫描已安装 AutoCAD 的 <c>INSTALLDIR</c> 列表（每个 R* 取第一个带 INSTALLDIR 的 ACAD-*）。
+    /// 每根独立 try/catch（HKLM 不可读不得连带跳过 HKCU），**绝不抛**；顺序确定（HKLM → HKCU，
+    /// 注册表枚举序），大小写不敏感去重。
+    /// </summary>
+    private static List<string> AcadInstallDirs()
+    {
+        var installDirs = new List<string>();
         foreach (var root in new[] { Microsoft.Win32.Registry.LocalMachine, Microsoft.Win32.Registry.CurrentUser })
         {
             try
@@ -243,12 +383,7 @@ public static class DeepReadPreflight
                             installDir = install?.GetValue("INSTALLDIR") as string;
                         }
                         if (string.IsNullOrWhiteSpace(installDir)) continue; // 该产品无安装信息→看下一个
-                        try
-                        {
-                            string dir = Path.Combine(installDir, "Fonts");
-                            if (!fontDirs.Contains(dir, StringComparer.OrdinalIgnoreCase)) fontDirs.Add(dir);
-                        }
-                        catch { /* 非法安装路径→跳过 */ }
+                        if (!installDirs.Contains(installDir, StringComparer.OrdinalIgnoreCase)) installDirs.Add(installDir);
                         break; // 每个 R* 取第一个带 INSTALLDIR 的 ACAD-*
                     }
                 }
@@ -258,6 +393,41 @@ public static class DeepReadPreflight
                 // 该根/该键不可读（权限/布局差异）→ 继续下一根；不得静默当「无安装」。
             }
         }
-        return fontDirs;
+        return installDirs;
+    }
+
+    /// <summary>
+    /// 默认 AutoCAD UserDataCache/漫游 Support 字体目录：<see cref="AcadInstallDirs"/> 的
+    /// <c>&lt;INSTALLDIR&gt;\UserDataCache\Support</c> + <c>%APPDATA%\Autodesk</c> 下的漫游 Support。
+    /// 只返回已存在目录（见 <see cref="DiscoverUserDataCacheSupportDirs"/>），**绝不抛**。
+    /// </summary>
+    private static IEnumerable<string> DefaultUserDataCacheFontDirs()
+    {
+        string? appDataAutodesk = null;
+        try
+        {
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            if (!string.IsNullOrWhiteSpace(appData)) appDataAutodesk = Path.Combine(appData, "Autodesk");
+        }
+        catch { /* 取不到漫游根→只保留安装目录来源 */ }
+        return DiscoverUserDataCacheSupportDirs(AcadInstallDirs(), appDataAutodesk);
+    }
+
+    /// <summary>
+    /// 默认天正安装根：<c>C:\Tangent</c> + <see cref="TangentRootsVariable"/>（分号分隔）追加根，
+    /// 大小写不敏感去重。**绝不抛**（环境变量不可读→只剩默认根）。
+    /// </summary>
+    internal static IEnumerable<string> DefaultTangentFontRoots()
+    {
+        var roots = new List<string> { @"C:\Tangent" };
+        try
+        {
+            string? extra = Environment.GetEnvironmentVariable(TangentRootsVariable);
+            if (!string.IsNullOrWhiteSpace(extra))
+                foreach (string part in extra.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    if (!roots.Contains(part, StringComparer.OrdinalIgnoreCase)) roots.Add(part);
+        }
+        catch { /* 环境不可读→只剩默认根 */ }
+        return roots;
     }
 }

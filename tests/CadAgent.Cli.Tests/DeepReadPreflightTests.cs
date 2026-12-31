@@ -9,18 +9,33 @@ public class DeepReadPreflightTests : IDisposable
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "deepread-pre-" + Guid.NewGuid().ToString("N"));
     private readonly Func<IEnumerable<string>> _origProcs = DeepReadPreflight.ProcessNames;
     private readonly Func<IEnumerable<string>> _origInstalledFontDirs = DeepReadPreflight.InstalledFontDirs;
+    private readonly Func<IEnumerable<string>> _origUserDataCacheFontDirs = DeepReadPreflight.UserDataCacheFontDirs;
+    private readonly Func<IEnumerable<string>> _origTangentFontRoots = DeepReadPreflight.TangentFontRoots;
     private readonly string? _origRuntime = Environment.GetEnvironmentVariable("CADAGENT_RUNTIME");
     private readonly string? _origFonts = Environment.GetEnvironmentVariable("CADAGENT_FONT_PATHS");
     private readonly string? _origSkipFont = Environment.GetEnvironmentVariable("CADAGENT_SKIP_FONT_PREFLIGHT");
+    private readonly string? _origTangentRoots = Environment.GetEnvironmentVariable("CADAGENT_TANGENT_ROOTS");
 
-    public DeepReadPreflightTests() => Directory.CreateDirectory(_dir);
+    public DeepReadPreflightTests()
+    {
+        Directory.CreateDirectory(_dir);
+        // 默认隔离本机文件系统：G5-2 新增发现源（天正 SYS / UserDataCache）默认置空，
+        // 需钉住的测试显式注入临时目录。
+        DeepReadPreflight.UserDataCacheFontDirs = () => Array.Empty<string>();
+        DeepReadPreflight.TangentFontRoots = () => Array.Empty<string>();
+        Environment.SetEnvironmentVariable("CADAGENT_TANGENT_ROOTS", null);
+    }
+
     public void Dispose()
     {
         DeepReadPreflight.ProcessNames = _origProcs;
         DeepReadPreflight.InstalledFontDirs = _origInstalledFontDirs;
+        DeepReadPreflight.UserDataCacheFontDirs = _origUserDataCacheFontDirs;
+        DeepReadPreflight.TangentFontRoots = _origTangentFontRoots;
         Environment.SetEnvironmentVariable("CADAGENT_RUNTIME", _origRuntime);
         Environment.SetEnvironmentVariable("CADAGENT_FONT_PATHS", _origFonts);
         Environment.SetEnvironmentVariable("CADAGENT_SKIP_FONT_PREFLIGHT", _origSkipFont);
+        Environment.SetEnvironmentVariable("CADAGENT_TANGENT_ROOTS", _origTangentRoots);
         try { Directory.Delete(_dir, true); } catch { }
     }
 
@@ -202,5 +217,152 @@ public class DeepReadPreflightTests : IDisposable
         Environment.SetEnvironmentVariable("CADAGENT_RUNTIME", "zwcad");
         var i = DeepReadPreflight.CollectInputs(Array.Empty<string>(), DrawingWithFont("whatever.shx"), 1);
         Assert.False(i.RuntimeIsAcad);
+    }
+
+    // ---- G5-2：天正 SYS 与 AutoCAD UserDataCache\Support 字体目录发现 ----
+
+    [Fact]
+    public void DiscoverTangentSysDirs_FindsProductSysDirs_PresentOnly_OrderedDeduped()
+    {
+        string root = Path.Combine(_dir, "Tangent");
+        string tarch19 = Path.Combine(root, "TArchT20V10", "sys19x64");
+        string tarch24 = Path.Combine(root, "TArchT20V10", "sys24x64");
+        string telecSys = Path.Combine(root, "TElecT20V5", "sys");
+        string notSys = Path.Combine(root, "TArchT20V10", "support");
+        foreach (string d in new[] { tarch19, tarch24, telecSys, notSys }) Directory.CreateDirectory(d);
+        Directory.CreateDirectory(Path.Combine(root, "EmptyProduct")); // 无 sys* → 不产出
+        string fileRoot = Path.Combine(_dir, "file-root");
+        File.WriteAllText(fileRoot, "x"); // 根是文件 → GetDirectories 抛 IOException，须安静跳过
+
+        var dirs = DeepReadPreflight.DiscoverTangentSysDirs(new[]
+        {
+            root, root, Path.Combine(_dir, "no-such-root"), fileRoot, " "
+        });
+
+        Assert.Contains(dirs, d => string.Equals(d, tarch19, StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(dirs, d => string.Equals(d, notSys, StringComparison.OrdinalIgnoreCase));
+        // 确定性顺序：根序 → 产品名序（TArchT20V10 在 TElecT20V5 前）→ SYS 名序（sys19x64 在 sys24x64 前）。
+        Assert.Equal(new[] { tarch19, tarch24, telecSys }, dirs);
+        // 同根重复传入 → 大小写不敏感去重。
+        Assert.Equal(dirs.Count, dirs.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+    }
+
+    [Fact]
+    public void DefaultTangentFontRoots_IncludesTangentRootThenEnvExtras_Deduped()
+    {
+        string extra = Path.Combine(_dir, "TangentExtra");
+        Environment.SetEnvironmentVariable("CADAGENT_TANGENT_ROOTS", extra + ";c:\\tangent");
+        var roots = DeepReadPreflight.DefaultTangentFontRoots().ToList();
+        Assert.Equal(0, roots.IndexOf(@"C:\Tangent"));
+        Assert.Contains(roots, r => string.Equals(r, extra, StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(1, roots.Count(r => string.Equals(r, @"C:\Tangent", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    [Fact]
+    public void CheckFonts_FontInTangentSysDir_IsOk()
+    {
+        // 天正把 SHX 放在 <root>\<产品>\sys*（如 TElecT20V5\sys），既不在 Windows Fonts 也不在
+        // AutoCAD Fonts——缺该来源会把天正图误判为缺字体并关停深读。
+        string root = Path.Combine(_dir, "Tangent");
+        string sys = Path.Combine(root, "TElecT20V5", "sys");
+        Directory.CreateDirectory(sys);
+        File.WriteAllText(Path.Combine(sys, "t20v5.shx"), "x");
+        DeepReadPreflight.TangentFontRoots = () => new[] { root };
+        DeepReadPreflight.InstalledFontDirs = () => Array.Empty<string>();
+        Environment.SetEnvironmentVariable("CADAGENT_FONT_PATHS", null);
+        var r = DeepReadPreflight.CheckFonts(DrawingWithFont("t20v5.shx"));
+        Assert.True(r.Ok);
+        Assert.Null(r.MissingHint);
+    }
+
+    [Fact]
+    public void CheckFonts_FontInUserDataCacheSupport_IsOk()
+    {
+        // AutoCAD 2014 的 UserDataCache\Support（<INSTALLDIR>\UserDataCache\Support）带随安装下发的 SHX，
+        // 不在 <INSTALLDIR>\Fonts 里。
+        string support = Path.Combine(_dir, "AutoCAD 2014", "UserDataCache", "Support");
+        Directory.CreateDirectory(support);
+        File.WriteAllText(Path.Combine(support, "udc.shx"), "x");
+        DeepReadPreflight.UserDataCacheFontDirs = () => new[] { support };
+        DeepReadPreflight.InstalledFontDirs = () => Array.Empty<string>();
+        Environment.SetEnvironmentVariable("CADAGENT_FONT_PATHS", null);
+        var r = DeepReadPreflight.CheckFonts(DrawingWithFont("udc.shx"));
+        Assert.True(r.Ok);
+        Assert.Null(r.MissingHint);
+    }
+
+    [Fact]
+    public void DiscoverUserDataCacheSupportDirs_FindsInstallAndRoamingSupports_PresentOnly()
+    {
+        string install = Path.Combine(_dir, "AutoCAD 2014");
+        string installSupport = Path.Combine(install, "UserDataCache", "Support");
+        string appData = Path.Combine(_dir, "Autodesk");
+        string roamingSupport = Path.Combine(appData, "AutoCAD 2014", "R19.1", "chs", "Support");
+        string directSupport = Path.Combine(appData, "AutoCAD 2017", "R20.0", "Support");
+        foreach (string d in new[] { installSupport, roamingSupport, directSupport }) Directory.CreateDirectory(d);
+        Directory.CreateDirectory(Path.Combine(install, "Fonts")); // 非 UserDataCache\Support → 不得混入
+
+        var dirs = DeepReadPreflight.DiscoverUserDataCacheSupportDirs(
+            new[] { install, Path.Combine(_dir, "no-such-install") }, appData);
+
+        Assert.Contains(dirs, d => string.Equals(d, installSupport, StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(dirs, d => string.Equals(d, roamingSupport, StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(dirs, d => string.Equals(d, directSupport, StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(3, dirs.Count);
+        Assert.Equal(dirs.Count, dirs.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        // 缺失/空根不抛，返回空集。
+        Assert.Empty(DeepReadPreflight.DiscoverUserDataCacheSupportDirs(
+            new[] { Path.Combine(_dir, "missing-install") }, Path.Combine(_dir, "missing-appdata")));
+        Assert.Empty(DeepReadPreflight.DiscoverUserDataCacheSupportDirs(null, null));
+    }
+
+    [Fact]
+    public void FontSearchDirectories_OrderDedupe_AndEnvOverrideAppendedLast()
+    {
+        string acadFonts = Path.Combine(_dir, "acad-fonts");
+        string udcSupport = Path.Combine(_dir, "AutoCAD 2014", "UserDataCache", "Support");
+        string tangentRoot = Path.Combine(_dir, "Tangent");
+        string tangentSys = Path.Combine(tangentRoot, "TArchT20V10", "sys24x64");
+        string envExtra = Path.Combine(_dir, "env-extra");
+        foreach (string d in new[] { acadFonts, udcSupport, tangentSys, envExtra }) Directory.CreateDirectory(d);
+
+        DeepReadPreflight.InstalledFontDirs = () => new[] { acadFonts };
+        DeepReadPreflight.UserDataCacheFontDirs = () => new[] { udcSupport, acadFonts }; // 含重复项
+        DeepReadPreflight.TangentFontRoots = () => new[] { tangentRoot };
+        Environment.SetEnvironmentVariable("CADAGENT_FONT_PATHS",
+            envExtra + ";" + tangentSys + ";" + acadFonts); // 与发现源重复 → 不重复追加
+
+        var dirs = DeepReadPreflight.FontSearchDirectories(DrawingWithFont("order.shx"));
+        int Index(string d) => dirs.FindIndex(x => string.Equals(x, d, StringComparison.OrdinalIgnoreCase));
+
+        Assert.Equal(0, Index(_dir)); // 图纸目录恒第一（DXF 建在 _dir）
+        string windowsFonts = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
+        if (!string.IsNullOrWhiteSpace(windowsFonts)) Assert.True(Index(windowsFonts) < Index(acadFonts));
+        Assert.True(Index(acadFonts) < Index(udcSupport));
+        Assert.True(Index(udcSupport) < Index(tangentSys));
+        Assert.True(Index(tangentSys) < Index(envExtra)); // CADAGENT_FONT_PATHS 恒在末尾
+        foreach (string d in new[] { acadFonts, udcSupport, tangentSys, envExtra })
+            Assert.Equal(1, dirs.Count(x => string.Equals(x, d, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    [Fact]
+    public void CheckFonts_MissingDiscoveryRootsOrThrowingSources_StillDecidesWithoutThrowing()
+    {
+        Environment.SetEnvironmentVariable("CADAGENT_FONT_PATHS", null);
+        DeepReadPreflight.InstalledFontDirs = () => Array.Empty<string>();
+        DeepReadPreflight.UserDataCacheFontDirs = () => new[] { Path.Combine(_dir, "no-such-support") };
+        DeepReadPreflight.TangentFontRoots = () => new[] { Path.Combine(_dir, "no-such-tangent") };
+
+        // 发现根不存在 → 该来源为空，判定照常（缺失仍判缺失，不是静默放行）。
+        var missingRoot = DeepReadPreflight.CheckFonts(DrawingWithFont("absent-root.shx"));
+        Assert.False(missingRoot.Ok);
+        Assert.Contains("absent-root.shx", missingRoot.MissingHint!);
+
+        // 发现源抛异常（权限/非法路径）→ 该来源缺失，字体门照常判定，不得整体抛出。
+        DeepReadPreflight.TangentFontRoots = () => throw new IOException("probe-tangent");
+        DeepReadPreflight.UserDataCacheFontDirs = () => throw new IOException("probe-udc");
+        var throwing = DeepReadPreflight.CheckFonts(DrawingWithFont("absent-throw.shx"));
+        Assert.False(throwing.Ok);
+        Assert.Contains("absent-throw.shx", throwing.MissingHint!);
     }
 }
