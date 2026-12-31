@@ -105,3 +105,7 @@
 - **分项目**：Core 1862、Data 1928/6 skip、View 936/3 skip、Cli 615/14 skip、Adapters.Acad 209/24 skip、Adapters.Zwcad 16、Acceptance 194、Llm 43、TArchBridge 76、Report 31、PerfBaseline 98。
 - **校验**：改动 `.md` 均 LF；`git diff --check` 干净；标本/`outputs/` 未入库。
 - **残余**：§1.2 已点亮类 fail-closed/披露残余按各类 spec；外依赖 E1–E11 维持披露/fail-closed/1 点锚点；可配置化未实现。
+
+## 6. 后续（延后，终审不阻断项）
+
+- **共享辅助去重（F2，延后）**：`TchWaterTankDecoder.cs:171` 与 `TchFlangeDecoder.cs:138` 各自重实现 `ReadEntityFields`（接受类型集不同）而非复用 `TchPayloadCodec.cs:78`；`Finite` 在 13 个新解码器中重复。无已观测缺陷，后续再收敛。

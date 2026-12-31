@@ -25,7 +25,7 @@ public class SupportMatrixNotesTests
 
         IReadOnlyList<string> notes = SupportMatrixNotes.Build(census, TchSupportMatrix.Instance);
 
-        Assert.Equal("另 46 个已支持天正对象已解析显示（TCH_WALL 40、TCH_DIMENSION2 6）", Assert.Single(notes));
+        Assert.Equal("另 46 个已支持天正对象已解析显示（1 点锚点类仅记录定位点、不渲染；TCH_WALL 40、TCH_DIMENSION2 6）", Assert.Single(notes));
     }
 
     [Fact]
@@ -42,7 +42,7 @@ public class SupportMatrixNotesTests
         Assert.Equal(new[]
         {
             "含 20 个未解析天正几何对象，显示不完整（只读审查）",
-            "另 40 个已支持天正对象已解析显示（TCH_WALL 40）",
+            "另 40 个已支持天正对象已解析显示（1 点锚点类仅记录定位点、不渲染；TCH_WALL 40）",
         }, notes);
     }
 
@@ -98,7 +98,7 @@ public class SupportMatrixNotesTests
         {
             "含 20 个未解析天正几何对象，显示不完整（只读审查）",
             "含 5 个未解析天正标注对象（仅警示，不阻断修改）",
-            "另 40 个已支持天正对象已解析显示（TCH_WALL 40）",
+            "另 40 个已支持天正对象已解析显示（1 点锚点类仅记录定位点、不渲染；TCH_WALL 40）",
         }, notes);
     }
 }

@@ -88,7 +88,7 @@ public sealed class TchSupportMatrix : ISupportMatrix
         new("TCH_WATERTANK", "TchWaterTankDecoder",
             "1 有样标本 arch-s3 1/1（其余 4 标本 0；平面主矩形+孔矩形闭合折线）"),
         new("TCH_RECT", "TchRectDecoder",
-            "1 有样标本 elec-tdbe-01 1/1（其余 4 标本 0；矩形轮廓闭合折线）"),
+            "1 有样标本 elec-tdbe-01 1/1（其余 4 标本 0；矩形轮廓闭合折线 + RectFlag 1/2/3 对角线开放折线；标本 RectFlag=0 仅轮廓，对角线为合成覆盖）"),
     };
 
     public static readonly TchSupportMatrix Instance = new();

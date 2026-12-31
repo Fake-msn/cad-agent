@@ -133,6 +133,6 @@ public class TchSupportMatrixTests
             && e.Evidence.Contains("平面主矩形"));
         Assert.Contains(lit, e => e.DxfClassName == "TCH_RECT" && e.Decoder == "TchRectDecoder"
             && e.Evidence.Contains("1/1") && e.Evidence.Contains("elec-tdbe-01 1")
-            && e.Evidence.Contains("矩形轮廓"));
+            && e.Evidence.Contains("矩形轮廓") && e.Evidence.Contains("RectFlag"));
     }
 }

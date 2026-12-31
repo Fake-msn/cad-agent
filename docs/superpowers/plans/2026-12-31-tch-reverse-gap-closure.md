@@ -37,11 +37,11 @@
 
 **背景**：census `TCH_HANDRAIL` s1 4 + s3 26 = 30。RE 已知：`TDbHandRail::GetSidePoly2d @0x1c3e40e0`（`GetBaseline2d` 压缩尾点 + 侧别 `+0x15c` 1/2/其它 → 单线或 ±w/2 双线，宽度 `+0x200` 默认 60）、`TDbHandRail::ExplodeOrDraw2d @0x1c3e1f40`（不看 style，首尾连线，temp stair 2DFlag 2/4 裁剪）。需 RE：`TDbHandRail::dwgInFields @0x1c3e4e30`（容器 own 与字段序）、`TDbHandRail` 构造函数默认值、`GetBaseline2d` 尾点压缩条件。
 
-- [ ] **Step 1**: 写合成测试（先红）：最小载荷 → 解码 null。
-- [ ] **Step 2**: REA 只读解 `dwgInFields`/ctor/`GetSidePoly2d`，写 spec §RE 事实表。
-- [ ] **Step 3**: 实现解码 + overlay/侧车/矩阵/渲染接线；fail-closed 分支（未知 own/ver/侧别非法）返回 null 并配负向用例。
-- [ ] **Step 4**: 标本测试：s1 4/4、s3 26/26 解出；支持矩阵 24→25 与计数测试同步。
-- [ ] **Step 5**: 全量门禁 + `git diff --check` + 提交；派独立审查（fail-closed 核对）。
+- [x] **Step 1**: 写合成测试（先红）：最小载荷 → 解码 null。
+- [x] **Step 2**: REA 只读解 `dwgInFields`/ctor/`GetSidePoly2d`，写 spec §RE 事实表。
+- [x] **Step 3**: 实现解码 + overlay/侧车/矩阵/渲染接线；fail-closed 分支（未知 own/ver/侧别非法）返回 null 并配负向用例。
+- [x] **Step 4**: 标本测试：s1 4/4、s3 26/26 解出；支持矩阵 24→25 与计数测试同步。
+- [x] **Step 5**: 全量门禁 + `git diff --check` + 提交；派独立审查（fail-closed 核对）。
 
 ---
 

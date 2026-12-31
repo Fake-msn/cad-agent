@@ -35,10 +35,10 @@
 - [x] **Step 3: 实现** — 见 spec §2；`DecodeLegacy` 增 `stairOwn<=2` + 侧梁位 fail-closed。
 - [x] **Step 4: 跑 Core + Data 子集确认绿** — Core 31/31；Data 54/54。
 - [x] **Step 5: Data overlay 用例** — `LineStairV5(flags170: 0x21)` → `overlay.LineStairs` 15 条折线。
-- [ ] **Step 6: 全量门禁 + 提交** — `dotnet test CadAgent.sln -v minimal` 0 失败并回填 spec §5 closure。
+- [x] **Step 6: 全量门禁 + 提交** — `dotnet test CadAgent.sln -v minimal` 0 失败并回填 spec §5 closure。
 
 ### Task 2: 文档与收口
 
 - [x] **Step 1:** 新增 `docs/superpowers/specs/2026-12-31-tch-sidebeam-design.md` 与 `docs/superpowers/plans/2026-12-31-tch-sidebeam.md`。
 - [x] **Step 2:** 父 spec `2026-12-31-tch-reverse-gap-inventory-design.md` §1.2 `TCH_RECTSTAIR`/`TCH_LINESTAIR` 行更新。
-- [ ] **Step 3:** 全量门禁数字写入 spec §5 与本报告；提交。
+- [x] **Step 3:** 全量门禁数字写入 spec §5 与本报告；提交。

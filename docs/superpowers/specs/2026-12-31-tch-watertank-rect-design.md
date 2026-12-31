@@ -91,7 +91,7 @@
 - **Core** `TchSupportMatrixTests`：+4 Theory 行（两新类大小写/空白），计数 35→37，重命名 `...WithThirtySevenLitEntriesAndEvidence`，两新类 Evidence 断言。
 - **Data** `TchWaterTankSpecimenTests`（2 例）+ `TchRectSpecimenTests`（2 例）：arch-s3 1/1、elec-tdbe-01 1/1 + 零分母其余 4 标本。
 - **Data** `TchOverlayStoreTests`：`SaveThenLoad_RoundTripsWaterTanksAndRects`、`Load_OldSidecarWithoutWaterTanksOrRects_LoadsEmpty`、`Load_SidecarWithBadWaterTankOrRectElement_FailClosed`。
-- **Data** `TchSessionSupportMatrixTests`：计数 35→37，空 overlay 显式 `TCH_WATERTANK`/`TCH_RECT` false，`For_WaterTankOverlay_LightsOnlyWaterTank`、`For_RectOverlay_LightsOnlyRect`；未支持样本改用真实存在但未点亮的 `TCH_RECTCORNERSTAIR`（37 类已全部点亮）。
+- **Data** `TchSessionSupportMatrixTests`：计数 35→37，空 overlay 显式 `TCH_WATERTANK`/`TCH_RECT` false，`For_WaterTankOverlay_LightsOnlyWaterTank`、`For_RectOverlay_LightsOnlyRect`；未支持样本改用占位类名 `TCH_RECTCORNERSTAIR`（仅测试夹具字符串，不主张语料/RE 存在；37 类已全部点亮）。
 - **View** `TchRenderItemsTests.Build_WaterTankAndRect_RenderedAsLockedClosedPolylines_BlockScopedSkipped`。
 - 计数/占位依赖测试同步：`GateDetectorTests` / `UnparsedCensusTests` / `SupportMatrixNotesTests` / `TchSessionSupportMatrixTests` 原用 `TCH_WATERTANK` 充当「未点亮类」，现全部点亮 → 改用未点亮的 `TCH_RECTCORNERSTAIR`；`TchSupportMatrixLightUpTests`（elec-tdbe-01 真实标本）更新为 205/205 全支持、无未解析提示、折线 127→128（+TCH_RECT 轮廓），并加 `tch:101C934:0` 闭合 4 点断言。
 - 全量门禁见 §8 closure。

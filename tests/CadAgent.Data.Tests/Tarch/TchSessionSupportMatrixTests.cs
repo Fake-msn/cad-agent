@@ -95,7 +95,7 @@ public class TchSessionSupportMatrixTests
     public void For_OverlayWithUnlitClass_StillNotSupported()
     {
         // 未点亮类即使出现在 overlay 载荷里也不得被有效矩阵放行（静态矩阵合取门禁）。
-        // 37 类静态矩阵已全部点亮；改用真实存在但未点亮的 TCH_RECTCORNERSTAIR 作未支持样本。
+        // 37 类静态矩阵已全部点亮；改用占位类名 TCH_RECTCORNERSTAIR（仅夹具字符串，不主张语料/RE 存在）作未支持样本。
         var overlay = new TchOverlay(
             new[]
             {
