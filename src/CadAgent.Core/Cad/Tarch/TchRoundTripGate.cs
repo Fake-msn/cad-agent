@@ -644,13 +644,16 @@ public static class TchRoundTripGate
         // 从两侧一并剔除后比对——无法归属的缺失一律判失败。
         List<string> bo = filterObjects(before.Objects, exemptObjectTypes, exemptObjectHandles);
         List<string> ao = filterObjects(after.Objects, exemptObjectTypes, exemptObjectHandles);
-        addObjectFieldFailures(bo, ao, failures);
-        if (!bo.SequenceEqual(ao, StringComparer.Ordinal))
+        HashSet<ulong> fieldDiffHandles = addObjectFieldFailures(bo, ao, failures);
+        // 已判字段差异的同句柄条目不再进集合比较（同一根因只报一个失败码）
+        List<string> boSetEntries = bo.Where(e => !isFieldDiffEntry(e, fieldDiffHandles)).ToList();
+        List<string> aoSetEntries = ao.Where(e => !isFieldDiffEntry(e, fieldDiffHandles)).ToList();
+        if (!boSetEntries.SequenceEqual(aoSetEntries, StringComparer.Ordinal))
         {
-            var beforeSet = new HashSet<string>(bo, StringComparer.Ordinal);
-            var afterSet = new HashSet<string>(ao, StringComparer.Ordinal);
-            List<string> missingObjects = bo.Where(o => !afterSet.Contains(o)).ToList();
-            List<string> extraObjects = ao.Where(o => !beforeSet.Contains(o)).ToList();
+            var beforeSet = new HashSet<string>(boSetEntries, StringComparer.Ordinal);
+            var afterSet = new HashSet<string>(aoSetEntries, StringComparer.Ordinal);
+            List<string> missingObjects = boSetEntries.Where(o => !afterSet.Contains(o)).ToList();
+            List<string> extraObjects = aoSetEntries.Where(o => !beforeSet.Contains(o)).ToList();
             string objectSample = string.Empty;
             if (missingObjects.Count > 0)
             {
@@ -923,7 +926,7 @@ public static class TchRoundTripGate
     }
 
     /// <summary>对象层字段级对账：同句柄对象两侧都在但条目不同（字段指纹变化）→ 单独失败码。</summary>
-    private static void addObjectFieldFailures(
+    private static HashSet<ulong> addObjectFieldFailures(
         List<string> beforeEntries, List<string> afterEntries, List<string> failures)
     {
         var beforeByHandle = new Dictionary<ulong, string>();
@@ -944,6 +947,7 @@ public static class TchRoundTripGate
             }
         }
 
+        var fieldDiffHandles = new HashSet<ulong>();
         foreach (KeyValuePair<ulong, string> kv in beforeByHandle.OrderBy(k => k.Key))
         {
             if (!afterByHandle.TryGetValue(kv.Key, out string? afterEntry))
@@ -956,7 +960,16 @@ public static class TchRoundTripGate
                 continue;
             }
 
+            fieldDiffHandles.Add(kv.Key);
             failures.Add($"doc-object-fields-differ: handle {kv.Key:X} 对象条目不同（源 {kv.Value} / 输出 {afterEntry}）");
         }
+
+        return fieldDiffHandles;
     }
+
+    /// <summary>该条目是否属于已判字段差异的同句柄对（集合比较时剔除，避免同根因双报码）。</summary>
+    private static bool isFieldDiffEntry(string entry, HashSet<ulong> fieldDiffHandles)
+        => fieldDiffHandles.Count > 0
+            && tryParseEntryHandle(entry, out ulong handle)
+            && fieldDiffHandles.Contains(handle);
 }

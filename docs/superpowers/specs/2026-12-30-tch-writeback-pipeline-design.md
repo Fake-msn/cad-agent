@@ -331,7 +331,7 @@ s1 1634/2302（71.0%）、s3 1990/2004（99.3%）、elec-01 49/55（89.1%）；�
 2. **②-A DimensionAssociation 写出**：从写侧跳过表移除（`DwgWriteDropPolicy.GetObjectDrop` 不再列它）；门禁② 对象层为其加**字段指纹**（`|fp=...`，只覆盖 DWG 往返承载字段：`AssociativityFlags` / `IsTransSpace` / `RotatedDimensionType` / `Dimension` 句柄 / 四点引用 `ObjectOsnapType`+`Geometry` 句柄），同句柄字段不同即报 `doc-object-fields-differ`。
 3. **②-B VisualStyle 原始字节直通**：读侧 `DwgWriteDropPolicy.IsRawPassthroughClass`（目前仅 `VISUALSTYLE`）判定 → `captureRawObjectPayload` 捕获对象数据区 + 三流位长 → `DwgReader.RawObjectPayloads`/`RawObjects`；写侧 `RawObjectWriteback` 提供器（按文档弱关联）+ `writeRawObjectData`；`writeObject` 直通时补扩展字典入队（`obj.XDictionary`，否则字典与其条目连带丢失）；`GetObjectDrop` 增 `rawPassthroughAvailable`。
 4. **②-D 交付显式确认**：`WriteForDelivery(..., allowRegisteredLoss = false)`；`describeUnacknowledgedRegisteredLoss` 在写前拦截并回传 `Dropped`（未确认即 fail-closed、不产出目标文件）。
-5. **③ 判据补强 + 证据**：`TchLiveBaseline.SampledHandles`（模型空间句柄抽样：UnknownEntity ≤32 + 常规实体 ≤32，按句柄排序均匀取）+ `ITchLiveCadSession.ResolveHandles`（`Document.HandleToObject` 逐句柄可解析）+ `Verify` 判据 3（抽样命中率 <100% 即阻断）。真机实跑（AutoCAD 2017）：`Verify_RealAutoCad_NoRepairDialog_CountsPreserved` 通过（35 s，无修复框、计数守恒、抽样全命中）；交付全链路 `WriteForDelivery` → `ok=True liveGate=Verified written=3474/3474 dropped=0`（产物 `outputs/tch-writeback-acceptance/hazards/live-delivered-s3.dwg`，1435677 字节）。
+5. **③ 判据补强 + 证据**：`TchLiveBaseline.SampledHandles`（模型空间句柄抽样：UnknownEntity ≤32 + 常规实体 ≤32，按句柄排序均匀取）+ `ITchLiveCadSession.ResolveHandles`（`Document.HandleToObject` 逐句柄可解析）+ `Verify` 判据 3（抽样命中率 <100% 即阻断；基线实体 >0 而抽样为空亦阻断——判据不得静默失效）。真机实跑（AutoCAD 2017）：`Verify_RealAutoCad_NoRepairDialog_CountsPreserved` 通过（35 s，无修复框、计数守恒、抽样全命中）；交付全链路 `WriteForDelivery` → `ok=True liveGate=Verified written=3474/3474 dropped=0`（产物 `outputs/tch-writeback-acceptance/hazards/live-delivered-s3.dwg`，1435677 字节）。
 
 ### 14.3 门禁与测试
 
@@ -341,7 +341,7 @@ s1 1634/2302（71.0%）、s3 1990/2004（99.3%）、elec-01 49/55（89.1%）；�
 ### 14.4 本波后仍存在的残差
 
 1. 类号保留只校验「唯一且 ≥500」；源类号 <500 或重复 → 写前闸 fail-closed（不写崩，但该类文件仍不可写回）。
-2. VisualStyle 直通依赖读侧捕获：读取后由调用方新增的 VisualStyle 无捕获 → 仍按 Unsupported → 写前闸 HardReject（fail-closed）。
+2. VisualStyle 直通依赖读侧捕获：读取后由调用方新增的 VisualStyle 无捕获 → 仍按 Unsupported → 登记放行（进 `outcome.Dropped`，门禁② 按类型豁免）；此类混合场景下豁免按类型生效，可能同时掩盖其他 VisualStyle 的意外丢失。
 3. 直通对象只补扩展字典入队；其 reactor 引用对象仍由各自 owner 写出（与本波前相同）。
 4. 字段指纹只覆盖 DimensionAssociation；其余对象仍为「类型+句柄+名称」存在性对账。
 5. 门禁③ 句柄抽样上限 64（UnknownEntity 32 + 其他 32），非全量逐句柄；`HandleToObject` 未命中即阻断。
@@ -367,3 +367,19 @@ s1 1634/2302（71.0%）、s3 1990/2004（99.3%）、elec-01 49/55（89.1%）；�
 
 - 较上一波基线（5436 / 0 / 49）：**+23 通过、跳过不变**。新增测试文件：`TchClassNumberGateTests`、`TchObjectPassthroughTests`；既有用例扩充：`DwgWriteDropPolicyTests`、`TchRoundTripGateObjectLayerTests`、`TchWritebackDeliveryGateTests`、`TchLiveVerifierTests`、`TchWriteSideDropGateTests`、`TchRoundTripGateSpecimenTests`。
 - Data 的 7 条跳过 = 既有 6 条标本/语料缺席 + 符号链接用例本机无权限；Acad 25 条与 Cli 14 条为既有真机/标本缺席跳过，与本波无关。
+
+## 15 合并前 ISTQB 审查与修复（PR #75，2026-12-31）
+
+审查范围：`feat/tch-writeback` 待并入 main 的代码（分支全量 diff + 最新提交 `7894011`），按 ISTQB 准则（测试判别力 / 断言有效性 / 边界与负向覆盖 / fail-closed 契约 / 测试命名与 AAA）。
+
+| 级别 | 编号 | 发现 | 处置 |
+|---|---|---|---|
+| Important | I-1 | 同句柄仅字段指纹变化时同时报 `doc-object-fields-differ` 与 `doc-object-set-differs`（同根因双码，会误导为「对象集合变化」） | 修：集合比较剔除已判字段差异的句柄；测试补 `DoesNotContain doc-object-set-differs` 断言 |
+| Important | I-2 | 判据 3（句柄抽样对账）在 `SampledHandles` 为空时静默跳过（违反「未验证即阻断」原则） | 修：基线实体数 >0 且抽样为空 → 阻断；补两例（有实体空抽样阻断 / 0 实体空抽样通过）；既有 9 例假基线补抽样句柄 |
+| Minor | M-1 | §14.4-2 把「未捕获 VisualStyle」写成 HardReject（实为 Unsupported → 登记放行 + 门禁② 按类型豁免） | 修：措辞改正并披露混合场景豁免可能掩盖其它意外丢失 |
+| Minor | M-2 | 报告 §9.6 同上 | 修 |
+| Minor | M-3 | 字段指纹仅覆盖 DimensionAssociation；其余对象仍为存在性对账 | 披露（§14.4-4） |
+| Minor | M-4 | `CadWriterBase` 类号冲突抛异常、`RawObjectWriteback` 类名不一致抛异常无单测 | 披露（vendor fail-closed 路径，未单测） |
+| Minor | M-5 | 测试对 `WriteForDelivery` 登记放行确认只做判定函数层验证（标本已无登记放行项） | 接受（分支逻辑由 `describeUnacknowledgedRegisteredLoss` 三例覆盖） |
+
+修复后定向测试：`TchRoundTripGateObjectLayerTests` 7/7、`TchLiveVerifierTests` 19/19；全量门禁复跑 `dotnet test CadAgent.sln`：**5461 通过 / 0 失败 / 49 跳过**（`final-gate4.log`，`FINAL_GATE_EXIT=0`；较 §14.5 +2 通过 = 新增两例抽样 fail-closed 用例，Adapters.Acad 226→228）。

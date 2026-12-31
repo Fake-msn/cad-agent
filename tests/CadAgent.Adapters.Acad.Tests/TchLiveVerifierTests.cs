@@ -127,6 +127,9 @@ public class TchLiveVerifierTests : IDisposable
         }
     }
 
+    // 门禁③ 判据 3（句柄抽样）：默认假会话把抽样句柄原样解析回来（全命中）
+    private static readonly ulong[] SampleHandles = { 0x10, 0x20 };
+
     private FakeSession? _session;
 
     private string SetupSeams(TchLiveVerifier.ITchLiveCadSession session, TchLiveBaseline? baseline, Func<int, IReadOnlyList<string>>? probe = null)
@@ -153,7 +156,7 @@ public class TchLiveVerifierTests : IDisposable
     public void Verify_NoRuntime_ReturnsBlockedUnverified()
     {
         var fake = new FakeSession { IsAvailable = false, UnavailableReason = "注入：本机无 AutoCAD 运行时" };
-        string dwg = SetupSeams(fake, new TchLiveBaseline(3, 1));
+        string dwg = SetupSeams(fake, new TchLiveBaseline(3, 1) { SampledHandles = SampleHandles });
         try
         {
             TchLiveVerdict verdict = TchLiveVerifier.Verify(dwg, TimeSpan.FromSeconds(5));
@@ -177,7 +180,7 @@ public class TchLiveVerifierTests : IDisposable
         var fake = new FakeSession { ProcessId = 4242, Count = 7 };
         string dwg = SetupSeams(
             fake,
-            new TchLiveBaseline(7, 2),
+            new TchLiveBaseline(7, 2) { SampledHandles = SampleHandles },
             pid => pid == 4242 ? new[] { "AutoCAD 2017 - 图形修复管理器" } : Array.Empty<string>());
         try
         {
@@ -199,7 +202,7 @@ public class TchLiveVerifierTests : IDisposable
     public void Verify_CountsPreserved_ReturnsVerified()
     {
         var fake = new FakeSession { Count = 5 };
-        string dwg = SetupSeams(fake, new TchLiveBaseline(5, 2));
+        string dwg = SetupSeams(fake, new TchLiveBaseline(5, 2) { SampledHandles = SampleHandles });
         try
         {
             TchLiveVerdict verdict = TchLiveVerifier.Verify(dwg, TimeSpan.FromSeconds(5));
@@ -222,7 +225,7 @@ public class TchLiveVerifierTests : IDisposable
     public void Verify_CountMismatch_ReturnsBlocked()
     {
         var fake = new FakeSession { Count = 4 };
-        string dwg = SetupSeams(fake, new TchLiveBaseline(5, 2));
+        string dwg = SetupSeams(fake, new TchLiveBaseline(5, 2) { SampledHandles = SampleHandles });
         try
         {
             TchLiveVerdict verdict = TchLiveVerifier.Verify(dwg, TimeSpan.FromSeconds(5));
@@ -247,7 +250,7 @@ public class TchLiveVerifierTests : IDisposable
         {
             OpenThrows = new InvalidOperationException("检测到已有 AutoCAD 进程：请关闭已有 AutoCAD 后重试"),
         };
-        string dwg = SetupSeams(fake, new TchLiveBaseline(5, 2));
+        string dwg = SetupSeams(fake, new TchLiveBaseline(5, 2) { SampledHandles = SampleHandles });
         try
         {
             TchLiveVerdict verdict = TchLiveVerifier.Verify(dwg, TimeSpan.FromSeconds(5));
@@ -268,7 +271,7 @@ public class TchLiveVerifierTests : IDisposable
     {
         using var gate = new ManualResetEventSlim(false);
         var fake = new FakeSession { OpenGate = gate };
-        string dwg = SetupSeams(fake, new TchLiveBaseline(5, 2));
+        string dwg = SetupSeams(fake, new TchLiveBaseline(5, 2) { SampledHandles = SampleHandles });
         try
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -297,7 +300,7 @@ public class TchLiveVerifierTests : IDisposable
         var fake = new FakeSession { ProcessId = 4242, Count = 5 };
         string dwg = SetupSeams(
             fake,
-            new TchLiveBaseline(5, 2),
+            new TchLiveBaseline(5, 2) { SampledHandles = SampleHandles },
             _ => throw new InvalidOperationException("EnumWindows 拒绝访问"));
         try
         {
@@ -324,7 +327,7 @@ public class TchLiveVerifierTests : IDisposable
     public void Verify_ProcessIdNeverIdentified_ReturnsBlocked()
     {
         var fake = new FakeSession { ProcessId = 0, Count = 5 };
-        string dwg = SetupSeams(fake, new TchLiveBaseline(5, 2));
+        string dwg = SetupSeams(fake, new TchLiveBaseline(5, 2) { SampledHandles = SampleHandles });
         try
         {
             TchLiveVerdict verdict = TchLiveVerifier.Verify(dwg, TimeSpan.FromSeconds(5));
@@ -353,7 +356,7 @@ public class TchLiveVerifierTests : IDisposable
         var events = new List<string>();
         var sync = new object();
         var ordered = new OrderedFakeSession(events, sync, gate);
-        string dwg = SetupSeams(ordered, new TchLiveBaseline(5, 2));
+        string dwg = SetupSeams(ordered, new TchLiveBaseline(5, 2) { SampledHandles = SampleHandles });
         try
         {
             TchLiveVerdict verdict = TchLiveVerifier.Verify(dwg, TimeSpan.FromMilliseconds(150));
@@ -583,6 +586,32 @@ public class TchLiveVerifierTests : IDisposable
         Assert.True(verdict.Blocked);
         Assert.Contains(verdict.Notes, n => n.Contains("句柄抽样缺失", StringComparison.Ordinal));
         Assert.Contains(verdict.Notes, n => n.Contains("20", StringComparison.Ordinal));
+    }
+
+    /// <summary>判据 3 fail-closed：基线有实体但未提供句柄抽样 → 无法逐对象对账，按未验证阻断。</summary>
+    [Fact]
+    public void Verify_EmptySampledHandlesWithEntities_FailsClosed()
+    {
+        var fake = new FakeSession { Count = 5 };
+        string dwg = SetupSeams(fake, new TchLiveBaseline(5, 2));
+
+        TchLiveVerdict verdict = TchLiveVerifier.Verify(dwg, TimeSpan.FromSeconds(5));
+
+        Assert.False(verdict.Verified);
+        Assert.True(verdict.Blocked);
+        Assert.Contains(verdict.Notes, n => n.Contains("句柄抽样", StringComparison.Ordinal));
+    }
+
+    /// <summary>空文档（基线 0 实体）→ 无句柄可抽，不因抽样为空阻断。</summary>
+    [Fact]
+    public void Verify_EmptySampledHandlesWithZeroEntities_Passes()
+    {
+        var fake = new FakeSession { Count = 0 };
+        string dwg = SetupSeams(fake, new TchLiveBaseline(0, 0));
+
+        TchLiveVerdict verdict = TchLiveVerifier.Verify(dwg, TimeSpan.FromSeconds(5));
+
+        Assert.True(verdict.Verified, string.Join("；", verdict.Notes));
     }
 
     /// <summary>默认基线必须给出非空句柄抽样（含天正 UnknownEntity 与常规实体），且全部来自模型空间。</summary>

@@ -228,7 +228,16 @@ public static class TchLiveVerifier
 
             // 判据 3（句柄抽样对账）：抽样句柄必须逐个在真机文档内可解析（HandleToObject），
             // 证明天正对象（UnknownEntity）与常规实体都真的进了 AutoCAD 的文档数据库（计数守恒之外的逐对象证据）。
-            if (baseline.SampledHandles.Count > 0)
+            // 抽样为空且基线非空 → 无法逐对象对账 → 按「未验证即阻断」fail-closed（判据不得静默失效）。
+            if (baseline.SampledHandles.Count == 0)
+            {
+                if (baseline.EntityCount > 0)
+                {
+                    notes.Add("门禁③：基线未提供句柄抽样（无法逐对象对账）→ 未验证即阻断");
+                    return TchLiveVerdict.Failed(notes, actual);
+                }
+            }
+            else
             {
                 IReadOnlyList<ulong> resolved = session.ResolveHandles(baseline.SampledHandles)
                     ?? Array.Empty<ulong>();

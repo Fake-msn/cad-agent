@@ -90,6 +90,8 @@ public class TchRoundTripGateObjectLayerTests
 
         Assert.False(result.Passed);
         Assert.Contains(result.Failures, f => f.Contains("doc-object-fields-differ", StringComparison.Ordinal));
+        // 同一根因只报字段差异，不得同时报集合缺失/多出（避免诊断噪声与误判「对象集合变了」）
+        Assert.DoesNotContain(result.Failures, f => f.Contains("doc-object-set-differs", StringComparison.Ordinal));
     }
 
     [Fact]
