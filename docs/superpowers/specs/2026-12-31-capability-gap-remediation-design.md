@@ -1,0 +1,129 @@
+# 六项能力缺口与残差整改设计（2026-12-31）
+
+> 状态：设计稿（只梳理与定案，不改代码）
+> 定位：把 2026-12-31 六项能力盘点里的**缺口（未做）与残差（已披露未闭合）**逐项落到「影响评估 + 整改方案 + 验收口径」，作为后续切片/授权的母表。
+> 依据（只引用、不改写）：`2026-12-26-tch-remaining-classes-design.md`、`2026-12-24-dim-audit-design.md`、`2026-12-30-tch-writeback-pipeline-design.md` §12–§15、`2026-12-26-view-support-matrix-lightup.md`（plan）、`2026-12-31-tch-*.md`（13 篇规格在 `feat/tch-rectstair` 未合 main）、`outputs/maiyulao-cad-v1170-MIT-取码清单.md`、`outputs/tch-writeback-acceptance/hazards/report.md`。
+
+## 0 范围与口径
+
+- **六项能力**：① 天正 TCH_ 二进制负载位级解码；② ScaleContext 尺度自适应容差体系；③ 写回保真门禁（writeback pipeline）；④ 假尺寸审计（dim_audit）；⑤ SHX 矢量字体解码（cad-shx）；⑥ 图框批量拆分 + 图签提取、符号算量、描边 OCR。
+- **缺口** = 未实现；**残差** = 已实现但不完整/有边界，且已披露。
+- **优先级**按「是否静默风险 / 是否阻断交付 / 触发面」排序，不按工作量。
+- 本 spec 是**母表**：具体实施方案在各自独立 spec（见 §5 引用），此处只定影响与取舍建议。
+
+## 1 逐项梳理（缺口 / 残差 / 影响 / 整改 / 验收）
+
+### 1.1 天正 TCH_ 二进制负载位级解码
+
+现状（main，tip `9825cfd`）：静态支持矩阵 **23 类**（`src/CadAgent.Core/Cad/Tarch/TchSupportMatrix.cs`；PR#73 合 `2be17d7`）。在途 `feat/tch-rectstair`（本地领先 main 27 提交，未推，PR#74 待授权）：矩阵 **37 类、未点亮类 0**，门禁 6008/0/47。
+
+| 编号 | 缺口/残差 | 影响 | 整改方案（建议） | 验收口径 |
+|---|---|---|---|---|
+| G1-1 | `feat/tch-rectstair`（37 类）未合 main；13 篇 spec/plan 在该分支 | **中**：main 仍 23 类，用户仍见「未解析」警示；与写回合 main 并列 | 整支最终审查 → 用户授权后按既有流程 `--admin --squash` 合并 | main 矩阵 37 条；全量门禁 ≥6008/0/47；elec-01 支持/未解析按 LightUp 口径 |
+| G1-2 | 1 点锚点类 View 不渲染（`PIPEFITTING`/`PIPEVALVE`/`FLANGE`/`EQUIPMENT`/`BLOCK_INSERT` 原生几何=点标记/块/焊缝） | **中**：视觉缺符号；锚点/文本已入场景，不误报 | 短期保持披露；中期与 G6-3 合并做符号化渲染（块/图例几何） | 若渲染，折线与 LightUp/SupportMatrix 计数同步 |
+| G1-3 | 侧梁 bit20/21 无标本命中（仅合成+反编译覆盖） | **低**：有合成用例，无真实样本 | 得标本后补标本用例；否则维持披露 | 标本用例或 external-deps spec 披露 |
+| G1-4 | 加密 `0x05` 墙 / `0x04` 洞口 fail-closed | **中**：旧版加密对象显示不完整；fail-closed 不误报 | 逆向成本高、ROI 低 → 维持 fail-closed + 显式披露 | 出现时如实报告（不静默） |
+| G1-5 | 未列名 5 类（文档未列名）无解码器 | **低**：占比小 | 先做 census 确认类名，再决定是否立单 | census 输出类名清单 |
+| G1-6 | Task9 写回缺口 → 写回切片承接；写回 P1 已合 main（`9825cfd`），但等长改写仅覆盖 `TCH_DIMENSION2` | **中**：可改写范围有限 | 写回 P2 起按类扩展（各自独立 spec，见写回 spec §4 不做项） | 按写回 spec §5 首期字段口径扩展并过门禁①②③ |
+
+### 1.2 ScaleContext 尺度自适应容差体系
+
+现状：已移植（MIT 源，`THIRD-PARTY-NOTICES.md`），`src/CadAgent.Core/Cad/ScaleContext.cs` 被 8 个源文件引用，接入 dim_audit 全链路 + SceneBuilder/BlockFingerprint/PolygonNormalizer；`RoundSig12` half-away 修正（`9bfed72`）。
+
+| 编号 | 缺口/残差 | 影响 | 整改方案（建议） | 验收口径 |
+|---|---|---|---|---|
+| G2-1 | Core/Data/View 约 185 处绝对容差字面量（`1e-6/1e-9/1e-12`）——多数是位流结构比较/浮点并列裁决，**不应**替换；待审清单：`Affine`、`ManualRoomGeometry`、`SheetModel`、`NativeLive BboxTolerance` | **低–中**：在非 1 图纸单位的图纸上，几何/比例相关处可能错判；触面为缩放/单位异常图纸 | 按清单逐个审 → 仅「几何/比例相关」处换 `ScaleContext`；结构比较保留字面量并写明理由 | 清单四项各有结论（改/不改+理由）；改处有前后等价性对照用例；全量门禁不变绿 |
+| G2-2 | 未盘点区域：Cli/Vision 等模块未评估缩放依赖 | **低**（未证明有风险） | 以 grep 清单化 + 逐项标注判定，作为后续小切片 | 清单落盘 + 结论 |
+
+### 1.3 写回保真门禁（writeback pipeline，自研非移植）
+
+现状：已合 main（PR#75 → squash `9825cfd`，含 ISTQB 修复 `fc39470`；本地 main 同步 `a2efb91`）。能力：整文件重写、identity + 等长改写（`TCH_DIMENSION2`）、门禁① 载荷级、门禁② 文档级（实体直方图/句柄/文本/对象层/字段指纹/类号表）、写前闸（写侧丢弃闸 + 类号校验 + 双向载荷检查）、门禁③ 真机（含句柄抽样对账）、交付入口强制注入门禁③ + `allowRegisteredLoss` 显式确认、内容级只读护栏。真机 Verified 仅 s3 标本；全量 5461/0/49。
+
+| 编号 | 缺口/残差 | 影响 | 整改方案（建议） | 验收口径 |
+|---|---|---|---|---|
+| G3-1 | 源类号 `<500` 或重复 → 写前闸 fail-closed（该类文件不可写回） | **低–中**：非法类表不写崩但写不了 | 维持 fail-closed + 披露；若遇真实文件再评估「最小重编号 + 载荷内嵌类号改写」（风险高，见写回 spec §14 方案 B） | 写前闸报错点名类号；不产出文件 |
+| G3-2 | 读取后新增的 VisualStyle 无直通捕获 → 登记放行（进 `outcome.Dropped`，门禁② **按类型**豁免，混合场景可能掩盖其它 VisualStyle 丢失） | **低**：正常写回路径不会出现（读取即捕获） | 改为**句柄级**豁免（仅豁免 `Dropped` 的句柄）而非类型级；补混合场景测试 | 有捕获+无捕获混合时，捕获项丢失必被门禁② 抓到 |
+| G3-3 | 字段指纹只覆盖 `DimensionAssociation`；其余对象为「类型+句柄+名称」存在性对账 | **低**：其它类仍能写（写侧有实现），但字段级保真未验证 | 每启用一个写侧对象类型，附带指纹（复用 `fieldFingerprint` 扩展点） | 新启用类有指纹用例 + 门禁 strict 通过 |
+| G3-4 | 门禁③ 句柄抽样上限 64（UnknownEntity 32 + 常规 32） | **低**：非全量逐句柄对账 | 按需上调上限或做分层抽样；成本换覆盖 | 抽样参数可调 + 对应单测 |
+| G3-5 | 直通对象只补 `XDictionary` 入队；reactor 引用对象仍由各自 owner 写 | **低**：与本波前行为一致 | 维持；若出现 reactor 归属孤儿再补 | 无新增静默丢失（门禁② 兜底） |
+| G3-6 | elec-tdbe-01/02 重复句柄 `Material` 写崩（写中 fail-closed） | **中**：2/4 标本不可写回 | 定位根因（读侧重复入队 vs 文件本身）→ 最小去重后过门禁①；只做诊断和 fail-closed 也是合规选项 | 原因取证 + 若能修则两标本 identity 通过 |
+| G3-7 | extra-notext（AC1018）含 `TableEntity=8` 被写侧丢 → 写前闸 HardReject（该类图不可写回） | **中**：AC1018 含 TableEntity 图不可写回 | 选项 a：补 `TableEntity` 写侧（读侧已有）；选项 b：明确不支持并维持 fail-closed | a：identity 过门禁；b：含该类图报因清楚、不产出文件 |
+| G3-8 | 表条目丢弃分支当前不可达 / notext `Layer −1` 根因未定位（现由门禁② 兜住） | **低** | 维持门禁② 兜底；若有真实触发再深挖 | 不出现无门禁兜底的静默丢失 |
+| G3-9 | 对象枚举基于 `_cadObjects`（无注册表遗漏兜底） | **低** | 视需要补显式表枚举兜底（成本中） | 枚举与表对比无遗漏 |
+| G3-10 | Shape 未在含 Shape 的真实标本验证（本语料 0 个） | **低** | 得标本后补测；否则披露 | 标本用例或披露 |
+| G3-11 | 门禁③ 真机 Verified 仅 s3 标本有证据 | **中**：交付门证据只覆盖一个标本/一种版本（AC1018） | 在干净窗口跑 s1（AC1027）与可写标本的 `WriteForDelivery` 取证并归档 | 至少 s1+s3 各一份 Verified 证据与产物 |
+| G3-12 | 写回 P2–P5 切片未做（flags 条件段 / CLI PlanPreview 接线 / 布局视口 / 可编辑字段范围） | **中**（范围外，各自独立 spec） | 按写回 spec §0 的边界，不在 P1 内做；按需立 spec | — |
+
+### 1.4 假尺寸审计（dim_audit）
+
+现状：已完成并合入 main（#63 `cecff8f`；后续 #65/#66 golden 重生成）。golden：s1 1746 段/锚 0/链 128、s3 903/903/锚 0/链 0、elec01 25/25/锚 0/链 0、elec02 428/0/锚 1/链 30。
+
+| 编号 | 缺口/残差 | 影响 | 整改方案（建议） | 验收口径 |
+|---|---|---|---|---|
+| G4-1 | main 上 `ff7cf14` 的「tarchDimension2 全 0」是另一窗口路线史存档，未按用户口径改写为「路线史 + 指向 #65 closure」 | **低**（文档一致性，不涉代码） | docs-only 改写该段（注明路线史 + 指向 `#65` §3.3.1 closure），不改代码/语义 | diff 仅文档；不改任何断言与 golden |
+
+### 1.5 SHX 矢量字体解码（cad-shx）
+
+现状：**未移植**。只有字体前置门（`DeepReadPreflight`/`DeepReadPolicy` 的 SHX 检查）+ AutoCAD 桥 + 字体替代映射（缺大字体→HZTXT、西文→simplex，8 项缺口已按此收口）。`shx_font.rs`（2333 行）未取，且 v12 已删档迁 AGPL，**v11.7.0 是唯一 MIT 版**。
+
+| 编号 | 缺口/残差 | 影响 | 整改方案（建议） | 验收口径 |
+|---|---|---|---|---|
+| G5-1 | 未移植 `shx_font.rs`（离线渲染/量字高不可用） | **中–高**（仅当脱离 AutoCAD 离线渲染/量字高时）；AutoCAD 桥在时低 | 有离线需求再立独立 spec：只从 v11.7.0 worktree 取码 + `THIRD-PARTY-NOTICES` 条目 | 字形对比 golden；内容抽取不受影响 |
+| G5-2 | 字体目录发现不全（缺 `C:\Tangent\TElecT20V5\sys` 与 `…\AutoCAD 2014\UserDataCache\Support`；需 `CADAGENT_FONT_PATHS` 补） | **中**：字体门误报缺、深读被关停 | 补 `DeepReadPreflight` 的搜索路径（含天正 SYS 与 UserDataCache），并保留 `CADAGENT_FONT_PATHS` 覆盖 | 5 标本字体门缺报减少；深读不再因缺字体被关 |
+| G5-3 | 8 项字体缺口靠替代映射（内容零影响、字形替代） | **低**（已披露） | 维持替代 + 披露；新缺字体按同规则 | 披露在字体门输出 |
+
+### 1.6 图框批量拆分 + 图签提取、符号算量、描边 OCR
+
+现状：已有 `SheetRegistryBuilder`（图框登记）、`SheetTiler`（幅面瓦片：图签瓦+密度格网）、`VisionReader`/`VisionCrossChecker`/`VisionScanMode`（VLM 视觉读图）、`BlockSymbolMatcher`/`BlockFingerprint`（符号匹配）、`LegendAccountingExtractor`（图例对账，按图签区 bbox）、`ArchRules` 的 `TitleBlock` 路由层。
+
+| 编号 | 缺口/残差 | 影响 | 整改方案（建议） | 验收口径 |
+|---|---|---|---|---|
+| G6-1 | **批量拆分导出 ✗**（`SheetTiler` 是读图瓦片，不是拆分导出；且导出源 working DXF 已丢 TCH 对象，export 不可直接接线） | **高**（用户点名缺口） | 分两步：① 先做「出图版」拆分（PDF/图片单页，复用渲染管线，低风险）；② DWG 级拆分待写回 P4（布局视口/实体重归属）后基于**源 DWG 读+写回**做 | ①：拆出 N 页与图框一一对应；②：TCH 对象守恒过写回门禁①②③ |
+| G6-2 | **图签结构化字段提取 ✗**（图名/图号/比例/日期/责任者无独立提取器） | **中**（下游缺结构化图签字段） | 基于 `TitleBlock` 路由区 + `SheetRegistryBuilder` + TCH_DRAWINGNAME/DRAWINGINDEX 文本，做定位+邻接字段抽取；缺字段给空不猜 | 5 标本图签字面值对照；缺字段输出空串/缺失标记 |
+| G6-3 | **符号算量**缺图例引导模板匹配（旋转/镜像/缩放不变）+ 碎片聚类 + 竞争分配去重（无 takeoff 模块） | **中**（算量/审计业务价值高） | 选项：取 v11.7.0 `symbol_takeoff.rs`（MIT，v12 大改 AGPL 不可取）移植，对接现有 `BlockSymbolMatcher`/`LegendAccountingExtractor`；或自研模板匹配 | 按图例定义统计实例数；与对账差异如实披露 |
+| G6-4 | **描边 OCR ✗**（全仓无 OCR；MinerU OCR 只用于规范 PDF，不用于图纸描边） | **低–中** | 不补本地 OCR；用既有 VLM 视觉管道（`VisionReader`/`VisionCrossChecker`）替代并披露 | 视觉扫描输出可追溯到 VLM 路径；不新增本地 OCR 依赖 |
+| G6-5 | 侧车未加载 / export 不可接线（CLI `LoadWithCensus` 不加载 TCH overlay 侧车 → 每次从源重建 6–12s；export 会放行静默丢 TCH 对象） | **中** | CLI 侧车加载（传 `persistedTch`）；export 需先有写回/保留 TCH（依赖 G6-1 ②） | CLI 侧车命中且源重建次数下降；export 仅 Green 放行且不丢对象 |
+
+## 2 影响评估汇总（按优先级）
+
+| 优先级 | 编号 | 事项 | 严重度 | 静默风险 | 阻断点 |
+|---|---|---|---|---|---|
+| P0 | G3-2 | VisualStyle 类型级豁免 → 改句柄级 | 低 | **有**（混合场景可掩盖其它丢失） | 无（域很窄） |
+| P0 | G5-2 | 字体目录发现不全 | 中 | 有（深读被关停） | 深读链 |
+| P0 | G3-11 | 真机 Verified 只 s3 | 中 | 无（门禁阻断） | 交付（多标本） |
+| P0 | G4-1 | 路线史文档改写 | 低 | 无 | 无 |
+| P0 | G2-1 | 四项容差清单审 | 低–中 | 有（单位异常图错判） | 几何/比例 |
+| P0 | G6-5 | CLI 侧车未加载 | 中 | 无（性能/多次源重建） | 性能 |
+| P1 | G1-1 | PR#74（37 类）合并 | 中 | 无 | 用户仍见未解析警示 |
+| P1 | G3-6 | 重复句柄 Material | 中 | 无（fail-closed） | 2/4 标本写回 |
+| P1 | G3-7 | AC1018 TableEntity 写侧缺失 | 中 | 无（写前闸 HardReject） | 该类图写回 |
+| P1 | G6-2 | 图签结构化字段 | 中 | 无 | 结构化图签 |
+| P1 | G6-3 | 符号算量模板匹配 | 中 | 无 | 算量能力 |
+| P2 | G6-1 | DWG 级批量拆分导出 | 高 | 无（需先写回 P4） | 产品缺口 |
+| P2 | G5-1 | SHX 移植 | 中–高 | 无 | 离线渲染 |
+| P2 | G1-4 | 加密 0x05/0x04 | 中 | 无（fail-closed） | 旧版加密对象 |
+| P2 | G3-12 | 写回 P2–P5 | 中 | — | 范围外 |
+
+（其余残差 G1-2/G1-3/G1-5/G1-6/G2-2/G3-1/G3-3/G3-4/G3-5/G3-8/G3-9/G3-10/G5-3/G6-4 保持披露或按需，见 §1 各行处置列。）
+
+## 3 整改路线（建议）
+
+1. **第一批（低风险、不改变架构）**：G3-2（句柄级豁免）、G5-2（字体目录）、G4-1（文档改写）、G3-11（s1 真机取证）、G2-1（四项清单审）、G6-5（CLI 侧车）。
+2. **第二批（需授权/中等）**：G1-1（PR#74 合并授权）、G3-6（Material 根因）、G3-7（TableEntity 写侧选项）、G6-2（图签字段）、G6-3（符号算量）。
+3. **第三批（大/高风险，各自独立立 spec）**：G6-1（DWG 级拆分导出，依赖写回 P4）、G5-1（SHX 移植）、G1-4（加密解码）、G3-12（写回 P2–P5）。
+4. 每批完成以「定向测试 + 全量门禁 + 证据归档」收口；涉及产品的改动遵守既有门禁与真机取证口径（见 `2026-12-30-tch-writeback-pipeline-design.md` §9/§15）。
+
+## 4 非目标与披露
+
+- 本 spec 不改任何产品代码/测试/golden；只定影响与取舍。
+- **不**把「保持披露」的残差冒充已修；G1-2/G1-3/G1-4/G1-5/G2-2/G3-1/G3-3/G3-4/G3-5/G3-8/G3-9/G3-10/G5-3/G6-4 在各自行处置列已写明。
+- **不**从 maiyulao v12+（AGPL）取任何代码；v11.7.0 是唯一 MIT 源（G5-1 / G6-3）。
+
+## 5 参考文档索引
+
+- TCH 类解码：`docs/superpowers/specs/2026-12-26-tch-remaining-classes-design.md`、`docs/superpowers/specs/2026-12-31-tch-*.md`（13 篇在 `feat/tch-rectstair`）、`src/CadAgent.Core/Cad/Tarch/TchSupportMatrix.cs`、`docs/superpowers/plans/2026-12-26-view-support-matrix-lightup.md`
+- ScaleContext：`src/CadAgent.Core/Cad/ScaleContext.cs`、`tests/CadAgent.Core.Tests/ScaleContextTests.cs`、`THIRD-PARTY-NOTICES.md`
+- 写回：`docs/superpowers/specs/2026-12-30-tch-writeback-pipeline-design.md` §12–§15、`docs/superpowers/plans/2026-12-30-tch-writeback-pipeline.md`、`outputs/tch-writeback-acceptance/hazards/report.md`（§9 残差收口波、§10 ISTQB 审查）
+- dim_audit：`docs/superpowers/specs/2026-12-24-dim-audit-design.md`、`docs/superpowers/plans/2026-12-24-dim-audit.md`、`outputs/dim-audit-acceptance/`
+- SHX / 字体：`outputs/maiyulao-cad-v1170-MIT-取码清单.md`、记忆 `reference-cad-fonts-deepread-env`、`maiyulao-mit-adoption`
+- 图框/图签/符号/OCR：`src/CadAgent.Data/Vision/SheetTiler.cs`、`src/CadAgent.Data/Sheets/SheetRegistryBuilder.cs`、`src/CadAgent.Data/Semantic/BlockSymbolMatcher.cs`、`src/CadAgent.Data/ArchInfo/LegendAccountingExtractor.cs`、记忆 `reference-mineru-pipeline`
