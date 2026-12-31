@@ -20,6 +20,8 @@ public class AcadReadNativeParamsTests : IDisposable
     private readonly Func<string, Process?> _origLauncher = AcadRuntime.ProcessLauncher;
     private readonly Func<string, object?> _origActive = AcadAttach.ActiveObjectResolver;
     private readonly Func<string[]> _origNames = VendorGuard.ProcessNames;
+    // T9：钉版本校验缝（注入「通过」保持确定性）。
+    private readonly Func<string, ProgIdValidation> _origValidator = AcadRuntime.ProgIdValidator;
     private readonly Func<string, Type?> _origProgId = AcadRuntime.ProgIdResolver;
     private readonly Func<Type, object?> _origCreate = AcadRuntime.CreateComInstance;
     private readonly int _origAttempts = AcadRuntime.StartupRetryAttempts;
@@ -27,6 +29,7 @@ public class AcadReadNativeParamsTests : IDisposable
 
     public AcadReadNativeParamsTests()
     {
+        AcadRuntime.ProgIdValidator = AcadProgIdSeam.Ok;
         // 守卫缝：本机 acad 进程存在与否不影响单测（真机守卫语义由 VendorGuard 自测覆盖）。
         VendorGuard.ProcessNames = () => Array.Empty<string>();
     }
@@ -40,6 +43,7 @@ public class AcadReadNativeParamsTests : IDisposable
         AcadRuntime.ProcessLauncher = _origLauncher;
         AcadAttach.ActiveObjectResolver = _origActive;
         VendorGuard.ProcessNames = _origNames;
+        AcadRuntime.ProgIdValidator = _origValidator;
         AcadRuntime.ProgIdResolver = _origProgId;
         AcadRuntime.CreateComInstance = _origCreate;
         AcadRuntime.StartupRetryAttempts = _origAttempts;

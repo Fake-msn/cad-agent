@@ -21,12 +21,15 @@ public class AcadDialogDismissTests : IDisposable
     private readonly Func<string, object?> _origActive = AcadAttach.ActiveObjectResolver;
     private readonly Func<string, int, object?> _origRot = AcadAttach.RotAttachByPid;
     private readonly Func<string[]> _origNames = VendorGuard.ProcessNames;
+    // T9：钉版本校验缝（注入「通过」保持确定性）。
+    private readonly Func<string, ProgIdValidation> _origValidator = AcadRuntime.ProgIdValidator;
     private readonly int _origAttempts = AcadRuntime.StartupRetryAttempts;
     private readonly TimeSpan _origDelay = AcadRuntime.StartupRetryDelay;
     private readonly TimeSpan _origDismissInterval = AcadRuntime.DialogDismissInterval;
 
     public AcadDialogDismissTests()
     {
+        AcadRuntime.ProgIdValidator = AcadProgIdSeam.Ok;
         // 守卫缝：本机 acad 进程存在与否不影响单测。
         VendorGuard.ProcessNames = () => Array.Empty<string>();
         // 默认关窗缝全部换成记录器：单测绝不投递真实 WM_CLOSE、绝不枚举真实窗口。
@@ -43,6 +46,7 @@ public class AcadDialogDismissTests : IDisposable
         AcadAttach.ActiveObjectResolver = _origActive;
         AcadAttach.RotAttachByPid = _origRot;
         VendorGuard.ProcessNames = _origNames;
+        AcadRuntime.ProgIdValidator = _origValidator;
         AcadRuntime.StartupRetryAttempts = _origAttempts;
         AcadRuntime.StartupRetryDelay = _origDelay;
         AcadRuntime.DialogDismissInterval = _origDismissInterval;

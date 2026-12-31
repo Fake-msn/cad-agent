@@ -1446,20 +1446,23 @@ public class TchLiveVerifierRealAutoCadTests
 /// <c>EnsureApp()</c>（<c>src/CadAgent.Adapters.Acad/AcadRuntime.cs:860/412</c>），
 /// **不走** <c>EnsureAppTArch</c>（故 <c>ProcessLauncher</c>/<c>CleanupTArchFailure</c>/
 /// <c>DefaultTarchProcessCleanup</c>（CloseMainWindow→Kill，<c>AcadRuntime.cs:736-808</c>）在本路径**不可达**）。</item>
-/// <item><c>EnsureApp</c> 第一步即 <c>VendorGuard.EnsureNoForeignInstance</c>（<c>AcadRuntime.cs:419</c> →
-/// <c>src/CadAgent.Core/Cad/VendorGuard.cs:18-29</c>）：存在任何 <c>acad</c> 进程时等待 10s 后**抛异常**，
-/// 即对既有实例**既不附着、也不启动、也不退出、也不杀死**；异常经 <c>Open</c> 上抛后由
+/// <item><c>EnsureApp</c> 第一步即 <c>VendorGuard.EnsureNoForeignInstance</c>（<c>AcadRuntime.cs</c> →
+/// <c>src/CadAgent.Core/Cad/VendorGuard.cs</c>）：**T9 起按归属处置**——<c>Own</c>（本工具残留）需
+/// 显式授权才清除、<c>Unknown</c>（无窗口且未登记，可能是另一任务派发）轮询等待至超时、
+/// <c>UserSession</c> **立即**抛可区分异常且**不代为关闭**。旧口径「存在任何 acad 进程即等 10s 后抛
+/// 同一句文案」已被用户判定为不可接受的标准降低。异常经 <c>Open</c> 上抛后由
 /// <c>TchLiveVerifier.Verify</c> 收成 <c>Blocked</c>（<c>TchLiveVerifier.cs:196-201</c>）。</item>
-/// <item>守卫通过（干净窗口）时 <c>Activator.CreateInstance</c>（<c>AcadRuntime.cs:424</c>）**启动新实例**；
-/// 收尾 <c>AcadRuntime.Dispose</c>（<c>AcadRuntime.cs:2361-2393</c>）对本方实例 <c>Quit</c> 并
-/// <c>VendorGuard.WaitForProcessExit</c>（只等不杀）。</item>
-/// <item>**残留风险（必须披露）**：守卫检查与 <c>CreateInstance</c> 之间存在竞态窗口
-/// （<c>AcadRuntime.cs:419→424</c>；<c>AcadProbe.cs:31→41</c>）。若窗口内出现他方 acad 进程，
-/// COM 激活可能返回**既有实例**，随后 <c>AcadProbe</c> 的 <c>app.Quit()</c>（<c>AcadProbe.cs:56/71</c>）
-/// 或 <c>AcadRuntime.Dispose</c> 的 <c>_app?.Quit()</c>（<c>AcadRuntime.cs:2380</c>）就会**退出既有实例**，
-/// 与本机纪律「只附着、不退出既有实例」冲突。故本 harness 增加**既有实例前置拒绝**
-/// （<c>TchLiveS1DeliveryEvidence.ExistingAcadInstance</c>，只读进程枚举）：检出即落「未取证」并 Skip，
-/// 不进入 <c>AcadProbe</c>。**仍需用户确认项**：执行前必须先关闭 AutoCAD 2017（PID 25656）。</item>
+/// <item>守卫通过（干净窗口）时 <c>Activator.CreateInstance</c> **启动新实例**；
+/// 收尾 <c>AcadRuntime.Dispose</c> 对本方实例 <c>Quit</c> 并 <c>VendorGuard.WaitForProcessExit</c>
+/// （**T9 起返回 bool**，超时未退出即 <c>OwnInstanceStopped=false</c> 且保留启动登记；只等不杀）。</item>
+/// <item>**残留风险（必须披露）**：守卫检查与 <c>CreateInstance</c> 之间存在竞态窗口。
+/// 若窗口内出现他方 acad 进程，COM 激活可能返回**既有实例**，随后 <c>AcadProbe</c> 的 <c>app.Quit()</c>
+/// 或 <c>AcadRuntime.Dispose</c> 的 <c>_app?.Quit()</c> 就会**退出既有实例**，
+/// 与本机纪律「只附着、不退出既有实例」冲突。故本 harness 在进入 <c>AcadProbe</c> 之前先做
+/// **归属判定**（<c>TchLiveS1DeliveryEvidence.DecideExistingInstances</c> / <c>WaitForCleanInstanceOrDecide</c>，
+/// 与产品同一套 <c>VendorGuard.ScanInstances</c> 分类，只读）：<c>UserSession</c>/<c>Own</c>/枚举失败
+/// → 落「未取证」并 Skip；<c>Unknown</c> → 轮询等待至超时。**T9 起不再「检出既有实例即拒绝」**，
+/// 也不因「有 CAD 进程」静默跳过——每一类都落如实结论。</item>
 /// <item>只读面：<c>AcadLiveSession.ProcessId</c>（<c>TchLiveVerifier.cs:429-469</c>）与修复框探针
 /// <c>AcadWindows.WindowsOfProcess</c>（EnumWindows + GetWindowTextW）**只读**；
 /// 发 WM_CLOSE 的 <c>AcadWindows.DismissDialogs</c> 在本路径不可达（<c>_launchedProc</c> 为 null → PID 0 早退）。</item>
@@ -1488,13 +1491,15 @@ internal static class TchLiveS1DeliveryHarness
             return;
         }
 
-        // ② 既有 AutoCAD 实例前置拒绝（R-B）：只读进程枚举；检出即拒绝本轮，不进入 AcadProbe。
-        if (TchLiveS1DeliveryEvidence.ExistingAcadInstance(out string existingDetail))
+        // ② 既有 AutoCAD 实例**归属判定**（T9：不再「检出既有实例即拒绝」）。
+        //    与产品同一套归属分类（VendorGuard.ScanInstances）：UserSession → 立即如实报告且不代为关闭；
+        //    Own（本工具残留）→ 未获显式授权不代为清除；Unknown（可能是另一任务派发）→ 轮询等待至超时。
+        //    任何一类未消失都落「未取证」并 Skip——**不得**静默跳过，也**不得**写成通过。
+        TchLiveS1DeliveryEvidence.ExistingInstanceDecision decision =
+            TchLiveS1DeliveryEvidence.WaitForCleanInstanceOrDecide();
+        if (decision.MustStop)
         {
-            string why =
-                $"检测到既有 AutoCAD 进程（{existingDetail}）：本 harness 拒绝执行——"
-                + "真机路径在守卫竞态窗口内可能附着并 Quit 既有实例（与「只附着、不退出既有实例」纪律冲突），"
-                + "须先关闭 AutoCAD 后再授权执行";
+            string why = decision.Reason;
             TchLiveS1DeliveryEvidence.WriteNotTaken(dir, why);
             Skip.If(true, why);
             return;
@@ -1644,45 +1649,71 @@ internal static class TchLiveS1DeliveryEvidence
     }
 
     /// <summary>
-    /// 既有 AutoCAD 实例前置检查（**只读进程枚举**：不附着、不启动、不结束任何进程）。
-    /// 本机纪律是「只附着、不退出既有实例」，而真机路径在守卫竞态窗口内存在附着并 Quit 既有实例的可能
-    /// （见 <see cref="TchLiveS1DeliveryHarness"/> 的 R-B 说明），故本 harness 一旦检出既有 acad 进程
-    /// 即拒绝执行本轮。枚举失败按 fail-closed 视为「有既有实例」（无法证明干净窗口即不执行）。
+    /// 既有实例处置结论（纯数据）。<see cref="Retryable"/>=true 仅用于 <c>Unknown</c>
+    /// （可能是另一任务派发）——调用方据此**轮询等待**而不是立即停手。
     /// </summary>
-    public static bool ExistingAcadInstance(out string detail)
-    {
-        try
-        {
-            System.Diagnostics.Process[] procs =
-                System.Diagnostics.Process.GetProcessesByName(VendorProfiles.Acad.ProcessName);
-            try
-            {
-                if (procs.Length == 0)
-                {
-                    detail = "无";
-                    return false;
-                }
+    public sealed record ExistingInstanceDecision(bool MustStop, bool Retryable, string Reason);
 
-                var pids = new List<string>();
-                foreach (System.Diagnostics.Process p in procs)
-                {
-                    try { pids.Add(p.Id.ToString()); } catch { pids.Add("?"); }
-                }
-                detail = $"PID {string.Join(",", pids)}";
-                return true;
-            }
-            finally
-            {
-                foreach (System.Diagnostics.Process p in procs)
-                {
-                    try { p.Dispose(); } catch { /* best-effort */ }
-                }
-            }
-        }
-        catch (Exception ex)
+    /// <summary>
+    /// 既有 AutoCAD 实例的**归属判定**（纯函数：只看一次只读扫描结论，不启动/附着/关闭/杀死任何进程）。
+    /// <list type="bullet">
+    /// <item>无实例 → 放行。</item>
+    /// <item>枚举失败 → fail-closed 停手（无法证明干净窗口）。</item>
+    /// <item><c>UserSession</c> → **立即**停手并如实报告「用户会话在场，未代为关闭」。</item>
+    /// <item><c>Own</c>（本工具残留）→ 停手并如实报告「未获显式授权，本轮不代为清除」。</item>
+    /// <item><c>Unknown</c>（无可见窗口且未登记，可能是另一任务派发）→ 可重试，由调用方轮询等待。</item>
+    /// </list>
+    /// </summary>
+    public static ExistingInstanceDecision DecideExistingInstances(VendorInstanceScan scan)
+    {
+        if (scan.EnumerationFailed)
+            return new ExistingInstanceDecision(true, false,
+                $"未取证（实例枚举失败，无法证明干净窗口，fail-closed 不执行）：{scan.Error}");
+
+        if (!scan.HasAny)
+            return new ExistingInstanceDecision(false, false, "无既有 AutoCAD 实例");
+
+        if (scan.Has(VendorInstanceOwnership.UserSession))
+            return new ExistingInstanceDecision(true, false,
+                $"未取证（用户会话在场，未代为关闭）：{DescribeInstances(scan, VendorInstanceOwnership.UserSession)}");
+
+        if (scan.Has(VendorInstanceOwnership.Own))
+            return new ExistingInstanceDecision(true, false,
+                "未取证（本工具残留实例在场，未获显式授权，本轮不代为清除）："
+                + DescribeInstances(scan, VendorInstanceOwnership.Own));
+
+        return new ExistingInstanceDecision(true, true,
+            "未取证（无可见窗口且未登记的实例在场，可能是另一任务派发）："
+            + DescribeInstances(scan, VendorInstanceOwnership.Unknown));
+    }
+
+    private static string DescribeInstances(VendorInstanceScan scan, VendorInstanceOwnership ownership)
+    {
+        var parts = scan.Instances
+            .Where(i => i.Ownership == ownership)
+            .Select(i => $"PID={i.Pid}"
+                + (i.StartTimeUtc is DateTime t ? $"，启动时间={t:yyyy-MM-dd HH:mm:ss}Z" : "，启动时间不可读")
+                + (i.HasVisibleWindow ? $"，窗口标题=\"{i.WindowTitle}\"" : "，无可见窗口"));
+        return string.Join("；", parts);
+    }
+
+    /// <summary>
+    /// 轮询等待至干净窗口或得出停手结论（**只读扫描**：不启动/附着/关闭/杀死任何进程）。
+    /// <c>Unknown</c> 按 <see cref="VendorGuard.GuardWait"/> 有界轮询；<c>UserSession</c>/<c>Own</c>/
+    /// 枚举失败**立即**返回（等也不会变，且绝不代为关闭）。
+    /// </summary>
+    public static ExistingInstanceDecision WaitForCleanInstanceOrDecide()
+    {
+        var deadline = DateTime.UtcNow + VendorGuard.GuardWait;
+        while (true)
         {
-            detail = $"进程枚举失败（{ex.GetType().Name}: {ex.Message}）——无法证明干净窗口，按 fail-closed 拒绝执行";
-            return true;
+            ExistingInstanceDecision decision = DecideExistingInstances(
+                VendorGuard.ScanInstances(VendorProfiles.Acad));
+            if (!decision.MustStop || !decision.Retryable)
+                return decision;
+            if (DateTime.UtcNow >= deadline)
+                return decision with { Retryable = false, Reason = decision.Reason + $"（已轮询等待 {VendorGuard.GuardWait} 仍未消失）" };
+            Thread.Sleep(VendorGuard.PollInterval);
         }
     }
 

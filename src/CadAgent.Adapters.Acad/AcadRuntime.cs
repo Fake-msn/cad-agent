@@ -69,6 +69,16 @@ public sealed partial class AcadRuntime : ICadRuntime
     internal static Func<string, Type?> ProgIdResolver = Type.GetTypeFromProgID;
     internal static Func<Type, object?> CreateComInstance = t => Activator.CreateInstance(t);
 
+    // T9（R20）：ProgID 钉版本**只读**校验缝。默认读 HKCR：ProgID → CLSID → LocalServer32，
+    // 要求 LocalServer32 含 Profile.ExpectedLocalServerMarker（AutoCAD 2017）。
+    // 只读注册表、不激活 COM、不启动进程。单元测试注入通过/失败结论以保持确定性。
+    internal static Func<string, ProgIdValidation> ProgIdValidator =
+        progId => VendorProgIdRegistry.Validate(progId, Profile.ExpectedLocalServerMarker);
+
+    // T9：本方启动登记（Own 归属依据）。登记文件在 %LOCALAPPDATA%\CadAgent\instances\，
+    // **在仓库之外**（结构上不可能入库）。登记失败降级为「未登记」→ 后续按 Unknown 轮询（安全侧）。
+    private readonly List<int> _registeredPids = new();
+
     // 切片A §4.1：天正 profile 感知启动的 exe 启动缝（测试注入；单元测试不得拉起真机）。
     // T10 真机核定收紧（2026-11-25）：原假定「安装 AutoCAD 2014 的真机环境 PATH 可解析
     // acad.exe」**实证失败**——Workstation 安装不写 PATH，裸 Process.Start("acad.exe")
@@ -417,8 +427,8 @@ public sealed partial class AcadRuntime : ICadRuntime
             // （CreateComInstance→LocalServer32），其子进程同样快照本环境变量。
             EnsureChannelDir();
             VendorGuard.EnsureNoForeignInstance(Profile);
-            var type = ProgIdResolver(Profile.ProgId)
-                ?? throw new CadRuntimeException($"AutoCAD COM 未注册: {Profile.ProgId}");
+            HashSet<int> beforePids = SnapshotInstancePids();
+            Type type = ResolveLaunchType(out string progId);
             try
             {
                 _app = CreateComInstance(type)
@@ -426,12 +436,99 @@ public sealed partial class AcadRuntime : ICadRuntime
             }
             catch (Exception ex) when (ex is not CadRuntimeException)
             {
-                throw new CadRuntimeException(
-                    $"AutoCAD COM 激活失败（ProgID 可能为孤儿注册，无 LocalServer32）: {ex.Message}", ex);
+                throw ClassifyActivationFailure(progId, ex);
             }
             SetVisibleStartupReady();
+            RegisterOwnInstances(beforePids, "acad-com");
         }
         return _app;
+    }
+
+    /// <summary>
+    /// T9（R20）：解析**钉版本** ProgID 并做只读校验。
+    /// 顺序：钉版本 ProgID →（未注册时）无版本兜底 ProgID → 未注册即响亮拒绝 →
+    /// 只读校验 CLSID→LocalServer32（孤儿注册 / 版本不符 / 读取失败各有独立文案）。
+    /// </summary>
+    private Type ResolveLaunchType(out string progId)
+    {
+        progId = Profile.ProgId;
+        Type? type = ProgIdResolver(progId);
+        if (type == null && !string.IsNullOrWhiteSpace(Profile.FallbackProgId))
+        {
+            progId = Profile.FallbackProgId!;
+            type = ProgIdResolver(progId);
+        }
+        if (type == null)
+            throw new CadRuntimeException(
+                $"AutoCAD COM 未注册: {Profile.ProgId}" +
+                (string.IsNullOrWhiteSpace(Profile.FallbackProgId) ? "" : $"（兜底 {Profile.FallbackProgId} 亦未注册）"));
+
+        ProgIdValidation validation = ProgIdValidator(progId);
+        if (!validation.Ok)
+            throw new CadRuntimeException($"AutoCAD ProgID 钉版本校验失败（{validation.Problem}）：{validation.Message}");
+        return type;
+    }
+
+    /// <summary>
+    /// T9（逐条口径 5）：激活失败**三类可区分**，不得一律猜「孤儿注册」。
+    /// ① 已有实例拒绝接收呼叫（0x80010001 RPC_E_CALL_REJECTED / 0x8001010A）；
+    /// ② 孤儿注册（ProgID 有 CLSID 但无 LocalServer32）；
+    /// ③ 其它激活失败。
+    /// </summary>
+    private static CadRuntimeException ClassifyActivationFailure(string progId, Exception ex)
+    {
+        if (IsBusyRejection(ex))
+            return new CadRuntimeException(
+                $"AutoCAD 已有实例拒绝接收呼叫（0x80010001 RPC_E_CALL_REJECTED / 0x8001010A RPC_E_SERVERCALL_RETRYLATER）：" +
+                $"ProgID {progId}。通常是既有实例处于启动/模态框状态——本机 ProgID 注册正常（有 LocalServer32），" +
+                "**不是**注册缺失类问题；请先按归属处置既有实例（VendorGuard）后重试。", ex);
+
+        ProgIdRegistration registration = VendorProgIdRegistry.Read(progId);
+        if (registration.Registered && string.IsNullOrWhiteSpace(registration.LocalServer32))
+            return new CadRuntimeException(
+                $"AutoCAD ProgID {progId} 为孤儿注册（CLSID {registration.Clsid} 无 LocalServer32）: {ex.Message}", ex);
+
+        return new CadRuntimeException(
+            $"AutoCAD COM 激活失败（其它原因；本机 ProgID 注册正常、有 LocalServer32）: {ex.Message}", ex);
+    }
+
+    // ---- T9：本方实例启动登记（Own 归属依据） ----
+
+    private static HashSet<int> SnapshotInstancePids()
+    {
+        var pids = new HashSet<int>();
+        try
+        {
+            if (!VendorGuard.AnyInstanceRunning(Profile)) return pids;   // 快路径：无本厂商进程即不枚举
+            foreach (VendorInstanceInfo info in VendorGuard.ScanInstances(Profile).Instances)
+                if (info.Pid > 0) pids.Add(info.Pid);
+        }
+        catch { /* 快照失败 → 空集（登记可能多记，保守侧） */ }
+        return pids;
+    }
+
+    private void RegisterOwnInstances(HashSet<int> beforePids, string purpose)
+    {
+        try
+        {
+            if (!VendorGuard.AnyInstanceRunning(Profile)) return;
+            foreach (VendorInstanceInfo info in VendorGuard.ScanInstances(Profile).Instances)
+            {
+                if (info.Pid <= 0 || beforePids.Contains(info.Pid)) continue;
+                VendorInstanceRegistry.Register(Profile.ProcessName, info.Pid, info.StartTimeUtc, purpose);
+                if (!_registeredPids.Contains(info.Pid)) _registeredPids.Add(info.Pid);
+            }
+        }
+        catch { /* 登记失败降级为未登记（后续按 Unknown 轮询），安全侧失败 */ }
+    }
+
+    private void UnregisterOwnInstances()
+    {
+        foreach (int pid in _registeredPids)
+        {
+            try { VendorInstanceRegistry.Unregister(Profile.ProcessName, pid); } catch { /* best-effort */ }
+        }
+        _registeredPids.Clear();
     }
 
     // 启动窗口拒绝重试：仅对 RPC_E_CALL_REJECTED/RPC_E_SERVERCALL_RETRYLATER 重试，
@@ -483,6 +580,12 @@ public sealed partial class AcadRuntime : ICadRuntime
         // 通道目录须先于 /p 启动确定（复审 F1）：子进程只在启动时快照该环境变量。
         EnsureChannelDir();
         VendorGuard.EnsureNoForeignInstance(Profile);
+        // T9（R20）：ROT 附着按 Profile.ProgId 解析 CLSID，启动前必须过**只读**钉版本校验
+        //（本机同时注册 2014/2017/孤儿 2025，无版本 ProgID 会漂移）。
+        ProgIdValidation pinned = ProgIdValidator(Profile.ProgId);
+        if (!pinned.Ok)
+            throw new CadRuntimeException($"AutoCAD ProgID 钉版本校验失败（{pinned.Problem}）：{pinned.Message}");
+        HashSet<int> beforePids = SnapshotInstancePids();
         Process? proc = null;
         Timer? dismissal = null;   // 关窗节拍句柄：finally 必 dispose（不遗留线程/回调）
         int processId = 0;
@@ -513,6 +616,7 @@ public sealed partial class AcadRuntime : ICadRuntime
             };
             _app = AttachWithOwnershipRetry(proc, processId, pidPhaseAbort, deadlineAbort, budget);
             WaitTArchGate1();
+            RegisterOwnInstances(beforePids, "acad-tarch:" + profileName);
             return _app;
         }
         // M1（微修复波E）：此处不再有 `catch (RotFilterExhaustedException)`——该类型只在
@@ -2358,6 +2462,13 @@ public sealed partial class AcadRuntime : ICadRuntime
         { throw new CadRuntimeException($"EXPLODE_REPLACE 失败: {ex.Message}", ex); }
     });
 
+    /// <summary>
+    /// T9（逐条口径 1）：最近一次 <see cref="Dispose"/> 收尾是否**确认**本方实例已全部退出。
+    /// false＝<see cref="VendorGuard.WaitForProcessExit"/> 超时仍有进程——**不得**当作已停止。
+    /// 未曾启动实例即 Dispose 时保持默认 true。
+    /// </summary>
+    public bool OwnInstanceStopped { get; private set; } = true;
+
     public void Dispose()
     {
         if (_disposed) return;
@@ -2385,7 +2496,11 @@ public sealed partial class AcadRuntime : ICadRuntime
         _queue.CompleteAdding();
         _staThread.Join(TimeSpan.FromSeconds(10));
         // Quit 返回≠进程退出：CUIX 回写发生在退出尾段（PR#17 机制，厂商无关）。
-        VendorGuard.WaitForProcessExit(Profile, VendorGuard.ExitWait);
+        // T9（逐条口径 1）：等待结果必须**如实反映**——超时仍有进程时 OwnInstanceStopped=false，
+        // 且**保留启动登记**（下次按 Own 处置，可在显式授权下清除），绝不静默当已停止。
+        OwnInstanceStopped = VendorGuard.WaitForProcessExit(Profile, VendorGuard.ExitWait);
+        if (OwnInstanceStopped)
+            UnregisterOwnInstances();
         // M1（复审修复波）：通道收尾**必须**在进程退出之后——桥进程可能仍持通道目录句柄，
         // 先删目录会与退出尾段竞态（删除失败残留/孤儿写回）。最后一个对象也随之退出：
         // 实例销毁=桥会话结束，故删目录与还原环境变量固定收在退出等待之后。

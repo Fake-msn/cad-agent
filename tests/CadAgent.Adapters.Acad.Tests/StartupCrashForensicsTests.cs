@@ -19,11 +19,14 @@ public class StartupCrashForensicsTests : IDisposable
     private readonly Func<Process, bool> _origProcExited = AcadRuntime.ProcExitedReader;
     private readonly Func<Process, bool> _origCleanup = AcadRuntime.TarchProcessCleanup;
     private readonly Func<string[]> _origNames = VendorGuard.ProcessNames;
+    // T9：钉版本校验缝（注入「通过」保持确定性）。
+    private readonly Func<string, ProgIdValidation> _origValidator = AcadRuntime.ProgIdValidator;
     private readonly Func<int, AcadWindows.TopLevelWindow[]> _origWindows = AcadWindows.WindowsOfProcess;
     private readonly Action<IntPtr> _origClose = AcadWindows.CloseWindow;
 
     public StartupCrashForensicsTests()
     {
+        AcadRuntime.ProgIdValidator = AcadProgIdSeam.Ok;
         VendorGuard.ProcessNames = () => Array.Empty<string>();
         AcadWindows.WindowsOfProcess = _ => Array.Empty<AcadWindows.TopLevelWindow>();
         AcadWindows.CloseWindow = _ => { };
@@ -38,6 +41,7 @@ public class StartupCrashForensicsTests : IDisposable
         AcadRuntime.ProcExitedReader = _origProcExited;
         AcadRuntime.TarchProcessCleanup = _origCleanup;
         VendorGuard.ProcessNames = _origNames;
+        AcadRuntime.ProgIdValidator = _origValidator;
         AcadWindows.WindowsOfProcess = _origWindows;
         AcadWindows.CloseWindow = _origClose;
     }

@@ -76,6 +76,8 @@ public class EnsureAppTArchTests : IDisposable
     private readonly Func<string, Process?> _origLauncher = AcadRuntime.ProcessLauncher;
     private readonly Func<string, object?> _origActive = AcadAttach.ActiveObjectResolver;
     private readonly Func<string[]> _origNames = VendorGuard.ProcessNames;
+    // T9：钉版本校验缝（注入「通过」保持确定性）。
+    private readonly Func<string, ProgIdValidation> _origValidator = AcadRuntime.ProgIdValidator;
     private readonly Func<Process, bool> _origCleanup = AcadRuntime.TarchProcessCleanup;
     private readonly Func<dynamic, Process, bool> _origOwnership = AcadRuntime.OwnershipMatches;
     private readonly int _origAttempts = AcadRuntime.StartupRetryAttempts;
@@ -86,6 +88,7 @@ public class EnsureAppTArchTests : IDisposable
     {
         // 守卫缝：本机 acad 进程存在与否不影响单测（真机守卫语义由 VendorGuard 自测覆盖）。
         VendorGuard.ProcessNames = () => Array.Empty<string>();
+        AcadRuntime.ProgIdValidator = AcadProgIdSeam.Ok;
     }
 
     public void Dispose()
@@ -95,6 +98,7 @@ public class EnsureAppTArchTests : IDisposable
         AcadRuntime.ProcessLauncher = _origLauncher;
         AcadAttach.ActiveObjectResolver = _origActive;
         VendorGuard.ProcessNames = _origNames;
+        AcadRuntime.ProgIdValidator = _origValidator;
         AcadRuntime.TarchProcessCleanup = _origCleanup;
         AcadRuntime.OwnershipMatches = _origOwnership;
         AcadRuntime.StartupRetryAttempts = _origAttempts;

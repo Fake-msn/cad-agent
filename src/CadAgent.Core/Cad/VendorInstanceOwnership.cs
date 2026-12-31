@@ -1,0 +1,198 @@
+using System.Text;
+using System.Text.Json;
+
+namespace CadAgent.Core.Cad;
+
+/// <summary>
+/// 实例归属分类（T9，2027-01-01 用户裁定）。
+/// <list type="bullet">
+/// <item><c>Own</c>——命中本工具启动登记（登记进程＝本进程，或登记进程已不在）；</item>
+/// <item><c>UserSession</c>——有可见主窗口（用户在用）；</item>
+/// <item><c>Unknown</c>——无可见窗口且未登记（可能是另一任务派发 / 不可判定）。</item>
+/// </list>
+/// 判定优先级固定为 <c>Own → UserSession → Unknown</c>：登记命中即本工具残留；
+/// 未登记但有可见窗口即用户会话；其余一律 <c>Unknown</c>（**fail-closed**：不可判定绝不判成可清除）。
+/// </summary>
+public enum VendorInstanceOwnership
+{
+    Own,
+    UserSession,
+    Unknown,
+}
+
+/// <summary>只读进程快照（PID / 启动时间 / 是否有可见主窗口 / 窗口标题）。</summary>
+public sealed record VendorProcessSnapshot(int Pid, DateTime? StartTimeUtc, bool HasVisibleWindow, string? WindowTitle);
+
+/// <summary>带归属结论的只读实例事实。</summary>
+public sealed record VendorInstanceInfo(
+    int Pid,
+    DateTime? StartTimeUtc,
+    bool HasVisibleWindow,
+    string? WindowTitle,
+    VendorInstanceOwnership Ownership);
+
+/// <summary>
+/// 一次只读实例扫描的结论。<see cref="EnumerationFailed"/>=true 时 <see cref="Instances"/>
+/// 含**一条合成的 <c>Unknown</c> 项**（fail-closed：无法证明干净即不得当"无实例"放行，
+/// 也不得抛异常掩盖）。
+/// </summary>
+public sealed record VendorInstanceScan(bool EnumerationFailed, string? Error, IReadOnlyList<VendorInstanceInfo> Instances)
+{
+    public static VendorInstanceScan Empty { get; } = new(false, null, Array.Empty<VendorInstanceInfo>());
+
+    public bool HasAny => Instances.Count > 0;
+
+    public bool Has(VendorInstanceOwnership ownership) => Instances.Any(i => i.Ownership == ownership);
+}
+
+/// <summary>
+/// 本工具启动登记项：<c>{Pid, StartTime, 用途, 记录时间}</c> + 登记进程 PID
+/// （后者用于区分「本工具残留」与「另一任务派发」——登记进程仍活着且不是本进程时，
+/// 该实例属于正在跑的另一个任务，**不得**判为本工具残留）。
+/// </summary>
+public sealed record VendorLaunchRecord(
+    int Pid,
+    DateTime? StartTimeUtc,
+    string Purpose,
+    DateTime RecordedAtUtc,
+    int OwnerProcessId);
+
+/// <summary>
+/// 启动登记（工具自己启动实例时记录；正常收尾后移除）。
+/// <para/>
+/// 存放位置：默认 <c>%LOCALAPPDATA%\CadAgent\instances\&lt;进程名&gt;.json</c>——
+/// **在仓库之外**，结构上不可能入库（且 <c>outputs/</c> 亦已 gitignore）。
+/// 读写一律 best-effort：登记读失败 → 空表（**fail-closed**：不得判 Own，即绝不会被清除）；
+/// 登记写失败 → 静默降级为"未登记"（后续按 Unknown 轮询等待，安全侧失败）。
+/// </para>
+/// </summary>
+public static class VendorInstanceRegistry
+{
+    /// <summary>登记目录缝（测试注入临时目录，绝不写用户真实目录）。</summary>
+    internal static Func<string> PathProvider = DefaultDirectory;
+
+    private static string DefaultDirectory()
+    {
+        string root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrWhiteSpace(root)) root = Path.GetTempPath();
+        return Path.Combine(root, "CadAgent", "instances");
+    }
+
+    /// <summary>某进程名的登记文件路径（internal：测试据此落损坏夹具）。</summary>
+    internal static string FilePathFor(string processName)
+    {
+        var sb = new StringBuilder();
+        foreach (char c in processName ?? "unknown")
+            sb.Append(char.IsLetterOrDigit(c) || c == '.' || c == '-' || c == '_' ? c : '_');
+        return Path.Combine(PathProvider(), sb.ToString() + ".json");
+    }
+
+    private sealed record Dto(int Pid, DateTime? StartTimeUtc, string? Purpose, DateTime RecordedAtUtc, int OwnerProcessId);
+
+    /// <summary>读登记（绝不抛；文件缺失/损坏/不可读一律返回空表）。</summary>
+    public static IReadOnlyList<VendorLaunchRecord> Read(string processName)
+    {
+        try
+        {
+            string path = FilePathFor(processName);
+            if (!File.Exists(path)) return Array.Empty<VendorLaunchRecord>();
+            var dtos = JsonSerializer.Deserialize<List<Dto>>(File.ReadAllText(path));
+            if (dtos == null) return Array.Empty<VendorLaunchRecord>();
+            return dtos
+                .Select(d => new VendorLaunchRecord(d.Pid, d.StartTimeUtc, d.Purpose ?? string.Empty, d.RecordedAtUtc, d.OwnerProcessId))
+                .ToArray();
+        }
+        catch
+        {
+            // 读失败不得判 Own（fail-closed）：返回空表 → 该实例按 UserSession/Unknown 处置，绝不会被清除。
+            return Array.Empty<VendorLaunchRecord>();
+        }
+    }
+
+    /// <summary>登记本工具启动的实例（同 PID 覆盖旧记录）。写失败不抛（降级为未登记）。</summary>
+    public static void Register(string processName, int pid, DateTime? startTimeUtc, string purpose)
+    {
+        try
+        {
+            var list = new List<VendorLaunchRecord>(Read(processName));
+            list.RemoveAll(r => r.Pid == pid);
+            list.Add(new VendorLaunchRecord(pid, startTimeUtc, purpose ?? string.Empty, DateTime.UtcNow, Environment.ProcessId));
+            Write(processName, list);
+        }
+        catch
+        {
+            // 登记失败 → 该实例后续按 Unknown 处置（轮询等待），安全侧失败。
+        }
+    }
+
+    /// <summary>移除登记（正常收尾）。返回是否确有记录被移除。</summary>
+    public static bool Unregister(string processName, int pid)
+    {
+        try
+        {
+            var list = new List<VendorLaunchRecord>(Read(processName));
+            int removed = list.RemoveAll(r => r.Pid == pid);
+            if (removed == 0) return false;
+            Write(processName, list);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void Write(string processName, IReadOnlyList<VendorLaunchRecord> records)
+    {
+        string path = FilePathFor(processName);
+        string? dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        var dtos = records
+            .Select(r => new Dto(r.Pid, r.StartTimeUtc, r.Purpose, r.RecordedAtUtc, r.OwnerProcessId))
+            .ToList();
+        File.WriteAllText(path, JsonSerializer.Serialize(dtos));
+    }
+}
+
+/// <summary>
+/// 归属分类（纯函数；枚举/存活/登记全部经缝注入，单元测试不触碰真实进程表）。
+/// </summary>
+public static class VendorInstanceOwnershipClassifier
+{
+    /// <summary>登记读取缝（默认走 <see cref="VendorInstanceRegistry.Read"/>）。</summary>
+    internal static Func<string, IReadOnlyList<VendorLaunchRecord>> RecordsReader = VendorInstanceRegistry.Read;
+
+    /// <summary>启动时间一致性（±1s 容差；任一侧不可读即**不**一致 → 不得判 Own）。</summary>
+    internal static bool StartTimeMatches(DateTime? a, DateTime? b)
+    {
+        if (a is null || b is null) return false;
+        return (a.Value.ToUniversalTime() - b.Value.ToUniversalTime()).Duration() <= TimeSpan.FromSeconds(1);
+    }
+
+    /// <summary>
+    /// 分类一个只读快照。判定优先级 <c>Own → UserSession → Unknown</c>。
+    /// </summary>
+    public static VendorInstanceOwnership Classify(
+        VendorProcessSnapshot snapshot,
+        IReadOnlyList<VendorLaunchRecord>? records,
+        int currentProcessId,
+        Func<int, bool> ownerProcessAlive)
+    {
+        if (records != null)
+        {
+            foreach (VendorLaunchRecord record in records)
+            {
+                if (record.Pid != snapshot.Pid) continue;
+                if (!StartTimeMatches(record.StartTimeUtc, snapshot.StartTimeUtc)) continue;
+                if (record.OwnerProcessId == currentProcessId) return VendorInstanceOwnership.Own;
+                bool alive;
+                try { alive = ownerProcessAlive(record.OwnerProcessId); }
+                catch { alive = true; }   // 存活不可判定 → 保守当作"仍在跑"（不判 Own，绝不误清）
+                if (!alive) return VendorInstanceOwnership.Own;
+                break;   // 登记进程仍活着且非本进程 → 属另一任务派发，不判 Own
+            }
+        }
+        if (snapshot.HasVisibleWindow) return VendorInstanceOwnership.UserSession;
+        return VendorInstanceOwnership.Unknown;
+    }
+}

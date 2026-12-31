@@ -14,10 +14,13 @@ public class AcadRuntimeTests : IDisposable
     private readonly Func<string, Type?> _originalResolver = AcadRuntime.ProgIdResolver;
     private readonly Func<Type, object?> _originalCreate = AcadRuntime.CreateComInstance;
     private readonly Func<string[]> _originalNames = VendorGuard.ProcessNames;
+    // T9：钉版本校验缝（注入「通过」保持确定性——本类不测注册表事实，见 AcadProgIdPinTests）。
+    private readonly Func<string, ProgIdValidation> _originalValidator = AcadRuntime.ProgIdValidator;
 
     public AcadRuntimeTests()
     {
         VendorGuard.ProcessNames = () => Array.Empty<string>();
+        AcadRuntime.ProgIdValidator = AcadProgIdSeam.Ok;
     }
 
     public void Dispose()
@@ -25,6 +28,7 @@ public class AcadRuntimeTests : IDisposable
         AcadRuntime.ProgIdResolver = _originalResolver;
         AcadRuntime.CreateComInstance = _originalCreate;
         VendorGuard.ProcessNames = _originalNames;
+        AcadRuntime.ProgIdValidator = _originalValidator;
     }
 
     [Fact]

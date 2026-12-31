@@ -35,12 +35,15 @@ public class BridgeChannelTests : IDisposable
     private readonly Func<string, string?> _origTrustedSource = AcadRuntime.TrustedPathsSource;
     private readonly Func<string, object?> _origActive = AcadAttach.ActiveObjectResolver;
     private readonly Func<string[]> _origNames = VendorGuard.ProcessNames;
+    // T9：钉版本校验缝（注入「通过」保持确定性）。
+    private readonly Func<string, ProgIdValidation> _origValidator = AcadRuntime.ProgIdValidator;
     private readonly Func<string, Type?> _origProgId = AcadRuntime.ProgIdResolver;
     private readonly Func<Type, object?> _origCreate = AcadRuntime.CreateComInstance;
     private readonly string? _origChannelEnv = Environment.GetEnvironmentVariable(AcadRuntime.BridgeChannelEnvVar);
 
     public BridgeChannelTests()
     {
+        AcadRuntime.ProgIdValidator = AcadProgIdSeam.Ok;
         // 确定性钉住：探针/轮询预算压到毫秒级；窗口/进程守卫缝不触真机。
         BridgeChannel.ProbeTimeout = TimeSpan.FromMilliseconds(150);
         BridgeChannel.PollInterval = TimeSpan.FromMilliseconds(10);
@@ -69,6 +72,7 @@ public class BridgeChannelTests : IDisposable
         AcadRuntime.TrustedPathsSource = _origTrustedSource;
         AcadAttach.ActiveObjectResolver = _origActive;
         VendorGuard.ProcessNames = _origNames;
+        AcadRuntime.ProgIdValidator = _origValidator;
         AcadRuntime.ProgIdResolver = _origProgId;
         AcadRuntime.CreateComInstance = _origCreate;
         Environment.SetEnvironmentVariable(AcadRuntime.BridgeChannelEnvVar, _origChannelEnv);

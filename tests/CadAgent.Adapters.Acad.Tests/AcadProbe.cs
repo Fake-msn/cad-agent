@@ -5,14 +5,19 @@ namespace CadAgent.Adapters.Acad.Tests;
 
 /// <summary>
 /// AutoCAD 真机可用性探针（Lazy 缓存，整套测试只探一次）。
-/// 跳过原因四态（SkipReason 与 Available 同一次 Lazy 求值同步记录；测试先读 Available 再读 SkipReason）：
-/// 1. ProgID 缺失 → 本机无 AutoCAD ProgID 注册；
-/// 2. 激活抛异常（app 仍 null，本机孤儿注册：CLSID 无 LocalServer32）→ COM 激活失败，未启动进程；
-/// 3. 激活成功后异常（首启模态框、RPC 断连等，app 非 null）→ 已 best-effort 收尾，须人工排查真机环境；
-/// 4. 激活前守卫检出已有 acad 进程（CUIX 竞态守卫，等待超时才抛；本机无 acad 进程立即通过）
-///    → 须关闭已有实例后重跑，不并发激活。
-/// 收尾契约：只要激活成功（app 非 null），无论探测成败均 Quit + 等待进程退出
-/// （不留并发实例，CUIX 竞态守卫）；收尾自身失败不二次抛。
+/// <para>
+/// **T9（2027-01-01）改造要点**：
+/// </para>
+/// <list type="bullet">
+/// <item>取消「检出任意 acad 进程即 Skip」的标准降低——改为与产品同一套归属判定
+///   （<see cref="VendorGuard.EnsureNoForeignInstance"/>）：<c>Own</c> 需显式授权才清除、
+///   <c>Unknown</c> 轮询等待至超时如实报告、<c>UserSession</c> 立即报告且**不代为关闭**。</item>
+/// <item>**停止必须可验证**：<c>app.Quit()</c> 之后 <see cref="VendorGuard.WaitForProcessExit"/> 返回 bool；
+///   本方实例**确实退出**才可返回可用；超时未退出必须返回不可用并写明「本方实例未能停止（PID=…）」，
+///   **绝不允许**用「可用」掩盖。</item>
+/// <item>ProgID 钉版本 + 启动前只读校验（孤儿注册/未注册/版本不符各有独立文案）。</item>
+/// <item>激活失败三类可区分（已有实例拒绝呼叫 / 孤儿注册 / 其它），不再一律猜「孤儿注册」。</item>
+/// </list>
 /// </summary>
 internal static class AcadProbe
 {
@@ -25,26 +30,55 @@ internal static class AcadProbe
     /// </summary>
     internal static int Evaluations => Volatile.Read(ref _evaluations);
 
+    /// <summary>探针收尾等待本方实例退出的上界。</summary>
+    internal static TimeSpan ExitWait = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// 收尾判定的**纯函数**（单测可钉，不触 COM / 不触进程）：
+    /// 只有本方实例**确实全部退出**才判可用；超时仍有进程一律不可用并写明 PID。
+    /// </summary>
+    internal static (bool Ok, string Reason) DecideAfterQuit(bool exited, VendorInstanceScan remaining)
+    {
+        if (exited && !remaining.HasAny)
+            return (true, string.Empty);
+
+        var pids = remaining.Instances
+            .Where(i => i.Pid > 0)
+            .Select(i => i.Pid.ToString())
+            .ToArray();
+        string pidText = pids.Length > 0 ? string.Join(",", pids) : "不可读";
+        return (false,
+            $"本方实例未能停止（PID={pidText}）：Quit 已发出但进程仍在（等待 {ExitWait}）——" +
+            "**不得**当作可用；本工具不代为杀死它，请人工确认后重跑（残留实例会被记为本工具残留，授权后可清除）。");
+    }
+
     private static readonly Lazy<(bool Ok, string Reason)> _probe = new(() =>
     {
         Interlocked.Increment(ref _evaluations);
+
+        // ① ProgID 解析（只读注册表，不激活）
         var type = Type.GetTypeFromProgID(VendorProfiles.Acad.ProgId);
         if (type == null)
-        {
-            return (false, "本机无 AutoCAD ProgID 注册，跳过真机测试");
-        }
+            return (false, $"本机无 AutoCAD ProgID 注册（{VendorProfiles.Acad.ProgId}），跳过真机测试");
 
-        // 激活前守卫（第四态）：已有 acad 进程→跳过而非并发激活（并发实例竞态损坏 CUIX）。
-        // 须在 Activator.CreateInstance 之前、Lazy 求值内；守卫超时抛 CadRuntimeException。
+        // ② 钉版本只读校验（CLSID → LocalServer32 须指向期望版本；孤儿注册在此即被准确点名）
+        ProgIdValidation validation = VendorProgIdRegistry.Validate(
+            VendorProfiles.Acad.ProgId, VendorProfiles.Acad.ExpectedLocalServerMarker);
+        if (!validation.Ok)
+            return (false, $"AutoCAD ProgID 钉版本校验失败（{validation.Problem}）：{validation.Message}");
+
+        // ③ 归属守卫（不再「有 acad 进程就 Skip」）：Own 需显式授权才清除 / Unknown 轮询等待 /
+        //    UserSession 立即如实报告且不代为关闭。异常消息即实际现象。
         try
         {
             VendorGuard.EnsureNoForeignInstance(VendorProfiles.Acad);
         }
-        catch (CadRuntimeException)
+        catch (CadRuntimeException ex)
         {
-            return (false, "已有 AutoCAD 实例运行，须关闭后重跑（CUIX 竞态守卫）");
+            return (false, ex.Message);
         }
 
+        HashSet<int> beforePids = SnapshotInstancePids();
         dynamic? app = null;
         try
         {
@@ -63,36 +97,89 @@ internal static class AcadProbe
                     Thread.Sleep(AcadRuntime.StartupRetryDelay);
                 }
             }
+            RegisterOwnInstances(beforePids, "acad-probe");
             app!.Quit();
-            VendorGuard.WaitForProcessExit(VendorProfiles.Acad, TimeSpan.FromSeconds(20));
-            return (true, string.Empty);
+            // T9：停止必须可验证——只有确实退出才可判可用。
+            bool exited = VendorGuard.WaitForProcessExit(VendorProfiles.Acad, ExitWait);
+            (bool ok, string reason) = DecideAfterQuit(exited, VendorGuard.ScanInstances(VendorProfiles.Acad));
+            if (ok) UnregisterOwnInstances();
+            return (ok, reason);
         }
-        catch
+        catch (Exception ex)
         {
             if (app == null)
             {
-                // 激活层即失败：未启动任何进程（孤儿注册无 LocalServer32），无需收尾。
-                return (false, "本机 AutoCAD COM 激活失败（可能孤儿注册，无 LocalServer32），跳过真机测试");
+                // 激活层即失败：区分三类（已有实例拒绝呼叫 / 孤儿注册 / 其它），不再一律猜孤儿注册。
+                return (false, ClassifyActivationFailure(ex));
             }
 
             // 激活成功后异常：best-effort 收尾，不留 acad.exe（探针文档契约"失败不留实例"）。
-            // 本机无 AutoCAD，激活层即抛（app 仍 null），此分支无法真测——代码读核保障；
-            // 真机首启模态框/RPC 断连等场景在此兜底。
             try { app.Quit(); } catch { /* 收尾失败不二次抛（RPC 已断连等） */ }
-            try
-            {
-                // Quit 返回≠进程退出：CUIX 回写发生在退出尾段（PR#17 机制），等待闭合窗口。
-                VendorGuard.WaitForProcessExit(VendorProfiles.Acad, TimeSpan.FromSeconds(20));
-            }
-            catch { /* 收尾失败不二次抛 */ }
-            return (false, "AutoCAD 探针激活后异常（已 best-effort 收尾）；真机环境须人工排查后重跑");
+            try { VendorGuard.WaitForProcessExit(VendorProfiles.Acad, ExitWait); } catch { /* 收尾失败不二次抛 */ }
+            return (false, $"AutoCAD 探针激活后异常（已 best-effort 收尾）：{ex.Message}；真机环境须人工排查后重跑");
         }
     });
 
     public static bool Available => _probe.Value.Ok;
 
-    /// <summary>四态跳过原因（与 Available 同一次 Lazy 求值记录；先读 Available 再读本属性）。</summary>
+    /// <summary>跳过原因（与 Available 同一次 Lazy 求值记录；先读 Available 再读本属性）。</summary>
     public static string SkipReason => _probe.Value.Reason;
+
+    // ---- 本方实例登记（Own 归属依据；登记文件在仓库之外） ----
+
+    private static readonly List<int> _registeredPids = new();
+
+    private static HashSet<int> SnapshotInstancePids()
+    {
+        var pids = new HashSet<int>();
+        try
+        {
+            if (!VendorGuard.AnyInstanceRunning(VendorProfiles.Acad)) return pids;
+            foreach (VendorInstanceInfo info in VendorGuard.ScanInstances(VendorProfiles.Acad).Instances)
+                if (info.Pid > 0) pids.Add(info.Pid);
+        }
+        catch { /* 快照失败 → 空集（保守侧） */ }
+        return pids;
+    }
+
+    private static void RegisterOwnInstances(HashSet<int> beforePids, string purpose)
+    {
+        try
+        {
+            if (!VendorGuard.AnyInstanceRunning(VendorProfiles.Acad)) return;
+            foreach (VendorInstanceInfo info in VendorGuard.ScanInstances(VendorProfiles.Acad).Instances)
+            {
+                if (info.Pid <= 0 || beforePids.Contains(info.Pid)) continue;
+                VendorInstanceRegistry.Register(VendorProfiles.Acad.ProcessName, info.Pid, info.StartTimeUtc, purpose);
+                if (!_registeredPids.Contains(info.Pid)) _registeredPids.Add(info.Pid);
+            }
+        }
+        catch { /* 登记失败降级为未登记（后续按 Unknown 轮询），安全侧失败 */ }
+    }
+
+    private static void UnregisterOwnInstances()
+    {
+        foreach (int pid in _registeredPids)
+        {
+            try { VendorInstanceRegistry.Unregister(VendorProfiles.Acad.ProcessName, pid); } catch { /* best-effort */ }
+        }
+        _registeredPids.Clear();
+    }
+
+    /// <summary>激活层失败的三类区分（纯函数：只看异常 + 只读注册表事实）。</summary>
+    internal static string ClassifyActivationFailure(Exception ex)
+    {
+        if (IsStartupRejection(ex))
+            return "AutoCAD 已有实例拒绝接收呼叫（0x80010001 RPC_E_CALL_REJECTED / 0x8001010A）：" +
+                   "通常是既有实例处于启动/模态框状态——本机 ProgID 注册正常（有 LocalServer32），" +
+                   "**不是**注册缺失类问题；须先按归属处置既有实例后重跑";
+
+        ProgIdRegistration registration = VendorProgIdRegistry.Read(VendorProfiles.Acad.ProgId);
+        if (registration.Registered && string.IsNullOrWhiteSpace(registration.LocalServer32))
+            return $"AutoCAD ProgID {VendorProfiles.Acad.ProgId} 为孤儿注册（CLSID {registration.Clsid} 无 LocalServer32）: {ex.Message}";
+
+        return $"AutoCAD COM 激活失败（其它原因；本机 ProgID 注册正常、有 LocalServer32）: {ex.Message}";
+    }
 
     // 启动窗口拒绝双形态判定（COMException HRESULT 直判；MissingMemberException 消息含 HRESULT）。
     private static bool IsStartupRejection(Exception ex) =>
