@@ -87,7 +87,7 @@
 | G6-2 | **图签结构化字段提取 ✗**（图名/图号/比例/日期/责任者无独立提取器） | **中**（下游缺结构化图签字段） | 基于 `TitleBlock` 路由区 + `SheetRegistryBuilder` + TCH_DRAWINGNAME/DRAWINGINDEX 文本，做定位+邻接字段抽取；缺字段给空不猜 | 5 标本图签字面值对照；缺字段输出空串/缺失标记 |
 | G6-3 | **符号算量**缺图例引导模板匹配（旋转/镜像/缩放不变）+ 碎片聚类 + 竞争分配去重（无 takeoff 模块） | **中**（算量/审计业务价值高） | 选项：取 v11.7.0 `symbol_takeoff.rs`（MIT，v12 大改 AGPL 不可取）移植，对接现有 `BlockSymbolMatcher`/`LegendAccountingExtractor`；或自研模板匹配 | 按图例定义统计实例数；与对账差异如实披露 |
 | G6-4 | **描边 OCR ✗**（全仓无 OCR；MinerU OCR 只用于规范 PDF，不用于图纸描边） | **低–中** | 不补本地 OCR；用既有 VLM 视觉管道（`VisionReader`/`VisionCrossChecker`）替代并披露 | 视觉扫描输出可追溯到 VLM 路径；不新增本地 OCR 依赖 |
-| G6-5 | 侧车未加载 / export 不可接线（CLI `LoadWithCensus` 不加载 TCH overlay 侧车 → 每次从源重建 6–12s；export 会放行静默丢 TCH 对象） | **中** | CLI 侧车加载（传 `persistedTch`）；export 需先有写回/保留 TCH（依赖 G6-1 ②） | CLI 侧车命中且源重建次数下降；export 仅 Green 放行且不丢对象 |
+| G6-5 | 侧车未加载 / export 不可接线（CLI `LoadWithCensus` 不加载 TCH overlay 侧车 → 每次从源重建 6–12s；export 会放行静默丢 TCH 对象） | **中** | **CLI 侧已闭合（2026-12-31，P0 Task 4）**：`LoadWithCensus` 读 `TchOverlayStore.Load(projectDir, drawingPath)` 并传 `DrawingSession.Load(..., persistedTch: …)`，源哈希失配/损坏侧车经 Store fail-closed Empty 安全回退；会话 overlay 非空时镜像 `MainViewModel` 回写侧车。**export 部分未做**：export 仍需先有写回/保留 TCH（依赖 G6-1 ②），本次不接线 | CLI 侧车命中且源重建次数下降（`TchOverlaySidecarCliTests` 钉住有效命中/损坏与失配回退）；export 仅 Green 放行且不丢对象（未交付，留待写回依赖） |
 
 ## 2 影响评估汇总（按优先级）
 
@@ -98,7 +98,7 @@
 | P0 | G3-11 | 真机 Verified 只 s3 | 中 | 无（门禁阻断） | 交付（多标本） |
 | P0 | G4-1 | 路线史文档改写（**已闭合**，2026-12-31） | 低 | 无 | 无 |
 | P0 | G2-1 | 四项容差清单审 | 低–中 | 有（单位异常图错判） | 几何/比例 |
-| P0 | G6-5 | CLI 侧车未加载 | 中 | 无（性能/多次源重建） | 性能 |
+| P0 | G6-5 | CLI 侧车未加载（**CLI 侧已闭合**，2026-12-31；export 接线留待 G6-1 ②） | 中 | 无（性能/多次源重建） | 性能 |
 | P1 | G1-1 | PR#74（37 类）合并 | 中 | 无 | 用户仍见未解析警示 |
 | P1 | G3-6 | 重复句柄 Material | 中 | 无（fail-closed） | 2/4 标本写回 |
 | P1 | G3-7 | AC1018 TableEntity 写侧缺失 | 中 | 无（写前闸 HardReject） | 该类图写回 |

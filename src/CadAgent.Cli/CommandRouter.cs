@@ -9,6 +9,7 @@ using CadAgent.Data.Checks;
 using CadAgent.Data.Handlers;
 using CadAgent.Data.Rules;
 using CadAgent.Data.Semantic;
+using CadAgent.Data.Tarch;
 
 namespace CadAgent.Cli;
 
@@ -136,16 +137,26 @@ public static partial class CommandRouter
     /// agentDir 约定 = project/.cadagent（Run 唯一装配点），sidecar 以 projectDir 键控。
     /// 已知限制（T1 单文件多源互斥）：第二源 Save 覆盖第一源，Load 靠 SourcePath 匹配诚实
     /// Empty——多源场景 census 仅最近源有效（见 UnparsedCensusStore 注释）。
+    /// internal：测试缝（CLI.Tests 经 InternalsVisibleTo 直测侧车加载/回退，与既有测试缝同口径）。
     /// </summary>
-    private static DrawingSession LoadWithCensus(string drawingPath, string agentDir)
+    internal static DrawingSession LoadWithCensus(string drawingPath, string agentDir)
     {
         string projectDir = Path.GetDirectoryName(Path.GetFullPath(agentDir))!;
         var persisted = UnparsedCensusStore.LoadTrusted(projectDir, drawingPath, out bool verifiedEmpty);
-        var session = DrawingSession.Load(drawingPath, persisted, verifiedEmpty);
+        // G6-5：TCH overlay 侧车（源哈希匹配才有效；缺失/损坏/源变更 → fail-closed Empty）。
+        // 传给 DrawingSession.Load：working 分支 persisted census 非空时用 persistedTch，
+        // 避免每次从源 DWG 重建 overlay（6–12s）；失效则回退既有行为（源存在时重建/Empty）。
+        var persistedTch = TchOverlayStore.Load(projectDir, drawingPath);
+        var session = DrawingSession.Load(drawingPath, persisted, verifiedEmpty, persistedTch);
         // 已信任空 → 不重写（指纹未变，避免每命令重写 sidecar）；否则源在即回写（含空 census）。
-        // 尽力写：只读项目目录 → Save 返回 false（不抛），本次会话 census 仍可用。
+        // TCH overlay 回写镜像 MainViewModel：会话 overlay 非空（首载/R9 重建产出）才落盘，
+        // 空 overlay 不写（避免覆盖有效侧车/无意义落盘）；同条件于 census 回写，尽力写不抛。
         if (!verifiedEmpty && File.Exists(drawingPath))
+        {
             _ = UnparsedCensusStore.Save(projectDir, drawingPath, session.Unparsed);
+            if (!session.TchOverlay.IsEmpty)
+                _ = TchOverlayStore.Save(projectDir, drawingPath, session.TchOverlay);
+        }
         return session;
     }
 
