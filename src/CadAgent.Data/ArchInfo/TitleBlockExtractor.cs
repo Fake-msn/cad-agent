@@ -3,6 +3,7 @@ using ACadSharp.Entities;
 using CadAgent.Core;
 using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data.Semantic;
+using CadAgent.Data.Sheets;
 
 namespace CadAgent.Data.ArchInfo;
 
@@ -49,11 +50,12 @@ public sealed record TitleBlockResult(
 /// **图签区域启发式（自建，须与母表 §1.6 G6-2 行的边界说明一起读）**：
 /// 区域 R = 图框右下角窗口 W ∩ titleBlock 路由层实体簇 C 的 bbox，其中
 /// W = <c>x ∈ [MaxX − <see cref="WindowWidthRatio"/>·框宽, MaxX]</c>、<c>y ∈ [MinY, MinY + <see cref="WindowHeightRatio"/>·框高]</c>，
-/// C = 归属本幅面、路由到 <see cref="ArchRouteTarget.TitleBlock"/>、且**至少一个世界点落在 W 内**的实体。
+/// C = 归属本幅面、路由到 <see cref="ArchRouteTarget.TitleBlock"/>、**非整框尺度**、且至少一个世界点落在 W 内的实体。
 /// 已知边界（不猜、fail-closed）：
 /// ① 图框带旋转/镜像时图签不在世界坐标右下角（标本 arch-s1 幅面 P04 实测图签在左下）→ R 落空或错位，
 ///    此时 overlay/邻接两路不产出，只剩属性路；
-/// ② titleBlock 层同时承载整框边线时 C 的 bbox 会被撑到 W 边界 → R 退化为 W（窗口比例成为唯一约束）；
+/// ② titleBlock 层同时承载**整框边线**时：整框尺度实体（世界 bbox 覆盖整框宽或整框高）被排除出 C
+///    （见 <see cref="IsFullFrameExtent"/>），故 R **不会**退化为 W；若排除后 C 为空 → 无区域证据 → fail-closed；
 /// ③ W 只覆盖框高下 <see cref="WindowHeightRatio"/> 比例，更高的图签表（字段标签在窗口之上）取不到；
 /// ④ 簇为空（无 titleBlock 层实体落窗）→ 无区域证据 → overlay/邻接两路整体不产出。
 /// </summary>
@@ -120,6 +122,24 @@ public static class TitleBlockExtractor
 
     private static readonly Regex SlotSuffixRx = new(@"^(?<base>.*)_(?<slot>\d+)$", RegexOptions.Compiled);
 
+    /// <summary>
+    /// 裸数字序号后缀（<c>项目负责人2</c> / <c>专业负责人3</c>）：基名必须以**非数字**结尾。
+    /// 标本 arch-s1 实测此类键是**不同的人**（<c>项目负责人</c>=柴铁峰 / <c>项目负责人2</c>=程亚磊 /
+    /// <c>项目负责人3</c>=""），**不是续行**——故与 <c>_数字</c> 分隔槽位严格区分，绝不合并。
+    /// </summary>
+    private static readonly Regex BareIndexRx = new(@"^(?<base>.*\D)(?<slot>\d+)$", RegexOptions.Compiled);
+
+    /// <summary>属性键后缀形态。</summary>
+    private enum SlotKind
+    {
+        /// <summary>无后缀（如 <c>图号</c>）。</summary>
+        None,
+        /// <summary><c>_数字</c> 分隔槽位（如 <c>图名_001</c>）——模板换行续行约定。</summary>
+        Separated,
+        /// <summary>裸数字序号（如 <c>项目负责人2</c>）——同基名的**不同实例**，不得拼接。</summary>
+        Bare,
+    }
+
     public static TitleBlockResult Extract(ArchInfoContext ctx)
     {
         var warnings = new List<string>();
@@ -140,7 +160,7 @@ public static class TitleBlockExtractor
         var blocked = new HashSet<string>(StringComparer.Ordinal);
 
         // —— 来源 1：图框属性（Tag 前缀归一）——
-        foreach (var (field, value, ambiguous) in ReadAttributes(sheet, notes))
+        foreach (var (field, value, ambiguous) in ReadAttributes(ctx, sheet, notes))
         {
             if (ambiguous) { blocked.Add(field); continue; }
             if (value.Length == 0) continue;
@@ -151,12 +171,12 @@ public static class TitleBlockExtractor
         // —— 图签区域（overlay / 邻接两路共用）——
         bool hasRegion = TryRegion(ctx, sheet, out var region);
         if (!hasRegion)
-            notes.Add("无图签区域证据（右下角窗口内无 titleBlock 路由层实体）→ overlay/邻接两路不产出");
+            notes.Add("无图签区域证据（右下角窗口内无 titleBlock 路由层实体；整框尺度实体已排除）→ overlay/邻接两路不产出");
 
         // —— 来源 2：TCH overlay 文本 ——
         if (hasRegion)
         {
-            foreach (var (field, value, ambiguous) in ReadOverlay(ctx, region, notes))
+            foreach (var (field, value, ambiguous) in ReadOverlay(ctx, sheet, region, notes))
             {
                 if (blocked.Contains(field) || values.ContainsKey(field)) continue;
                 if (ambiguous) { blocked.Add(field); continue; }
@@ -169,7 +189,7 @@ public static class TitleBlockExtractor
         // —— 来源 3：标签-值邻接 ——
         if (hasRegion)
         {
-            foreach (var (field, value, ambiguous) in ReadAdjacency(ctx, region, notes))
+            foreach (var (field, value, ambiguous) in ReadAdjacency(ctx, sheet, region, notes))
             {
                 if (blocked.Contains(field) || values.ContainsKey(field)) continue;
                 if (ambiguous) { blocked.Add(field); continue; }
@@ -198,32 +218,56 @@ public static class TitleBlockExtractor
     // ===== 来源 1：属性 =====
 
     /// <summary>
-    /// 属性读取：Tag 去掉尾部 <c>_数字</c> 槽位后缀得基名（<c>图名_001..004</c> → <c>图名</c>），
+    /// 属性读取：Tag 去掉尾部 <c>_数字</c> **分隔槽位**后缀得基名（<c>图名_001..004</c> → <c>图名</c>），
     /// 基名压缩后与标签词典**精确**匹配。
-    /// 同基名多槽位（标本 arch-s1 实测为同一图名的换行续行，Y 逐行递减）→ 按槽位号升序拼接；
-    /// 无后缀键与带后缀键并存、或槽位号重复 → 歧义（fail-closed，写 Notes）。
+    ///
+    /// **属性源**：优先直读图框 <see cref="Insert.Attributes"/>（能看见**重复 Tag**），
+    /// 仅在找不到对应 Insert 时回退 <see cref="SheetRecord.TitleAttributes"/>。
+    /// 必要性：<c>SheetRegistryBuilder</c> 的 <c>TitleAttributes</c> 是同 Tag **后值覆盖**的字典
+    /// （真实图纸同 Tag 多属性并不罕见），只看它会**静默丢掉一个值**且「槽位号重复」守卫永不可达。
+    ///
+    /// **拼接口径（全部进 Notes，不静默）**：
+    /// - 同基名多键**只有在全部是 <c>_数字</c> 分隔槽位且槽位号互异**时才按槽位号升序拼接
+    ///   （标本 arch-s1 实测为同一图名的换行续行）；拼接事实**必写 Notes**（写明由 N 个槽位拼成）。
+    ///   **诚实边界**：本拼接是**模板约定**、**无内容佐证**（<c>TitleAttributes</c> 无几何，
+    ///   无法核验「词中断开」）；若模板把两个 genuinely different 字符串放进 <c>_001</c>/<c>_002</c>，
+    ///   仍会被拼接——该事实由 Notes 披露，下游可据此判读。
+    /// - 无后缀键 / 裸数字序号键（<c>设计人2</c>，标本实测是**不同的人**）/ 分隔槽位**混存**，
+    ///   或分隔槽位号重复 → **歧义 fail-closed**（写 Notes，不落下一来源）。
     /// </summary>
     private static IEnumerable<(string Field, string Value, bool Ambiguous)> ReadAttributes(
-        SheetRecord sheet, List<string> notes)
+        ArchInfoContext ctx, SheetRecord sheet, List<string> notes)
     {
-        var byBase = new Dictionary<string, List<(long? Slot, string Value)>>(StringComparer.Ordinal);
-        foreach (var kv in sheet.TitleAttributes)
+        var byBase = new Dictionary<string, List<(SlotKind Kind, long? Slot, string Value)>>(StringComparer.Ordinal);
+        foreach (var (tag, rawValue) in EnumerateAttributes(ctx, sheet))
         {
-            string tag = kv.Key?.Trim() ?? string.Empty;
-            if (tag.Length == 0) continue;
-            string rawBase = tag;
+            string t = tag?.Trim() ?? string.Empty;
+            if (t.Length == 0) continue;
+            string rawBase = t;
+            SlotKind kind = SlotKind.None;
             long? slot = null;
-            Match m = SlotSuffixRx.Match(tag);
+            Match m = SlotSuffixRx.Match(t);
             if (m.Success && m.Groups["base"].Value.Trim().Length > 0)
             {
                 rawBase = m.Groups["base"].Value;
+                kind = SlotKind.Separated;
                 slot = long.Parse(m.Groups["slot"].Value, System.Globalization.CultureInfo.InvariantCulture);
+            }
+            else
+            {
+                Match b = BareIndexRx.Match(t);
+                if (b.Success && b.Groups["base"].Value.Trim().Length > 0)
+                {
+                    rawBase = b.Groups["base"].Value;
+                    kind = SlotKind.Bare;
+                    slot = long.Parse(b.Groups["slot"].Value, System.Globalization.CultureInfo.InvariantCulture);
+                }
             }
             string baseKey = Compact(rawBase);
             if (baseKey.Length == 0) continue;
             if (!byBase.TryGetValue(baseKey, out var list))
-                byBase[baseKey] = list = new List<(long?, string)>();
-            list.Add((slot, kv.Value ?? string.Empty));
+                byBase[baseKey] = list = new List<(SlotKind, long?, string)>();
+            list.Add((kind, slot, rawValue ?? string.Empty));
         }
 
         var results = new List<(string, string, bool)>();
@@ -233,31 +277,53 @@ public static class TitleBlockExtractor
             {
                 if (!byBase.TryGetValue(Compact(label), out var list)) continue;
 
-                // 键唯一 ⇒ 无后缀键至多一个；「无后缀 + 带后缀并存」与「槽位号重复」都是歧义（不拼不猜）
                 bool ambiguous = false;
                 string joined;
+                int slotCount = 0;
                 if (list.Count == 1)
                 {
                     joined = list[0].Value.Trim();
                 }
                 else
                 {
+                    // ≥2 个同基名键：只有「全为 _数字 分隔槽位且槽位号互异」才允许拼接。
+                    // 裸数字序号（不同实例）/ 无后缀键 / 重复槽位号 → 一律歧义，不拼不猜。
+                    bool allSeparated = list.All(p => p.Kind == SlotKind.Separated && p.Slot is not null);
                     var seenSlots = new HashSet<long>();
-                    foreach (var (slot, _) in list)
+                    if (allSeparated)
                     {
-                        if (slot is null) { ambiguous = true; break; }
-                        if (!seenSlots.Add(slot.Value)) { ambiguous = true; break; }
+                        foreach (var (_, slot, _) in list)
+                            if (!seenSlots.Add(slot!.Value)) { ambiguous = true; break; }
                     }
-                    joined = ambiguous
-                        ? string.Empty
-                        : string.Concat(list.OrderBy(p => p.Slot!.Value).Select(p => p.Value.Trim()));
+                    else
+                    {
+                        ambiguous = true;
+                    }
+
+                    if (ambiguous)
+                    {
+                        joined = string.Empty;
+                    }
+                    else
+                    {
+                        slotCount = list.Count;
+                        joined = string.Concat(list.OrderBy(p => p.Slot!.Value).Select(p => p.Value.Trim()));
+                    }
                 }
 
                 if (ambiguous)
                 {
-                    notes.Add($"字段 '{field}' 属性歧义：基名 '{label}' 同时存在无后缀键与带槽位后缀键（或槽位号重复），不拼不猜 → 空串");
+                    notes.Add($"字段 '{field}' 属性歧义：基名 '{label}' 有 {list.Count} 个键"
+                        + "（无后缀键 / 裸数字序号键 / 分隔槽位混存，或分隔槽位号重复），不拼不猜 → 空串");
                     results.Add((field, string.Empty, true));
                     break;
+                }
+
+                if (slotCount > 1)
+                {
+                    notes.Add($"字段 '{field}' 属性值由 {slotCount} 个槽位拼成"
+                        + $"（基名 '{label}' 的 '_数字' 分隔槽位按槽位号升序无分隔符拼接；"
+                        + "依据为标本实测的模板换行续行约定，**无内容佐证**——若模板把不同字符串放进两个槽位，此处会误拼）");
                 }
 
                 results.Add((field, Sanitize(joined), false));
@@ -267,25 +333,54 @@ public static class TitleBlockExtractor
         return results;
     }
 
+    /// <summary>
+    /// 属性源枚举：优先图框 <see cref="Insert.Attributes"/>（保留重复 Tag），找不到 Insert 时回退
+    /// <see cref="SheetRecord.TitleAttributes"/>（无图框 S0 幅面 / 手工构造的 SheetRecord）。
+    /// </summary>
+    private static IEnumerable<(string Tag, string? Value)> EnumerateAttributes(ArchInfoContext ctx, SheetRecord sheet)
+    {
+        Insert? frame = ctx.Session.Doc.Entities.OfType<Insert>()
+            .FirstOrDefault(i => string.Equals(i.Handle.ToString(), sheet.SheetId, StringComparison.Ordinal));
+        if (frame is not null)
+        {
+            foreach (var a in frame.Attributes) yield return (a.Tag, a.Value);
+            yield break;
+        }
+        foreach (var kv in sheet.TitleAttributes) yield return (kv.Key, kv.Value);
+    }
+
     // ===== 来源 2：TCH overlay 文本 =====
 
     /// <summary>
     /// overlay 路**只消费 <c>TCH_DRAWINGNAME</c>**（类名即字段标签）。
     /// 刻意不消费 <c>TCH_DRAWINGINDEX</c>：标本实测其为「索引符号」（<c>IndexLabel</c> + 被索引图号 + 被索引比例），
     /// 位置在图幅体内/图框外，<c>DrawingLabel</c> 是**被索引图号**而非本图图号——当本图图号会造数。
+    /// **按图幅归属**：落点必须经 <see cref="SheetRegistryBuilder.SheetIdForPoint"/> 归属到本幅面
+    /// （与 <see cref="TryRegion"/>/邻接同一谓词口径）；归属别幅或归属不明（点在所有图框外 → null）
+    /// → **fail-closed，不得归属到本幅**（写 Notes 披露，不静默）。
     /// 区域内多个不同文本 → 歧义（fail-closed，写 Notes）。
     /// </summary>
     private static IEnumerable<(string Field, string Value, bool Ambiguous)> ReadOverlay(
-        ArchInfoContext ctx, (double MinX, double MinY, double MaxX, double MaxY) region, List<string> notes)
+        ArchInfoContext ctx, SheetRecord sheet,
+        (double MinX, double MinY, double MaxX, double MaxY) region, List<string> notes)
     {
         var results = new List<(string, string, bool)>();
-        var hits = ctx.TchOverlayTexts
-            .Where(t => string.Equals(t.DxfClass, "TCH_DRAWINGNAME", StringComparison.OrdinalIgnoreCase))
-            .Where(t => t.X >= region.MinX && t.X <= region.MaxX && t.Y >= region.MinY && t.Y <= region.MaxY)
-            .Select(t => Sanitize(t.Text))
-            .Where(v => v.Length > 0)
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
+        var hits = new List<string>();
+        int foreign = 0;
+        foreach (var t in ctx.TchOverlayTexts)
+        {
+            if (!string.Equals(t.DxfClass, "TCH_DRAWINGNAME", StringComparison.OrdinalIgnoreCase)) continue;
+            if (t.X < region.MinX || t.X > region.MaxX || t.Y < region.MinY || t.Y > region.MaxY) continue;
+            string? owner = SheetRegistryBuilder.SheetIdForPoint(ctx.Sheets, t.X, t.Y);
+            if (!string.Equals(owner, sheet.SheetId, StringComparison.Ordinal)) { foreign++; continue; }
+            string v = Sanitize(t.Text);
+            if (v.Length > 0) hits.Add(v);
+        }
+        hits = hits.Distinct(StringComparer.Ordinal).ToList();
+
+        if (foreign > 0)
+            notes.Add($"字段 '{FieldDrawingName}' overlay：图签区域内有 {foreign} 个 TCH_DRAWINGNAME 落点"
+                + "归属别幅或归属不明（SheetIdForPoint）→ fail-closed，未归属到本幅");
 
         if (hits.Count == 1) results.Add((FieldDrawingName, hits[0], false));
         else if (hits.Count > 1)
@@ -298,12 +393,18 @@ public static class TitleBlockExtractor
 
     // ===== 来源 3：标签-值邻接 =====
 
+    /// <summary>
+    /// 邻接路：候选文本**必须归属本幅面**（<c>WalkedEntity.SheetId</c> 与 <see cref="TryRegion"/> 同一谓词），
+    /// 否则邻近/重叠图框的标签或值会被本幅吞掉。
+    /// </summary>
     private static IEnumerable<(string Field, string Value, bool Ambiguous)> ReadAdjacency(
-        ArchInfoContext ctx, (double MinX, double MinY, double MaxX, double MaxY) region, List<string> notes)
+        ArchInfoContext ctx, SheetRecord sheet,
+        (double MinX, double MinY, double MaxX, double MaxY) region, List<string> notes)
     {
         var texts = new List<(double X, double Y, double Height, string Token, string Raw)>();
         foreach (var w in ctx.Walked)
         {
+            if (!string.Equals(w.SheetId, sheet.SheetId, StringComparison.Ordinal)) continue;
             if (w.WorldX < region.MinX || w.WorldX > region.MaxX || w.WorldY < region.MinY || w.WorldY > region.MaxY)
                 continue;
             string? raw = ArchText.TryGet(w.Entity);
@@ -361,6 +462,7 @@ public static class TitleBlockExtractor
             if (!string.Equals(e.SheetId, sheet.SheetId, StringComparison.Ordinal)) continue;
             if (ArchRuleMatcher.Match(ctx.Rules, e.CanonicalLayer)?.Target != ArchRouteTarget.TitleBlock) continue;
             if (e.WorldPoints.Count == 0) continue;
+            if (IsFullFrameExtent(e, b)) continue; // 边界②：整框边线不得撑爆簇 C
             foreach (var (x, y) in e.WorldPoints)
             {
                 if (x < winMinX || x > b.MaxX || y < b.MinY || y > winMaxY) continue;
@@ -374,6 +476,29 @@ public static class TitleBlockExtractor
         if (!any) return false;
         region = (minX, minY, maxX, maxY); // 簇点全部取自窗口内 ⇒ region ⊆ 窗口（∩ 恒等）
         return true;
+    }
+
+    /// <summary>
+    /// 整框尺度判定：实体的世界 bbox **覆盖整框宽**（minX ≤ 框 MinX 且 maxX ≥ 框 MaxX）
+    /// **或整框高**（minY ≤ 框 MinY 且 maxY ≥ 框 MaxY）。用**闭区间覆盖**而非阈值比较，
+    /// 故不需要任何魔法容差。titleBlock 层同时承载整框边线（默认规则把 <c>图框</c>/<c>0-0-BORD</c>
+    /// 路由到 titleBlock）时，这类实体必须排除出簇 C，否则 R 会被撑到窗口 W 边界而 fail-open。
+    /// </summary>
+    internal static bool IsFullFrameExtent(WalkedEntity e,
+        (double MinX, double MinY, double MaxX, double MaxY) frame)
+    {
+        double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+        foreach (var (x, y) in e.WorldPoints)
+        {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+        }
+        if (minX > maxX) return false;
+        bool fullWidth = minX <= frame.MinX && maxX >= frame.MaxX;
+        bool fullHeight = minY <= frame.MinY && maxY >= frame.MaxY;
+        return fullWidth || fullHeight;
     }
 
     // ===== 工具 =====

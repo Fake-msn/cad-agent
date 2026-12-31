@@ -345,6 +345,264 @@ routes:
         Assert.Equal(string.Empty, f.DrawingName);
     }
 
+    // ===== I1/I2：邻近图框文本不得被吞（两图框夹具）=====
+
+    /// <summary>
+    /// 两图框夹具（I1/I2 负向用）。
+    /// 幅面 A：1000×700 块、插入点 (0,100) → 世界 bounds [0,1000]×[100,800]；
+    ///   图签簇两条 0-0-BORD 水平边线在 y=100 / y=250、x∈[880,1000] → 区域 R=[880,1000]×[100,250]。
+    /// 幅面 B：块几何 x∈[0,60]、y∈[150,200]，插入点 (900,0) → 世界 bounds [900,960]×[150,200]。
+    /// SheetRegistryBuilder 按 (InsertPoint.Y, X) 排序 → B(Y=0) 在 A(Y=100) 之前，
+    /// 故 SheetIdForPoint 对同时落在两者 bounds 内的点返回 **B**（FirstOrDefault）。
+    /// B 的 bounds 刻意不覆盖 A 的簇线（y=100 / y=250），保证 A 的簇仍归属 A。
+    /// </summary>
+    private static CadDocument TwoFrameDoc()
+    {
+        var doc = new CadDocument();
+        doc.Layers.Add(new Layer(BordLayer));
+        var bord = doc.Layers.First(l => l.Name == BordLayer);
+
+        var frameA = new BlockRecord("院标准图框_A0");
+        frameA.Entities.Add(new Line { StartPoint = new XYZ(0, 0, 0), EndPoint = new XYZ(1000, 0, 0) });
+        frameA.Entities.Add(new Line { StartPoint = new XYZ(1000, 0, 0), EndPoint = new XYZ(1000, 700, 0) });
+        frameA.Entities.Add(new Line { StartPoint = new XYZ(1000, 700, 0), EndPoint = new XYZ(0, 700, 0) });
+        frameA.Entities.Add(new Line { StartPoint = new XYZ(0, 700, 0), EndPoint = new XYZ(0, 0, 0) });
+        doc.BlockRecords.Add(frameA);
+        var insA = new Insert(frameA) { InsertPoint = new XYZ(0, 100, 0) };
+        insA.Attributes.Add(new AttributeEntity { Tag = "图号", Value = "A20" });
+        doc.Entities.Add(insA);
+        doc.Entities.Add(new Line { StartPoint = new XYZ(880, 100, 0), EndPoint = new XYZ(1000, 100, 0), Layer = bord });
+        doc.Entities.Add(new Line { StartPoint = new XYZ(880, 250, 0), EndPoint = new XYZ(1000, 250, 0), Layer = bord });
+
+        var frameB = new BlockRecord("院标准图框_B");
+        frameB.Entities.Add(new Line { StartPoint = new XYZ(0, 150, 0), EndPoint = new XYZ(60, 150, 0) });
+        frameB.Entities.Add(new Line { StartPoint = new XYZ(60, 150, 0), EndPoint = new XYZ(60, 200, 0) });
+        frameB.Entities.Add(new Line { StartPoint = new XYZ(60, 200, 0), EndPoint = new XYZ(0, 200, 0) });
+        frameB.Entities.Add(new Line { StartPoint = new XYZ(0, 200, 0), EndPoint = new XYZ(0, 150, 0) });
+        doc.BlockRecords.Add(frameB);
+        var insB = new Insert(frameB) { InsertPoint = new XYZ(900, 0, 0) };
+        insB.Attributes.Add(new AttributeEntity { Tag = "图号", Value = "B01" });
+        doc.Entities.Add(insB);
+        return doc;
+    }
+
+    private static TitleBlockFields SheetByNumber(TitleBlockResult r, string number) =>
+        r.Sheets.Single(f => f.DrawingNumber == number);
+
+    [Fact]
+    public void Extract_TwoFrames_NeighbourValueInRegion_NotSwallowedByAdjacency()
+    {
+        // I1 负向：幅面 B 的值文字落在幅面 A 的图签区域 R 内（几何上「同行右侧」），
+        // 但归属 B（SheetIdForPoint）→ A 的图名不得取它。
+        // 隔离：A 的标签文字（890,180）归属 A、B 的值文字（950,180）归属 B；
+        //      断言 A 的图号仍从属性产出，证明不是「空集合提前返回」掩盖。
+        var doc = TwoFrameDoc();
+        AddText(doc, BordLayer, 890, 180, "图  名");   // 归属 A（不在 B bounds 内）
+        AddText(doc, BordLayer, 950, 180, "隔壁图名"); // 归属 B（在 B bounds [900,960]×[150,200] 内）
+
+        var r = Extract(doc);
+        Assert.Equal(2, r.Sheets.Count);
+        var a = SheetByNumber(r, "A20");
+
+        Assert.Equal(string.Empty, a.DrawingName);
+        Assert.Contains(TitleBlockExtractor.FieldDrawingName, a.Missing);
+        Assert.Equal(TitleBlockSource.None, a.Sources[TitleBlockExtractor.FieldDrawingName]);
+        // 隔离：提取器确实跑完并产出了别的字段
+        Assert.Equal(TitleBlockSource.FrameAttribute, a.Sources[TitleBlockExtractor.FieldDrawingNumber]);
+    }
+
+    [Fact]
+    public void Extract_TwoFrames_ForeignOverlayInRegion_NotAttributed()
+    {
+        // I2 负向：别幅（B）的 TCH_DRAWINGNAME 落进 A 的图签区域 R → 不得归属 A。
+        var doc = TwoFrameDoc();
+        var overlay = OverlayOf(DrawingName("H1", "隔壁图名", 950, 180));
+
+        var r = Extract(doc, overlay);
+        Assert.Equal(2, r.Sheets.Count);
+        var a = SheetByNumber(r, "A20");
+
+        Assert.Equal(string.Empty, a.DrawingName);
+        Assert.Contains(TitleBlockExtractor.FieldDrawingName, a.Missing);
+        Assert.Equal(TitleBlockSource.None, a.Sources[TitleBlockExtractor.FieldDrawingName]);
+        // 不静默：披露区域内存在未归属本幅的 overlay 文本
+        Assert.Contains(a.Notes, n => n.Contains("overlay") && n.Contains("归属"));
+        // 隔离
+        Assert.Equal(TitleBlockSource.FrameAttribute, a.Sources[TitleBlockExtractor.FieldDrawingNumber]);
+    }
+
+    [Fact]
+    public void Extract_TwoFrames_OwnOverlayInRegion_StillProduced()
+    {
+        // I1/I2 正向对照：同一两图框夹具，overlay 落点归属 A（不在 B bounds 内）→ 照常产出。
+        var doc = TwoFrameDoc();
+        var overlay = OverlayOf(DrawingName("H1", "一层平面图", 890, 180));
+
+        var r = Extract(doc, overlay);
+        var a = SheetByNumber(r, "A20");
+
+        Assert.Equal("一层平面图", a.DrawingName);
+        Assert.Equal(TitleBlockSource.OverlayText, a.Sources[TitleBlockExtractor.FieldDrawingName]);
+    }
+
+    // ===== I3：titleBlock 层同时承载整框边线 → 整框尺度实体排除出簇 C（真 fail-closed）=====
+
+    /// <summary>
+    /// 图框整框边线放在 titleBlock 路由层（0-0-BORD）的夹具；可选真实图签簇。
+    /// 边线以**带中间顶点的闭合多段线**绘制（圆角/折线边框的常见画法）：顶点 (0,0)→(500,0)→(1000,0)
+    /// →(1000,240)→(1000,700)→(0,700)。落在窗口 W（x∈[500,1000]、y∈[0, 0.35×700=245) 内的顶点为
+    /// (500,0)/(1000,0)/(1000,240) → 若不排除整框尺度实体，簇 bbox 被撑到 [500,1000]×[0,240]
+    /// （边界②的 fail-open 形态：窗口内任意正文文本都可能被当成图签）。
+    /// </summary>
+    private static CadDocument BorderOnTitleBlockLayerDoc(bool withCluster)
+    {
+        var doc = new CadDocument();
+        doc.Layers.Add(new Layer(BordLayer));
+        var bord = doc.Layers.First(l => l.Name == BordLayer);
+        var frame = new BlockRecord("院标准图框_A0");
+        var border = new LwPolyline { Layer = bord, IsClosed = true };
+        foreach (var (x, y) in new[] { (0.0, 0.0), (500.0, 0.0), (1000.0, 0.0), (1000.0, 240.0), (1000.0, 700.0), (0.0, 700.0) })
+            border.Vertices.Add(new LwPolyline.Vertex(x, y));
+        frame.Entities.Add(border);
+        doc.BlockRecords.Add(frame);
+        var ins = new Insert(frame) { InsertPoint = new XYZ(0, 0, 0) };
+        ins.Attributes.Add(new AttributeEntity { Tag = "图号", Value = "A20" });
+        doc.Entities.Add(ins);
+        if (withCluster)
+        {
+            doc.Entities.Add(new Line { StartPoint = new XYZ(880, 0, 0), EndPoint = new XYZ(1000, 0, 0), Layer = bord });
+            doc.Entities.Add(new Line { StartPoint = new XYZ(880, 60, 0), EndPoint = new XYZ(1000, 60, 0), Layer = bord });
+        }
+        return doc;
+    }
+
+    [Fact]
+    public void Extract_FrameBorderOnTitleBlockLayer_NoGenuineCluster_FailClosed()
+    {
+        // 边界②：整框边线在 titleBlock 层且无真实图签簇 → 整框尺度实体被排除出簇 C → 无区域证据
+        // → overlay/邻接两路整体不产出（不得退化成「窗口 W 内任意文本都算图签」）。
+        // 隔离：落在窗口 W 内（x∈[500,1000]、y∈[0,245]）的 TCH_DRAWINGNAME 不得被采信；
+        //      图号仍从属性产出，证明不是空集合提前返回。
+        var doc = BorderOnTitleBlockLayerDoc(withCluster: false);
+        var overlay = OverlayOf(DrawingName("H1", "正文里的图名", 600, 150));
+
+        var f = Assert.Single(Extract(doc, overlay).Sheets);
+
+        Assert.Equal(string.Empty, f.DrawingName);
+        Assert.Contains(TitleBlockExtractor.FieldDrawingName, f.Missing);
+        Assert.Equal(TitleBlockSource.None, f.Sources[TitleBlockExtractor.FieldDrawingName]);
+        Assert.Contains(f.Notes, n => n.Contains("图签区域"));
+        Assert.Equal("A20", f.DrawingNumber);
+    }
+
+    [Fact]
+    public void Extract_FrameBorderOnTitleBlockLayer_GenuineClusterTightensRegion()
+    {
+        // 边界②正向对照：整框边线在 titleBlock 层，但另有真实图签簇（x∈[880,1000]、y∈[0,60]）
+        // → R 收紧到簇 bbox，落在簇外的窗口内文本不得被采信。
+        var doc = BorderOnTitleBlockLayerDoc(withCluster: true);
+        var overlay = OverlayOf(DrawingName("H1", "正文里的图名", 600, 150));
+
+        var f = Assert.Single(Extract(doc, overlay).Sheets);
+
+        Assert.Equal(string.Empty, f.DrawingName);
+        Assert.Contains(TitleBlockExtractor.FieldDrawingName, f.Missing);
+        Assert.Equal("A20", f.DrawingNumber);
+    }
+
+    [Fact]
+    public void Extract_FrameBorderOnTitleBlockLayer_InsideGenuineCluster_Produced()
+    {
+        // 边界②正向：落在真实簇内（950,30）的 overlay 照常产出（证明簇未被整框边线撑爆）。
+        var doc = BorderOnTitleBlockLayerDoc(withCluster: true);
+        var overlay = OverlayOf(DrawingName("H1", "DT-1 剖面图", 950, 30));
+
+        var f = Assert.Single(Extract(doc, overlay).Sheets);
+
+        Assert.Equal("DT-1 剖面图", f.DrawingName);
+        Assert.Equal(TitleBlockSource.OverlayText, f.Sources[TitleBlockExtractor.FieldDrawingName]);
+    }
+
+    // ===== I4：拼接必须披露；裸数字序号兄弟键（不同人）不得合并 =====
+
+    [Fact]
+    public void Extract_BareDigitSiblingLabels_NotConcatenated_AmbiguousWithNote()
+    {
+        // 标本 arch-s1 真模式：项目负责人=柴铁峰 / 项目负责人2=程亚磊 / 项目负责人3=""
+        // —— **不同的人，不是续行**。落到字段标签上（设计人 ∈ 责任者词典）：
+        // 不得拼接成「柴铁峰程亚磊」，也不得静默丢掉一个 → 歧义 fail-closed + Note。
+        var doc = FrameDoc();
+        AddAttr(doc, "设计人", "柴铁峰");
+        AddAttr(doc, "设计人2", "程亚磊");
+
+        var f = Assert.Single(Extract(doc).Sheets);
+
+        Assert.Equal(string.Empty, f.Responsible);
+        Assert.Contains(TitleBlockExtractor.FieldResponsible, f.Missing);
+        Assert.Contains(f.Notes, n => n.Contains(TitleBlockExtractor.FieldResponsible) && n.Contains("歧义"));
+    }
+
+    [Fact]
+    public void Extract_MultiSlotConcatenation_DisclosedInNotes()
+    {
+        // I4①：多槽位拼接的事实必须进 Notes（不得与「原始值」不可区分）。
+        var doc = FrameDoc();
+        AddAttr(doc, "图名_002", "棚屋顶");
+        AddAttr(doc, "图名_001", "一层平面图2#自助洗车");
+
+        var f = Assert.Single(Extract(doc).Sheets);
+
+        Assert.Equal("一层平面图2#自助洗车棚屋顶", f.DrawingName);
+        Assert.Contains(f.Notes, n => n.Contains("由 2 个槽位拼成"));
+    }
+
+    [Fact]
+    public void Extract_SingleSlotValue_NoConcatenationNote()
+    {
+        // 单槽位 → 不写拼接 Note（Note 只在真的拼了多个槽位时出现）。
+        var doc = FrameDoc();
+        AddAttr(doc, "图名_001", "一层平面图");
+
+        var f = Assert.Single(Extract(doc).Sheets);
+
+        Assert.Equal("一层平面图", f.DrawingName);
+        Assert.DoesNotContain(f.Notes, n => n.Contains("槽位拼成"));
+    }
+
+    // ===== I5：重复 Tag 属性必须可见（提取器直读 Insert.Attributes）→ 歧义 fail-closed =====
+
+    [Fact]
+    public void Extract_DuplicateSameTagAttributes_AmbiguousWithNote()
+    {
+        // I5：SheetRegistryBuilder:128 的 TitleAttributes 是同 Tag 后值覆盖（字典），
+        // 提取器若只读它就永远看不到重复 Tag（静默丢一个值）。
+        // 提取器必须直读 Insert.Attributes → 重复 Tag → 歧义 fail-closed + Note。
+        var doc = FrameDoc();
+        AddAttr(doc, "图名_001", "甲");
+        AddAttr(doc, "图名_001", "乙");
+
+        var f = Assert.Single(Extract(doc).Sheets);
+
+        Assert.Equal(string.Empty, f.DrawingName);
+        Assert.Contains(TitleBlockExtractor.FieldDrawingName, f.Missing);
+        Assert.Contains(f.Notes, n => n.Contains(TitleBlockExtractor.FieldDrawingName) && n.Contains("歧义"));
+    }
+
+    [Fact]
+    public void Extract_DuplicateSuffixlessTagAttributes_AmbiguousWithNote()
+    {
+        // I5 同源：无后缀 Tag 重复也必须可见（不是后值覆盖静默丢值）。
+        var doc = FrameDoc();
+        AddAttr(doc, "图号", "A20");
+        AddAttr(doc, "图号", "B01");
+
+        var f = Assert.Single(Extract(doc).Sheets);
+
+        Assert.Equal(string.Empty, f.DrawingNumber);
+        Assert.Contains(TitleBlockExtractor.FieldDrawingNumber, f.Missing);
+        Assert.Contains(f.Notes, n => n.Contains(TitleBlockExtractor.FieldDrawingNumber) && n.Contains("歧义"));
+    }
+
     // ===== 标本对照（5 标本；缺席 Skip）=====
 
     private static TitleBlockResult SpecimenResult(string path)
