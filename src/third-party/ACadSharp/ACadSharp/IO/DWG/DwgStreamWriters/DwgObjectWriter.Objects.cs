@@ -10,16 +10,17 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 
 namespace ACadSharp.IO.DWG;
 
 internal partial class DwgObjectWriter : DwgSectionIO
 {
-	private void addObjectsToWriter(IEnumerable<NonGraphicalObject> entries)
+	private void addObjectsToWriter(IEnumerable<NonGraphicalObject> entries, [CallerMemberName] string source = null)
 	{
 		foreach (NonGraphicalObject e in entries)
 		{
-			this.enqueueValidObject(e);
+			this.enqueueValidObject(e, source);
 		}
 	}
 
@@ -906,7 +907,7 @@ internal partial class DwgObjectWriter : DwgSectionIO
 			this._writer.HandleReference(DwgReferenceType.SoftOwnership, item.Item2);
 		}
 
-		this.addObjectsToWriter(entries);
+		this.addObjectsToWriter(entries, $"writeDictionary(owner=0x{dictionary.Handle:X})");
 	}
 
 	private void writeDictionaryVariable(DictionaryVariable dictionaryVariable)
@@ -1120,7 +1121,7 @@ internal partial class DwgObjectWriter : DwgSectionIO
 
 		foreach (Field c in field.Children)
 		{
-			this.enqueueValidObject(c);
+			this.enqueueValidObject(c, "field-children");
 		}
 	}
 
@@ -1741,7 +1742,7 @@ internal partial class DwgObjectWriter : DwgSectionIO
 			// 直通绕过 writeCommonNonEntityData：补上扩展字典的入队（硬拥有对象，否则字典与其条目一并丢失）
 			if (obj.XDictionary is not null)
 			{
-				this.enqueueValidObject(obj.XDictionary);
+				this.enqueueValidObject(obj.XDictionary, "xdictionary-raw-passthrough");
 			}
 			return;
 		}

@@ -13,6 +13,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace ACadSharp.IO.DWG;
@@ -59,6 +60,12 @@ internal partial class DwgObjectWriter : DwgSectionIO
 
 	private Queue<NonGraphicalObject> _objects = new();
 
+	/// <summary>
+	/// CadAgent 补丁（G3-6 诊断，非上游代码）：写侧入队来源记录（句柄 → 入队来源标签序列）。
+	/// 仅用于重复入队/重复注册时 notify 诊断证据，**不去重、不改变任何写出行为**。
+	/// </summary>
+	private readonly Dictionary<ulong, List<string>> _enqueueSources = new Dictionary<ulong, List<string>>();
+
 	private Entity _prev;
 
 	private Stream _stream;
@@ -92,7 +99,7 @@ internal partial class DwgObjectWriter : DwgSectionIO
 			this._stream.Write(arr, 0, arr.Length);
 		}
 
-		this.enqueueValidObject(this._document.RootDictionary);
+		this.enqueueValidObject(this._document.RootDictionary, "root-dictionary");
 
 		this.writeBlockControl();
 		this.writeTable(this._document.Layers);
@@ -114,9 +121,37 @@ internal partial class DwgObjectWriter : DwgSectionIO
 		this.writeObjects();
 	}
 
-	private void enqueueValidObject(NonGraphicalObject obj)
+	private void enqueueValidObject(NonGraphicalObject obj, [CallerMemberName] string source = null)
 	{
+		// CadAgent 补丁（G3-6 诊断，非上游代码）：记录入队来源标签；同一句柄被入队 ≥2 次只 notify，
+		// 不去重、不改队列顺序、不改变任何写出行为（写崩仍由 registerObject 的 Map.Add 抛出）。
+		this.recordEnqueueSource(obj, source ?? "<unknown>");
 		this._objects.Enqueue(obj);
+	}
+
+	/// <summary>
+	/// CadAgent 补丁（G3-6 诊断，非上游代码）：登记入队来源并在重复时 notify。
+	/// 通知格式（消费方 CadAgent.Data.Writeback.TchWritebackService 解析）：
+	/// <c>TCH-DUP-ENQUEUE handle=0x{hex} type={fullName} first={src} again={src} count={n}</c>
+	/// </summary>
+	private void recordEnqueueSource(NonGraphicalObject obj, string source)
+	{
+		if (obj == null)
+		{
+			return;
+		}
+
+		if (this._enqueueSources.TryGetValue(obj.Handle, out List<string> sources))
+		{
+			sources.Add(source);
+			this.notify(
+				$"TCH-DUP-ENQUEUE handle=0x{obj.Handle:X} type={obj.GetType().FullName ?? "<unknown>"} first={sources[0]} again={source} count={sources.Count}",
+				NotificationType.Warning);
+		}
+		else
+		{
+			this._enqueueSources[obj.Handle] = new List<string> { source };
+		}
 	}
 
 	private Entity[] getCompatibleEntities(IEnumerable<Entity> entities)
@@ -287,6 +322,18 @@ internal partial class DwgObjectWriter : DwgSectionIO
 		//Write the object in the stream
 		crc.Write(this._msmain.GetBuffer(), 0, (int)this._msmain.Length);
 		this._stream.Write(LittleEndianConverter.Instance.GetBytes(crc.Seed), 0, 2);
+
+		// CadAgent 补丁（G3-6 诊断，非上游代码）：句柄已在 Map 中 → 先 notify 诊断证据
+		//（十六进制句柄 + 类型全名 + 首次入队来源），随后仍由下面的 Map.Add 抛重复键：
+		// 行为不变、写崩仍 fail-closed。
+		if (this.Map.ContainsKey(cadObject.Handle))
+		{
+			this._enqueueSources.TryGetValue(cadObject.Handle, out List<string> sources);
+			string first = sources is { Count: > 0 } ? sources[0] : "<unknown>";
+			this.notify(
+				$"TCH-DUP-REGISTER handle=0x{cadObject.Handle:X} type={cadObject.GetType().FullName ?? "<unknown>"} first={first} count={sources?.Count ?? 0}",
+				NotificationType.Warning);
+		}
 
 		this.Map.Add(cadObject.Handle, position);
 	}
@@ -1597,7 +1644,7 @@ internal partial class DwgObjectWriter : DwgSectionIO
 
 		if (!noDictionary)
 		{
-			this.enqueueValidObject(cadObject.XDictionary);
+			this.enqueueValidObject(cadObject.XDictionary, $"xdictionary(owner=0x{cadObject.Handle:X})");
 		}
 	}
 

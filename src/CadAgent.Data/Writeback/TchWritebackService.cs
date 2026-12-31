@@ -156,6 +156,10 @@ public static class TchWritebackService
 		string tempOutput = Path.Combine(Path.GetTempPath(), $"tch-wb-out-{Guid.NewGuid():N}.dwg");
 		int expected = 0;
 
+		// G3-6 诊断通道（零行为变更）：只收集读侧/写侧通知作为根因证据，不参与任何闸口判定。
+		var readNotifications = new List<string>();
+		var writeNotifications = new List<string>();
+
 		try
 		{
 			string shaBefore = sha256(sourceDwg);
@@ -170,6 +174,8 @@ public static class TchWritebackService
 			{
 				// 读侧：必须物化未知图元，才能把旁路载荷按句柄挂到 UnknownEntity 上
 				reader.Configuration = new DwgReaderConfiguration { KeepUnknownEntities = true };
+				// G3-6 诊断：订阅读侧通知，收集「Repeated handle found {h}」告警（文件本身重复句柄的证据）
+				reader.OnNotification += (_, e) => readNotifications.Add(e.Message ?? string.Empty);
 				doc = reader.Read();
 				payloads = reader.TchPayloads.Items;
 				rawObjects = reader.RawObjects.ToList();
@@ -267,17 +273,25 @@ public static class TchWritebackService
 				{
 					using (FileStream fs = File.Create(tempOutput))
 					{
-						new DwgWriter(fs, doc) { Configuration = writerConfig }.Write();
+						var writer = new DwgWriter(fs, doc) { Configuration = writerConfig };
+						// G3-6 诊断：订阅写侧通知，收集重复入队/重复注册的证据（不改写侧行为）
+						writer.OnNotification += (_, e) => writeNotifications.Add(e.Message ?? string.Empty);
+						writer.Write();
 					}
 				}
 				catch (ArgumentException ex) when (isDuplicateHandle(ex))
 				{
 					// 写中闸（Ruling 1）：写侧对象队列出现重复句柄（Gate 0 elec01/elec02 的 Material 现象）
 					string key = extractDuplicateKey(ex.Message);
+					// G3-6 诊断：Reason 逐字不变，根因分类只走 Notes 观测通道
 					return new TchWritebackOutcome(
 						false,
 						$"写侧对象队列出现重复句柄（duplicate handle{key}），整文件重写 fail-closed 中止：{ex.Message}",
-						0, expected);
+						0, expected)
+					{
+						Notes = diagnoseDuplicateHandle(
+							readNotifications, writeNotifications, tryExtractDuplicateHandle(ex.Message)),
+					};
 				}
 			}
 			finally
@@ -364,7 +378,16 @@ public static class TchWritebackService
 		}
 		catch (Exception ex)
 		{
-			return new TchWritebackOutcome(false, $"写回失败（fail-closed）：{ex.GetType().Name}: {ex.Message}", 0, expected);
+			// G3-6 诊断：仅当写侧确实捕获到重复入队/注册通知时才回传根因分类
+			//（如原始字节直通守卫「duplicate handle … during raw writeback」走的是本分支）；
+			// 无重复证据的失败一律不加 Notes（Notes 是观测通道，不得冒充判定）。
+			IReadOnlyList<string> notes = hasWriteSideDuplicateEvidence(writeNotifications)
+				? diagnoseDuplicateHandle(readNotifications, writeNotifications, tryExtractDuplicateHandle(ex.Message))
+				: Array.Empty<string>();
+			return new TchWritebackOutcome(false, $"写回失败（fail-closed）：{ex.GetType().Name}: {ex.Message}", 0, expected)
+			{
+				Notes = notes,
+			};
 		}
 		finally
 		{
@@ -968,6 +991,234 @@ public static class TchWritebackService
 		Match match = Regex.Match(message ?? string.Empty, @"Key:\s*(\d+)");
 		return match.Success ? $" {match.Groups[1].Value}" : string.Empty;
 	}
+
+	// —— G3-6 重复句柄根因诊断（零行为变更：只产 Notes 观测项，不参与任何闸口判定）——
+
+	/// <summary>读侧重复句柄告警（ACadSharp <c>CadDocumentBuilder.addToMap</c>：<c>Repeated handle found {h}.</c>，十进制句柄）。</summary>
+	private static readonly Regex ReadDuplicateRegex =
+		new(@"Repeated handle found\s+(\d+)", RegexOptions.Compiled);
+
+	/// <summary>写侧重复入队通知（DwgObjectWriter 补丁，见 <c>recordEnqueueSource</c>）。</summary>
+	private static readonly Regex WriteDuplicateEnqueueRegex = new(
+		@"TCH-DUP-ENQUEUE handle=0x([0-9A-Fa-f]+) type=(\S+) first=(\S+) again=(\S+) count=(\d+)",
+		RegexOptions.Compiled);
+
+	/// <summary>写侧重复注册通知（DwgObjectWriter 补丁，见 <c>registerObject</c>）。</summary>
+	private static readonly Regex WriteDuplicateRegisterRegex = new(
+		@"TCH-DUP-REGISTER handle=0x([0-9A-Fa-f]+) type=(\S+) first=(\S+) count=(\d+)",
+		RegexOptions.Compiled);
+
+	/// <summary>异常消息里的重复句柄（<c>Key: {十进制}</c> 或 <c>duplicate handle {十进制}</c>）；取不到返回 null。</summary>
+	private static ulong? tryExtractDuplicateHandle(string? message)
+	{
+		string text = message ?? string.Empty;
+		Match key = Regex.Match(text, @"Key:\s*(\d+)");
+		if (!key.Success)
+		{
+			key = Regex.Match(text, @"duplicate handle\s+(\d+)", RegexOptions.IgnoreCase);
+		}
+
+		return key.Success
+			&& ulong.TryParse(key.Groups[1].Value, System.Globalization.NumberStyles.None,
+				System.Globalization.CultureInfo.InvariantCulture, out ulong handle)
+			? handle
+			: null;
+	}
+
+	/// <summary>写侧是否捕获到重复入队/重复注册通知（供外层兜底分支决定是否回传根因分类）。</summary>
+	private static bool hasWriteSideDuplicateEvidence(IReadOnlyList<string>? writeNotifications)
+	{
+		foreach (string message in writeNotifications ?? Array.Empty<string>())
+		{
+			if (string.IsNullOrEmpty(message))
+			{
+				continue;
+			}
+
+			if (message.Contains("TCH-DUP-ENQUEUE", StringComparison.Ordinal)
+				|| message.Contains("TCH-DUP-REGISTER", StringComparison.Ordinal))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/// <summary>写侧单个句柄的重复入队/注册证据（入队与注册通知按句柄合并，计数取大）。</summary>
+	internal sealed record TchWriteDuplicateEvent(
+		ulong Handle, string TypeFullName, string FirstSource, string AgainSource, int Count, bool Registered);
+
+	private static SortedSet<ulong> parseReadDuplicateHandles(IReadOnlyList<string>? readNotifications)
+	{
+		var handles = new SortedSet<ulong>();
+		foreach (string message in readNotifications ?? Array.Empty<string>())
+		{
+			Match match = ReadDuplicateRegex.Match(message ?? string.Empty);
+			if (match.Success
+				&& ulong.TryParse(match.Groups[1].Value, System.Globalization.NumberStyles.None,
+					System.Globalization.CultureInfo.InvariantCulture, out ulong handle))
+			{
+				handles.Add(handle);
+			}
+		}
+
+		return handles;
+	}
+
+	private static Dictionary<ulong, TchWriteDuplicateEvent> parseWriteDuplicateEvents(
+		IReadOnlyList<string>? writeNotifications)
+	{
+		var events = new Dictionary<ulong, TchWriteDuplicateEvent>();
+		foreach (string message in writeNotifications ?? Array.Empty<string>())
+		{
+			if (string.IsNullOrEmpty(message))
+			{
+				continue;
+			}
+
+			Match enqueue = WriteDuplicateEnqueueRegex.Match(message);
+			if (enqueue.Success
+				&& ulong.TryParse(enqueue.Groups[1].Value, System.Globalization.NumberStyles.HexNumber,
+					System.Globalization.CultureInfo.InvariantCulture, out ulong enqueueHandle))
+			{
+				int count = int.Parse(enqueue.Groups[5].Value, System.Globalization.CultureInfo.InvariantCulture);
+				if (!events.TryGetValue(enqueueHandle, out TchWriteDuplicateEvent? existing) || count > existing.Count)
+				{
+					events[enqueueHandle] = new TchWriteDuplicateEvent(
+						enqueueHandle, enqueue.Groups[2].Value, enqueue.Groups[3].Value,
+						enqueue.Groups[4].Value, count, false);
+				}
+
+				continue;
+			}
+
+			Match register = WriteDuplicateRegisterRegex.Match(message);
+			if (register.Success
+				&& ulong.TryParse(register.Groups[1].Value, System.Globalization.NumberStyles.HexNumber,
+					System.Globalization.CultureInfo.InvariantCulture, out ulong registerHandle))
+			{
+				int count = int.Parse(register.Groups[4].Value, System.Globalization.CultureInfo.InvariantCulture);
+				if (events.TryGetValue(registerHandle, out TchWriteDuplicateEvent? known))
+				{
+					events[registerHandle] = known with
+					{
+						Count = Math.Max(known.Count, count),
+						Registered = true,
+					};
+				}
+				else
+				{
+					events[registerHandle] = new TchWriteDuplicateEvent(
+						registerHandle, register.Groups[2].Value, register.Groups[3].Value,
+						"<register>", count, true);
+				}
+			}
+		}
+
+		return events;
+	}
+
+	private static string describeRootCauseA(ulong handle, string prefix, string suffix)
+		=> $"{prefix} 文件本身含重复句柄：读侧告警「Repeated handle found {handle}」（0x{handle:X}），"
+			+ $"来源=读侧 DwgReader/CadDocumentBuilder.addToMap{suffix}";
+
+	private static string describeRootCauseB(TchWriteDuplicateEvent ev, string prefix, string suffix)
+	{
+		string action = ev.Registered
+			? $"在写侧被入队 {ev.Count} 次并触发重复注册（Map.Add 抛重复键）"
+			: $"在写侧被入队 {ev.Count} 次";
+		return $"{prefix} 写侧多路径入队：读侧无该句柄的「Repeated handle found」告警；"
+			+ $"句柄 0x{ev.Handle:X}（{ev.TypeFullName}）{action}"
+			+ $"（首次来源={ev.FirstSource}，再次来源={ev.AgainSource}），"
+			+ $"来源=写侧 DwgObjectWriter.enqueueValidObject/registerObject{suffix}";
+	}
+
+	/// <summary>
+	/// 重复句柄根因分类（G3-6，internals 可见供测试直钉）：把读侧告警与写侧通知折成可区分的两类结论。
+	/// (a) 读侧出现 <c>Repeated handle found</c> → 文件本身重复；
+	/// (b) 读侧无该句柄告警但写侧同句柄被入队/注册 ≥2 次 → 写侧多路径入队。
+	/// 本次写崩句柄（<paramref name="failingHandle"/>）恒有且仅有一条根因条目，两侧都无证据时显式「未判定」，
+	/// 不得冒充 (a)/(b)，也不得只写「重复句柄」。其余句柄只作旁证（逐条上限 <see cref="ContextNoteLimit"/>）。
+	/// </summary>
+	internal static IReadOnlyList<string> diagnoseDuplicateHandle(
+		IReadOnlyList<string>? readNotifications,
+		IReadOnlyList<string>? writeNotifications,
+		ulong? failingHandle)
+	{
+		SortedSet<ulong> readDuplicates = parseReadDuplicateHandles(readNotifications);
+		Dictionary<ulong, TchWriteDuplicateEvent> writeDuplicates = parseWriteDuplicateEvents(writeNotifications);
+
+		var notes = new List<string>();
+		var others = new SortedSet<ulong>(readDuplicates);
+		foreach (ulong handle in writeDuplicates.Keys)
+		{
+			others.Add(handle);
+		}
+
+		if (failingHandle is ulong failing)
+		{
+			others.Remove(failing);
+			const string suffix = "（本次写崩句柄）";
+			if (readDuplicates.Contains(failing))
+			{
+				notes.Add(describeRootCauseA(failing, "根因(a)", suffix));
+			}
+			else if (writeDuplicates.TryGetValue(failing, out TchWriteDuplicateEvent? ev))
+			{
+				notes.Add(describeRootCauseB(ev, "根因(b)", suffix));
+			}
+			else
+			{
+				notes.Add(
+					$"根因未判定：句柄 0x{failing:X} 读侧无「Repeated handle found」告警、写侧也未捕获重复入队/注册通知"
+					+ $"（诊断通道未覆盖该路径，需人工排查）{suffix}");
+			}
+		}
+
+		int listed = 0;
+		foreach (ulong handle in others)
+		{
+			if (listed >= ContextNoteLimit)
+			{
+				break;
+			}
+
+			if (readDuplicates.Contains(handle))
+			{
+				notes.Add(describeRootCauseA(handle, "旁证(a)", string.Empty));
+				listed++;
+			}
+			else if (writeDuplicates.TryGetValue(handle, out TchWriteDuplicateEvent? ev))
+			{
+				notes.Add(describeRootCauseB(ev, "旁证(b)", string.Empty));
+				listed++;
+			}
+		}
+
+		if (others.Count > listed)
+		{
+			notes.Add($"旁证截断：另有 {others.Count - listed} 个重复句柄未逐条列出（逐条上限 {ContextNoteLimit}）");
+		}
+
+		if (notes.Count == 0)
+		{
+			notes.Add(
+				"根因未判定：读侧无「Repeated handle found」告警、写侧也未捕获重复入队/注册通知"
+				+ "（诊断通道未覆盖该路径，需人工排查）");
+		}
+		else
+		{
+			notes.Add(
+				$"诊断汇总：读侧重复句柄告警 {readDuplicates.Count} 个、写侧重复入队/注册句柄 {writeDuplicates.Count} 个"
+				+ (failingHandle is ulong f ? $"；本次写崩句柄 0x{f:X}" : string.Empty));
+		}
+
+		return notes;
+	}
+
+	/// <summary>旁证（本次写崩句柄以外的重复句柄）逐条列出的上限，防止 Notes 无界膨胀。</summary>
+	private const int ContextNoteLimit = 8;
 
 	private static string sha256(string path)
 	{
