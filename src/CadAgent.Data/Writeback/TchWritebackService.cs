@@ -304,11 +304,14 @@ public static class TchWritebackService
 
 				TchGateResult payloadGate = TchRoundTripGate.Evaluate(
 					payloads, afterPayloads, plans ?? Array.Empty<TchWritebackPlan>());
+				// 门禁② 对象层豁免（G3-2）：仅按句柄——登记 drop 的 Handle + 归属连带句柄；
+				// 不再按类型豁免（有捕获+无捕获 VisualStyle 混合场景下，类型级豁免会掩盖已捕获项的意外丢失）
+				var (exemptTypes, exemptHandles) = documentGateExemptions(registeredDrops);
 				TchGateResult documentGate = TchRoundTripGate.EvaluateDocuments(
 					sourceSnapshot,
 					TchRoundTripGate.Snapshot(outputDoc),
-					registeredDrops.Select(d => d.TypeFullName).ToList(),
-					registeredDrops.SelectMany(d => d.CollateralHandles).ToList());
+					exemptTypes,
+					exemptHandles);
 				payloadGateResult = payloadGate;
 				documentGateResult = documentGate;
 
@@ -370,6 +373,28 @@ public static class TchWritebackService
 			tryDelete(tempSource);
 			tryDelete(tempOutput);
 		}
+	}
+
+	/// <summary>
+	/// 门禁②（对象层）豁免参数（G3-2）：仅按句柄豁免——登记放行 drop 自身的 <see cref="TchDroppedItem.Handle"/>
+	/// 与其归属连带句柄 <see cref="TchDroppedItem.CollateralHandles"/>，去重后排序返回；
+	/// 类型豁免恒空（不再按类型豁免）。混合场景保护：同类型但未登记的已捕获对象若丢失，
+	/// 不会因同类型有登记 drop 而被一并豁免，仍会被门禁② 判 doc-object-set-differs。
+	/// </summary>
+	internal static (IReadOnlyCollection<string>? Types, IReadOnlyCollection<ulong>? Handles) documentGateExemptions(
+		IReadOnlyList<TchDroppedItem> registeredDrops)
+	{
+		var handles = new HashSet<ulong>();
+		foreach (TchDroppedItem drop in registeredDrops)
+		{
+			handles.Add(drop.Handle);
+			foreach (ulong collateral in drop.CollateralHandles)
+			{
+				handles.Add(collateral);
+			}
+		}
+		// 豁免列表为空时按 null 传（与门禁的「无豁免」默认口径一致）
+		return (null, handles.Count == 0 ? null : handles.OrderBy(h => h).ToList());
 	}
 
 	/// <summary>

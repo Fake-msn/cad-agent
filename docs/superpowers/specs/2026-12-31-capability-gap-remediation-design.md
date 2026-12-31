@@ -42,7 +42,7 @@
 | 编号 | 缺口/残差 | 影响 | 整改方案（建议） | 验收口径 |
 |---|---|---|---|---|
 | G3-1 | 源类号 `<500` 或重复 → 写前闸 fail-closed（该类文件不可写回） | **低–中**：非法类表不写崩但写不了 | 维持 fail-closed + 披露；若遇真实文件再评估「最小重编号 + 载荷内嵌类号改写」（风险高，见写回 spec §14 方案 B） | 写前闸报错点名类号；不产出文件 |
-| G3-2 | 读取后新增的 VisualStyle 无直通捕获 → 登记放行（进 `outcome.Dropped`，门禁② **按类型**豁免，混合场景可能掩盖其它 VisualStyle 丢失） | **低**：正常写回路径不会出现（读取即捕获） | 改为**句柄级**豁免（仅豁免 `Dropped` 的句柄）而非类型级；补混合场景测试 | 有捕获+无捕获混合时，捕获项丢失必被门禁② 抓到 |
+| G3-2 | 读取后新增的 VisualStyle 无直通捕获 → 登记放行（进 `outcome.Dropped`，门禁② **按类型**豁免，混合场景可能掩盖其它 VisualStyle 丢失） | **低**：正常写回路径不会出现（读取即捕获） | **已闭合（2026-12-31，P0 Task 1）**：门禁② 豁免改为**句柄级**（仅豁免登记 drop 的 `Handle` + `CollateralHandles`，类型豁免恒空）；补混合场景测试（`TchRoundTripGateTests.EvaluateDocuments_HandleExemption_ExemptsOnlyDroppedHandle_NotWholeType`、`TchRoundTripGateObjectLayerTests.DocumentGateExemptions_HandleLevel_OnlyDroppedHandleAndCollateral_NotWholeType`） | 有捕获+无捕获混合时，捕获项丢失必被门禁② 抓到（用例已钉住） |
 | G3-3 | 字段指纹只覆盖 `DimensionAssociation`；其余对象为「类型+句柄+名称」存在性对账 | **低**：其它类仍能写（写侧有实现），但字段级保真未验证 | 每启用一个写侧对象类型，附带指纹（复用 `fieldFingerprint` 扩展点） | 新启用类有指纹用例 + 门禁 strict 通过 |
 | G3-4 | 门禁③ 句柄抽样上限 64（UnknownEntity 32 + 常规 32） | **低**：非全量逐句柄对账 | 按需上调上限或做分层抽样；成本换覆盖 | 抽样参数可调 + 对应单测 |
 | G3-5 | 直通对象只补 `XDictionary` 入队；reactor 引用对象仍由各自 owner 写 | **低**：与本波前行为一致 | 维持；若出现 reactor 归属孤儿再补 | 无新增静默丢失（门禁② 兜底） |
@@ -88,7 +88,7 @@
 
 | 优先级 | 编号 | 事项 | 严重度 | 静默风险 | 阻断点 |
 |---|---|---|---|---|---|
-| P0 | G3-2 | VisualStyle 类型级豁免 → 改句柄级 | 低 | **有**（混合场景可掩盖其它丢失） | 无（域很窄） |
+| P0 | G3-2 | VisualStyle 类型级豁免 → 改句柄级（**已闭合**，2026-12-31） | 低 | 无（改句柄级后混合场景不再掩盖） | 无（域很窄） |
 | P0 | G5-2 | 字体目录发现不全 | 中 | 有（深读被关停） | 深读链 |
 | P0 | G3-11 | 真机 Verified 只 s3 | 中 | 无（门禁阻断） | 交付（多标本） |
 | P0 | G4-1 | 路线史文档改写 | 低 | 无 | 无 |

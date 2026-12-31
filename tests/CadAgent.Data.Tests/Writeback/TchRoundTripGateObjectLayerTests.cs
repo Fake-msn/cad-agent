@@ -2,6 +2,7 @@ using ACadSharp;
 using ACadSharp.IO;
 using CadAgent.Core.Cad.Tarch;
 using CadAgent.Data.Tests.Tarch;
+using CadAgent.Data.Writeback;
 using Xunit;
 
 namespace CadAgent.Data.Tests.Writeback;
@@ -56,6 +57,59 @@ public class TchRoundTripGateObjectLayerTests
         TchGateResult exempted = TchRoundTripGate.EvaluateDocuments(
             before, after, new[] { "ACadSharp.Objects.VisualStyle" });
         Assert.True(exempted.Passed, string.Join("; ", exempted.Failures));
+    }
+
+    /// <summary>
+    /// G3-2 门禁② 豁免改句柄级：服务接线的豁免参数只含登记 drop 的 Handle + CollateralHandles，
+    /// 类型豁免恒空。混合场景（登记的 VisualStyle|1A| + 连带 Dictionary|1B| + 已捕获的 VisualStyle|1C|）
+    /// 下，1A/1B 被豁免，未登记的同类 1C 丢失必须仍判 doc-object-set-differs；
+    /// 若退回类型级豁免，1C 会被同类豁免一并掩盖而误判通过（对照断言）。
+    /// </summary>
+    [Fact]
+    public void DocumentGateExemptions_HandleLevel_OnlyDroppedHandleAndCollateral_NotWholeType()
+    {
+        var dropped = new[]
+        {
+            new TchDroppedItem("object", "ACadSharp.Objects.VisualStyle", 0x1A, "probe", TchLossDisposition.RegisterLoss)
+            {
+                CollateralHandles = new ulong[] { 0x1B, 0x1A }, // 含重复句柄：豁免列表必须去重
+            },
+        };
+        var before = Empty(ACadVersion.AC1027) with
+        {
+            Objects = new[]
+            {
+                "ACadSharp.Objects.VisualStyle|1A|",
+                "ACadSharp.Objects.VisualStyle|1C|",
+                "ACadSharp.Objects.Dictionary|1B|",
+                "ACadSharp.Tables.Layer|2|0",
+            },
+        };
+        var after = Empty(ACadVersion.AC1027) with
+        {
+            Objects = new[] { "ACadSharp.Tables.Layer|2|0" },
+        };
+
+        var (types, handles) = TchWritebackService.documentGateExemptions(dropped);
+
+        Assert.True(types is null || types.Count == 0, "门禁② 对象层豁免不得再按类型");
+        Assert.NotNull(handles);
+        Assert.Equal(new ulong[] { 0x1A, 0x1B }, handles!.OrderBy(h => h).ToArray());
+
+        TchGateResult result = TchRoundTripGate.EvaluateDocuments(before, after, types, handles);
+        Assert.False(result.Passed);
+        string objectFailure = result.Failures.Single(f => f.Contains("doc-object-set-differs", StringComparison.Ordinal));
+        Assert.Contains("VisualStyle|1C|", objectFailure, StringComparison.Ordinal);
+        Assert.DoesNotContain("VisualStyle|1A|", objectFailure, StringComparison.Ordinal);
+        Assert.DoesNotContain("Dictionary|1B|", objectFailure, StringComparison.Ordinal);
+
+        // 对照（旧口径）：类型级豁免把未登记的 VisualStyle|1C| 一并掩盖 → 误判通过
+        TchGateResult typeLevel = TchRoundTripGate.EvaluateDocuments(
+            before,
+            after,
+            dropped.Select(d => d.TypeFullName).ToList(),
+            dropped.SelectMany(d => d.CollateralHandles).ToList());
+        Assert.True(typeLevel.Passed);
     }
 
     [Fact]

@@ -88,11 +88,13 @@ public class TchRoundTripGateSpecimenTests
 			Assert.True(strictGate.Passed, string.Join("; ", strictGate.Failures.Take(5)));
 			Assert.Empty(strictGate.Failures);
 
+			// 门禁② 豁免按句柄级（G3-2）：类型豁免恒空，句柄 = drop Handle + CollateralHandles
 			TchGateResult docGate = TchRoundTripGate.EvaluateDocuments(
 				srcSnap,
 				outSnap,
-				outcome.Dropped.Select(d => d.TypeFullName).ToList(),
-				outcome.Dropped.SelectMany(d => d.CollateralHandles).ToList());
+				null,
+				outcome.Dropped.Select(d => d.Handle)
+					.Concat(outcome.Dropped.SelectMany(d => d.CollateralHandles)).ToList());
 			this._output.WriteLine($"doc gate: passed={docGate.Passed} failures={docGate.Failures.Count} notes={docGate.Notes.Count} dropped={outcome.Dropped.Count}");
 			Assert.True(docGate.Passed, string.Join("; ", docGate.Failures.Take(5)));
 			Assert.Empty(docGate.Failures);
@@ -252,11 +254,13 @@ public class TchRoundTripGateSpecimenTests
 			TchGateResult strictGate = TchRoundTripGate.EvaluateDocuments(srcSnap, outSnap);
 			Assert.True(strictGate.Passed, string.Join("; ", strictGate.Failures.Take(5)));
 
+			// 门禁② 豁免按句柄级（G3-2）：类型豁免恒空，句柄 = drop Handle + CollateralHandles
 			TchGateResult docGate = TchRoundTripGate.EvaluateDocuments(
 				srcSnap,
 				outSnap,
-				outcome.Dropped.Select(d => d.TypeFullName).ToList(),
-				outcome.Dropped.SelectMany(d => d.CollateralHandles).ToList());
+				null,
+				outcome.Dropped.Select(d => d.Handle)
+					.Concat(outcome.Dropped.SelectMany(d => d.CollateralHandles)).ToList());
 			this._output.WriteLine($"doc gate: passed={docGate.Passed} failures={docGate.Failures.Count} notes={docGate.Notes.Count} dropped={outcome.Dropped.Count}");
 			foreach (string note in docGate.Notes)
 			{

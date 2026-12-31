@@ -292,7 +292,7 @@ s1 1634/2302（71.0%）、s3 1990/2004（99.3%）、elec-01 49/55（89.1%）；�
 
 1. **写侧丢弃判定同源化**：新增 `ACadSharp.IO.DwgWriteDropPolicy`（vendored 补丁），把 `DwgObjectWriter` 的三条丢弃分支（`isEntitySupported` / `skipEntry` / `writeEntries`）提取为纯函数，写侧与写前闸共用；`CadDocument` 增 internal `AllCadObjects`。重构前后 9 个标本的丢弃集合、计数与失败原因逐项一致。
 2. **写前闸（写侧丢弃闸）**：`TchWritebackService.findWriteSideDrops` 枚举实体 / 非图形对象 / 表条目，按 `TchWritebackLossPolicy` 分类；硬拒项 fail-closed，登记项进 `outcome.Dropped`。
-3. **门禁② 补对象层对账**：`TchDocumentSnapshot.Objects`（非实体对象 `类型全名|句柄|名称`）强等；登记放行类型与**归属连带句柄**（被丢对象的扩展字典及其条目，递归）豁免，无法归属的缺失一律判 `doc-object-set-differs`。
+3. **门禁② 补对象层对账**：`TchDocumentSnapshot.Objects`（非实体对象 `类型全名|句柄|名称`）强等；登记放行项按**句柄级**豁免（G3-2 后：drop 自身句柄 + 归属连带句柄，被丢对象的扩展字典及其条目、递归；不再按类型豁免），无法归属的缺失一律判 `doc-object-set-differs`。
 4. **门禁观察项可见**：`TchWritebackOutcome.Notes` 回传门禁①② 的非判定观察项（成功路径亦回传），消除「只记录 = 只丢弃」。
 5. **源文件只读护栏改内容级**：`isSameContent`（源与输出 SHA256 相同即判同一文件）在最早点拦截，覆盖符号链接 / 目录 junction / 8.3 短名 / 副本等路径字符串比较挡不住的别名。
 6. **门禁③ 不得静默降级**：新增 `TchLiveGateState`（`NotInjected` / `Verified` / `Rejected`）随结果回传；新增交付入口 `WriteForDelivery`，未注入 `liveVerify` 即 fail-closed。
@@ -341,7 +341,7 @@ s1 1634/2302（71.0%）、s3 1990/2004（99.3%）、elec-01 49/55（89.1%）；�
 ### 14.4 本波后仍存在的残差
 
 1. 类号保留只校验「唯一且 ≥500」；源类号 <500 或重复 → 写前闸 fail-closed（不写崩，但该类文件仍不可写回）。
-2. VisualStyle 直通依赖读侧捕获：读取后由调用方新增的 VisualStyle 无捕获 → 仍按 Unsupported → 登记放行（进 `outcome.Dropped`，门禁② 按类型豁免）；此类混合场景下豁免按类型生效，可能同时掩盖其他 VisualStyle 的意外丢失。
+2. VisualStyle 直通依赖读侧捕获：读取后由调用方新增的 VisualStyle 无捕获 → 仍按 Unsupported → 登记放行（进 `outcome.Dropped`）。**门禁② 豁免已改为句柄级（G3-2，2026-12-31）**：仅豁免登记 drop 的 `Handle` 与 `CollateralHandles`，类型豁免恒空——有捕获+无捕获混合场景下，已捕获的同类 VisualStyle 若丢失仍会被门禁② 判 `doc-object-set-differs`（不再被类型级豁免掩盖）。
 3. 直通对象只补扩展字典入队；其 reactor 引用对象仍由各自 owner 写出（与本波前相同）。
 4. 字段指纹只覆盖 DimensionAssociation；其余对象仍为「类型+句柄+名称」存在性对账。
 5. 门禁③ 句柄抽样上限 64（UnknownEntity 32 + 其他 32），非全量逐句柄；`HandleToObject` 未命中即阻断。
@@ -376,7 +376,7 @@ s1 1634/2302（71.0%）、s3 1990/2004（99.3%）、elec-01 49/55（89.1%）；�
 |---|---|---|---|
 | Important | I-1 | 同句柄仅字段指纹变化时同时报 `doc-object-fields-differ` 与 `doc-object-set-differs`（同根因双码，会误导为「对象集合变化」） | 修：集合比较剔除已判字段差异的句柄；测试补 `DoesNotContain doc-object-set-differs` 断言 |
 | Important | I-2 | 判据 3（句柄抽样对账）在 `SampledHandles` 为空时静默跳过（违反「未验证即阻断」原则） | 修：基线实体数 >0 且抽样为空 → 阻断；补两例（有实体空抽样阻断 / 0 实体空抽样通过）；既有 9 例假基线补抽样句柄 |
-| Minor | M-1 | §14.4-2 把「未捕获 VisualStyle」写成 HardReject（实为 Unsupported → 登记放行 + 门禁② 按类型豁免） | 修：措辞改正并披露混合场景豁免可能掩盖其它意外丢失 |
+| Minor | M-1 | §14.4-2 把「未捕获 VisualStyle」写成 HardReject（实为 Unsupported → 登记放行 + 门禁② 按类型豁免） | 修：措辞改正并披露混合场景豁免可能掩盖其它意外丢失（历史记录；该披露项已由 G3-2 句柄级豁免闭合，见 §14.4-2） |
 | Minor | M-2 | 报告 §9.6 同上 | 修 |
 | Minor | M-3 | 字段指纹仅覆盖 DimensionAssociation；其余对象仍为存在性对账 | 披露（§14.4-4） |
 | Minor | M-4 | `CadWriterBase` 类号冲突抛异常、`RawObjectWriteback` 类名不一致抛异常无单测 | 披露（vendor fail-closed 路径，未单测） |
