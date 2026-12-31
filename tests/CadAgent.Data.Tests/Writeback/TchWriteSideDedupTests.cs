@@ -49,6 +49,46 @@ public class TchWriteSideDedupTests
 		return (doc, material);
 	}
 
+	private static void ForceHandle(CadObject obj, ulong handle)
+	{
+		FieldInfo field = typeof(CadObject).GetField("<Handle>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance)!;
+		field.SetValue(obj, handle);
+	}
+
+	private static void ForceOwner(CadObject obj, IHandledCadObject owner)
+	{
+		FieldInfo field = typeof(CadObject).GetField("<Owner>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance)!;
+		field.SetValue(obj, owner);
+	}
+
+	/// <summary>
+	/// 夹具（I1）：**同一句柄、两个不同实例**——同一字典的两个条目各指向一个**不同的**
+	/// <see cref="Material"/> 实例，但两个实例的句柄被强制成同一个。
+	/// 这就是「文件本身重复句柄」在写侧的表现：去重口径是「同句柄 + 同一实例」，故此处**不得**去重。
+	/// 第二个实例不注册进文档（<c>CadDocument.AddCadObject</c> 会重新分配句柄），
+	/// 用反射设句柄/Owner 并塞进字典私有 <c>_entries</c>，与本文件既有反射技巧同源。
+	/// </summary>
+	private static (CadDocument Doc, Material First, Material Second) BuildSameHandleTwoInstanceDocument()
+	{
+		var doc = new CadDocument();
+		doc.Header.Version = ACadVersion.AC1027;
+
+		var dict = new CadDictionary(DictName);
+		var first = new Material(MatName + "_A");
+		dict.Add(MatName + "_A", first);
+		doc.RootDictionary.Add(dict);
+
+		var second = new Material(MatName + "_B");
+		ForceHandle(second, first.Handle);
+		ForceOwner(second, dict);
+
+		FieldInfo entriesField = typeof(CadDictionary).GetField("_entries", BindingFlags.NonPublic | BindingFlags.Instance)!;
+		var entries = (Dictionary<string, NonGraphicalObject>)entriesField.GetValue(dict)!;
+		entries.Add(MatName + "_B", second);
+
+		return (doc, first, second);
+	}
+
 	/// <summary>对照夹具：两个字典各挂一个**不同**的 <see cref="Material"/> 实例（两条路径、两个句柄）。</summary>
 	private static (CadDocument Doc, Material Material) BuildDistinctInstanceDocument()
 	{
@@ -142,9 +182,78 @@ public class TchWriteSideDedupTests
 		Assert.Empty(TchWritebackService.DescribeWriteSideDedupNotes(null));
 	}
 
-	/// <summary>对象守恒/不误去重：两条路径指向**不同实例**（不同句柄）时不得去重，各写一次。</summary>
+	/// <summary>
+	/// 承重安全断言（I1）：**同一句柄、两个不同实例**不得被去重——写出必须 fail-closed 且不产出可用文件。
+	/// 这是「去重不得掩盖文件本身重复句柄」在写侧的表现：去重口径是「同句柄 + 同一实例」，
+	/// 同句柄的不同实例必须继续走到 <c>registerObject</c> 的 <c>Map.Add</c> 重复键并抛错。
+	/// 隔离分支：① 无 <c>TCH-DUP-ENQUEUE-SKIP</c>（证明去重分支未命中，不是被去重静默吞掉）；
+	/// ② <c>TCH-DUP-ENQUEUE</c> 与 <c>TCH-DUP-REGISTER</c> 都在（证明两个实例都真入队、第二个真去注册）；
+	/// ③ 抛的是重复键 <see cref="ArgumentException"/>（不是更早的 NRE / 未实现类型等无关失败）；
+	/// ④ 目标路径上的字节流不是可读 DWG（读回必抛）——即**不产出可用文件**。
+	/// </summary>
 	[Fact]
-	public void Write_TwoDistinctInstances_AreNotDeduped()
+	public void Write_SameHandleTwoDistinctInstances_IsNotDeduped_AndFailsClosedWithoutUsableOutput()
+	{
+		(CadDocument doc, Material first, Material second) = BuildSameHandleTwoInstanceDocument();
+		Assert.NotSame(first, second);
+		Assert.Equal(first.Handle, second.Handle);
+
+		string path = Path.Combine(Path.GetTempPath(), $"g36-samehandle-{Guid.NewGuid():N}.dwg");
+		var notifications = new List<string>();
+		Exception? thrown = null;
+		try
+		{
+			try
+			{
+				using (FileStream fs = File.Create(path))
+				{
+					var writer = new DwgWriter(fs, doc);
+					writer.OnNotification += (_, e) => notifications.Add(e.Message ?? string.Empty);
+					writer.Write();
+				}
+			}
+			catch (Exception ex)
+			{
+				thrown = ex;
+			}
+
+			foreach (string note in notifications)
+			{
+				this._output.WriteLine(note);
+			}
+
+			// ① 去重分支未命中：同句柄不同实例不得被跳过（否则就是静默丢真实对象）
+			Assert.DoesNotContain(notifications, n => n.StartsWith("TCH-DUP-ENQUEUE-SKIP ", StringComparison.Ordinal));
+
+			// ② 两个实例都真入队、第二个真去注册（诊断证据不得被吞）
+			string hex = $"handle=0x{first.Handle:X}";
+			Assert.Contains(notifications, n => n.StartsWith("TCH-DUP-ENQUEUE ", StringComparison.Ordinal)
+				&& n.Contains(hex, StringComparison.Ordinal));
+			Assert.Contains(notifications, n => n.StartsWith("TCH-DUP-REGISTER ", StringComparison.Ordinal)
+				&& n.Contains(hex, StringComparison.Ordinal));
+
+			// ③ fail-closed：写侧重复键（不是无关失败）
+			Assert.NotNull(thrown);
+			Assert.IsType<ArgumentException>(thrown);
+			Assert.Contains("same key", thrown!.Message, StringComparison.Ordinal);
+			Assert.Contains($"Key: {first.Handle}", thrown.Message, StringComparison.Ordinal);
+
+			// ④ 不产出可用文件：写崩后的字节流不得是可读 DWG
+			Assert.ThrowsAny<Exception>(() =>
+			{
+				using var reader = new DwgReader(path);
+				reader.Read();
+			});
+		}
+		finally
+		{
+			File.Delete(path);
+		}
+	}
+
+	/// <summary>对象守恒/不误去重：两条路径指向**不同句柄**的实例时不得去重，各写一次。</summary>
+	[Fact]
+	public void Write_TwoDistinctHandles_AreNotDeduped()
 	{
 		(CadDocument doc, Material material) = BuildDistinctInstanceDocument();
 		(List<string> notifications, string path) = WriteToTemp(doc);
