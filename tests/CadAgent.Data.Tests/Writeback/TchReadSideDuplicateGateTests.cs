@@ -185,7 +185,7 @@ public class TchReadSideDuplicateGateTests
 			.GetMethods(BindingFlags.NonPublic | BindingFlags.Static)
 			.Where(m => m.Name == "Write"));
 
-		List<(int Offset, MethodBase Target)> calls = IlCallScanner.DecodeCalls(write);
+		IlCallScanner.Scan calls = IlCallScanner.DecodeCalls(write);
 
 		int gateOffset = IlCallScanner.FirstCallOffset(
 			calls, typeof(TchWritebackService).FullName!, nameof(TchWritebackService.RejectOnReadSideDuplicates));

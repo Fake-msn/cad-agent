@@ -12,6 +12,24 @@ namespace CadAgent.Data.Tests.Writeback;
 /// </summary>
 internal static class IlCallScanner
 {
+	/// <summary>
+	/// 一次扫描的结果：已解析的调用点 + **解码到 call/callvirt/newobj 但元数据令牌无法解析的位置**。
+	/// 未解析令牌必须可观测——否则「命中数为 0」与「扫描器没看懂」无法区分，接线面断言会假绿。
+	/// </summary>
+	internal sealed class Scan
+	{
+		public Scan(List<(int Offset, MethodBase Target)> calls, List<(int Offset, int Token)> unresolvedTokens)
+		{
+			Calls = calls;
+			UnresolvedTokens = unresolvedTokens;
+		}
+
+		public List<(int Offset, MethodBase Target)> Calls { get; }
+
+		/// <summary>（IL 偏移，原始元数据令牌）：调用点存在但 <c>Module.ResolveMethod</c> 抛错。</summary>
+		public List<(int Offset, int Token)> UnresolvedTokens { get; }
+	}
+
 	/// <summary>单字节/双字节（0xFE 前缀）操作码查表；<c>OneByteDefined</c> 用来区分「未定义」与 <c>nop</c>。</summary>
 	private static class IlTables
 	{
@@ -75,11 +93,16 @@ internal static class IlCallScanner
 	}
 
 	/// <summary>解码方法体 IL，返回每处 call/callvirt/newobj 的（IL 偏移，被调方法）。</summary>
-	public static List<(int Offset, MethodBase Target)> DecodeCalls(MethodInfo method)
+	public static Scan DecodeCalls(MethodInfo method)
+		=> DecodeCalls(method, token => method.Module.ResolveMethod(token)!);
+
+	/// <summary>同上，但令牌解析器可注入（测试专用 seam：用于模拟「令牌不可解析」）。</summary>
+	internal static Scan DecodeCalls(MethodInfo method, Func<int, MethodBase> resolve)
 	{
 		byte[] il = method.GetMethodBody()?.GetILAsByteArray()
 			?? throw new InvalidOperationException($"{method.Name} 无方法体");
 		var calls = new List<(int, MethodBase)>();
+		var unresolved = new List<(int, int)>();
 		int i = 0;
 		while (i < il.Length)
 		{
@@ -108,25 +131,25 @@ internal static class IlCallScanner
 				int token = BitConverter.ToInt32(il, i);
 				try
 				{
-					calls.Add((offset, method.Module.ResolveMethod(token)!));
+					calls.Add((offset, resolve(token)));
 				}
 				catch (ArgumentException)
 				{
-					// 无法解析的元数据令牌（泛型实例化等）不影响本用例的判据
+					// 无法解析的元数据令牌：记录位置，不静默丢弃（调用方据此 fail-loud）。
+					unresolved.Add((offset, token));
 				}
 			}
 
 			i += size;
 		}
 
-		return calls;
+		return new Scan(calls, unresolved);
 	}
 
 	/// <summary>最早一处「声明类型全名 + 方法名」匹配的调用偏移；无命中返回 -1。</summary>
-	public static int FirstCallOffset(
-		IReadOnlyList<(int Offset, MethodBase Target)> calls, string declaringType, string name)
+	public static int FirstCallOffset(Scan scan, string declaringType, string name)
 	{
-		var hits = calls
+		var hits = scan.Calls
 			.Where(c => c.Target.Name == name
 				&& string.Equals(c.Target.DeclaringType?.FullName, declaringType, StringComparison.Ordinal))
 			.Select(c => c.Offset)
@@ -134,9 +157,22 @@ internal static class IlCallScanner
 		return hits.Count > 0 ? hits.Min() : -1;
 	}
 
-	/// <summary>命中处数（「声明类型全名 + 方法名」匹配）。</summary>
-	public static int CallCount(
-		IReadOnlyList<(int Offset, MethodBase Target)> calls, string declaringType, string name)
-		=> calls.Count(c => c.Target.Name == name
+	/// <summary>
+	/// 命中处数（「声明类型全名 + 方法名」匹配）。
+	/// **fail-loud**：只要本次扫描存在无法解析的 call 令牌就抛 <see cref="InvalidOperationException"/>——
+	/// 否则「命中数为 0」可能只是「扫描器没看懂」，调用方的 <c>Assert.Equal(0, ...)</c> 会空转通过（假绿）。
+	/// </summary>
+	public static int CallCount(Scan scan, string declaringType, string name)
+	{
+		if (scan.UnresolvedTokens.Count > 0)
+		{
+			(int offset, int token) = scan.UnresolvedTokens[0];
+			throw new InvalidOperationException(
+				$"IL 扫描有 {scan.UnresolvedTokens.Count} 处 call 令牌无法解析（首处 IL_{offset:X4} token=0x{token:X8}）：" +
+				$"{declaringType}.{name} 的命中数不可信（0 可能是「没调用」也可能是「没看懂」），不得静默放行。");
+		}
+
+		return scan.Calls.Count(c => c.Target.Name == name
 			&& string.Equals(c.Target.DeclaringType?.FullName, declaringType, StringComparison.Ordinal));
+	}
 }

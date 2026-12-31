@@ -163,9 +163,14 @@ public class TchRoundTripGateObjectLayerTests
     /// ② 接线面：<c>Write</c> 必须经 <see cref="TchWritebackService.RunDocumentGate"/> 走门禁②，
     ///    且 <c>Write</c> 内不得出现对 <see cref="TchRoundTripGate.EvaluateDocuments"/> 的直接调用
     ///    （调用处内联 = 类型级豁免的载体），并要求该接线早于 <c>File.Move</c> 落盘。
+    /// **判别力边界（如实披露）**：① 仅为对照——与
+    /// <c>RunDocumentGate_MixedScenario_RegisteredDropExempted_UnregisteredSameTypeStillFails</c> 的断言逐字重复，
+    /// 零新增判别力；**判别力全在 ②**。用例名里的 MixedScenario **不是端到端判据**。
     /// 说明：真实「写侧丢弃 1A 且意外丢失同类未登记 1C」的 DWG 无法用公有 API 构造
     /// （写侧丢弃清单与门禁② 豁免同源），故接线判据以 IL 接缝断言形态钉住（与
     /// <c>TchReadSideDuplicateGateTests</c> 的 I2 同口径），不伪造端到端输入。
+    /// 脆性方向是假红（不是假绿）：重构把接线搬进 helper / 给 <c>Write</c> 加重载会让本用例转红，
+    /// **届时必须同步更新本用例**。
     /// </summary>
     [Fact]
     public void Write_DocumentGateWiring_MixedScenario_CallSiteNotInlinedAsTypeLevelExemption()
@@ -192,7 +197,11 @@ public class TchRoundTripGateObjectLayerTests
             Objects = new[] { "ACadSharp.Tables.Layer|2|0" },
         };
 
-        // ① 行为面（混合场景）：同类未登记对象丢失不得被类型级豁免掩盖。
+        // ① 行为面（**仅为对照，判别力全在 ②**）：与
+        //    RunDocumentGate_MixedScenario_RegisteredDropExempted_UnregisteredSameTypeStillFails 的断言逐字重复，
+        //    不提供新的判别力；保留只为让「接线面」断言与混合场景语义在同一处可读。
+        //    注意：用例名里的 MixedScenario **不是端到端判据**——端到端输入不可构造（见 XML 注释），
+        //    本用例的唯一判别力在 ② 的 IL 接缝断言。
         TchGateResult result = TchWritebackService.RunDocumentGate(before, after, dropped);
         Assert.False(result.Passed, "登记 drop 的同类未登记对象丢失不得被类型级豁免掩盖");
         string objectFailure = result.Failures.Single(f => f.Contains("doc-object-set-differs", StringComparison.Ordinal));
@@ -201,10 +210,16 @@ public class TchRoundTripGateObjectLayerTests
         Assert.DoesNotContain("Dictionary|1B|", objectFailure, StringComparison.Ordinal);
 
         // ② 接线面：调用处必须经 RunDocumentGate，且不得内联 EvaluateDocuments。
+        // 脆性方向是**假红而非假绿**：把接线搬进 helper、给 Write 加重载都会让本用例转红——
+        // 重构搬动接线 / 新增 Write 重载时**必须同步更新本用例**（含下面的 Assert.Single）。
         MethodInfo write = Assert.Single(typeof(TchWritebackService)
             .GetMethods(BindingFlags.NonPublic | BindingFlags.Static)
             .Where(m => m.Name == "Write"));
-        List<(int Offset, MethodBase Target)> calls = IlCallScanner.DecodeCalls(write);
+        IlCallScanner.Scan calls = IlCallScanner.DecodeCalls(write);
+
+        // 未解析的 call 令牌必须为 0：否则下面的 Assert.Equal(0, inlined) 会空转通过（假绿）。
+        // （IlCallScanner.CallCount 自身也会在存在未解析令牌时 fail-loud 兜底，二者都钉住。）
+        Assert.Empty(calls.UnresolvedTokens);
 
         int wiringOffset = IlCallScanner.FirstCallOffset(
             calls, typeof(TchWritebackService).FullName!, nameof(TchWritebackService.RunDocumentGate));

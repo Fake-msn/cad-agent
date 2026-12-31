@@ -322,8 +322,12 @@ public class DeepReadPreflightTests : IDisposable
     /// 「顺序确定（产品名/版本/语言均序数排序）」，顺序漂移（字体探测命中目录变化 → 缺字体判定变化）不可见。
     /// 本用例钉住完整序列：① 安装目录按**入参顺序**产出 <c>UserDataCache\Support</c>（入参故意给成
     /// 与字典序相反的 2019 → 2014，字典序实现会红）；② 漫游根下产品名序数排序（2014 先于 2017）；
-    /// ③ 每个 release 内先 <c>&lt;release&gt;\Support</c>、再按语言名序数排序的
-    /// <c>&lt;release&gt;\&lt;lang&gt;\Support</c>（R20.0 两者并存，字典序忽略大小写会把 chs 排到 Support 前 → 红）。
+    /// ③ 每个 release 内先 <c>&lt;release&gt;\Support</c>、再按语言名**序数忽略大小写**排序的
+    /// <c>&lt;release&gt;\&lt;lang&gt;\Support</c>。
+    /// 大小写判别力（如实说明）：<c>&lt;release&gt;\Support</c> 是在语言目录循环**之前**单独加入的，
+    /// 所以 R20.0 里 <c>Support</c> 与 <c>chs</c> 的先后**不能**判别大小写；真正钉住大小写的是 R19.1 下
+    /// 故意大小写混合的 <c>chs</c> + <c>ENU</c>——<c>Ordinal</c> 会把 <c>ENU</c>（0x45）排到 <c>chs</c>（0x63）之前而转红，
+    /// 只有 <c>OrdinalIgnoreCase</c> 给出 chs → ENU。夹具自带自检断言（见下），防止后续改动悄悄丢掉该判别力。
     /// </summary>
     [Fact]
     public void DiscoverUserDataCacheSupportDirs_OrderIsDeterministic_InstallsThenRoamingSorted()
@@ -335,13 +339,19 @@ public class DeepReadPreflightTests : IDisposable
 
         string appData = Path.Combine(_dir, "Autodesk");
         string roamingChs = Path.Combine(appData, "AutoCAD 2014", "R19.1", "chs", "Support");
-        string roamingEnu = Path.Combine(appData, "AutoCAD 2014", "R19.1", "enu", "Support");
+        string roamingEnu = Path.Combine(appData, "AutoCAD 2014", "R19.1", "ENU", "Support"); // 故意大写
         string directSupport = Path.Combine(appData, "AutoCAD 2017", "R20.0", "Support");
         string langSupport = Path.Combine(appData, "AutoCAD 2017", "R20.0", "chs", "Support");
 
-        // 创建顺序故意与期望顺序相反（enu 先于 chs、2017 先于 2014），确保顺序来自排序而非目录枚举序。
+        // 创建顺序故意与期望顺序相反（ENU 先于 chs、2017 先于 2014），确保顺序来自排序而非目录枚举序。
         foreach (string d in new[] { udc2014, udc2019, roamingEnu, roamingChs, langSupport, directSupport })
             Directory.CreateDirectory(d);
+
+        // 夹具自检：语言目录名必须在 Ordinal 与 OrdinalIgnoreCase 下给出**不同**顺序，
+        // 否则本用例的顺序断言不判别大小写（会退化成假绿）。
+        Assert.NotEqual(
+            new[] { roamingChs, roamingEnu }.OrderBy(p => p, StringComparer.Ordinal).ToArray(),
+            new[] { roamingChs, roamingEnu }.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray());
 
         var dirs = DeepReadPreflight.DiscoverUserDataCacheSupportDirs(
             new[] { install2019, install2014, Path.Combine(_dir, "no-such-install") }, appData);
