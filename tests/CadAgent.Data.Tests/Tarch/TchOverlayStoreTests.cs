@@ -1042,10 +1042,19 @@ public class TchOverlayStoreTests
 
             TchOverlay loaded = TchOverlayStore.Load(projectDir, source);
 
-            // 显式 null → 该列表为空，但 overlay 本身非空（walls/dims/texts 仍载入）。
-            Assert.Empty(loaded.Slabs);
-            Assert.Empty(loaded.Ruptures);
-            Assert.Empty(loaded.LineStairs);
+            // 显式 null → 该 key 对应列表为空，但其它列表与 overlay 本身仍载入。
+            switch (key)
+            {
+                case "slabs":
+                    Assert.Empty(loaded.Slabs);
+                    break;
+                case "ruptures":
+                    Assert.Empty(loaded.Ruptures);
+                    break;
+                default:
+                    Assert.Empty(loaded.LineStairs);
+                    break;
+            }
             Assert.False(loaded.IsEmpty);
             Assert.Single(loaded.Walls);
             Assert.Single(loaded.DimRecords);

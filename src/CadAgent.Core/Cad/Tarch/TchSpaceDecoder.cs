@@ -251,7 +251,10 @@ public static class TchSpaceDecoder
         int ver18 = (int)(r.ReadBits(8) ?? 0);
         if (ver18 != 0x11 && ver18 != 0x12) return null;
         var tr = new TchBitReader(textStream);
-        string? guid1 = TchPayloadCodec.ReadUtf16String(tr);
+        // guid1/guid2/sLayout2 同口径 TrimEnd('\0')：padding NUL 是流里的字面 U+0000，出现在密文串之后。
+        // 密文按字符对解码（TchEncDim2Decoder.Dec），单个尾部 NUL 只是碰巧被忽略（奇数长度少扫一对），
+        // 两个 NUL 就会解出脏字符 → sLayout2 的 double.TryParse 失败 → 整条 fail-closed（召回损失）。
+        string? guid1 = TchPayloadCodec.ReadUtf16String(tr)?.TrimEnd('\0');
         if (guid1 is null || !guid1.StartsWith("{", StringComparison.Ordinal)) return null;
         int layout = TchPayloadCodec.LayoutOf(guid1);
         if (layout < 0) return null;
@@ -283,9 +286,9 @@ public static class TchSpaceDecoder
         var fields = new Dictionary<string, object?>(StringComparer.Ordinal);
         if (!ReadEntityFieldsMap(r, () => TchPayloadCodec.ReadUtf16String(tr), fields, hr)) return null;
         if (!TchPayloadCodec.SkipXDataMap(r, () => TchPayloadCodec.ReadUtf16String(tr))) return null;
-        string? guid2 = TchPayloadCodec.ReadUtf16String(tr);
+        string? guid2 = TchPayloadCodec.ReadUtf16String(tr)?.TrimEnd('\0');
         if (guid2 is null || !guid2.StartsWith("{", StringComparison.Ordinal)) return null;
-        string? sLayout2 = TchPayloadCodec.ReadUtf16String(tr);
+        string? sLayout2 = TchPayloadCodec.ReadUtf16String(tr)?.TrimEnd('\0');
         if (sLayout2 is null) return null;
         double? layout2 = TchEncDim2Decoder.Dec(sLayout2, Y, xor, v10);
         if (layout2 is null || !double.IsFinite(layout2.Value) || layout2.Value < 0 || layout2.Value > 255)

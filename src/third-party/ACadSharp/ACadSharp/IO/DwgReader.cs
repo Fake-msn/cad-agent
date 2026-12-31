@@ -32,6 +32,14 @@ public class DwgReader : CadReaderBase<DwgReaderConfiguration>
 	public IReadOnlyList<TchRawPayload> TchObjects => this.TchPayloads.Objects;
 
 	/// <summary>
+	/// 写侧无写出实现、须按原始字节直通写回的对象（目前 VisualStyle）读取期原始负载捕获（CadAgent 补丁，非上游代码）。
+	/// </summary>
+	public TchRawPayloadCapture RawObjectPayloads { get; } = new();
+
+	/// <summary>对象原始字节直通载荷（<see cref="RawObjectPayloads"/> 的 Items）。</summary>
+	public IReadOnlyList<TchRawPayload> RawObjects => this.RawObjectPayloads.Items;
+
+	/// <summary>
 	/// Initializes a new instance of the <see cref="DwgReader"/> class.
 	/// </summary>
 	/// <param name="filename">The filename of the file to open.</param>
@@ -1215,6 +1223,7 @@ public class DwgReader : CadReaderBase<DwgReaderConfiguration>
 			this._document.Classes);
 
 		sectionReader.TchCapture = this.TchPayloads;
+		sectionReader.RawObjectCapture = this.RawObjectPayloads;
 
 		sectionReader.Read();
 	}
