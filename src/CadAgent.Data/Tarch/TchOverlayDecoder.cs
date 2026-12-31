@@ -12,8 +12,8 @@ namespace CadAgent.Data.Tarch;
 /// + TCH_SPACE 房间边界几何（TchSpaceDecoder，主边界+孔闭合折线入 Overlay.Spaces）
 /// + TCH_RUPTURE 折断符号几何（TchRuptureDecoder，分段锯齿/直线开放折线入 Overlay.Ruptures）
 /// + TCH_SLAB 平板边界几何（TchSlabDecoder，主边界+孔闭合折线入 Overlay.Slabs）
-/// + TCH_LINESTAIR 直线楼梯几何（TchLineStairDecoder，分段开放折线入 Overlay.LineStairs）
-/// + TCH_RECTSTAIR 矩形楼梯几何（TchRectStairDecoder，两跑开放折线 + 平台闭合折线入 Overlay.RectStairs）
+/// + TCH_LINESTAIR 直线楼梯几何（TchLineStairDecoder，分段开放折线入 Overlay.LineStairs；含侧梁曲线）
+/// + TCH_RECTSTAIR 矩形楼梯几何（TchRectStairDecoder，两跑开放折线 + 平台闭合折线入 Overlay.RectStairs；含子跑侧梁曲线）
 /// + TCH_HANDRAIL 独立栏杆几何（TchHandRailDecoder，两侧边开放折线 + 首尾连线入 Overlay.Handrails）
 /// + TCH_CABLETRY 桥架几何（TchCableTrayDecoder，矩形轮廓 4 条开放边折线入 Overlay.CableTrays）
 /// + TCH_EFITTING 电气附件几何（TchEFittingDecoder，弯头 7 段 / 三通 10 段轮廓开放边折线入 Overlay.EFittings）

@@ -37,8 +37,8 @@
 
 | 类 | 仍 fail-closed（拒绝解码或拒绝分支） | 披露未重建（可解码，几何/渲染不完整） |
 | --- | --- | --- |
-| `TCH_RECTSTAIR` | 侧梁 flags bit20/21；legacy/stream 非标本 own/ver 组合 | 箭头头部（`g_nArrowLen`/`g_nArrowWidth` 为 `LoadConfig` 运行期配置，不在载荷内）；「上/下」`TDbText` 文字；`ExplodeTo` 216–231 行 `dVar19` 的 `d1b8` 项；`size1|size2 <= eps` 退化平台差值线分支 |
-| `TCH_LINESTAIR` | 侧梁；`elec-notext` 8 条 `TextBytes == null` 仍 fail-closed | 箭头；XData `T20d1` |
+| `TCH_RECTSTAIR` | legacy/stream 非标本 own/ver 组合；flags 其它未观测位（side beam bit20/21 已在 Task 8 点亮） | 箭头头部（`g_nArrowLen`/`g_nArrowWidth` 为 `LoadConfig` 运行期配置，不在载荷内）；「上/下」`TDbText` 文字；`ExplodeTo` 216–231 行 `dVar19` 的 `d1b8` 项；`size1|size2 <= eps` 退化平台差值线分支；侧梁 `TDbCurveStair` 交点裁剪分支（直线楼梯不可达） |
+| `TCH_LINESTAIR` | legacy own<=2 且带侧梁位（+0x1a0 未随载荷读入）；`elec-notext` 8 条 `TextBytes == null` 仍 fail-closed | 箭头；XData `T20d1`；侧梁 `TDbCurveStair` 交点裁剪分支（直线楼梯不可达） |
 | `TCH_SPACE` | 孔拓扑守卫（非法拓扑拒绝） | 3D；legacy own 1..3 |
 | `TCH_SLAB` | `own == 3`；stream 容器；非 `(0,0,1)` 法向；非零可见性位图 | hatch 图案 |
 | `TCH_COLUMN` | legacy own < 4 | 标签文本；关联墙布尔外轮廓；块内渲染；3D |

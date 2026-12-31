@@ -9,10 +9,14 @@
 //     len=StepWidth*(IsAscent?steps:steps-1)；side0/side1 沿 Rotation+90°。
 //   - TDbStair::ExplodeOrDraw2d @0x1c434e20：2DFlag=b170&0xf（1 直出；2/4 走 GetSectionPoly+PolyClip 内侧+边界段+5 剖切线；
 //     3 走 GetSectionPoly+PolyClip 外侧段+7 折断线）；踏步线 k=0..(ascent?steps:steps-1) 于 side0/side1 等分连线上；
-//     GetSideBeam=Get3DFlag&{2,4}；ShowArrow=u190 bit10。
+//     GetSideBeam=Get3DFlag&{2,4}：置位侧曲线经 TGGeDirectionCurve::Offset @0x1c48cdc0 沿 angle(p1→p2)−π/2 平移
+//     （side0 +d1a0、side1 −d1a0，直线分支），追加 原始端点→偏移端点 两条连线与偏移侧曲线，踏步线改在偏移侧曲线间等分；
+//     ShowArrow=u190 bit10。
 //   - 容器：legacy ver<=8（ver8 内联扩展：GUID 尾串 + tbf 计数 +5/+3 偏移；legacy tbf 非零指针计数只消费不读句柄）、
 //     ver9 mode0x10 文本流（无 GUID1、明文 GUID 末尾、钥匙固定 Y=0x41/xor=0x05 不修剪）、V8/V10 加密流 ver10/11。
-//   - 本切片覆盖标本实际分支：2DFlag 1/2/3/4、非上升（u190 bit1=0）、无法向侧梁/箭头/XData T20d1/关联栏杆裁剪（均 fail-closed 或披露）。
+//   - 本切片覆盖标本实际分支：2DFlag 1/2/3/4、非上升（u190 bit1=0）、2DFlag 2/3/4 裁剪；侧梁（3DFlag bit1/bit2）按
+//     TDbStair::ExplodeOrDraw2d 341–521 行直线分支重建（无标本，合成+RE 覆盖）；箭头/XData T20d1/关联栏杆裁剪与
+//     TDbCurveStair 弧侧梁交点裁剪（iVar28!=0）不重建（fail-closed 或披露）。
 
 namespace CadAgent.Core.Cad.Tarch;
 
@@ -119,6 +123,8 @@ public static class TchLineStairDecoder
         if (!double.IsFinite(stepHeight)) return null;
         if (r.ReadBits(8) is not ulong flags170Raw) return null;
         int flags170 = (int)flags170Raw;
+        // 侧梁偏移量 +0x1a0 仅在 stairOwn>2 时随载荷读入；stairOwn<=2 时原生取构造默认值（未取证），fail-closed。
+        if (((flags170 >> 4) & 6) != 0 && stairOwn <= 2) return null;
         double breakStart = 0.4, breakEnd = 0.6;
         if (stairOwn > 1)
         {
@@ -348,7 +354,9 @@ public static class TchLineStairDecoder
         int twoDFlag = flags170 & 0xF;
         int threeDFlag = flags170 >> 4;
         if (twoDFlag is < 1 or > 4) return null; // 0/5..15 分支无标本，fail-closed
-        if ((threeDFlag & 6) != 0) return null;         // GetSideBeam 侧梁偏移无标本，fail-closed
+        bool sideBeam0 = (threeDFlag & 2) != 0; // GetSideBeam(0) = Get3DFlag & 2
+        bool sideBeam1 = (threeDFlag & 4) != 0; // GetSideBeam(1) = Get3DFlag & 4（TDbStair::GetSideBeam @0x1c43a550）
+        if (!double.IsFinite(d198) || !double.IsFinite(d1a0) || !double.IsFinite(d1a8)) return null;
         if ((flags190 & 0x400) != 0) return null;       // ShowArrow 箭头块无标本，fail-closed
         // 仅允许标本观测位与可忽略位：bit0/1/2 + 隐藏侧边 bit11/12（bit10 箭头已单独拒绝）。
         const uint allowedFlags190 = 0x1u | 0x2u | 0x4u | 0x800u | 0x1000u;
@@ -365,10 +373,32 @@ public static class TchLineStairDecoder
         var e0 = Polar(s0, rotation + HalfPi, length);
         var e1 = Polar(s1, rotation + HalfPi, length);
 
+        // TDbStair::ExplodeOrDraw2d 341–521（TDbLineStair 直线侧曲线，iVar28=0 不走交点裁剪）：
+        // side0 沿 angle(p1→p2)−π/2 平移 +d1a0，side1 平移 −d1a0；先追加 原 P1→偏移 P1、原 P2→偏移 P2
+        // 两条连线，再追加偏移侧曲线；踏步线改在偏移后的侧曲线之间等分。
+        Pt so0 = s0, eo0 = e0, so1 = s1, eo1 = e1;
+        if (sideBeam0) (so0, eo0) = OffsetStraight(s0, e0, d1a0);
+        if (sideBeam1) (so1, eo1) = OffsetStraight(s1, e1, -d1a0);
+        if (!Finite(so0) || !Finite(eo0) || !Finite(so1) || !Finite(eo1)) return null;
+
         var curves = new List<Seg>();
         if (!hideSide0) curves.Add(new Seg(s0, e0));
         if (!hideSide1) curves.Add(new Seg(s1, e1));
+        if (sideBeam0)
+        {
+            curves.Add(new Seg(s0, so0));
+            curves.Add(new Seg(e0, eo0));
+            curves.Add(new Seg(so0, eo0));
+        }
+        if (sideBeam1)
+        {
+            curves.Add(new Seg(s1, so1));
+            curves.Add(new Seg(e1, eo1));
+            curves.Add(new Seg(so1, eo1));
+        }
 
+        Pt eff0 = sideBeam0 ? so0 : s0;
+        Pt eff1 = sideBeam1 ? so1 : s1;
         int intervals = isAscent ? stepNum : stepNum - 1;
         if (intervals < 1) return null;
         bool includeAllSteps = !isAscent || hasSlant;
@@ -376,8 +406,8 @@ public static class TchLineStairDecoder
         {
             if (!(includeAllSteps || k < 1 || stepNum <= k)) continue;
             double t = k * stepWidth;
-            var p0 = Polar(s0, rotation + HalfPi, t);
-            var p1 = Polar(s1, rotation + HalfPi, t);
+            var p0 = Polar(eff0, rotation + HalfPi, t);
+            var p1 = Polar(eff1, rotation + HalfPi, t);
             curves.Add(new Seg(p0, p1));
         }
 
@@ -652,6 +682,17 @@ public static class TchLineStairDecoder
 
     private static Pt Polar(Pt p, double angle, double dist) =>
         new(p.X + Math.Cos(angle) * dist, p.Y + Math.Sin(angle) * dist);
+
+    /// <summary>
+    /// TGGeDirectionCurve::Offset @0x1c48cdc0 直线分支：angle = atan2(p2−p1)，
+    /// 两端点各沿 angle−π/2 平移 dist（原生 acutAngle + acutPolar，保持平行等长）。
+    /// </summary>
+    private static (Pt A, Pt B) OffsetStraight(Pt p1, Pt p2, double dist)
+    {
+        double angle = Math.Atan2(p2.Y - p1.Y, p2.X - p1.X);
+        double shift = angle - HalfPi;
+        return (Polar(p1, shift, dist), Polar(p2, shift, dist));
+    }
 
     private static bool Finite(Pt p) => double.IsFinite(p.X) && double.IsFinite(p.Y);
 

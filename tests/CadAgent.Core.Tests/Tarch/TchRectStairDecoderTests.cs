@@ -367,12 +367,74 @@ public class TchRectStairDecoderTests
         Assert.Equal(4, k2.OutRailSegments.Count);   // 每跑首尾各 1 条连线
     }
 
+    private static bool HasSeg(TchRectStairGeom g, double x1, double y1, double x2, double y2) =>
+        g.Segments.Any(s =>
+            Math.Abs(s[0].X - x1) < 1e-6 && Math.Abs(s[0].Y - y1) < 1e-6
+            && Math.Abs(s[1].X - x2) < 1e-6 && Math.Abs(s[1].Y - y2) < 1e-6);
+
+    [Fact]
+    public void Decode_SideBeamFlags_EmitsChildSideBeams()
+    {
+        // bit20 → 子跑 side=startSide；bit21 → side=1−startSide（ExplodeTo 197–211 行 SetSideBeam）；
+        // 偏移量=子跑 d1a0=rect d1d0=120（SetBeamThick(GetBeamThick(this)=+0x1d0)）。
+        // kind=2 两跑 2DFlag=1 不裁剪：每跑 12 段 + 置位侧 3 段（P1 连线、P2 连线、偏移侧曲线）。
+        TchRectStairGeom? b20 = TchRectStairDecoder.Decode(BuildLegacy(kind: 2, flags: Flags | 0x100000u), null);
+        Assert.NotNull(b20);
+        Assert.Equal(30, b20!.Segments.Count);
+        Assert.All(b20.Segments, s => Assert.Equal(2, s.Count));
+        Assert.True(HasSeg(b20, 1000, 5950, 880, 5950));   // 首跑 side0 起点连线（rotation=π，偏移 -120 x）
+        Assert.True(HasSeg(b20, 1000, 3610, 880, 3610));   // 首跑 side0 终点连线
+        Assert.True(HasSeg(b20, 880, 5950, 880, 3610));    // 首跑偏移 side0
+        Assert.True(HasSeg(b20, 880, 5950, -275, 5950));   // 首跑踏步 k=0 起于偏移 side0
+        Assert.True(HasSeg(b20, 880, 3610, -275, 3610));   // 首跑踏步 k=9
+        Assert.True(HasSeg(b20, -1650, 3610, -1530, 3610)); // 次跑 side0 起点连线（rotation=0，偏移 +120 x）
+        Assert.True(HasSeg(b20, -1530, 3610, -1530, 5950)); // 次跑偏移 side0
+        Assert.True(HasSeg(b20, -1530, 3610, -375, 3610));  // 次跑踏步 k=0
+
+        TchRectStairGeom? b21 = TchRectStairDecoder.Decode(BuildLegacy(kind: 2, flags: Flags | 0x200000u), null);
+        Assert.NotNull(b21);
+        Assert.Equal(30, b21!.Segments.Count);
+        Assert.True(HasSeg(b21, -275, 5950, -155, 5950));   // 首跑 side1 起点连线（偏移 +120 x）
+        Assert.True(HasSeg(b21, -275, 3610, -155, 3610));
+        Assert.True(HasSeg(b21, -155, 5950, -155, 3610));   // 首跑偏移 side1
+        Assert.True(HasSeg(b21, 1000, 5950, -155, 5950));   // 首跑踏步 k=0 止于偏移 side1
+        Assert.True(HasSeg(b21, -375, 3610, -495, 3610));   // 次跑 side1 起点连线（偏移 -120 x）
+        Assert.True(HasSeg(b21, -495, 3610, -495, 5950));   // 次跑偏移 side1
+
+        TchRectStairGeom? both = TchRectStairDecoder.Decode(
+            BuildLegacy(kind: 2, flags: Flags | 0x100000u | 0x200000u), null);
+        Assert.NotNull(both);
+        Assert.Equal(36, both!.Segments.Count);
+        Assert.True(HasSeg(both, 880, 5950, -155, 5950));   // 首跑踏步 k=0 两端均偏移
+        Assert.True(HasSeg(both, -1530, 3610, -495, 3610)); // 次跑踏步 k=0 两端均偏移
+
+        // startSide=1 时 bit20 → side1、bit21 → side0（两跑同侧别映射）。
+        TchRectStairGeom? ss1 = TchRectStairDecoder.Decode(
+            BuildLegacy(kind: 2, startSide: 1, flags: Flags | 0x100000u), null);
+        Assert.NotNull(ss1);
+        Assert.Equal(30, ss1!.Segments.Count);
+        Assert.True(HasSeg(ss1, -1650, 5950, -1530, 5950)); // 首跑 side1 起点连线
+        Assert.True(HasSeg(ss1, -1530, 5950, -1530, 3610)); // 首跑偏移 side1
+        Assert.True(HasSeg(ss1, -375, 5950, -1530, 5950));  // 首跑踏步 k=0
+        Assert.True(HasSeg(ss1, 1000, 3610, 880, 3610));    // 次跑 side1 起点连线
+        Assert.True(HasSeg(ss1, 880, 3610, 880, 5950));     // 次跑偏移 side1
+
+        // kind0（首跑 2DFlag=2 剖切裁剪）侧梁曲线同样进入裁剪曲线表，不 fail-closed。
+        TchRectStairGeom? k0 = TchRectStairDecoder.Decode(BuildLegacy(kind: 0, flags: Flags | 0x100000u), null);
+        Assert.NotNull(k0);
+        Assert.True(k0!.Segments.Count > 25);
+        Assert.All(k0.Segments, s =>
+            Assert.All(s, pt => Assert.True(double.IsFinite(pt.X) && double.IsFinite(pt.Y))));
+    }
+
     [Fact]
     public void Decode_InvalidOrUnsupported_FailClosed()
     {
         Assert.Null(TchRectStairDecoder.Decode(null, null));
         Assert.Null(TchRectStairDecoder.Decode(Array.Empty<byte>(), null));
-        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 0x200000u), null)); // 侧梁(bit21) 未支持
+        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 0x10u), null)); // 未知位 bit4 仍 fail-closed
+        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 0x100000u | 0x10u), null)); // 允许侧梁不放宽其它位
+        Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(flags: Flags | 0x80000u), null)); // 未观测位 bit19
         Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(slab: 0), null));
         Assert.Null(TchRectStairDecoder.Decode(BuildLegacy(steps1: 1), null));
         Assert.Null(TchRectStairDecoder.Decode(BuildLegacy().Take(120).ToArray(), null));

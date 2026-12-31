@@ -9,6 +9,8 @@
 //     箭头符号（flags bit10）只重建 GetDefaultArrow @0x1c419680 的 Poly2D 路径，
 //     头部尺寸（g_nArrowLen/g_nArrowWidth 由 LoadConfig 运行期写入，不在载荷内）与「上/下」文字（TDbText）披露未重建。
 //   - evaRadius（GetEvaRadius @0x1c41aa00）：单=flags bit16、双=flags bit22，两条 90° 弧折线 + 一条连接线。
+//   - 侧梁（flags bit20/21 → ExplodeTo 197–211 行 SetSideBeam(0/1) 写给两跑子 TDbLineStair 的 flags170 3DFlag bit1/2；
+//     偏移量=子跑 +0x1a0=SetBeamThick(GetBeamThick(this)=+0x1d0)=d1d0，几何见 TchLineStairDecoder.Build）。
 
 namespace CadAgent.Core.Cad.Tarch;
 
@@ -146,6 +148,7 @@ public static class TchRectStairDecoder
 
         double ox, oy, oz, rotation, stepHeight, treadWidth, width1, width2, mWidth;
         double totalWidth, cutElevation, breakAngle, slab1, slab2, hrD218, hrD220, hrD1b0, hrD1b8;
+        double d1c8v, d1d0v;
         int steps1, steps2, kind, startSide, alignment, u260;
         uint flags;
 
@@ -196,6 +199,7 @@ public static class TchRectStairDecoder
             totalWidth = d1a0.Value; cutElevation = d228d.Value; breakAngle = d230d.Value;
             slab1 = d248d.Value; slab2 = d240d.Value;
             hrD218 = d218d.Value; hrD220 = d220d.Value; hrD1b0 = d1b0.Value; hrD1b8 = d1b8.Value;
+            d1c8v = d1c8.Value; d1d0v = d1d0.Value;
             flags = (uint)flagsInt;
         }
         else
@@ -238,12 +242,14 @@ public static class TchRectStairDecoder
             totalWidth = d1a0.Value; cutElevation = d228.Value; breakAngle = d230.Value;
             slab1 = d248.Value; slab2 = d240.Value;
             hrD218 = d218.Value; hrD220 = d220.Value; hrD1b0 = d1b0.Value; hrD1b8 = d1b8.Value;
+            d1c8v = d1c8.Value; d1d0v = d1d0.Value;
             flags = unchecked((uint)f1c4r);
             u260 = 9;
         }
         return Build(ver, polyOwn, rectOwn, ox, oy, oz, rotation, stepHeight, treadWidth,
             width1, width2, mWidth, steps1, steps2, kind, startSide, alignment, flags,
-            cutElevation, breakAngle, slab1, slab2, totalWidth, hrD218, hrD220, hrD1b0, hrD1b8, config);
+            cutElevation, breakAngle, slab1, slab2, totalWidth, hrD218, hrD220, hrD1b0, hrD1b8,
+            d1c8v, d1d0v, config);
     }
 
     private static TchRectStairGeom? Build(
@@ -252,13 +258,14 @@ public static class TchRectStairDecoder
         double stairWidth1, double stairWidth2, double mStairWidth, int steps1, int steps2,
         int kind, int startSide, int alignment, uint flags, double cutElevation, double breakAngle,
         double slab1, double slab2, double totalWidth, double handrailD218, double handrailD220,
-        double handrailD1b0, double handrailD1b8, TchGlobalConfig? config)
+        double handrailD1b0, double handrailD1b8, double rectD1c8, double rectD1d0, TchGlobalConfig? config)
     {
-        const uint allowedFlags = 0x47260Fu; // bit0/1/2/3/9/10/13/16/17/18/22（onGround/ascent/slant/arcPlatform/manual/arrow/outRail/单 evaRadius/connectRail/showSlab/双 evaRadius）
-        if ((flags & ~allowedFlags) != 0) return null; // 侧梁(bit20/21) 等仍 fail-closed
+        // bit0/1/2/3/9/10/13/16/17/18/20/21/22（onGround/ascent/slant/arcPlatform/manual/arrow/outRail/单 evaRadius/connectRail/showSlab/侧梁 bit20·21/双 evaRadius）
+        const uint allowedFlags = 0x77260Fu;
+        if ((flags & ~allowedFlags) != 0) return null; // 其余未观测位仍 fail-closed
         if (!Finite(ox, oy, oz, rotation, stepHeight, treadWidth, stairWidth1, stairWidth2,
                 mStairWidth, cutElevation, breakAngle, slab1, slab2, totalWidth,
-                handrailD218, handrailD220, handrailD1b0, handrailD1b8)) return null;
+                handrailD218, handrailD220, handrailD1b0, handrailD1b8, rectD1c8, rectD1d0)) return null;
         if (!(stepHeight > 0) || !(treadWidth > 0) || !(stairWidth1 > 0) || !(stairWidth2 > 0)
             || !(mStairWidth > 0) || !(totalWidth > 0)) return null;
         if (kind is < 0 or > 2 || startSide is < 0 or > 1 || alignment is < 0 or > 3) return null;
@@ -320,16 +327,24 @@ public static class TchRectStairDecoder
         }
 
         uint childFlags190 = (isAscent ? 2u : 0u) | (hasSlant ? 4u : 0u);
-        int highNibble = kind != 2 ? 1 : 0;
+        // 侧梁（ExplodeTo 197–211 行）：bit20 → 子跑 side=startSide，bit21 → side=1−startSide（两跑同侧别映射），
+        // 经 TDbStair::SetSideBeam 写入子跑 flags170 高半字节 bit1(side0)/bit2(side1)；子跑 +0x1a0 由
+        // TDbStair::SetBeamThick(GetBeamThick(this)=+0x1d0) 赋值即 rectD1d0（TDbStair::ExplodeOrDraw2d 侧梁偏移量）。
+        bool sideBeamStart = (flags & 0x100000u) != 0;
+        bool sideBeamOther = (flags & 0x200000u) != 0;
+        bool runSide0Beam = startSide == 0 ? sideBeamStart : sideBeamOther;
+        bool runSide1Beam = startSide == 0 ? sideBeamOther : sideBeamStart;
+        int sideBeamBits = (runSide0Beam ? 2 : 0) | (runSide1Beam ? 4 : 0);
+        int child3D = (kind != 2 ? 1 : 0) | sideBeamBits;
         var segs = new List<IReadOnlyList<(double X, double Y)>>();
         var c1 = TchLineStairDecoder.Build(0, 3, 2, steps1, stepHeight,
-            (child1Flag & 0xF) | (highNibble << 4), c1Start, c1End,
-            childFlags190, 200, 120, 120, treadWidth, stairWidth1, o1.X, o1.Y, oz,
+            (child1Flag & 0xF) | ((child3D & 0xF) << 4), c1Start, c1End,
+            childFlags190, rectD1c8, rectD1d0, 120, treadWidth, stairWidth1, o1.X, o1.Y, oz,
             NormalizeRotation(rotation), 0, config);
         if (c1 is null) return null;
         var c2 = TchLineStairDecoder.Build(0, 3, 2, steps2, stepHeight,
-            (child2Flag & 0xF) | (highNibble << 4), c2Start, c2End,
-            childFlags190, 200, 120, 120, treadWidth, stairWidth2, o2.X, o2.Y, elevation,
+            (child2Flag & 0xF) | ((child3D & 0xF) << 4), c2Start, c2End,
+            childFlags190, rectD1c8, rectD1d0, 120, treadWidth, stairWidth2, o2.X, o2.Y, elevation,
             NormalizeRotation(rotation + Pi), 0, config);
         if (c2 is null) return null;
         segs.AddRange(c1.Segments);
