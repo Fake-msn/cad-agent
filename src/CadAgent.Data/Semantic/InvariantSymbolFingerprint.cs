@@ -43,9 +43,15 @@ public sealed record InvariantFingerprint(
 /// <para>不变性来源：只用「图元内蕴量 + 关键点到形心的距离 + 关键点两两距离」——这三类量在
 /// 平移/旋转/镜像/均匀缩放下逐个不变；尺度用「最大图元尺寸」归一（不是 bbox，故与朝向无关）。</para>
 /// <para>**已知边界**（如实披露，不静默）：① 只对相似变换不变，非均匀缩放不区分；
-/// ② 图元种类计数不同的两个形状判为不相容（距离 1.0）——若一侧的圆/弧被
-/// <see cref="BlockFingerprint"/> 因非相似嵌套变换采样成线段，另一侧仍保留圆/弧，则不相容；
+/// ② 图元种类计数不同的两个形状判为不相容（距离 1.0）——成因是
+/// <see cref="BlockFingerprint"/> 在**非相似嵌套变换**（镜像 / 非均匀缩放 Insert）下把圆/弧
+/// 采样成线段（圆 <see cref="BlockFingerprint.CircleSegments"/> 段 / 弧
+/// <see cref="BlockFingerprint.ArcSegments"/> 段），另一侧仍保留圆/弧；顶层实体（恒等变换）
+/// 与镜像弧实体本身不受影响，仍走本类型的 Arc 分支；
 /// ③ 关键点数超 <see cref="MaxKeyPoints"/> 时 fail-closed 返回 null（不得静默截断）。</para>
+/// <para>**不变性的声明范围**：本类型对**输入几何**（模板侧）声明旋转/镜像/平移/均匀缩放不变；
+/// 产品路径 <c>BlockSymbolMatcher.CollectSymbolInstances</c> 的实例指纹取**块定义几何**（恒等变换），
+/// **插入变换被刻意忽略**——故非均匀缩放插入同样算作该模板。</para>
 /// </summary>
 public static class InvariantSymbolFingerprint
 {
@@ -115,7 +121,13 @@ public static class InvariantSymbolFingerprint
         }
         foreach (var a in raw.Arcs)
         {
-            // 扫掠角取 CCW 正值（旋转不变）；镜像由 BlockFingerprint 采样成线段，不走本分支。
+            // 扫掠角取 CCW 正值（旋转不变）；起止点到形心距离升序（镜像互换起止点后元组不变）。
+            // **镜像弧实体本身走本分支**：BlockFingerprint.CollectGeometry 对顶层实体用 Affine.Identity，
+            // 而恒等变换是相似变换 → 弧保留为弧（AddArc），不采样成线段（见
+            // MirroredArcEntity_TopLevel_KeptAsArc_NotSampledToLines）。
+            // 只有弧位于**非相似嵌套变换**（镜像 / 非均匀缩放 Insert，det≤0 或两列不正交）之下时，
+            // CollectGeometry 才走 SampleLocalArc 采样成 BlockFingerprint.ArcSegments 段线段，
+            // 届时与保留弧的一侧图元种类计数不同 → 判不相容（见 ArcUnderMirroredInsert_*）。
             double sweep = (a.A1 - a.A0) % TwoPi;
             if (sweep <= 0) sweep += TwoPi;
             double ds = Dist(a.CX + a.R * Math.Cos(a.A0), a.CY + a.R * Math.Sin(a.A0));

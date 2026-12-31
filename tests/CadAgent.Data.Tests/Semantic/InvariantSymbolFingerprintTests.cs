@@ -1,4 +1,5 @@
 using ACadSharp.Entities;
+using ACadSharp.Tables;
 using CadAgent.Data.Semantic;
 using CSMath;
 
@@ -190,6 +191,74 @@ public class InvariantSymbolFingerprintTests
         for (int i = 0; i < InvariantSymbolFingerprint.MaxKeyPoints; i++)
             many.Add(new Line { StartPoint = new XYZ(i, 0, 0), EndPoint = new XYZ(i, 1, 0) });
         Assert.Null(InvariantSymbolFingerprint.FromEntities(many));
+    }
+
+    // ---- I2 核实（钉住，防文案与实现漂移）：BlockFingerprint.CollectGeometry 对圆弧的真实处理 ----
+
+    private static Arc SampleArc() => new()
+    {
+        Center = new XYZ(8, 8, 0), Radius = 2, StartAngle = 0, EndAngle = Math.PI / 2,
+    };
+
+    /// <summary>
+    /// I2 核实结论（正面）：顶层弧实体在 <c>CollectGeometry</c> 里走 <c>Affine.Identity</c>，
+    /// 而恒等变换是**相似变换**（det&gt;0、两列等长且正交）→ 走 <c>AddArc</c> **保留为弧**，
+    /// 不采样成线段。镜像弧实体本身进入 <see cref="InvariantSymbolFingerprint"/> 的 Arc 分支。
+    /// </summary>
+    [Fact]
+    public void MirroredArcEntity_TopLevel_KeptAsArc_NotSampledToLines()
+    {
+        var fp = InvariantSymbolFingerprint.FromEntities(new List<Entity>
+        {
+            new Arc { Center = new XYZ(8, -8, 0), Radius = 2, StartAngle = -Math.PI / 2, EndAngle = 0 },
+        })!;
+        Assert.Equal(1, fp.ArcCount);
+        Assert.Equal(0, fp.LineCount);
+        Assert.Contains(fp.Features, f => f.Kind == InvariantPrimitiveKind.Arc);
+    }
+
+    /// <summary>
+    /// I2 核实结论（反面）：弧位于**非相似嵌套变换**（镜像 Insert，det&lt;0）之下时，
+    /// <c>CollectGeometry</c> 走 <c>SampleLocalArc</c> 采样成 <see cref="BlockFingerprint.ArcSegments"/>
+    /// 段线段；同一弧在均匀缩放 Insert（相似变换）之下仍保留为弧。
+    /// </summary>
+    [Fact]
+    public void ArcUnderMirroredInsert_SampledToLines_UniformScaledInsert_KeepsArc()
+    {
+        var inner = new BlockRecord("含弧块");
+        inner.Entities.Add(SampleArc());
+
+        var mirrored = InvariantSymbolFingerprint.FromEntities(new List<Entity>
+        {
+            new Insert(inner) { InsertPoint = new XYZ(0, 0, 0), XScale = -1, YScale = 1 },
+        })!;
+        Assert.Equal(0, mirrored.ArcCount);
+        Assert.Equal(BlockFingerprint.ArcSegments, mirrored.LineCount);
+
+        var scaled = InvariantSymbolFingerprint.FromEntities(new List<Entity>
+        {
+            new Insert(inner) { InsertPoint = new XYZ(0, 0, 0), XScale = 2, YScale = 2 },
+        })!;
+        Assert.Equal(1, scaled.ArcCount);
+        Assert.Equal(0, scaled.LineCount);
+    }
+
+    /// <summary>
+    /// I2：「图元种类计数不同判不相容」的真实成因＝**非相似嵌套变换**（镜像/非均匀缩放 Insert）
+    /// 下的圆/弧被 <see cref="BlockFingerprint"/> 采样成线段，另一侧仍保留圆/弧。
+    /// </summary>
+    [Fact]
+    public void ArcVsSampledArc_NonSimilarNestedTransform_Incompatible()
+    {
+        var inner = new BlockRecord("含弧块");
+        inner.Entities.Add(SampleArc());
+        var top = InvariantSymbolFingerprint.FromEntities(new List<Entity> { SampleArc() })!;
+        var nested = InvariantSymbolFingerprint.FromEntities(new List<Entity>
+        {
+            new Insert(inner) { InsertPoint = new XYZ(0, 0, 0), XScale = -1, YScale = 1 },
+        })!;
+        Assert.False(InvariantSymbolFingerprint.Compatible(top, nested));
+        Assert.Equal(1.0, InvariantSymbolFingerprint.Distance(top, nested));
     }
 
     [Fact]
