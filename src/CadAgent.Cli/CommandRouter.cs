@@ -837,7 +837,9 @@ public static partial class CommandRouter
                         tchClasses = deepInputs.TchClassCount,
                         bridgeAvailable = deepInputs.BridgeAvailable,
                         fontPreflightOk = deepInputs.FontPreflightOk,
-                        foreignInstance = deepInputs.ForeignInstanceRunning
+                        foreignInstance = deepInputs.ForeignInstanceRunning,
+                        // T9 复审 I-2：停手时把归属明细原文记进审计（不得只记一个布尔）。
+                        foreignInstanceDetail = deepInputs.ForeignInstanceDetail
                     }), hash, hash, "", ""));
                 if (deepDegraded)
                 {

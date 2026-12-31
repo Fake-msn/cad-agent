@@ -399,7 +399,13 @@ public sealed partial class AcadRuntime : ICadRuntime
 
     private static void RetryBusy(Action a) => RetryBusy<object?>(() => { a(); return null; });
 
-    private static bool IsBusyRejection(Exception? ex)
+    /// <summary>
+    /// 忙拒绝判定（0x80010001 RPC_E_CALL_REJECTED / 0x8001010A RPC_E_SERVERCALL_RETRYLATER），
+    /// **沿 <see cref="Exception.InnerException"/> 链**逐层判定。
+    /// <para>T9 复审 M⑦：<c>internal</c> 以便 <c>AcadProbe</c> 复用**同一**判定——
+    /// 两侧口径必须一致（探针侧旧实现只看顶层异常，被包装的 call-rejected 会误判为「其它原因」）。</para>
+    /// </summary>
+    internal static bool IsBusyRejection(Exception? ex)
     {
         for (var e = ex; e != null; e = e.InnerException)
         {
@@ -427,7 +433,8 @@ public sealed partial class AcadRuntime : ICadRuntime
             // （CreateComInstance→LocalServer32），其子进程同样快照本环境变量。
             EnsureChannelDir();
             VendorGuard.EnsureNoForeignInstance(Profile);
-            HashSet<int> beforePids = SnapshotInstancePids();
+            _appOwnershipProven = false;
+            HashSet<int>? beforePids = SnapshotInstancePids();
             Type type = ResolveLaunchType(out string progId);
             try
             {
@@ -439,7 +446,7 @@ public sealed partial class AcadRuntime : ICadRuntime
                 throw ClassifyActivationFailure(progId, ex);
             }
             SetVisibleStartupReady();
-            RegisterOwnInstances(beforePids, "acad-com");
+            RegisterOwnInstance(beforePids, "acad-com");
         }
         return _app;
     }
@@ -484,7 +491,18 @@ public sealed partial class AcadRuntime : ICadRuntime
                 "**不是**注册缺失类问题；请先按归属处置既有实例（VendorGuard）后重试。", ex);
 
         ProgIdRegistration registration = VendorProgIdRegistry.Read(progId);
-        if (registration.Registered && string.IsNullOrWhiteSpace(registration.LocalServer32))
+
+        // T9 复审 M②：注册表事实**不可判定**（读取失败 / 未注册）时，旧实现仍落到「本机 ProgID 注册正常、
+        // 有 LocalServer32」——断言了未验证的事实。必须单列第 4 类。
+        if (registration.ReadError != null || !registration.Registered)
+            return new CadRuntimeException(
+                $"AutoCAD COM 激活失败（注册表事实不可判定：ProgID {progId} " +
+                (registration.ReadError != null
+                    ? $"注册表读取失败 [{registration.ReadError}]"
+                    : "在本机未注册") +
+                $"，无法断言 LocalServer32 状态）: {ex.Message}", ex);
+
+        if (string.IsNullOrWhiteSpace(registration.LocalServer32))
             return new CadRuntimeException(
                 $"AutoCAD ProgID {progId} 为孤儿注册（CLSID {registration.Clsid} 无 LocalServer32）: {ex.Message}", ex);
 
@@ -492,35 +510,119 @@ public sealed partial class AcadRuntime : ICadRuntime
             $"AutoCAD COM 激活失败（其它原因；本机 ProgID 注册正常、有 LocalServer32）: {ex.Message}", ex);
     }
 
-    // ---- T9：本方实例启动登记（Own 归属依据） ----
+    // ---- T9：本方实例启动登记（Own 归属依据）+ 退出归属守卫（I-1） ----
 
-    private static HashSet<int> SnapshotInstancePids()
+    // T9 复审 I-1：守卫（EnsureNoForeignInstance）与 CreateComInstance 之间存在竞态窗口——
+    // 窗口内若出现他方 acad，COM 会返回**既有实例**，随后的无条件 Quit 就会退出别人的 AutoCAD。
+    // 故登记与 Quit 都必须先证明「手上实例由本次激活产生」：
+    //  · 登记：只登记**手上 COM 实例自身**的 PID（HWND→窗口 PID），且该 PID ∉ 激活前快照；
+    //  · Quit：手上实例 PID 必须 ∈ 已登记集合 / == 本方 /p 启动进程 / ∉ 激活前快照，否则**拒绝 Quit 并如实报告**。
+    // M①：激活前快照失败（异常 / 枚举 fail-closed）→ **不得登记任何 PID**（空集会把当前所有 acad PID
+    // 登记成 Own，之后在 opt-in 下可被清除——方向是危险的，不是保守侧）。
+
+    /// <summary>激活前本厂商实例 PID 快照（<c>null</c>＝快照失败 → 不得登记任何 PID）。</summary>
+    private HashSet<int>? _beforePids;
+
+    /// <summary>激活期是否已证明「手上实例由本次激活产生」（TArch 路径经 OwnershipMatches 证明）。</summary>
+    private bool _appOwnershipProven;
+
+    /// <summary>手上 COM 实例的进程 PID（实例 HWND → 窗口 PID）；0＝不可判定。**只读**，不触碰任何进程。</summary>
+    private static int ReadInstancePid(object? app)
     {
-        var pids = new HashSet<int>();
         try
         {
-            if (!VendorGuard.AnyInstanceRunning(Profile)) return pids;   // 快路径：无本厂商进程即不枚举
-            foreach (VendorInstanceInfo info in VendorGuard.ScanInstances(Profile).Instances)
-                if (info.Pid > 0) pids.Add(info.Pid);
+            int hwnd = AcadWindows.HwndReader(app);
+            if (hwnd == 0) return 0;
+            return AcadWindows.WindowProcessId(new IntPtr(hwnd));
         }
-        catch { /* 快照失败 → 空集（登记可能多记，保守侧） */ }
-        return pids;
+        catch { return 0; }   // HWND 不可读 / 窗口→PID 失败 → 不可判定
     }
 
-    private void RegisterOwnInstances(HashSet<int> beforePids, string purpose)
+    private static HashSet<int>? SnapshotInstancePids()
     {
         try
         {
-            if (!VendorGuard.AnyInstanceRunning(Profile)) return;
-            foreach (VendorInstanceInfo info in VendorGuard.ScanInstances(Profile).Instances)
+            var pids = new HashSet<int>();
+            if (!VendorGuard.AnyInstanceRunning(Profile)) return pids;   // 快路径：无本厂商进程即不枚举
+            VendorInstanceScan scan = VendorGuard.ScanInstances(Profile);
+            if (scan.EnumerationFailed) return null;   // M①：枚举 fail-closed → 快照失败
+            foreach (VendorInstanceInfo info in scan.Instances)
+                if (info.Pid > 0) pids.Add(info.Pid);
+            return pids;
+        }
+        catch { return null; }   // M①：快照失败即跳过登记（绝不退化成空集）
+    }
+
+    private void RegisterOwnInstance(HashSet<int>? beforePids, string purpose, int knownOwnPid = 0, bool provenByAttach = false)
+    {
+        _beforePids = beforePids;
+        _appOwnershipProven = false;
+        if (_app == null) return;
+
+        int pid = knownOwnPid > 0 ? knownOwnPid : ReadInstancePid(_app);
+        if (pid <= 0)
+        {
+            // 手上实例 PID 不可判定：EnsureApp 路径无法证明归属（不登记、不证明）；
+            // TArch 路径已由 AttachWithOwnershipRetry 的 OwnershipMatches 按本方 PID 校验通过 → 视为已证明。
+            _appOwnershipProven = provenByAttach;
+            return;
+        }
+        if (beforePids is null) return;                // M①：快照失败 → 不得登记任何 PID
+        if (beforePids.Contains(pid)) return;          // I-1：激活前就在 → 不是本次激活产生，绝不登记
+
+        _appOwnershipProven = true;
+        try
+        {
+            DateTime? start = null;
+            try
             {
-                if (info.Pid <= 0 || beforePids.Contains(info.Pid)) continue;
-                VendorInstanceRegistry.Register(Profile.ProcessName, info.Pid, info.StartTimeUtc, purpose);
-                if (!_registeredPids.Contains(info.Pid)) _registeredPids.Add(info.Pid);
+                VendorInstanceScan scan = VendorGuard.ScanInstances(Profile);
+                if (!scan.EnumerationFailed)
+                    start = scan.Instances.FirstOrDefault(i => i.Pid == pid)?.StartTimeUtc;
             }
+            catch { /* 取不到启动时间 → 记 null（后续分类按非 Own 处理，安全侧失败） */ }
+
+            VendorInstanceRegistry.Register(Profile.ProcessName, pid, start, purpose);
+            if (!_registeredPids.Contains(pid)) _registeredPids.Add(pid);
         }
         catch { /* 登记失败降级为未登记（后续按 Unknown 轮询），安全侧失败 */ }
     }
+
+    /// <summary>
+    /// 退出归属守卫：手上实例是否可由本方 Quit。false 时 <paramref name="refusal"/> 写明拒绝原因。
+    /// **绝不退出他方实例**——无法证明归属即拒绝，并如实记录到 <see cref="OwnInstanceQuitRefusal"/>。
+    /// </summary>
+    private bool CanQuitOwnApp(out string? refusal)
+    {
+        refusal = null;
+        var app = _app;
+        if (app == null) return true;   // 无实例可退
+
+        int pid = ReadInstancePid(app);
+        if (pid > 0)
+        {
+            if (_registeredPids.Contains(pid)) return true;
+            int launched = SafeProcessId(_launchedProc);
+            if (launched > 0 && launched == pid) return true;   // TArch：本方 /p 启动进程
+            if (_beforePids is not null && !_beforePids.Contains(pid)) return true;   // 激活前不存在 → 本次激活产生
+            refusal =
+                $"手上 AutoCAD 实例 PID={pid} 在本次激活前已存在（或激活前快照失败，无法证明由本次激活产生）：" +
+                "**拒绝 Quit**（绝不退出他方实例）；请人工确认该实例归属后重试。";
+            return false;
+        }
+
+        if (_appOwnershipProven) return true;   // 激活期已证明归属（PID 现已不可判定）
+        refusal =
+            "手上 AutoCAD 实例 PID 不可判定（HWND/窗口→PID 读取失败）且激活期未能证明归属：" +
+            "**拒绝 Quit**（绝不退出他方实例）；请人工确认该实例归属后重试。";
+        return false;
+    }
+
+    /// <summary>
+    /// 最近一次 <see cref="Dispose"/>/<see cref="Restart"/> 因归属无法证明而**拒绝 Quit** 的原因原文
+    /// （null＝未拒绝）。拒绝 Quit 时 <see cref="OwnInstanceStopped"/> 必为 false。
+    /// </summary>
+    public string? OwnInstanceQuitRefusal { get; private set; }
 
     private void UnregisterOwnInstances()
     {
@@ -585,7 +687,7 @@ public sealed partial class AcadRuntime : ICadRuntime
         ProgIdValidation pinned = ProgIdValidator(Profile.ProgId);
         if (!pinned.Ok)
             throw new CadRuntimeException($"AutoCAD ProgID 钉版本校验失败（{pinned.Problem}）：{pinned.Message}");
-        HashSet<int> beforePids = SnapshotInstancePids();
+        HashSet<int>? beforePids = SnapshotInstancePids();
         Process? proc = null;
         Timer? dismissal = null;   // 关窗节拍句柄：finally 必 dispose（不遗留线程/回调）
         int processId = 0;
@@ -616,7 +718,9 @@ public sealed partial class AcadRuntime : ICadRuntime
             };
             _app = AttachWithOwnershipRetry(proc, processId, pidPhaseAbort, deadlineAbort, budget);
             WaitTArchGate1();
-            RegisterOwnInstances(beforePids, "acad-tarch:" + profileName);
+            // I-1：TArch 路径由本方 /p 启动进程句柄 + OwnershipMatches 归属校验双重证明，
+            // 只登记本方启动进程 PID（且必须 ∉ 激活前快照）。
+            RegisterOwnInstance(beforePids, "acad-tarch:" + profileName, processId, provenByAttach: true);
             return _app;
         }
         // M1（微修复波E）：此处不再有 `catch (RotFilterExhaustedException)`——该类型只在
@@ -843,6 +947,7 @@ public sealed partial class AcadRuntime : ICadRuntime
         _app = null;
         _doc = null;
         _launchedProc = null; // 失败清理后下次 EnsureAppTArch 须真正重启（不残留失效句柄）
+        _appOwnershipProven = false;
         _bridgeLoaded = false; // 进程级 NETLOAD 注册随实例销毁失效（新进程须重装）
         bool quit;
         if (app != null)
@@ -1002,8 +1107,18 @@ public sealed partial class AcadRuntime : ICadRuntime
         // 忙拒绝耗尽→上抛（M3 边界，调用方降级）；非忙错误忽略（崩溃后 Close/Quit 可能失败）。
         try { RetryBusy(() => { _doc?.Close(false); }); } catch (Exception ex) when (!IsBusyRejection(ex)) { /* 崩溃后 Close 可能失败，忽略 */ }
         _doc = null;
-        try { RetryBusy(() => { _app?.Quit(); }); } catch (Exception ex) when (!IsBusyRejection(ex)) { /* 崩溃后 Quit 可能失败，忽略 */ }
+        // T9 复审 I-1：Quit 前必须证明手上实例由本方启动——无法证明即**拒绝 Quit**（绝不退出他方实例）。
+        OwnInstanceQuitRefusal = null;   // 每次决策先复位：上一次 Restart 的拒绝不得污染本次判定
+        if (CanQuitOwnApp(out string? refusal))
+        {
+            try { RetryBusy(() => { _app?.Quit(); }); } catch (Exception ex) when (!IsBusyRejection(ex)) { /* 崩溃后 Quit 可能失败，忽略 */ }
+        }
+        else
+        {
+            OwnInstanceQuitRefusal = refusal;
+        }
         _app = null;
+        _appOwnershipProven = false;
         _bridgeLoaded = false;   // Quit 后新实例未 NETLOAD：桥注册随进程销毁
     });
 
@@ -2464,10 +2579,32 @@ public sealed partial class AcadRuntime : ICadRuntime
 
     /// <summary>
     /// T9（逐条口径 1）：最近一次 <see cref="Dispose"/> 收尾是否**确认**本方实例已全部退出。
-    /// false＝<see cref="VendorGuard.WaitForProcessExit"/> 超时仍有进程——**不得**当作已停止。
-    /// 未曾启动实例即 Dispose 时保持默认 true。
+    /// false＝本方 PID 未在 <see cref="VendorGuard.ExitWait"/> 内全部退出，或 Quit 因归属无法证明被拒——
+    /// **不得**当作已停止。未曾启动实例即 Dispose 时保持默认 true。
+    /// <para>T9 复审 M④：按**本方 PID** 判定（<see cref="VendorGuard.WaitForPidsExit"/>），
+    /// 不再按「任意 acad 进程」——他方实例在场不得被误报成「本方实例未能停止」。</para>
     /// </summary>
     public bool OwnInstanceStopped { get; private set; } = true;
+
+    /// <summary>
+    /// 收尾可验证性判定（M④ + I-1）：本方 PID 全部退出才为 true。
+    /// Quit 被拒（<see cref="OwnInstanceQuitRefusal"/> 非 null）或激活过却无法证明归属时，
+    /// **一律 false**（不得声称已停止）。
+    /// </summary>
+    private bool VerifyOwnInstancesStopped(bool hadApp)
+    {
+        if (OwnInstanceQuitRefusal != null) return false;
+
+        var own = new HashSet<int>(_registeredPids);
+        int launched = SafeProcessId(_launchedProc);
+        if (launched > 0) own.Add(launched);
+
+        if (own.Count > 0)
+            return VendorGuard.WaitForPidsExit(own, VendorGuard.ExitWait);
+
+        // 无任何可证明的本方 PID：从未持有实例 → 无本方实例；持有过却证明不了归属 → 不得声称已停止。
+        return !hadApp;
+    }
 
     public void Dispose()
     {
@@ -2476,6 +2613,7 @@ public sealed partial class AcadRuntime : ICadRuntime
         // M-3(a)（修复波1）：实例销毁=桥会话结束——块定义缓存随会话清空，
         // 已销毁实例不得再返回上一会话的读数（缓存生命周期与通道目录/桥加载标记同界）。
         InvalidateBlockDefCache();
+        bool hadApp = _app != null;
         try
         {
             Run(() =>
@@ -2488,17 +2626,29 @@ public sealed partial class AcadRuntime : ICadRuntime
                 // Fix round 3：Quit 前关本方信息性模态框（实证：模态框未关时 Quit 后本方
                 // acad.exe 变孤儿）。仅本方启动进程、仅标题命中窗口；best-effort。
                 DismissInformationalDialogs(SafeProcessId(_launchedProc));
-                try { RetryBusy(() => { _app?.Quit(); }); } catch (Exception ex) when (!IsBusyRejection(ex)) { /* 退出时忽略 */ }
+                // T9 复审 I-1：Quit 前必须证明手上实例由本方启动——无法证明即**拒绝 Quit**并如实记录
+                // （绝不退出他方实例）。旧实现无条件 `_app?.Quit()`。
+                OwnInstanceQuitRefusal = null;   // 每次决策先复位：上一次 Restart 的拒绝不得污染本次判定
+                if (CanQuitOwnApp(out string? refusal))
+                {
+                    try { RetryBusy(() => { _app?.Quit(); }); } catch (Exception ex) when (!IsBusyRejection(ex)) { /* 退出时忽略 */ }
+                }
+                else
+                {
+                    OwnInstanceQuitRefusal = refusal;
+                }
                 _app = null;
+                _appOwnershipProven = false;
             });
         }
         catch { /* 队列已关闭等 */ }
         _queue.CompleteAdding();
         _staThread.Join(TimeSpan.FromSeconds(10));
         // Quit 返回≠进程退出：CUIX 回写发生在退出尾段（PR#17 机制，厂商无关）。
-        // T9（逐条口径 1）：等待结果必须**如实反映**——超时仍有进程时 OwnInstanceStopped=false，
-        // 且**保留启动登记**（下次按 Own 处置，可在显式授权下清除），绝不静默当已停止。
-        OwnInstanceStopped = VendorGuard.WaitForProcessExit(Profile, VendorGuard.ExitWait);
+        // T9（逐条口径 1）：等待结果必须**如实反映**——本方 PID 未全部退出（或 Quit 因归属被拒）时
+        // OwnInstanceStopped=false，且**保留启动登记**（下次按 Own 处置，可在显式授权下清除），
+        // 绝不静默当已停止。M④：按本方 PID 判定，不把他方 acad 进程误报成本方。
+        OwnInstanceStopped = VerifyOwnInstancesStopped(hadApp);
         if (OwnInstanceStopped)
             UnregisterOwnInstances();
         // M1（复审修复波）：通道收尾**必须**在进程退出之后——桥进程可能仍持通道目录句柄，

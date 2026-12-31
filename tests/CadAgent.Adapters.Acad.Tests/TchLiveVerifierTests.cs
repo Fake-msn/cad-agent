@@ -48,6 +48,8 @@ public class TchLiveVerifierTests : IDisposable
         public ManualResetEventSlim? OpenGate { get; init; }
         public Func<IReadOnlyList<ulong>, IReadOnlyList<ulong>> Resolve { get; init; } = handles => handles;
 
+        public bool OwnInstanceStopped { get; init; } = true;
+
         public bool OpenCalled { get; private set; }
         public bool CloseCalled { get; private set; }
         public bool Disposed { get; private set; }
@@ -87,6 +89,7 @@ public class TchLiveVerifierTests : IDisposable
         public string UnavailableReason => "";
         public int ProcessId => 4242;
         public int Count { get; init; } = 5;
+        public bool OwnInstanceStopped { get; init; } = true;
 
         public bool OpenStarted { get; private set; }
         public bool OpenEnded { get; private set; }
@@ -220,10 +223,54 @@ public class TchLiveVerifierTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// T9 复审 I-3：收尾**必须可验证**——本方 AutoCAD 实例未能停止时，
+    /// 即使三项判据全过也不得记为通过（<c>OwnInstanceStopped</c> 此前无任何生产消费方，
+    /// 真机流程里「未能停止」依旧静默）。
+    /// </summary>
+    [Fact]
+    public void Verify_OwnInstanceNotStopped_DowngradesToBlocked()
+    {
+        var fake = new FakeSession { Count = 5, OwnInstanceStopped = false };
+        string dwg = SetupSeams(fake, new TchLiveBaseline(5, 2) { SampledHandles = SampleHandles });
+        try
+        {
+            TchLiveVerdict verdict = TchLiveVerifier.Verify(dwg, TimeSpan.FromSeconds(5));
+
+            Assert.False(verdict.Verified, "本方实例未能停止时绝不得记为通过");
+            Assert.True(verdict.Blocked);
+            Assert.Contains(verdict.Notes, n => n.Contains("未能停止", StringComparison.Ordinal));
+            Assert.True(fake.Disposed, "收尾必须真的发生过（判定在收尾之后）");
+        }
+        finally
+        {
+            File.Delete(dwg);
+        }
+    }
+
+    /// <summary>T9 复审 I-3 正对照：本方实例已确认停止 → 判定不受影响（仍可通过）。</summary>
+    [Fact]
+    public void Verify_OwnInstanceStopped_KeepsVerified()
+    {
+        var fake = new FakeSession { Count = 5, OwnInstanceStopped = true };
+        string dwg = SetupSeams(fake, new TchLiveBaseline(5, 2) { SampledHandles = SampleHandles });
+        try
+        {
+            TchLiveVerdict verdict = TchLiveVerifier.Verify(dwg, TimeSpan.FromSeconds(5));
+
+            Assert.True(verdict.Verified, string.Join("；", verdict.Notes));
+            Assert.False(verdict.Blocked);
+            Assert.DoesNotContain(verdict.Notes, n => n.Contains("未能停止", StringComparison.Ordinal));
+        }
+        finally
+        {
+            File.Delete(dwg);
+        }
+    }
+
     /// <summary>计数不符（AutoCAD 模型空间计数 ≠ 文件基线）→ Blocked=true。</summary>
     [Fact]
-    public void Verify_CountMismatch_ReturnsBlocked()
-    {
+    public void Verify_CountMismatch_ReturnsBlocked()    {
         var fake = new FakeSession { Count = 4 };
         string dwg = SetupSeams(fake, new TchLiveBaseline(5, 2) { SampledHandles = SampleHandles });
         try
@@ -654,6 +701,8 @@ public class TchLiveVerifierTests : IDisposable
         public string UnavailableReason => string.Empty;
 
         public int ProcessId => 4242;
+
+        public bool OwnInstanceStopped { get; init; } = true;
 
         public bool OpenCalled { get; private set; }
 
@@ -1453,12 +1502,14 @@ public class TchLiveVerifierRealAutoCadTests
 /// 同一句文案」已被用户判定为不可接受的标准降低。异常经 <c>Open</c> 上抛后由
 /// <c>TchLiveVerifier.Verify</c> 收成 <c>Blocked</c>（<c>TchLiveVerifier.cs:196-201</c>）。</item>
 /// <item>守卫通过（干净窗口）时 <c>Activator.CreateInstance</c> **启动新实例**；
-/// 收尾 <c>AcadRuntime.Dispose</c> 对本方实例 <c>Quit</c> 并 <c>VendorGuard.WaitForProcessExit</c>
-/// （**T9 起返回 bool**，超时未退出即 <c>OwnInstanceStopped=false</c> 且保留启动登记；只等不杀）。</item>
-/// <item>**残留风险（必须披露）**：守卫检查与 <c>CreateInstance</c> 之间存在竞态窗口。
-/// 若窗口内出现他方 acad 进程，COM 激活可能返回**既有实例**，随后 <c>AcadProbe</c> 的 <c>app.Quit()</c>
-/// 或 <c>AcadRuntime.Dispose</c> 的 <c>_app?.Quit()</c> 就会**退出既有实例**，
-/// 与本机纪律「只附着、不退出既有实例」冲突。故本 harness 在进入 <c>AcadProbe</c> 之前先做
+/// 收尾 <c>AcadRuntime.Dispose</c> 对本方实例 <c>Quit</c> 并按**本方 PID** 等待退出
+/// （<c>VendorGuard.WaitForPidsExit</c>；超时未退出即 <c>OwnInstanceStopped=false</c> 且保留启动登记；只等不杀）。
+/// **T9 复审 I-3 起 <c>TchLiveVerifier.Verify</c> 会读该属性并把判定降级为阻断**（此前无任何生产消费方）。</item>
+/// <item>**竞态窗口（T9 复审 I-1 已闭合）**：守卫检查与 <c>CreateInstance</c> 之间存在窗口，
+/// 窗口内若出现他方 acad 进程，COM 激活可能返回**既有实例**。旧实现随后无条件 <c>Quit</c> 会**退出既有实例**。
+/// 现产品侧已改为：登记与 Quit 前都必须证明「手上实例由本次激活产生」（手上实例 PID ∉ 激活前快照 /
+/// ∈ 本方登记 / == 本方 /p 启动进程），证明不了即**拒绝 Quit 并如实报告**；
+/// 激活前快照失败时**不登记任何 PID**（M①）。本 harness 仍在进入 <c>AcadProbe</c> 之前先做
 /// **归属判定**（<c>TchLiveS1DeliveryEvidence.DecideExistingInstances</c> / <c>WaitForCleanInstanceOrDecide</c>，
 /// 与产品同一套 <c>VendorGuard.ScanInstances</c> 分类，只读）：<c>UserSession</c>/<c>Own</c>/枚举失败
 /// → 落「未取证」并 Skip；<c>Unknown</c> → 轮询等待至超时。**T9 起不再「检出既有实例即拒绝」**，

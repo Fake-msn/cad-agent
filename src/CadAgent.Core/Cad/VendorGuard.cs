@@ -22,7 +22,12 @@ public static class VendorGuard
     internal static Func<string[]> ProcessNames =
         () => Process.GetProcesses().Select(p => p.ProcessName).ToArray();
     internal static TimeSpan GuardWait = TimeSpan.FromSeconds(10);
-    internal static TimeSpan ExitWait = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// 收尾等待本厂商进程退出的上界（**public**：产品程序集已从 <c>InternalsVisibleTo</c> 移除，
+    /// 收尾方需要读它；它只是等待时长，不是安全门）。
+    /// </summary>
+    public static TimeSpan ExitWait = TimeSpan.FromSeconds(15);
 
     /// <summary>轮询节拍（缝：单测压到毫秒级保持确定性）。</summary>
     internal static TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
@@ -213,6 +218,9 @@ public static class VendorGuard
     /// <summary>
     /// 等待本厂商进程全部退出。**返回 bool**：true＝已全部退出；false＝超时仍有进程。
     /// 旧实现超时静默 return（调用方据此误判「已停止」），本方法不再静默。
+    /// <para>**T9 复审 M④**：本方法按「任意本厂商进程名」判定，**不能**用来判定「本方实例是否停止」
+    /// ——他方 acad 进程在场时会把外人 PID 误报成「本方实例未能停止」。判定本方收尾必须用
+    /// <see cref="WaitForPidsExit"/>（按本方 PID）。</para>
     /// </summary>
     public static bool WaitForProcessExit(VendorProfile profile, TimeSpan timeout)
     {
@@ -221,6 +229,33 @@ public static class VendorGuard
         {
             if (!ProcessNames().Any(n => n.Equals(profile.ProcessName, StringComparison.OrdinalIgnoreCase)))
                 return true;
+            if (sw.Elapsed >= timeout) return false;
+            Thread.Sleep(250);
+        }
+    }
+
+    /// <summary>
+    /// 等待**指定 PID**（本方实例）全部退出。**返回 bool**：true＝全部已退出；false＝超时仍有存活。
+    /// <para>T9 复审 M④：按本方 PID 判定，彻底消除「他方 acad 进程被误报成本方实例未能停止」的归属误报。
+    /// 存活判定走 <see cref="ProcessAlive"/> 缝；**判定抛异常一律保守当作「仍在」**（fail-closed：
+    /// 不可判定绝不声称已停止）。空集合立即返回 true（调用方须自行保证「无本方实例」这一前提）。</para>
+    /// </summary>
+    public static bool WaitForPidsExit(IReadOnlyCollection<int> pids, TimeSpan timeout)
+    {
+        if (pids == null || pids.Count == 0) return true;
+        var sw = Stopwatch.StartNew();
+        while (true)
+        {
+            bool anyAlive = false;
+            foreach (int pid in pids)
+            {
+                if (pid <= 0) continue;
+                bool alive;
+                try { alive = ProcessAlive(pid); }
+                catch { alive = true; }   // 存活不可判定 → 保守当作仍在（绝不声称已停止）
+                if (alive) { anyAlive = true; break; }
+            }
+            if (!anyAlive) return true;
             if (sw.Elapsed >= timeout) return false;
             Thread.Sleep(250);
         }

@@ -107,9 +107,43 @@ public static class DeepReadPreflight
         return new FontPreflight(false, hint);
     }
 
-    /// <summary>外来 CAD 实例探测（只读，不结束任何进程）：存在 AutoCAD 进程即视为他方会话。</summary>
-    public static bool ForeignInstanceRunning() =>
-        ProcessNames().Any(n => string.Equals(n, VendorProfiles.Acad.ProcessName, StringComparison.OrdinalIgnoreCase));
+    /// <summary>
+    /// 测试 seam：既有 CAD 实例的**归属处置**（默认 <see cref="VendorGuard.EnsureNoForeignInstance"/>——
+    /// 与产品启动前守卫**同一套**归属判定与处置：<c>Own</c> 按显式授权清除后继续 /
+    /// <c>Unknown</c> 轮询等待至超时 / <c>UserSession</c> 立即报告且**不代为关闭**）。
+    /// <para>T9 复审 I-2：旧口径「任意 acad 进程名命中即视为他方会话 → 降级 foreign-instance」
+    /// 无法区分本工具残留 / 另一任务 / 用户会话，**本工具残留会直接降级**——这正是用户判定不可接受的
+    /// 「因有 CAD 进程就降低执行标准」。</para>
+    /// </summary>
+    internal static Action<VendorProfile> OwnershipGuard { get; set; } = VendorGuard.EnsureNoForeignInstance;
+
+    /// <summary>
+    /// 既有 CAD 实例的归属处置结论：<c>MustStop</c>=true 时 <paramref name="Reason"/> 为归属明细原文。
+    /// <para>存在性快路径保留（既有可注入点 <see cref="ProcessNames"/> 必须保留）：无本厂商进程名即放行，
+    /// 不做详情枚举/归属判定。**只读**：不启动、不附着、不关闭、不杀死任何进程
+    /// （清除本工具残留仅在 <c>CADAGENT_ALLOW_KILL_OWN_INSTANCE=1</c> 显式授权 + 二次校验一致时由守卫执行）。</para>
+    /// </summary>
+    internal static (bool MustStop, string? Reason) ForeignInstanceDisposition()
+    {
+        if (!ProcessNames().Any(n => string.Equals(n, VendorProfiles.Acad.ProcessName, StringComparison.OrdinalIgnoreCase)))
+            return (false, null);
+
+        try
+        {
+            OwnershipGuard(VendorProfiles.Acad);
+            return (false, null);   // 干净窗口（或本工具残留已按显式授权清除）→ 继续深读
+        }
+        catch (CadRuntimeException ex)
+        {
+            return (true, ex.Message);   // UserSession / 未授权的 Own / 轮询超时的 Unknown → 如实报告并停手
+        }
+    }
+
+    /// <summary>
+    /// 是否存在**必须停手**的既有 CAD 实例（只读探测 + 归属判定）。
+    /// <para>T9 复审 I-2：不再是「存在 AutoCAD 进程即视为他方会话」。</para>
+    /// </summary>
+    public static bool ForeignInstanceRunning() => ForeignInstanceDisposition().MustStop;
 
     /// <summary>
     /// 采集 <see cref="DeepReadInputs"/>（不做判定、不启 COM）。census 计数由调用方给出；
@@ -121,15 +155,19 @@ public static class DeepReadPreflight
         var fonts = CheckFonts(drawing);
         var bridge = AcadRuntime.CheckBridgeAvailability();
         string runtime = (Environment.GetEnvironmentVariable(RuntimeVariable) ?? "zwcad").Trim().ToLowerInvariant();
+        // T9 复审 I-2：按归属分流（Own 按授权清除后继续 / Unknown 轮询 / UserSession 报告并停），
+        // 停手时把归属明细原文一并下传给判定，供指引与审计如实披露。
+        (bool foreignMustStop, string? foreignDetail) = ForeignInstanceDisposition();
         return new DeepReadInputs(
             RuntimeIsAcad: runtime == "acad",
             BridgeAvailable: bridge.Available,
             BridgeProblem: bridge.Problem,
             FontPreflightOk: fonts.Ok,
             MissingFontHint: fonts.MissingHint,
-            ForeignInstanceRunning: ForeignInstanceRunning(),
+            ForeignInstanceRunning: foreignMustStop,
             TchClassCount: tchClassCount,
-            UserOptedOut: args.Contains(NoDeepFlag, StringComparer.Ordinal));
+            UserOptedOut: args.Contains(NoDeepFlag, StringComparer.Ordinal),
+            ForeignInstanceDetail: foreignDetail);
     }
 
     /// <summary>

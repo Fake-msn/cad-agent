@@ -252,6 +252,14 @@ public sealed class ZwcadRuntime : ICadRuntime
         { throw new CadRuntimeException($"EntityCount 失败: {ex.Message}", ex); }
     });
 
+    /// <summary>
+    /// T9 复审 I-3：最近一次 <see cref="Dispose"/> 收尾是否**确认**本厂商实例已全部退出。
+    /// false＝<see cref="VendorGuard.WaitForProcessExit"/> 超时仍有进程——**不得**当作已停止。
+    /// <para>旧实现直接丢弃该 bool 返回值，「未能停止」在 ZWCAD 路径完整保留同一缺陷类；
+    /// 现接住并如实暴露给调用方（与 <c>AcadRuntime.OwnInstanceStopped</c> 同口径）。</para>
+    /// </summary>
+    public bool OwnInstanceStopped { get; private set; } = true;
+
     public void Dispose()
     {
         if (_disposed) return;
@@ -271,6 +279,7 @@ public sealed class ZwcadRuntime : ICadRuntime
         _staThread.Join(TimeSpan.FromSeconds(10));
         // Quit 返回≠进程退出：CUIX 回写发生在退出尾段；测试宿主若先退出会留下
         // 不完整收尾（ZCR 残留簇证据）。等待进程退出闭合该窗口（2026-11-22 复现分析）。
-        VendorGuard.WaitForProcessExit(VendorProfiles.Zwcad, VendorGuard.ExitWait);
+        // T9 复审 I-3：**接住 bool**——超时未退出必须如实反映为「未能停止」，绝不静默。
+        OwnInstanceStopped = VendorGuard.WaitForProcessExit(VendorProfiles.Zwcad, VendorGuard.ExitWait);
     }
 }

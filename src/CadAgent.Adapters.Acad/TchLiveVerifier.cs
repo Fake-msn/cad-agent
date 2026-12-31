@@ -70,6 +70,14 @@ public static class TchLiveVerifier
 
         /// <summary>关闭文档（不存盘）。</summary>
         void Close();
+
+        /// <summary>
+        /// 收尾是否**确认**本方 AutoCAD 实例已全部退出（T9 复审 I-3）。
+        /// <para>false＝本方 PID 未在收尾上界内退出，或 Quit 因归属无法证明被拒——
+        /// **不得**当作已收尾；<see cref="Verify"/> 必须据此把判定降级为阻断，绝不静默通过。
+        /// 从未启动实例的会话恒为 true。</para>
+        /// </summary>
+        bool OwnInstanceStopped { get; }
     }
 
     /// <summary>会话工厂缝（默认 <see cref="AcadLiveSession"/>；单测注入假会话）。</summary>
@@ -122,7 +130,11 @@ public static class TchLiveVerifier
 
         ITchLiveCadSession? session = null;
         bool cleanupScheduled = false;
-        try
+
+        // T9 复审 I-3：判定主体抽成局部函数，使收尾（finally）**之后**仍能读
+        // session.OwnInstanceStopped 并据此降级判定——旧结构在 finally 里收尾后直接 return，
+        // 「本方实例未能停止」在真机流程里完全静默（OwnInstanceStopped 无任何生产消费方）。
+        TchLiveVerdict RunCore()
         {
             session = SessionFactory();
             if (session is null)
@@ -255,9 +267,15 @@ public static class TchLiveVerifier
             notes.Add("门禁③通过：打开无修复框且实体计数守恒");
             return TchLiveVerdict.Passed(actual, notes);
         }
+
+        TchLiveVerdict verdict;
+        try
+        {
+            verdict = RunCore();
+        }
         catch (Exception ex)
         {
-            return TchLiveVerdict.Unverified(
+            verdict = TchLiveVerdict.Unverified(
                 $"门禁③真机验证异常（{ex.GetType().Name}: {ex.Message}），未验证即阻断");
         }
         finally
@@ -265,6 +283,27 @@ public static class TchLiveVerifier
             if (!cleanupScheduled && session is not null)
                 cleanup(session);
         }
+
+        // T9 复审 I-3：收尾**必须可验证**——本方实例未能停止时，即使三项判据全过也不得记为通过。
+        // （超时路径 cleanupScheduled=true：收尾在后台线程延后执行，判定本已 Failed/Blocked，
+        //   不存在「静默通过」风险，故此处不介入。）
+        if (!cleanupScheduled && session is not null)
+        {
+            bool ownStopped;
+            try { ownStopped = session.OwnInstanceStopped; }
+            catch { ownStopped = false; }   // 读不到 → 保守当作未停止（fail-closed）
+            if (!ownStopped)
+            {
+                var downgraded = new List<string>(verdict.Notes)
+                {
+                    "门禁③：本方 AutoCAD 实例未能停止（收尾等待超时，或 Quit 因归属无法证明被拒）" +
+                    "→ 不得当作已收尾，未验证即阻断",
+                };
+                verdict = new TchLiveVerdict(false, true, downgraded, verdict.EntityCount);
+            }
+        }
+
+        return verdict;
     }
 
     /// <summary>修复框探针覆盖统计：用于证明判据 1 确实被观测过（未观测/探针失败 → 阻断）。</summary>
@@ -420,6 +459,16 @@ public static class TchLiveVerifier
         private AcadRuntime? _runtime;
         private bool _closed;
         private bool _disposed;
+        private bool _ownInstanceStopped = true;
+
+        /// <summary>
+        /// T9 复审 I-3：收尾是否确认本方实例已退出（<see cref="Dispose"/> 后才反映真实结果；
+        /// 从未启动实例时恒 true）。**必须有生产消费方**——<see cref="Verify"/> 据此把判定降级为阻断。
+        /// </summary>
+        public bool OwnInstanceStopped
+        {
+            get { lock (_sync) { return _ownInstanceStopped; } }
+        }
 
         public bool IsAvailable => AcadRuntime.ProgIdResolver(VendorProfiles.Acad.ProgId) != null;
 
@@ -529,7 +578,13 @@ public static class TchLiveVerifier
                 runtime = _runtime;
                 _runtime = null;
             }
-            try { runtime?.Dispose(); } catch { /* 收口 best-effort */ }
+            bool stopped;
+            try { runtime?.Dispose(); }
+            catch { /* 收口 best-effort；失败由下面的 OwnInstanceStopped 读取兜底 */ }
+            // T9 复审 I-3：读 AcadRuntime.OwnInstanceStopped 并如实反映（读不到时保守为 false）。
+            try { stopped = runtime?.OwnInstanceStopped ?? true; }
+            catch { stopped = false; }
+            lock (_sync) { _ownInstanceStopped = stopped; }
         }
 
         private static int safePid(Process p)

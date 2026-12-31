@@ -10,8 +10,11 @@ namespace CadAgent.Core.Cad;
 /// <item><c>UserSession</c>——有可见主窗口（用户在用）；</item>
 /// <item><c>Unknown</c>——无可见窗口且未登记（可能是另一任务派发 / 不可判定）。</item>
 /// </list>
-/// 判定优先级固定为 <c>Own → UserSession → Unknown</c>：登记命中即本工具残留；
-/// 未登记但有可见窗口即用户会话；其余一律 <c>Unknown</c>（**fail-closed**：不可判定绝不判成可清除）。
+/// 判定优先级固定为 <c>UserSession → Own → Unknown</c>（T9 复审 M③ 收紧）：
+/// **有可见主窗口即用户会话，绝不得被判 <c>Own</c>**（<c>Own</c> 是唯一可被清除的类别，
+/// 把可见会话判成 <c>Own</c> 等于给「误杀用户会话」开了一道口子——分类本身必须安全，
+/// 不能只靠清除前的二次校验兜底）；无可见窗口且登记命中才判 <c>Own</c>；
+/// 其余一律 <c>Unknown</c>（**fail-closed**：不可判定绝不判成可清除）。
 /// </summary>
 public enum VendorInstanceOwnership
 {
@@ -170,7 +173,8 @@ public static class VendorInstanceOwnershipClassifier
     }
 
     /// <summary>
-    /// 分类一个只读快照。判定优先级 <c>Own → UserSession → Unknown</c>。
+    /// 分类一个只读快照。判定优先级 <c>UserSession → Own → Unknown</c>（M③ 收紧）：
+    /// 有可见主窗口即 <c>UserSession</c>（**绝不得**判 <c>Own</c>——<c>Own</c> 是唯一可被清除的类别）。
     /// </summary>
     public static VendorInstanceOwnership Classify(
         VendorProcessSnapshot snapshot,
@@ -178,6 +182,10 @@ public static class VendorInstanceOwnershipClassifier
         int currentProcessId,
         Func<int, bool> ownerProcessAlive)
     {
+        // M③：分类本身必须安全——可见主窗口 = 用户会话，先于任何登记命中判定。
+        // （旧实现 Own 优先：已登记实例一旦变成可见用户会话仍判 Own，只靠清除前二次校验兜底。）
+        if (snapshot.HasVisibleWindow) return VendorInstanceOwnership.UserSession;
+
         if (records != null)
         {
             foreach (VendorLaunchRecord record in records)
@@ -192,7 +200,6 @@ public static class VendorInstanceOwnershipClassifier
                 break;   // 登记进程仍活着且非本进程 → 属另一任务派发，不判 Own
             }
         }
-        if (snapshot.HasVisibleWindow) return VendorInstanceOwnership.UserSession;
         return VendorInstanceOwnership.Unknown;
     }
 }

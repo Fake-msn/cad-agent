@@ -7,9 +7,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- T9 复审 M⑥：**产品程序集不得**出现在 InternalsVisibleTo 里——
+         否则产品代码可直接写 VendorGuard.KillOwnInstancesEnabled / KillOwnInstance 绕过
+         CADAGENT_ALLOW_KILL_OWN_INSTANCE 授权门直接开杀。internal 缝只对测试程序集可见。 -->
     <InternalsVisibleTo Include="CadAgent.Core.Tests" />
-    <InternalsVisibleTo Include="CadAgent.Adapters.Zwcad" />
-    <InternalsVisibleTo Include="CadAgent.Adapters.Acad" />
     <InternalsVisibleTo Include="CadAgent.Adapters.Zwcad.Tests" />
     <InternalsVisibleTo Include="CadAgent.Adapters.Acad.Tests" />
   </ItemGroup>

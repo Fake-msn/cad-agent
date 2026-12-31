@@ -1,0 +1,155 @@
+using System.Runtime.InteropServices;
+using CadAgent.Core.Cad;
+
+namespace CadAgent.Adapters.Acad.Tests;
+
+/// <summary>
+/// T9 复审修复轮：<see cref="AcadProbe"/> 侧 M⑦（忙拒绝判定必须沿 InnerException 链，与
+/// <c>AcadRuntime.IsBusyRejection</c> 口径一致）与 M②（注册表事实不可判定单列第 4 类）。
+/// <para>全程零 COM、零真机：只调用纯函数 <c>AcadProbe.ClassifyActivationFailure</c>，
+/// 注册表读取缝注入；**不启动 / 附着 / 关闭 / 杀死任何 CAD 进程**。</para>
+/// </summary>
+public class AcadProbeActivationClassifyFixTests : IDisposable
+{
+    private readonly Func<string, ProgIdRegistration> _origRegReader = VendorProgIdRegistry.RegistrationReader;
+
+    public void Dispose() => VendorProgIdRegistry.RegistrationReader = _origRegReader;
+
+    private static void RegistryOk() =>
+        VendorProgIdRegistry.RegistrationReader = progId =>
+            new ProgIdRegistration(progId, true, "{0D327DA6}",
+                @"C:\Program Files\Autodesk\AutoCAD 2017\acad.exe /Automation", null);
+
+    // ---- M⑦：被包装的 call-rejected 必须仍判为「已有实例拒绝接收呼叫」 ----
+
+    [Fact]
+    public void M7_Probe_WrappedCallRejected_ReportsExistingInstance()
+    {
+        RegistryOk();
+        var inner = new COMException("被呼叫方拒绝接收呼叫。", unchecked((int)0x80010001));
+        var wrapped = new InvalidOperationException("外层包装（适配器把 COM 异常包了一层）", inner);
+
+        string reason = AcadProbe.ClassifyActivationFailure(wrapped);
+
+        Assert.Contains("已有实例拒绝接收呼叫", reason);
+        Assert.Contains("0x80010001", reason);
+        Assert.DoesNotContain("其它原因", reason);
+    }
+
+    [Fact]
+    public void M7_Probe_WrappedRetryLater_ReportsExistingInstance()
+    {
+        RegistryOk();
+        var inner = new COMException("稍后重试。", unchecked((int)0x8001010A));
+        var wrapped = new InvalidOperationException("外层包装", inner);
+
+        string reason = AcadProbe.ClassifyActivationFailure(wrapped);
+
+        Assert.Contains("已有实例拒绝接收呼叫", reason);
+        Assert.Contains("0x8001010A", reason);
+    }
+
+    [Fact]
+    public void M7_Probe_TopLevelCallRejected_StillReportsExistingInstance()
+    {
+        // 对照：顶层异常形态不得回归。
+        RegistryOk();
+
+        string reason = AcadProbe.ClassifyActivationFailure(
+            new COMException("被呼叫方拒绝接收呼叫。", unchecked((int)0x80010001)));
+
+        Assert.Contains("已有实例拒绝接收呼叫", reason);
+        Assert.DoesNotContain("其它原因", reason);
+    }
+
+    // ---- M②：注册表事实不可判定 → 不得断言「注册正常、有 LocalServer32」 ----
+
+    [Fact]
+    public void M2_Probe_RegistryUnreadable_ReportsUndeterminable()
+    {
+        VendorProgIdRegistry.RegistrationReader = progId =>
+            new ProgIdRegistration(progId, false, null, null, "UnauthorizedAccessException: 拒绝访问注册表");
+
+        string reason = AcadProbe.ClassifyActivationFailure(
+            new COMException("许可验证失败", unchecked((int)0x80040201)));
+
+        Assert.Contains("注册表事实不可判定", reason);
+        Assert.DoesNotContain("注册正常", reason);
+        Assert.DoesNotContain("孤儿注册", reason);
+        Assert.DoesNotContain("已有实例拒绝接收呼叫", reason);
+    }
+
+    [Fact]
+    public void M2_Probe_ProgIdNotRegistered_ReportsUndeterminable()
+    {
+        VendorProgIdRegistry.RegistrationReader = progId =>
+            new ProgIdRegistration(progId, false, null, null, null);
+
+        string reason = AcadProbe.ClassifyActivationFailure(
+            new COMException("没有注册类", unchecked((int)0x80040154)));
+
+        Assert.Contains("注册表事实不可判定", reason);
+        Assert.DoesNotContain("注册正常", reason);
+    }
+
+    [Fact]
+    public void M2_Probe_RegistryOk_StillReportsGenericOther()
+    {
+        // 对照：注册事实可判定且正常 → 仍走「其它原因」类。
+        RegistryOk();
+
+        string reason = AcadProbe.ClassifyActivationFailure(
+            new COMException("许可验证失败", unchecked((int)0x80040201)));
+
+        Assert.Contains("其它原因", reason);
+        Assert.DoesNotContain("注册表事实不可判定", reason);
+    }
+
+    // ---- M④：收尾判定按本方 PID，不得把外人 PID 误报成「本方实例未能停止」 ----
+
+    private static VendorInstanceInfo Info(int pid, VendorInstanceOwnership ownership, bool visible = false, string? title = null) =>
+        new(pid, new DateTime(2027, 1, 1, 3, 16, 31, DateTimeKind.Utc), visible, title, ownership);
+
+    private static VendorInstanceScan Scan(params VendorInstanceInfo[] infos) => new(false, null, infos);
+
+    [Fact]
+    public void M4_ProbeDecide_OnlyForeignInstanceLeft_NotAttributedToOwn()
+    {
+        // 本方 4242 已退出；他方 9999 仍在 → 不得把 9999 报成「本方实例未能停止」。
+        var (ok, reason) = AcadProbe.DecideAfterQuit(
+            exited: true,
+            Scan(Info(9999, VendorInstanceOwnership.UserSession, visible: true, title: "user.dwg")),
+            ownPids: new[] { 4242 });
+
+        Assert.True(ok);
+        Assert.Equal(string.Empty, reason);
+    }
+
+    [Fact]
+    public void M4_ProbeDecide_OwnPidStillPresent_ReportsOwnPidNotForeign()
+    {
+        var (ok, reason) = AcadProbe.DecideAfterQuit(
+            exited: false,
+            Scan(
+                Info(4242, VendorInstanceOwnership.Own),
+                Info(9999, VendorInstanceOwnership.UserSession, visible: true, title: "user.dwg")),
+            ownPids: new[] { 4242 });
+
+        Assert.False(ok);
+        // 「本方实例未能停止（PID=…）」这段只许点名本方 PID；9999 只能作为「非本方」附注出现。
+        Assert.Contains("本方实例未能停止（PID=4242）", reason);
+        Assert.Contains("非本方实例在场", reason);
+    }
+
+    [Fact]
+    public void M4_ProbeDecide_ExitedButOwnPidStillInScan_ReportsUnavailable()
+    {
+        var (ok, reason) = AcadProbe.DecideAfterQuit(
+            exited: true,
+            Scan(Info(4242, VendorInstanceOwnership.Own)),
+            ownPids: new[] { 4242 });
+
+        Assert.False(ok);
+        Assert.Contains("PID=4242", reason);
+    }
+}

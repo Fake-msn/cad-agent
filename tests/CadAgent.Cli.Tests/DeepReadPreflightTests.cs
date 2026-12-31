@@ -1,4 +1,5 @@
 using CadAgent.Core;
+using CadAgent.Core.Cad;
 using CadAgent.Data;
 using CadAgent.Cli;
 
@@ -8,6 +9,7 @@ public class DeepReadPreflightTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "deepread-pre-" + Guid.NewGuid().ToString("N"));
     private readonly Func<IEnumerable<string>> _origProcs = DeepReadPreflight.ProcessNames;
+    private readonly Action<VendorProfile> _origOwnershipGuard = DeepReadPreflight.OwnershipGuard;
     private readonly Func<IEnumerable<string>> _origInstalledFontDirs = DeepReadPreflight.InstalledFontDirs;
     private readonly Func<IEnumerable<string>> _origUserDataCacheFontDirs = DeepReadPreflight.UserDataCacheFontDirs;
     private readonly Func<IEnumerable<string>> _origTangentFontRoots = DeepReadPreflight.TangentFontRoots;
@@ -29,6 +31,7 @@ public class DeepReadPreflightTests : IDisposable
     public void Dispose()
     {
         DeepReadPreflight.ProcessNames = _origProcs;
+        DeepReadPreflight.OwnershipGuard = _origOwnershipGuard;
         DeepReadPreflight.InstalledFontDirs = _origInstalledFontDirs;
         DeepReadPreflight.UserDataCacheFontDirs = _origUserDataCacheFontDirs;
         DeepReadPreflight.TangentFontRoots = _origTangentFontRoots;
@@ -202,12 +205,112 @@ public class DeepReadPreflightTests : IDisposable
     [Fact]
     public void CollectInputs_ForeignAcadDetected_AndOptOutFlag()
     {
+        // T9 复审 I-2：本用例的夹具由「进程名命中即视为外来实例」改为**归属判定**——
+        // 用户会话在场 → 必须停手并如实报告（不代为关闭）。断言本身（ForeignInstanceRunning=true /
+        // UserOptedOut=true）逐字保留；另加「不得静默降级」的归属明细断言。
         DeepReadPreflight.ProcessNames = () => new[] { "Acad" };
+        DeepReadPreflight.OwnershipGuard = _ => throw new CadRuntimeException(
+            "检测到用户 AutoCAD 会话在场（PID=555，窗口标题=\"Drawing1.dwg - AutoCAD 2017\"）：" +
+            "本工具**不代为关闭**用户会话，也不静默跳过。");
         Environment.SetEnvironmentVariable("CADAGENT_RUNTIME", "acad");
         var i = DeepReadPreflight.CollectInputs(new[] { "semantic", "scan", "--no-deep" },
             DrawingWithFont("whatever.shx"), 10);
         Assert.True(i.ForeignInstanceRunning);
         Assert.True(i.UserOptedOut);
+        Assert.NotNull(i.ForeignInstanceDetail);
+        Assert.Contains("不代为关闭", i.ForeignInstanceDetail!);
+    }
+
+    // ---- T9 复审 I-2：深读前置不得再「有 acad 进程即降级」，必须按归属分流 ----
+
+    [Fact]
+    public void I2_NoAcadProcess_DoesNotInvokeOwnershipGuard()
+    {
+        DeepReadPreflight.ProcessNames = () => new[] { "notepad" };
+        DeepReadPreflight.OwnershipGuard = _ => throw new InvalidOperationException("无本厂商进程时不得做归属判定");
+
+        var (mustStop, reason) = DeepReadPreflight.ForeignInstanceDisposition();
+
+        Assert.False(mustStop);
+        Assert.Null(reason);
+    }
+
+    [Fact]
+    public void I2_OwnResidueClearedUnderAuthorization_ContinuesDeepRead()
+    {
+        // 本工具残留 + 已获显式授权并清除 → 继续深读（**不得**因为「有 CAD 进程」降级）。
+        int guardCalls = 0;
+        DeepReadPreflight.ProcessNames = () => new[] { "acad" };
+        DeepReadPreflight.OwnershipGuard = _ => guardCalls++;
+
+        var (mustStop, reason) = DeepReadPreflight.ForeignInstanceDisposition();
+
+        Assert.False(mustStop);
+        Assert.Null(reason);
+        Assert.Equal(1, guardCalls);   // 归属判定真的被调用过（不是被进程名快路径短路掉）
+    }
+
+    [Fact]
+    public void I2_OwnResidueNotAuthorized_StopsAndReportsHonestly()
+    {
+        DeepReadPreflight.ProcessNames = () => new[] { "acad" };
+        DeepReadPreflight.OwnershipGuard = _ => throw new CadRuntimeException(
+            "检测到本工具残留 AutoCAD 实例（PID=2852）：清除需**显式授权**（设 CADAGENT_ALLOW_KILL_OWN_INSTANCE=1）；" +
+            "未授权不代为清除，也不静默跳过。");
+
+        var (mustStop, reason) = DeepReadPreflight.ForeignInstanceDisposition();
+
+        Assert.True(mustStop);
+        Assert.NotNull(reason);
+        Assert.Contains("本工具残留", reason!);
+        Assert.Contains("显式授权", reason!);
+    }
+
+    [Fact]
+    public void I2_UnknownInstance_PollsThenReportsHonestly()
+    {
+        // 另一任务派发（无窗口且未登记）→ 轮询等待至超时后如实报告（不是静默跳过）。
+        DeepReadPreflight.ProcessNames = () => new[] { "acad" };
+        DeepReadPreflight.OwnershipGuard = _ => throw new CadRuntimeException(
+            "轮询等待超时（00:00:10）：仍有未登记且无可见窗口的 AutoCAD 实例（PID=777），可能是另一任务派发；" +
+            "不静默跳过——请待其结束后重试。");
+
+        var (mustStop, reason) = DeepReadPreflight.ForeignInstanceDisposition();
+
+        Assert.True(mustStop);
+        Assert.NotNull(reason);
+        Assert.Contains("轮询等待超时", reason!);
+        Assert.Contains("另一任务派发", reason!);
+    }
+
+    [Fact]
+    public void I2_UserSession_StopsAndSaysNotClosedForUser()
+    {
+        DeepReadPreflight.ProcessNames = () => new[] { "acad" };
+        DeepReadPreflight.OwnershipGuard = _ => throw new CadRuntimeException(
+            "检测到用户 AutoCAD 会话在场（PID=555）：本工具**不代为关闭**用户会话，也不静默跳过。");
+
+        var (mustStop, reason) = DeepReadPreflight.ForeignInstanceDisposition();
+
+        Assert.True(mustStop);
+        Assert.NotNull(reason);
+        Assert.Contains("用户会话", reason!);
+        Assert.Contains("不代为关闭", reason!);
+    }
+
+    [Fact]
+    public void I2_CollectInputs_CarriesOwnershipDetailNotJustBool()
+    {
+        DeepReadPreflight.ProcessNames = () => new[] { "acad" };
+        DeepReadPreflight.OwnershipGuard = _ => throw new CadRuntimeException(
+            "检测到用户 AutoCAD 会话在场（PID=555）：本工具**不代为关闭**用户会话，也不静默跳过。");
+        Environment.SetEnvironmentVariable("CADAGENT_RUNTIME", "acad");
+
+        var i = DeepReadPreflight.CollectInputs(new[] { "semantic", "scan" },
+            DrawingWithFont("whatever.shx"), tchClassCount: 10);
+
+        Assert.True(i.ForeignInstanceRunning);
+        Assert.Contains("不代为关闭", i.ForeignInstanceDetail!);
     }
 
     [Fact]

@@ -191,6 +191,15 @@ public class VendorGuardOwnershipTests : IDisposable
 
         Assert.Empty(killed);
         Assert.Contains("用户会话", ex.Message);
+        // T9 复审 M③：原断言只命中**拒绝文案**（"二次校验发现可见窗口（可能是用户会话）"），
+        // 比用例名弱——现在必须真正断言**分类结论**：有可见主窗口的实例就是 UserSession，
+        // 且绝不得被判成 Own（Own 是唯一可被清除的类别）。
+        VendorInstanceScan scan = VendorGuard.ScanInstances(VendorProfiles.Acad);
+        var only = Assert.Single(scan.Instances);
+        Assert.Equal(VendorInstanceOwnership.UserSession, only.Ownership);
+        Assert.False(scan.Has(VendorInstanceOwnership.Own));
+        // 也不得被当成「本工具残留未能停止」——那是 Own 专属结论。
+        Assert.DoesNotContain("本工具残留", ex.Message);
     }
 
     // ---- Own：二次校验启动时间不符（PID 复用）→ 拒绝清除 ----

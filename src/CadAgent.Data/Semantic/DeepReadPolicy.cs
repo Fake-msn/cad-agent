@@ -1,10 +1,19 @@
 namespace CadAgent.Data.Semantic;
 
 /// <summary>深读前置事实（由 CLI 采集后传入；本类型不做任何 IO）。</summary>
+/// <param name="ForeignInstanceRunning">
+/// true＝**必须停手**的 CAD 实例在场。T9 复审 I-2：不再由「有 acad 进程名」决定，
+/// 而是由归属判定决定（<c>Own</c> 已按授权清除 → false；<c>Unknown</c> 轮询超时 / <c>UserSession</c> → true）。
+/// </param>
+/// <param name="ForeignInstanceDetail">
+/// 停手时的**归属明细原文**（T9 复审 I-2：不得只给一句「有实例」，必须如实说明是哪一类归属、
+/// 为何不代为关闭/清除）。为 null 时沿用旧指引。
+/// </param>
 public sealed record DeepReadInputs(
     bool RuntimeIsAcad, bool BridgeAvailable, string? BridgeProblem,
     bool FontPreflightOk, string? MissingFontHint,
-    bool ForeignInstanceRunning, int TchClassCount, bool UserOptedOut);
+    bool ForeignInstanceRunning, int TchClassCount, bool UserOptedOut,
+    string? ForeignInstanceDetail = null);
 
 /// <summary>
 /// 深读判定。SkipReason 描述“被降级的那部分”：部分降级（bridge-unavailable）时 RunNative 仍为 true。
@@ -45,7 +54,10 @@ public static class DeepReadPolicy
 
         if (i.ForeignInstanceRunning)
             return new DeepReadDecision(false, false, SkipReasons.ForeignInstance,
-                "检测到非本次启动的 CAD 实例：请先关闭该实例再重扫（不会代为结束他方会话）");
+                (string.IsNullOrWhiteSpace(i.ForeignInstanceDetail)
+                    ? "检测到非本次启动的 CAD 实例：请先关闭该实例再重扫"
+                    : i.ForeignInstanceDetail!.TrimEnd('。') + "；请先自行关闭该实例再重扫") +
+                "（不会代为结束他方会话）");
 
         if (!i.FontPreflightOk)
             return new DeepReadDecision(false, false, SkipReasons.FontMissing,

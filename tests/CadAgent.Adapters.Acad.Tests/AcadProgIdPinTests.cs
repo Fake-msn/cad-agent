@@ -30,6 +30,10 @@ public class AcadProgIdPinTests : IDisposable
         VendorInstanceOwnershipClassifier.RecordsReader;
     private readonly Func<string> _origRegistryPath = VendorInstanceRegistry.PathProvider;
     private readonly TimeSpan _origExit = VendorGuard.ExitWait;
+    // T9 复审 I-1/M④：手上实例 PID 读取缝 + 本方 PID 存活缝（登记与 Quit 归属守卫、按 PID 的收尾等待）。
+    private readonly Func<object?, int> _origHwnd = AcadWindows.HwndReader;
+    private readonly Func<IntPtr, int> _origWindowPid = AcadWindows.WindowProcessId;
+    private readonly Func<int, bool> _origAlive = VendorGuard.ProcessAlive;
     private readonly string _registryDir;
 
     public AcadProgIdPinTests()
@@ -40,6 +44,10 @@ public class AcadProgIdPinTests : IDisposable
         VendorGuard.InstanceEnumerator = _ => Array.Empty<VendorProcessSnapshot>();
         VendorInstanceOwnershipClassifier.RecordsReader = _ => Array.Empty<VendorLaunchRecord>();
         AcadRuntime.ProgIdValidator = AcadProgIdSeam.Ok;
+        // 默认：手上实例 PID 不可判定（0）→ 不登记、拒绝 Quit——各用例按需显式注入可判定的 PID。
+        AcadWindows.HwndReader = _ => 0;
+        AcadWindows.WindowProcessId = _ => 0;
+        VendorGuard.ProcessAlive = _ => false;
         VendorProgIdRegistry.RegistrationReader = progId =>
             new ProgIdRegistration(progId, true, "{0D327DA6-B4DF-4842-B833-2CFF84F0948F}",
                 @"C:\Program Files\Autodesk\AutoCAD 2017\acad.exe /Automation", null);
@@ -56,6 +64,9 @@ public class AcadProgIdPinTests : IDisposable
         VendorInstanceOwnershipClassifier.RecordsReader = _origRecords;
         VendorInstanceRegistry.PathProvider = _origRegistryPath;
         VendorGuard.ExitWait = _origExit;
+        AcadWindows.HwndReader = _origHwnd;
+        AcadWindows.WindowProcessId = _origWindowPid;
+        VendorGuard.ProcessAlive = _origAlive;
         try { if (Directory.Exists(_registryDir)) Directory.Delete(_registryDir, recursive: true); } catch { /* 清理失败不影响用例 */ }
     }
 
@@ -210,6 +221,10 @@ public class AcadProgIdPinTests : IDisposable
         AcadRuntime.ProgIdResolver = _ => typeof(object);
         AcadRuntime.CreateComInstance = _ => { activated = true; return new FakeApp(); };
         VendorGuard.ExitWait = TimeSpan.FromMilliseconds(120);
+        // T9 复审 I-1/M④：手上实例 PID=4242（本次激活产生）+ 本方 PID 始终存活 → 收尾如实「未能停止」。
+        AcadWindows.HwndReader = _ => 1234;
+        AcadWindows.WindowProcessId = _ => 4242;
+        VendorGuard.ProcessAlive = _ => true;
 
         var rt = new AcadRuntime();
         rt.Open("fake.dwg");
@@ -221,7 +236,7 @@ public class AcadProgIdPinTests : IDisposable
 
         rt.Dispose();
 
-        // 进程仍在（ProcessNames 恒返回 acad）→ 收尾必须如实反映「未能停止」，且登记保留供下次按 Own 处置。
+        // 本方 PID 仍在 → 收尾必须如实反映「未能停止」，且登记保留供下次按 Own 处置。
         Assert.False(rt.OwnInstanceStopped);
         Assert.Single(VendorInstanceRegistry.Read("acad"));
     }
@@ -236,12 +251,16 @@ public class AcadProgIdPinTests : IDisposable
             : Array.Empty<VendorProcessSnapshot>();
         AcadRuntime.ProgIdResolver = _ => typeof(object);
         AcadRuntime.CreateComInstance = _ => { activated = true; return new FakeApp(); };
+        // T9 复审 I-1/M④：手上实例 PID=4242（本次激活产生）+ 收尾时本方 PID 已退出。
+        AcadWindows.HwndReader = _ => 1234;
+        AcadWindows.WindowProcessId = _ => 4242;
+        VendorGuard.ProcessAlive = _ => false;
 
         var rt = new AcadRuntime();
         rt.Open("fake.dwg");
         Assert.Single(VendorInstanceRegistry.Read("acad"));
 
-        // 收尾时进程已退出 → WaitForProcessExit 返回 true → 登记移除。
+        // 收尾时本方 PID 已退出 → WaitForPidsExit 返回 true → 登记移除。
         VendorGuard.ProcessNames = () => Array.Empty<string>();
         rt.Dispose();
 

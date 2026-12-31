@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using CadAgent.Core.Cad;
 
 namespace CadAgent.Adapters.Acad.Tests;
@@ -12,11 +11,13 @@ namespace CadAgent.Adapters.Acad.Tests;
 /// <item>取消「检出任意 acad 进程即 Skip」的标准降低——改为与产品同一套归属判定
 ///   （<see cref="VendorGuard.EnsureNoForeignInstance"/>）：<c>Own</c> 需显式授权才清除、
 ///   <c>Unknown</c> 轮询等待至超时如实报告、<c>UserSession</c> 立即报告且**不代为关闭**。</item>
-/// <item>**停止必须可验证**：<c>app.Quit()</c> 之后 <see cref="VendorGuard.WaitForProcessExit"/> 返回 bool；
-///   本方实例**确实退出**才可返回可用；超时未退出必须返回不可用并写明「本方实例未能停止（PID=…）」，
-///   **绝不允许**用「可用」掩盖。</item>
+/// <item>**停止必须可验证**：<c>app.Quit()</c> 之后按**本方 PID** 等待退出；本方实例**确实退出**才可返回可用；
+///   未退出必须返回不可用并写明「本方实例未能停止（PID=…）」，**绝不允许**用「可用」掩盖。</item>
 /// <item>ProgID 钉版本 + 启动前只读校验（孤儿注册/未注册/版本不符各有独立文案）。</item>
-/// <item>激活失败三类可区分（已有实例拒绝呼叫 / 孤儿注册 / 其它），不再一律猜「孤儿注册」。</item>
+/// <item>激活失败四类可区分（已有实例拒绝呼叫 / 孤儿注册 / 注册表事实不可判定 / 其它）。</item>
+/// <item>**T9 复审 I-1 / M① / M④ / M⑦**：Quit 前必须证明手上实例由本次激活产生（无法证明即拒绝 Quit）；
+///   激活前快照失败**不得登记任何 PID**；收尾按本方 PID 判定（不把他方 PID 误报成本方）；
+///   忙拒绝判定沿 <c>InnerException</c> 链（与 <c>AcadRuntime.IsBusyRejection</c> 同一实现）。</item>
 /// </list>
 /// </summary>
 internal static class AcadProbe
@@ -35,22 +36,42 @@ internal static class AcadProbe
 
     /// <summary>
     /// 收尾判定的**纯函数**（单测可钉，不触 COM / 不触进程）：
-    /// 只有本方实例**确实全部退出**才判可用；超时仍有进程一律不可用并写明 PID。
+    /// 只有本方实例**确实全部退出**才判可用；未退出一律不可用并写明 PID。
+    /// <para><paramref name="ownPids"/> 非 null 时按**本方 PID** 判定（M④）：只有本方 PID 仍在才算
+    /// 「本方实例未能停止」；他方实例在场只作为附注，**不计入本方收尾**（归属误报消除）。
+    /// <paramref name="ownPids"/> 为 null 时保留旧口径（任意残留都算未停止）。</para>
     /// </summary>
-    internal static (bool Ok, string Reason) DecideAfterQuit(bool exited, VendorInstanceScan remaining)
+    internal static (bool Ok, string Reason) DecideAfterQuit(
+        bool exited, VendorInstanceScan remaining, IReadOnlyCollection<int>? ownPids = null)
     {
-        if (exited && !remaining.HasAny)
+        var all = remaining.Instances.Where(i => i.Pid > 0).ToArray();
+
+        if (ownPids is null)
+        {
+            if (exited && !remaining.HasAny)
+                return (true, string.Empty);
+
+            string pidText = all.Length > 0 ? string.Join(",", all.Select(i => i.Pid.ToString())) : "不可读";
+            return (false, NotStoppedReason(pidText, null));
+        }
+
+        var ownSet = new HashSet<int>(ownPids);
+        var ownLeft = all.Where(i => ownSet.Contains(i.Pid)).ToArray();
+        var foreign = all.Where(i => !ownSet.Contains(i.Pid)).ToArray();
+
+        if (exited && ownLeft.Length == 0)
             return (true, string.Empty);
 
-        var pids = remaining.Instances
-            .Where(i => i.Pid > 0)
-            .Select(i => i.Pid.ToString())
-            .ToArray();
-        string pidText = pids.Length > 0 ? string.Join(",", pids) : "不可读";
-        return (false,
-            $"本方实例未能停止（PID={pidText}）：Quit 已发出但进程仍在（等待 {ExitWait}）——" +
-            "**不得**当作可用；本工具不代为杀死它，请人工确认后重跑（残留实例会被记为本工具残留，授权后可清除）。");
+        string ownText = ownLeft.Length > 0 ? string.Join(",", ownLeft.Select(i => i.Pid.ToString())) : "不可读";
+        string foreignNote = foreign.Length > 0
+            ? $"（另有非本方实例在场 PID={string.Join(",", foreign.Select(i => i.Pid.ToString()))}，不计入本方收尾）"
+            : null;
+        return (false, NotStoppedReason(ownText, foreignNote));
     }
+
+    private static string NotStoppedReason(string pidText, string? foreignNote) =>
+        $"本方实例未能停止（PID={pidText}）{foreignNote}：Quit 已发出但进程仍在（等待 {ExitWait}）——" +
+        "**不得**当作可用；本工具不代为杀死它，请人工确认后重跑（残留实例会被记为本工具残留，授权后可清除）。";
 
     private static readonly Lazy<(bool Ok, string Reason)> _probe = new(() =>
     {
@@ -78,8 +99,11 @@ internal static class AcadProbe
             return (false, ex.Message);
         }
 
-        HashSet<int> beforePids = SnapshotInstancePids();
+        // T9 复审 M①：快照失败（异常 / 枚举 fail-closed）→ null，**不得登记任何 PID**。
+        HashSet<int>? beforePids = SnapshotInstancePids();
         dynamic? app = null;
+        int ownPid = 0;
+        bool mayQuit = false;
         try
         {
             app = Activator.CreateInstance(type)!;
@@ -97,11 +121,31 @@ internal static class AcadProbe
                     Thread.Sleep(AcadRuntime.StartupRetryDelay);
                 }
             }
-            RegisterOwnInstances(beforePids, "acad-probe");
+
+            // T9 复审 I-1：只登记**能证明由本次激活产生**的 PID——即手上 COM 实例自身的 PID
+            // （HWND→窗口 PID），且该 PID ∉ 激活前快照；证明不了就既不登记也不 Quit。
+            ownPid = ReadInstancePid(app);
+            mayQuit = ownPid > 0 && beforePids is not null && !beforePids.Contains(ownPid);
+            if (mayQuit) RegisterOwnInstance(ownPid, "acad-probe");
+
+            if (!mayQuit)
+            {
+                string why = ownPid <= 0
+                    ? $"手上 AutoCAD 实例 PID 不可判定（HWND/窗口→PID 读取失败）"
+                    : beforePids is null
+                        ? "激活前实例快照失败（无法证明手上实例由本次激活产生）"
+                        : $"手上 AutoCAD 实例 PID={ownPid} 在本次激活前已存在（可能被他方 acad 抢占）";
+                return (false,
+                    $"AutoCAD 探针**拒绝 Quit**（{why}）：绝不退出他方实例；" +
+                    "本轮不判可用，请人工确认该实例归属后重跑。");
+            }
+
             app!.Quit();
-            // T9：停止必须可验证——只有确实退出才可判可用。
-            bool exited = VendorGuard.WaitForProcessExit(VendorProfiles.Acad, ExitWait);
-            (bool ok, string reason) = DecideAfterQuit(exited, VendorGuard.ScanInstances(VendorProfiles.Acad));
+            // T9 复审 M④：停止必须可验证，且按**本方 PID** 判定（不把他方 acad 进程误报成本方）。
+            var ownPids = new[] { ownPid };
+            bool exited = VendorGuard.WaitForPidsExit(ownPids, ExitWait);
+            (bool ok, string reason) = DecideAfterQuit(
+                exited, VendorGuard.ScanInstances(VendorProfiles.Acad), ownPids);
             if (ok) UnregisterOwnInstances();
             return (ok, reason);
         }
@@ -109,13 +153,14 @@ internal static class AcadProbe
         {
             if (app == null)
             {
-                // 激活层即失败：区分三类（已有实例拒绝呼叫 / 孤儿注册 / 其它），不再一律猜孤儿注册。
+                // 激活层即失败：区分四类（已有实例拒绝呼叫 / 孤儿注册 / 注册表事实不可判定 / 其它）。
                 return (false, ClassifyActivationFailure(ex));
             }
 
             // 激活成功后异常：best-effort 收尾，不留 acad.exe（探针文档契约"失败不留实例"）。
-            try { app.Quit(); } catch { /* 收尾失败不二次抛（RPC 已断连等） */ }
-            try { VendorGuard.WaitForProcessExit(VendorProfiles.Acad, ExitWait); } catch { /* 收尾失败不二次抛 */ }
+            // I-1：只有已证明归属才允许 Quit。
+            try { if (mayQuit) app.Quit(); } catch { /* 收尾失败不二次抛（RPC 已断连等） */ }
+            try { if (ownPid > 0) VendorGuard.WaitForPidsExit(new[] { ownPid }, ExitWait); } catch { /* 收尾失败不二次抛 */ }
             return (false, $"AutoCAD 探针激活后异常（已 best-effort 收尾）：{ex.Message}；真机环境须人工排查后重跑");
         }
     });
@@ -129,30 +174,50 @@ internal static class AcadProbe
 
     private static readonly List<int> _registeredPids = new();
 
-    private static HashSet<int> SnapshotInstancePids()
+    /// <summary>手上 COM 实例的进程 PID（实例 HWND → 窗口 PID）；0＝不可判定。**只读**。</summary>
+    private static int ReadInstancePid(object? app)
     {
-        var pids = new HashSet<int>();
         try
         {
-            if (!VendorGuard.AnyInstanceRunning(VendorProfiles.Acad)) return pids;
-            foreach (VendorInstanceInfo info in VendorGuard.ScanInstances(VendorProfiles.Acad).Instances)
-                if (info.Pid > 0) pids.Add(info.Pid);
+            int hwnd = AcadWindows.HwndReader(app);
+            if (hwnd == 0) return 0;
+            return AcadWindows.WindowProcessId(new IntPtr(hwnd));
         }
-        catch { /* 快照失败 → 空集（保守侧） */ }
-        return pids;
+        catch { return 0; }
     }
 
-    private static void RegisterOwnInstances(HashSet<int> beforePids, string purpose)
+    /// <summary>激活前实例 PID 快照；<c>null</c>＝快照失败 → 不得登记任何 PID（M①）。</summary>
+    private static HashSet<int>? SnapshotInstancePids()
     {
         try
         {
-            if (!VendorGuard.AnyInstanceRunning(VendorProfiles.Acad)) return;
-            foreach (VendorInstanceInfo info in VendorGuard.ScanInstances(VendorProfiles.Acad).Instances)
+            var pids = new HashSet<int>();
+            if (!VendorGuard.AnyInstanceRunning(VendorProfiles.Acad)) return pids;
+            VendorInstanceScan scan = VendorGuard.ScanInstances(VendorProfiles.Acad);
+            if (scan.EnumerationFailed) return null;
+            foreach (VendorInstanceInfo info in scan.Instances)
+                if (info.Pid > 0) pids.Add(info.Pid);
+            return pids;
+        }
+        catch { return null; }   // M①：快照失败即跳过登记（绝不退化成空集）
+    }
+
+    private static void RegisterOwnInstance(int pid, string purpose)
+    {
+        if (pid <= 0) return;
+        try
+        {
+            DateTime? start = null;
+            try
             {
-                if (info.Pid <= 0 || beforePids.Contains(info.Pid)) continue;
-                VendorInstanceRegistry.Register(VendorProfiles.Acad.ProcessName, info.Pid, info.StartTimeUtc, purpose);
-                if (!_registeredPids.Contains(info.Pid)) _registeredPids.Add(info.Pid);
+                VendorInstanceScan scan = VendorGuard.ScanInstances(VendorProfiles.Acad);
+                if (!scan.EnumerationFailed)
+                    start = scan.Instances.FirstOrDefault(i => i.Pid == pid)?.StartTimeUtc;
             }
+            catch { /* 取不到启动时间 → 记 null（后续分类按非 Own 处理，安全侧失败） */ }
+
+            VendorInstanceRegistry.Register(VendorProfiles.Acad.ProcessName, pid, start, purpose);
+            if (!_registeredPids.Contains(pid)) _registeredPids.Add(pid);
         }
         catch { /* 登记失败降级为未登记（后续按 Unknown 轮询），安全侧失败 */ }
     }
@@ -166,7 +231,10 @@ internal static class AcadProbe
         _registeredPids.Clear();
     }
 
-    /// <summary>激活层失败的三类区分（纯函数：只看异常 + 只读注册表事实）。</summary>
+    /// <summary>
+    /// 激活层失败的四类区分（纯函数：只看异常 + 只读注册表事实）。
+    /// ① 已有实例拒绝接收呼叫；② 孤儿注册；③ 注册表事实不可判定；④ 其它。
+    /// </summary>
     internal static string ClassifyActivationFailure(Exception ex)
     {
         if (IsStartupRejection(ex))
@@ -175,16 +243,25 @@ internal static class AcadProbe
                    "**不是**注册缺失类问题；须先按归属处置既有实例后重跑";
 
         ProgIdRegistration registration = VendorProgIdRegistry.Read(VendorProfiles.Acad.ProgId);
-        if (registration.Registered && string.IsNullOrWhiteSpace(registration.LocalServer32))
+
+        // T9 复审 M②：注册表事实不可判定（读取失败 / 未注册）不得断言「注册正常、有 LocalServer32」。
+        if (registration.ReadError != null || !registration.Registered)
+            return $"AutoCAD COM 激活失败（注册表事实不可判定：ProgID {VendorProfiles.Acad.ProgId} " +
+                   (registration.ReadError != null
+                       ? $"注册表读取失败 [{registration.ReadError}]"
+                       : "在本机未注册") +
+                   $"，无法断言 LocalServer32 状态）: {ex.Message}";
+
+        if (string.IsNullOrWhiteSpace(registration.LocalServer32))
             return $"AutoCAD ProgID {VendorProfiles.Acad.ProgId} 为孤儿注册（CLSID {registration.Clsid} 无 LocalServer32）: {ex.Message}";
 
         return $"AutoCAD COM 激活失败（其它原因；本机 ProgID 注册正常、有 LocalServer32）: {ex.Message}";
     }
 
-    // 启动窗口拒绝双形态判定（COMException HRESULT 直判；MissingMemberException 消息含 HRESULT）。
-    private static bool IsStartupRejection(Exception ex) =>
-        ex is COMException com
-            ? com.HResult == unchecked((int)0x80010001) || com.HResult == unchecked((int)0x8001010A)
-            : ex is MissingMemberException mm
-              && (mm.Message.Contains("0x80010001") || mm.Message.Contains("0x8001010A"));
+    /// <summary>
+    /// 启动窗口拒绝判定。**T9 复审 M⑦**：与 <c>AcadRuntime.IsBusyRejection</c> 用**同一实现**
+    /// （沿 <c>InnerException</c> 链 + 双形态），两侧口径必须一致——
+    /// 旧实现只看顶层异常，被包装的 call-rejected 会误判为「其它原因」。
+    /// </summary>
+    private static bool IsStartupRejection(Exception ex) => AcadRuntime.IsBusyRejection(ex);
 }
