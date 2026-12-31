@@ -13,7 +13,11 @@ public sealed record DeepReadInputs(
     bool RuntimeIsAcad, bool BridgeAvailable, string? BridgeProblem,
     bool FontPreflightOk, string? MissingFontHint,
     bool ForeignInstanceRunning, int TchClassCount, bool UserOptedOut,
-    string? ForeignInstanceDetail = null);
+    string? ForeignInstanceDetail = null,
+    // T9 复审第二轮 N-7：归属探测的**副作用可观测性**（既有位置构造全部仍可编译）。
+    // ForeignInstanceRunning 只是一个布尔，掩盖了「纯只读探测」与「经守卫清除本工具残留」两种语义。
+    bool ForeignGuardInvoked = false,
+    int ForeignInstancesCleared = 0);
 
 /// <summary>
 /// 深读判定。SkipReason 描述“被降级的那部分”：部分降级（bridge-unavailable）时 RunNative 仍为 true。

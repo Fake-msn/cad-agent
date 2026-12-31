@@ -66,6 +66,8 @@ public class AcadBridgeLiveTests : IClassFixture<AcadNativeLiveFixture>, IDispos
         // 测试侧硬上限（生产默认 3600s 不动）：若信任检查通过但 SECURELOAD 仍弹框，
         // 本测试最多等 10 分钟即 fail-closed，不让 CI/本机挂死一小时。
         AcadRuntime.NetLoadTimeout = TimeSpan.FromMinutes(10);
+        // T9 复审第二轮结构性守卫：真机类**显式**声明需要真实 COM 激活（Dispose 还原 fail-loud）。
+        AcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
     }
 
     public void Dispose()
@@ -73,6 +75,8 @@ public class AcadBridgeLiveTests : IClassFixture<AcadNativeLiveFixture>, IDispos
         // 静态缝还原（本测试类只做真机；thread-safe 由 xunit.runner.json parallelizeTestCollections=false 保证）。
         AcadRuntime.BridgeDllOverride = _origBridgeDll;
         AcadRuntime.NetLoadTimeout = _origNetLoadTimeout;
+        // T9 复审第二轮结构性守卫：还原 fail-loud 默认（不得把真实激活泄漏给后续单测）。
+        TestComActivationGuard.RestoreFailLoudDefault();
     }
 
     /// <summary>

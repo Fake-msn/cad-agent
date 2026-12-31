@@ -23,6 +23,8 @@ public class AcadLiveTests : IDisposable
         Directory.CreateDirectory(_project);
         _dxf = CreateMinimalR12Dxf();
         _dwg = Path.Combine(_project, "ops.dwg");
+        // T9 复审第二轮结构性守卫：真机类**显式**声明需要真实 COM 激活（Dispose 还原 fail-loud）。
+        AcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
     }
 
     /// <summary>
@@ -56,6 +58,8 @@ public class AcadLiveTests : IDisposable
 
     public void Dispose()
     {
+        // T9 复审第二轮结构性守卫：还原 fail-loud 默认（不得把真实激活泄漏给后续单测）。
+        TestComActivationGuard.RestoreFailLoudDefault();
         for (int i = 0; i < 10; i++)
         {
             try

@@ -29,7 +29,7 @@ namespace CadAgent.Adapters.Acad.Tests;
 /// </summary>
 [Collection("AcadLive")]
 [Trait("Category", "RequiresAutoCAD")]
-public class AcadDeepReadRoomLiveTests
+public class AcadDeepReadRoomLiveTests : IDisposable
 {
     /// <summary>深读真机授权环境变量。生产口径 = <c>CadAgent.Cli</c> DeepReadPreflight.RuntimeVariable
     /// （internal 于 Cli 程序集且其 InternalsVisibleTo 不含本测试程序集，故逐字镜像并注明来源）。</summary>
@@ -43,7 +43,18 @@ public class AcadDeepReadRoomLiveTests
 
     private readonly ITestOutputHelper _out;
 
-    public AcadDeepReadRoomLiveTests(ITestOutputHelper output) => _out = output;
+    public AcadDeepReadRoomLiveTests(ITestOutputHelper output)
+    {
+        _out = output;
+        // T9 复审第二轮结构性守卫：真机类**显式**声明需要真实 COM 激活（Dispose 还原 fail-loud）。
+        AcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
+    }
+
+    public void Dispose()
+    {
+        // T9 复审第二轮结构性守卫：还原 fail-loud 默认（不得把真实激活泄漏给后续单测）。
+        TestComActivationGuard.RestoreFailLoudDefault();
+    }
 
     /// <summary>
     /// 原生天正标本（Yellow 件）自动深读全链路真机验收：semantic scan 默认 --auto-deep →

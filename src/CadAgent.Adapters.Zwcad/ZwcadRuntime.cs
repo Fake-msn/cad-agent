@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using CadAgent.Core.Cad;
 
 namespace CadAgent.Adapters.Zwcad;
@@ -8,21 +9,57 @@ namespace CadAgent.Adapters.Zwcad;
 /// 不编译期引用厂商 interop DLL——版本碎片化隔离）；所有 COM 调用经专用 STA 线程
 /// 任务队列串行化；崩溃→CadRuntimeException，Restart 重建。
 /// 真机验证：ZWCAD 2025（2026-11-20 探针 + 本适配器集成测试）。
+/// <para>T9 复审第二轮 N-2：与 Acad 侧同款收口——激活后按 HWND→PID 登记本方 PID，
+/// Quit 前过归属守卫（绝不退出他方实例），收尾按**本方 PID** 判定
+/// （<see cref="VendorGuard.WaitForPidsExit"/>），不再按进程名误报他方实例。</para>
 /// </summary>
 public sealed class ZwcadRuntime : ICadRuntime
 {
     private const string ProgId = "ZWCAD.Application";
+
+    private static readonly VendorProfile Profile = VendorProfiles.Zwcad;
 
     // COM 激活 seam（与 AcadRuntime 同款，PR#18 修复波 Important#1 回归测试注入点）：
     // 生产默认真实反射/激活，行为不变；测试注入假 app/doc 钉住 Close 包装契约。
     internal static Func<string, Type?> ProgIdResolver = Type.GetTypeFromProgID;
     internal static Func<Type, object?> CreateComInstance = t => Activator.CreateInstance(t);
 
+    // T9 复审第二轮 N-2：手上实例 HWND / 窗口→PID 读取缝（与 Acad 侧 AcadWindows 同款口径）。
+    // **只读**：不启动、不附着、不关闭、不杀死任何进程。
+    internal static Func<object?, int> HwndReader = DefaultHwndReader;
+    internal static Func<IntPtr, int> WindowProcessId = DefaultWindowProcessId;
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    private static int DefaultHwndReader(object? app)
+    {
+        try { return (int)((dynamic)app!).HWND; }
+        catch { return 0; }   // 无该属性面/实例退出中 → 不可判定
+    }
+
+    private static int DefaultWindowProcessId(IntPtr hWnd)
+    {
+        if (hWnd == IntPtr.Zero) return 0;
+        try { return GetWindowThreadProcessId(hWnd, out uint pid) != 0 && pid != 0 ? (int)pid : 0; }
+        catch { return 0; }   // 会话无桌面/句柄失效 → 不可判定
+    }
+
     private readonly BlockingCollection<Action> _queue = new();
     private readonly Thread _staThread;
     private dynamic? _app;
     private dynamic? _doc;
     private bool _disposed;
+
+    // ---- T9 复审第二轮 N-2：本方实例启动登记 + 退出归属守卫 ----
+    private readonly List<int> _registeredPids = new();
+    private HashSet<int>? _beforePids;
+    private DateTime _snapshotAtUtc;
+    private bool _appOwnershipProven;
+    private string? _lastProofRefusal;
+
+    /// <summary>最近一次 Dispose/Restart 因归属无法证明而**拒绝 Quit** 的原因原文（null＝未拒绝）。</summary>
+    public string? OwnInstanceQuitRefusal { get; private set; }
 
     // 重名碰撞守卫（对齐 AcadRuntime 已审查语义）：本文档会话经 EnsureBlock 成功创建的块名集合。
     // 重入补全只对"本方创建"的块清除重建；预存用户块（名不在集合）一律复用早退——
@@ -60,14 +97,201 @@ public sealed class ZwcadRuntime : ICadRuntime
     {
         if (_app == null)
         {
-            VendorGuard.EnsureNoForeignInstance(VendorProfiles.Zwcad);
+            VendorGuard.EnsureNoForeignInstance(Profile);
+            _appOwnershipProven = false;
+            _lastProofRefusal = null;
+            _beforePids = SnapshotInstancePids();
             var type = ProgIdResolver(ProgId)
                 ?? throw new CadRuntimeException($"ZWCAD COM 未注册: {ProgId}");
             _app = CreateComInstance(type)
                 ?? throw new CadRuntimeException("ZWCAD COM 实例创建失败");
             _app.Visible = false;
+            RegisterOwnInstance("zwcad-com");
         }
         return _app;
+    }
+
+    // ---- T9 复审第二轮 N-2：本方实例登记 + 归属证明 + 退出守卫（与 Acad 侧同款口径） ----
+
+    private static int ReadInstancePid(object? app)
+    {
+        try
+        {
+            int hwnd = HwndReader(app);
+            if (hwnd == 0) return 0;
+            return WindowProcessId(new IntPtr(hwnd));
+        }
+        catch { return 0; }
+    }
+
+    private HashSet<int>? SnapshotInstancePids()
+    {
+        _snapshotAtUtc = DateTime.UtcNow;
+        try
+        {
+            var pids = new HashSet<int>();
+            if (!VendorGuard.AnyInstanceRunning(Profile)) return pids;
+            VendorInstanceScan scan = VendorGuard.ScanInstances(Profile);
+            if (scan.EnumerationFailed) return null;
+            foreach (VendorInstanceInfo info in scan.Instances)
+                if (info.Pid > 0) pids.Add(info.Pid);
+            return pids;
+        }
+        catch { return null; }   // 快照失败 → 不得登记任何 PID
+    }
+
+    /// <summary>
+    /// 归属证明（登记与放行 Quit 的唯一依据）。要求：激活前快照成功且 PID ∉ 快照；
+    /// **再取一次只读扫描**且该 PID 在其中；<c>StartTimeUtc</c> 可读且 ≥ 快照取样时刻；
+    /// 登记表中不存在同一 PID+启动时间但登记进程非本进程且仍存活的记录。任一不成立即拒绝。
+    /// </summary>
+    private bool TryProveOwnActivation(int pid, out string? refusal)
+    {
+        refusal = null;
+        if (_beforePids is null) { refusal = "激活前实例快照失败（无法证明手上实例由本次激活产生）"; return false; }
+        if (_beforePids.Contains(pid)) { refusal = $"PID={pid} 在本次激活前已存在（可能被他方 ZWCAD 抢占）"; return false; }
+
+        VendorInstanceScan rescan;
+        try { rescan = VendorGuard.ScanInstances(Profile); }
+        catch (Exception ex) { refusal = $"复核只读扫描失败（{ex.GetType().Name}），fail-closed"; return false; }
+        if (rescan.EnumerationFailed) { refusal = $"复核只读扫描 fail-closed（{rescan.Error}）"; return false; }
+
+        VendorInstanceInfo? now = rescan.Instances.FirstOrDefault(i => i.Pid == pid);
+        if (now == null) { refusal = $"复核只读扫描未发现 PID={pid}（无法证明由本次激活产生）"; return false; }
+        if (now.StartTimeUtc is not DateTime start) { refusal = $"PID={pid} 启动时间不可读（无法证明创建晚于快照时刻）"; return false; }
+        if (start.ToUniversalTime() < _snapshotAtUtc)
+        {
+            refusal = $"PID={pid} 启动时间 {start.ToUniversalTime():yyyy-MM-dd HH:mm:ss}Z 早于激活前快照取样时刻 " +
+                      $"{_snapshotAtUtc:yyyy-MM-dd HH:mm:ss}Z（进程创建必晚于快照）";
+            return false;
+        }
+        if (VendorGuard.HasForeignLiveOwnerRecord(Profile.ProcessName, pid, now.StartTimeUtc))
+        {
+            refusal = $"登记表中已存在 PID={pid}（同一启动时间）且登记进程非本进程并仍存活的记录（另一任务派发）";
+            return false;
+        }
+        return true;
+    }
+
+    private void RegisterOwnInstance(string purpose)
+    {
+        if (_app == null) return;
+        int pid = ReadInstancePid(_app);
+        if (pid <= 0)
+        {
+            _lastProofRefusal = "手上实例 PID 不可判定（HWND/窗口→PID 读取失败）";
+            return;
+        }
+        if (!TryProveOwnActivation(pid, out string? refusal))
+        {
+            _lastProofRefusal = refusal;
+            return;   // 证明不了 → **不登记、后续拒绝 Quit**
+        }
+
+        _appOwnershipProven = true;
+        try
+        {
+            DateTime? start = null;
+            try
+            {
+                VendorInstanceScan scan = VendorGuard.ScanInstances(Profile);
+                if (!scan.EnumerationFailed)
+                    start = scan.Instances.FirstOrDefault(i => i.Pid == pid)?.StartTimeUtc;
+            }
+            catch { /* 取不到启动时间 → 记 null（后续分类按非 Own 处理，安全侧失败） */ }
+
+            VendorInstanceRegistry.Register(Profile.ProcessName, pid, start, purpose);
+            if (!_registeredPids.Contains(pid)) _registeredPids.Add(pid);
+        }
+        catch { /* 登记失败降级为未登记（后续按 Unknown 轮询），安全侧失败 */ }
+    }
+
+    /// <summary>拒绝分支：把**只读**扫描到的本厂商实例事实写进文案、落审计，并登记「本方未证实」候选。</summary>
+    private string BuildQuitRefusal(string reason)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append(reason).Append("：**拒绝 Quit**（绝不退出他方实例）。");
+
+        VendorInstanceScan scan;
+        try { scan = VendorGuard.ScanInstances(Profile); }
+        catch (Exception ex) { scan = new VendorInstanceScan(true, $"{ex.GetType().Name}: {ex.Message}", Array.Empty<VendorInstanceInfo>()); }
+
+        if (scan.EnumerationFailed)
+        {
+            sb.Append("当前只读扫描 fail-closed（").Append(scan.Error).Append("）：无法列举实例事实。");
+        }
+        else if (scan.Instances.Count == 0)
+        {
+            sb.Append("当前只读扫描未发现本厂商实例。");
+        }
+        else
+        {
+            sb.Append("当前只读扫描到的本厂商实例（只读，不杀不关）：");
+            foreach (VendorInstanceInfo info in scan.Instances)
+            {
+                sb.Append("[PID=").Append(info.Pid)
+                  .Append("，启动时间=").Append(info.StartTimeUtc is DateTime t ? t.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss") + "Z" : "不可读")
+                  .Append(info.HasVisibleWindow ? "，窗口标题=\"" + info.WindowTitle + "\"" : "，无可见窗口")
+                  .Append("]；");
+
+                if (_beforePids is null) continue;      // 快照失败 → 不登记（不得放宽 kill 安全）
+                if (_beforePids.Contains(info.Pid)) continue;
+                if (info.HasVisibleWindow) continue;
+                if (_registeredPids.Contains(info.Pid)) continue;
+                try { VendorInstanceRegistry.RegisterUnproven(Profile.ProcessName, info.Pid, info.StartTimeUtc, "zwcad-unproven:" + reason); }
+                catch { /* 登记失败不抛 */ }
+            }
+            sb.Append("其中「本方未证实」候选已登记（只读，不杀不关）；清除需**精确点名授权**（设 ")
+              .Append(VendorGuard.KillUnprovenOptInVariable)
+              .Append("=<PID>；仅设 1 无效），且仍须过二次校验（无可见窗口 + 启动时间一致 + 归属仍为 Unknown）。");
+        }
+
+        string text = sb.ToString();
+        try { VendorInstanceRegistry.AppendAudit(Profile.ProcessName, "quit-refused\t" + text); }
+        catch { /* 审计落盘失败不影响主流程 */ }
+        return text;
+    }
+
+    /// <summary>退出归属守卫：手上实例是否可由本方 Quit（**绝不放行「∉ 激活前快照」**）。</summary>
+    private bool CanQuitOwnApp(out string? refusal)
+    {
+        refusal = null;
+        var app = _app;
+        if (app == null) return true;   // 无实例可退
+
+        int pid = ReadInstancePid(app);
+        if (pid > 0)
+        {
+            if (_registeredPids.Contains(pid)) return true;
+            refusal = BuildQuitRefusal(
+                $"手上 ZWCAD 实例 PID={pid} 未能证明由本次激活产生" +
+                (_lastProofRefusal != null ? $"（{_lastProofRefusal}）" : "（无本方登记）"));
+            return false;
+        }
+
+        if (_appOwnershipProven) return true;
+        refusal = BuildQuitRefusal(
+            "手上 ZWCAD 实例 PID 不可判定（HWND/窗口→PID 读取失败）且激活期未能证明归属" +
+            (_lastProofRefusal != null ? $"（{_lastProofRefusal}）" : ""));
+        return false;
+    }
+
+    private void UnregisterOwnInstances()
+    {
+        foreach (int pid in _registeredPids)
+        {
+            try { VendorInstanceRegistry.Unregister(Profile.ProcessName, pid); } catch { /* best-effort */ }
+        }
+        _registeredPids.Clear();
+    }
+
+    /// <summary>收尾如实判定：Quit 被拒 / 本方 PID 未全部退出 / 持有过实例却证明不了归属 → false。</summary>
+    private bool VerifyOwnInstancesStopped(bool hadApp)
+    {
+        if (OwnInstanceQuitRefusal != null) return false;
+        if (_registeredPids.Count > 0)
+            return VendorGuard.WaitForPidsExit(_registeredPids, VendorGuard.ExitWait);
+        return !hadApp;
     }
 
     public RuntimeInfo GetInfo() => Run(() =>
@@ -113,8 +337,18 @@ public sealed class ZwcadRuntime : ICadRuntime
         // 先关文档再 Quit：带开文档 Quit 会被 ZWCAD 判异常终止→下次启动弹修复对话框
         try { _doc?.Close(false); } catch { /* 崩溃后 Close 可能失败，忽略 */ }
         _doc = null;
-        try { _app?.Quit(); } catch { /* 崩溃后 Quit 可能失败，忽略 */ }
+        // T9 复审第二轮 N-2：Quit 前必须过归属守卫（绝不退出他方实例）。
+        OwnInstanceQuitRefusal = null;
+        if (CanQuitOwnApp(out string? refusal))
+        {
+            try { _app?.Quit(); } catch { /* 崩溃后 Quit 可能失败，忽略 */ }
+        }
+        else
+        {
+            OwnInstanceQuitRefusal = refusal;
+        }
         _app = null;
+        _appOwnershipProven = false;
     });
 
     // 3j 绘制操作：ModelSpace dynamic COM（ZWCAD 镜像 AutoCAD API）；
@@ -254,9 +488,9 @@ public sealed class ZwcadRuntime : ICadRuntime
 
     /// <summary>
     /// T9 复审 I-3：最近一次 <see cref="Dispose"/> 收尾是否**确认**本厂商实例已全部退出。
-    /// false＝<see cref="VendorGuard.WaitForProcessExit"/> 超时仍有进程——**不得**当作已停止。
-    /// <para>旧实现直接丢弃该 bool 返回值，「未能停止」在 ZWCAD 路径完整保留同一缺陷类；
-    /// 现接住并如实暴露给调用方（与 <c>AcadRuntime.OwnInstanceStopped</c> 同口径）。</para>
+    /// false＝本方 PID 未在 <see cref="VendorGuard.ExitWait"/> 内全部退出，或 Quit 因归属无法证明被拒——**不得**当作已停止。
+    /// <para>T9 复审第二轮 N-2：按**本方 PID** 判定（<see cref="VendorGuard.WaitForPidsExit"/>），
+    /// 不再按「任意 ZWCAD 进程名」——他方实例在场不得被误报成「本方实例未能停止」。</para>
     /// </summary>
     public bool OwnInstanceStopped { get; private set; } = true;
 
@@ -264,14 +498,25 @@ public sealed class ZwcadRuntime : ICadRuntime
     {
         if (_disposed) return;
         _disposed = true;
+        bool hadApp = _app != null;
         try
         {
             Run(() =>
             {
                 try { _doc?.Close(false); } catch { /* 退出时忽略 */ }
                 _doc = null;
-                try { _app?.Quit(); } catch { /* 退出时忽略 */ }
+                // T9 复审第二轮 N-2：Quit 前必须过归属守卫（绝不退出他方实例）。
+                OwnInstanceQuitRefusal = null;
+                if (CanQuitOwnApp(out string? refusal))
+                {
+                    try { _app?.Quit(); } catch { /* 退出时忽略 */ }
+                }
+                else
+                {
+                    OwnInstanceQuitRefusal = refusal;
+                }
                 _app = null;
+                _appOwnershipProven = false;
             });
         }
         catch { /* 队列已关闭等 */ }
@@ -279,7 +524,9 @@ public sealed class ZwcadRuntime : ICadRuntime
         _staThread.Join(TimeSpan.FromSeconds(10));
         // Quit 返回≠进程退出：CUIX 回写发生在退出尾段；测试宿主若先退出会留下
         // 不完整收尾（ZCR 残留簇证据）。等待进程退出闭合该窗口（2026-11-22 复现分析）。
-        // T9 复审 I-3：**接住 bool**——超时未退出必须如实反映为「未能停止」，绝不静默。
-        OwnInstanceStopped = VendorGuard.WaitForProcessExit(VendorProfiles.Zwcad, VendorGuard.ExitWait);
+        // T9 复审 I-3/N-2：**接住 bool** 且按**本方 PID** 判定——超时未退出必须如实反映为
+        // 「未能停止」，绝不静默；也绝不把他方 ZWCAD 进程误报成本方。
+        OwnInstanceStopped = VerifyOwnInstancesStopped(hadApp);
+        if (OwnInstanceStopped) UnregisterOwnInstances();
     }
 }

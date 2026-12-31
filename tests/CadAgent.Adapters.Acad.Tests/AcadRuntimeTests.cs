@@ -22,6 +22,7 @@ public class AcadRuntimeTests : IDisposable
     private readonly Func<IntPtr, int> _originalWindowPid = AcadWindows.WindowProcessId;
     private readonly Func<int, bool> _originalAlive = VendorGuard.ProcessAlive;
     private readonly Func<string> _originalRegistryPath = VendorInstanceRegistry.PathProvider;
+    private readonly Func<string, VendorProcessSnapshot[]> _originalEnumerator = VendorGuard.InstanceEnumerator;
     private readonly string _registryDir =
         Path.Combine(Path.GetTempPath(), $"cadagent-t9-acadruntime-{Guid.NewGuid():N}");
 
@@ -33,6 +34,13 @@ public class AcadRuntimeTests : IDisposable
         AcadWindows.WindowProcessId = _ => 4242;
         VendorGuard.ProcessAlive = _ => false;   // 本方 PID 视为已退出（收尾立即确认）
         VendorInstanceRegistry.PathProvider = () => _registryDir;   // 登记文件绝不落用户真实目录
+        // T9 复审第二轮 I-1：归属证明要求「复核只读扫描可见该 PID 且 StartTimeUtc ≥ 快照取样时刻」。
+        // 本类 fake app 的 PID=4242 不在真实进程表里 → 注入只读枚举缝（**不触碰真实进程表**），
+        // 启动时间取枚举时刻（必然晚于快照）。**既有断言一字未改**。
+        VendorGuard.InstanceEnumerator = _ => new[]
+        {
+            new VendorProcessSnapshot(4242, DateTime.UtcNow, false, null),
+        };
     }
 
     public void Dispose()
@@ -45,6 +53,7 @@ public class AcadRuntimeTests : IDisposable
         AcadWindows.WindowProcessId = _originalWindowPid;
         VendorGuard.ProcessAlive = _originalAlive;
         VendorInstanceRegistry.PathProvider = _originalRegistryPath;
+        VendorGuard.InstanceEnumerator = _originalEnumerator;
         try { if (Directory.Exists(_registryDir)) Directory.Delete(_registryDir, recursive: true); } catch { /* 清理失败不影响用例 */ }
     }
 

@@ -523,6 +523,22 @@ public sealed partial class AcadRuntime : ICadRuntime
     /// <summary>激活前本厂商实例 PID 快照（<c>null</c>＝快照失败 → 不得登记任何 PID）。</summary>
     private HashSet<int>? _beforePids;
 
+    /// <summary>
+    /// T9 复审第二轮 I-1：激活前快照的**取样时刻**（UTC）。登记/放行 Quit 前必须证明
+    /// 候选实例的 <c>StartTimeUtc</c> ≥ 该时刻（进程创建必晚于快照）——单靠「∉ 快照」不够：
+    /// 守卫与 <see cref="CreateComInstance"/> 之间的窗口内出现的**他方** acad 同样「∉ 快照」。
+    /// </summary>
+    private DateTime _snapshotAtUtc;
+
+    /// <summary>最近一次归属证明失败的只读原因（供拒绝分支复用；null＝未失败）。</summary>
+    private string? _lastProofRefusal;
+
+    /// <summary>
+    /// T9 复审第二轮 N-5：**测试故障注入缝**（生产恒 null）。在 <see cref="Dispose"/> 最前面调用，
+    /// 用于钉住「Dispose 抛出时调用方不得假称已停止」。不改变任何生产路径。
+    /// </summary>
+    internal static Action? PreDisposeFaultInjector;
+
     /// <summary>激活期是否已证明「手上实例由本次激活产生」（TArch 路径经 OwnershipMatches 证明）。</summary>
     private bool _appOwnershipProven;
 
@@ -538,8 +554,10 @@ public sealed partial class AcadRuntime : ICadRuntime
         catch { return 0; }   // HWND 不可读 / 窗口→PID 失败 → 不可判定
     }
 
-    private static HashSet<int>? SnapshotInstancePids()
+    private HashSet<int>? SnapshotInstancePids()
     {
+        // T9 复审第二轮 I-1：取样时刻与快照同批记录（证明「候选实例创建晚于快照」的基准）。
+        _snapshotAtUtc = DateTime.UtcNow;
         try
         {
             var pids = new HashSet<int>();
@@ -553,22 +571,109 @@ public sealed partial class AcadRuntime : ICadRuntime
         catch { return null; }   // M①：快照失败即跳过登记（绝不退化成空集）
     }
 
+    /// <summary>
+    /// T9 复审第二轮 I-1：**归属证明**（登记与放行 Quit 的唯一依据）。
+    /// <para>要求（任一不成立即拒绝，且**不得**用「∉ 激活前快照」单独放行）：</para>
+    /// <list type="number">
+    /// <item>激活前快照成功且该 PID ∉ 快照；</item>
+    /// <item>**再取一次只读 <see cref="VendorGuard.ScanInstances"/>**，该 PID 必须在其中；</item>
+    /// <item>该 PID 的 <c>StartTimeUtc</c> 可读且 **≥ 快照取样时刻**（进程创建必晚于快照）；</item>
+    /// <item>登记表中**不存在**同一 PID+启动时间但 <c>OwnerProcessId</c> 非本进程且仍存活的记录
+    ///   （另一活着的 CadAgent 任务已登记它自己的实例）。</item>
+    /// </list>
+    /// </summary>
+    private bool TryProveOwnActivation(int pid, out string? refusal)
+    {
+        refusal = null;
+        if (_beforePids is null)
+        {
+            refusal = "激活前实例快照失败（无法证明手上实例由本次激活产生）";
+            return false;
+        }
+        if (_beforePids.Contains(pid))
+        {
+            refusal = $"PID={pid} 在本次激活前已存在（可能被他方 acad 抢占）";
+            return false;
+        }
+
+        VendorInstanceScan rescan;
+        try { rescan = VendorGuard.ScanInstances(Profile); }
+        catch (Exception ex)
+        {
+            refusal = $"复核只读扫描失败（{ex.GetType().Name}），fail-closed";
+            return false;
+        }
+        if (rescan.EnumerationFailed)
+        {
+            refusal = $"复核只读扫描 fail-closed（{rescan.Error}）";
+            return false;
+        }
+
+        VendorInstanceInfo? now = rescan.Instances.FirstOrDefault(i => i.Pid == pid);
+        if (now == null)
+        {
+            refusal = $"复核只读扫描未发现 PID={pid}（无法证明由本次激活产生）";
+            return false;
+        }
+        if (now.StartTimeUtc is not DateTime start)
+        {
+            refusal = $"PID={pid} 启动时间不可读（无法证明创建晚于快照时刻）";
+            return false;
+        }
+        if (start.ToUniversalTime() < _snapshotAtUtc)
+        {
+            refusal =
+                $"PID={pid} 启动时间 {start.ToUniversalTime():yyyy-MM-dd HH:mm:ss}Z 早于激活前快照取样时刻 " +
+                $"{_snapshotAtUtc:yyyy-MM-dd HH:mm:ss}Z（进程创建必晚于快照）";
+            return false;
+        }
+        if (VendorGuard.HasForeignLiveOwnerRecord(Profile.ProcessName, pid, now.StartTimeUtc))
+        {
+            refusal =
+                $"登记表中已存在 PID={pid}（同一启动时间）且登记进程非本进程并仍存活的记录（另一任务派发）";
+            return false;
+        }
+        return true;
+    }
+
     private void RegisterOwnInstance(HashSet<int>? beforePids, string purpose, int knownOwnPid = 0, bool provenByAttach = false)
     {
         _beforePids = beforePids;
-        _appOwnershipProven = false;
+        // TArch 路径的归属证明来自「本方 /p 启动进程句柄 + OwnershipMatches（fail-closed）」，
+        // **不依赖登记是否成功**——登记失败/快照失败不得反过来撤销已成立的归属证明。
+        _appOwnershipProven = provenByAttach;
+        _lastProofRefusal = null;
         if (_app == null) return;
 
         int pid = knownOwnPid > 0 ? knownOwnPid : ReadInstancePid(_app);
         if (pid <= 0)
         {
             // 手上实例 PID 不可判定：EnsureApp 路径无法证明归属（不登记、不证明）；
-            // TArch 路径已由 AttachWithOwnershipRetry 的 OwnershipMatches 按本方 PID 校验通过 → 视为已证明。
-            _appOwnershipProven = provenByAttach;
+            // TArch 路径已由 AttachWithOwnershipRetry 的 OwnershipMatches（现已 fail-closed）校验通过 → 视为已证明。
+            if (!provenByAttach) _lastProofRefusal = "手上实例 PID 不可判定（HWND/窗口→PID 读取失败）";
             return;
         }
-        if (beforePids is null) return;                // M①：快照失败 → 不得登记任何 PID
-        if (beforePids.Contains(pid)) return;          // I-1：激活前就在 → 不是本次激活产生，绝不登记
+        if (beforePids is null)
+        {
+            _lastProofRefusal = "激活前实例快照失败（无法证明手上实例由本次激活产生）";
+            return;                                     // M①：快照失败 → 不得登记任何 PID
+        }
+        if (beforePids.Contains(pid))
+        {
+            _lastProofRefusal = $"PID={pid} 在本次激活前已存在（可能被他方 acad 抢占）";
+            return;                                     // I-1：激活前就在 → 不是本次激活产生，绝不登记
+        }
+
+        // T9 复审第二轮 I-1：TArch 路径的归属由「本方 /p 启动进程句柄 + OwnershipMatches（fail-closed）」
+        // 双重证明；EnsureApp（COM 激活）路径必须再过一遍只读复核证明。
+        if (!provenByAttach)
+        {
+            if (!TryProveOwnActivation(pid, out string? proofRefusal))
+            {
+                _lastProofRefusal = proofRefusal;
+                return;                                 // 证明不了 → **不登记、后续拒绝 Quit**
+            }
+        }
 
         _appOwnershipProven = true;
         try
@@ -589,8 +694,69 @@ public sealed partial class AcadRuntime : ICadRuntime
     }
 
     /// <summary>
+    /// T9 复审第二轮 N-3：把**只读**扫描到的本厂商实例事实（PID/启动时间/窗口标题）写进拒绝文案，
+    /// 落审计，并把「窗口内出现且无可见窗口」的候选登记为**本方未证实**残留（使残留**可恢复**）。
+    /// <para>**只读**：不启动、不附着、不关闭、不杀死任何进程。登记的未证实记录**不参与** <c>Own</c>
+    /// 分类，故不会经既有 <c>CADAGENT_ALLOW_KILL_OWN_INSTANCE</c> 门被清除。</para>
+    /// </summary>
+    private string BuildQuitRefusal(string reason)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append(reason).Append("：**拒绝 Quit**（绝不退出他方实例）。");
+
+        VendorInstanceScan scan;
+        try { scan = VendorGuard.ScanInstances(Profile); }
+        catch (Exception ex) { scan = new VendorInstanceScan(true, $"{ex.GetType().Name}: {ex.Message}", Array.Empty<VendorInstanceInfo>()); }
+
+        if (scan.EnumerationFailed)
+        {
+            sb.Append("当前只读扫描 fail-closed（").Append(scan.Error).Append("）：无法列举实例事实。");
+        }
+        else if (scan.Instances.Count == 0)
+        {
+            sb.Append("当前只读扫描未发现本厂商实例。");
+        }
+        else
+        {
+            sb.Append("当前只读扫描到的本厂商实例（只读，不杀不关）：");
+            foreach (VendorInstanceInfo info in scan.Instances)
+            {
+                sb.Append("[PID=").Append(info.Pid)
+                  .Append("，启动时间=").Append(info.StartTimeUtc is DateTime t ? t.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss") + "Z" : "不可读")
+                  .Append(info.HasVisibleWindow ? "，窗口标题=\"" + info.WindowTitle + "\"" : "，无可见窗口")
+                  .Append("]；");
+
+                // N-3 可恢复性：窗口内出现（∉ 激活前快照）且无可见窗口的候选 → 登记为「本方未证实」。
+                // 快照失败（_beforePids==null）时**不登记**——那会把任意他方实例标记成可清除候选，
+                // 等于放宽 kill 安全；此时只做只读披露 + 审计。
+                if (_beforePids is null) continue;
+                if (_beforePids.Contains(info.Pid)) continue;
+                if (info.HasVisibleWindow) continue;
+                if (_registeredPids.Contains(info.Pid)) continue;
+                try
+                {
+                    VendorInstanceRegistry.RegisterUnproven(
+                        Profile.ProcessName, info.Pid, info.StartTimeUtc, "acad-unproven:" + reason);
+                }
+                catch { /* 登记失败不抛（降级为不可自动恢复） */ }
+            }
+            sb.Append("其中「本方未证实」候选已登记（只读，不杀不关）；清除需**精确点名授权**（设 ")
+              .Append(VendorGuard.KillUnprovenOptInVariable)
+              .Append("=<PID>；仅设 1 无效），且仍须过二次校验（无可见窗口 + 启动时间一致 + 归属仍为 Unknown）。");
+        }
+
+        string text = sb.ToString();
+        try { VendorInstanceRegistry.AppendAudit(Profile.ProcessName, "quit-refused\t" + text); }
+        catch { /* 审计落盘失败不影响主流程 */ }
+        return text;
+    }
+
+    /// <summary>
     /// 退出归属守卫：手上实例是否可由本方 Quit。false 时 <paramref name="refusal"/> 写明拒绝原因。
     /// **绝不退出他方实例**——无法证明归属即拒绝，并如实记录到 <see cref="OwnInstanceQuitRefusal"/>。
+    /// <para>T9 复审第二轮 I-1：<b>已删除</b>「PID ∉ 激活前快照即放行」这条放行条件——
+    /// 窗口内出现的他方 acad 同样「∉ 快照」。放行只接受：已登记的本方 PID / 本方 <c>/p</c>
+    /// 启动进程句柄 / 激活期已证明归属。</para>
     /// </summary>
     private bool CanQuitOwnApp(out string? refusal)
     {
@@ -604,17 +770,16 @@ public sealed partial class AcadRuntime : ICadRuntime
             if (_registeredPids.Contains(pid)) return true;
             int launched = SafeProcessId(_launchedProc);
             if (launched > 0 && launched == pid) return true;   // TArch：本方 /p 启动进程
-            if (_beforePids is not null && !_beforePids.Contains(pid)) return true;   // 激活前不存在 → 本次激活产生
-            refusal =
-                $"手上 AutoCAD 实例 PID={pid} 在本次激活前已存在（或激活前快照失败，无法证明由本次激活产生）：" +
-                "**拒绝 Quit**（绝不退出他方实例）；请人工确认该实例归属后重试。";
+            refusal = BuildQuitRefusal(
+                $"手上 AutoCAD 实例 PID={pid} 未能证明由本次激活产生" +
+                (_lastProofRefusal != null ? $"（{_lastProofRefusal}）" : "（无本方登记、无本方 /p 启动进程句柄）"));
             return false;
         }
 
         if (_appOwnershipProven) return true;   // 激活期已证明归属（PID 现已不可判定）
-        refusal =
-            "手上 AutoCAD 实例 PID 不可判定（HWND/窗口→PID 读取失败）且激活期未能证明归属：" +
-            "**拒绝 Quit**（绝不退出他方实例）；请人工确认该实例归属后重试。";
+        refusal = BuildQuitRefusal(
+            "手上 AutoCAD 实例 PID 不可判定（HWND/窗口→PID 读取失败）且激活期未能证明归属" +
+            (_lastProofRefusal != null ? $"（{_lastProofRefusal}）" : ""));
         return false;
     }
 
@@ -717,6 +882,9 @@ public sealed partial class AcadRuntime : ICadRuntime
                 return false;
             };
             _app = AttachWithOwnershipRetry(proc, processId, pidPhaseAbort, deadlineAbort, budget);
+            // T9 复审第二轮 N-1：附着成功即**已证明**归属（OwnershipMatches 现为 fail-closed，
+            // 且本方 /p 启动进程句柄在手）——Gate1 失败路径的 CleanupTArchFailure 据此放行 Quit。
+            _appOwnershipProven = true;
             WaitTArchGate1();
             // I-1：TArch 路径由本方 /p 启动进程句柄 + OwnershipMatches 归属校验双重证明，
             // 只登记本方启动进程 PID（且必须 ∉ 激活前快照）。
@@ -944,13 +1112,26 @@ public sealed partial class AcadRuntime : ICadRuntime
     private void CleanupTArchFailure(Process? proc)
     {
         var app = _app;
+        // T9 复审第二轮 N-1：Quit 前必须过归属守卫（与 Dispose/Restart 同一道）——
+        // 旧实现无条件 `app.Quit()`，而 DefaultOwnershipMatches 当时是 fail-open，
+        // WaitTArchGate1 抛错时即可能对**未证实**的 ROT 实例发 Quit（误退他方实例）。
+        // 守卫须在置空 _app **之前**取（它读 _app / _launchedProc / _registeredPids）。
+        bool mayQuit = false;
+        string? refusal = null;
+        if (app != null)
+        {
+            try { mayQuit = CanQuitOwnApp(out refusal); }
+            catch { mayQuit = false; refusal = "归属守卫判定异常（fail-closed）"; }
+        }
+        if (!mayQuit && refusal != null) OwnInstanceQuitRefusal = refusal;
+
         _app = null;
         _doc = null;
         _launchedProc = null; // 失败清理后下次 EnsureAppTArch 须真正重启（不残留失效句柄）
         _appOwnershipProven = false;
         _bridgeLoaded = false; // 进程级 NETLOAD 注册随实例销毁失效（新进程须重装）
         bool quit;
-        if (app != null)
+        if (app != null && mayQuit)
         {
             try { RetryBusy(() => { app.Quit(); }); quit = true; }
             catch { quit = false; /* 优雅失败→走进程兜底；吞异常不掩盖原异常 */ }
@@ -958,6 +1139,7 @@ public sealed partial class AcadRuntime : ICadRuntime
         else quit = false;
         if (!quit && proc != null)
         {
+            // 拒绝 Quit 或优雅 Quit 失败 → **只碰本方 /p 启动进程句柄**（绝不碰任何他方实例）。
             try { TarchProcessCleanup(proc); }
             catch { /* 清理 best-effort：异常不影响原失败诊断 */ }
         }
@@ -978,17 +1160,18 @@ public sealed partial class AcadRuntime : ICadRuntime
     // 默认归属判定：实例窗口须属本方启动进程。**进程 ID 优先**（F3）：窗口→PID 与
     // proc.Id 直接比对——`Process.MainWindowHandle` 在启动期可能指向闪屏/非主框架窗口，
     // 与实例 HWND 不同会制造"本方实例被误判他方"的伪失败（门禁实证间歇命中）。
-    // PID 不可判定（0）时回退旧口径：实例 HWND==proc.MainWindowHandle；两者皆不可判定
-    // 即放行（fail-open 到既有行为）：HWND==0（实例未建主窗/无该属性面）、进程主窗句柄==0
-    // （ShellExecute 启动后主窗尚未创建）、进程句柄未关联（fake/non-started）
-    // 或 COM 读拒——此时无法否认归属，沿用旧行为（守卫 EnsureNoForeignInstance 已前置，
-    // 归属校验是纵深防御，不是唯一防线）。
+    // PID 不可判定（0）时回退旧口径：实例 HWND==proc.MainWindowHandle。
+    //
+    // **T9 复审第二轮 N-1：改为 fail-closed**——旧实现在「HWND==0 / 进程主窗句柄==0 /
+    // COM 读拒或任何异常」时一律 `return true`（fail-open）。而 N-1 要求
+    // `CleanupTArchFailure` 在 Quit 前过归属守卫：一旦 fail-open，`WaitTArchGate1()` 抛错时
+    // 就会对**可能未证实**的 ROT 实例发 Quit（误退他方实例）。无法证明归属即**不**认归属。
     private static bool DefaultOwnershipMatches(dynamic app, Process proc)
     {
         try
         {
             int hwnd = AcadWindows.HwndReader((object)app);
-            if (hwnd == 0) return true;
+            if (hwnd == 0) return false;                     // fail-closed：实例窗口不可读 → 不认归属
             proc.Refresh();
             int processId;
             try { processId = proc.Id; } catch { processId = 0; }
@@ -996,11 +1179,15 @@ public sealed partial class AcadRuntime : ICadRuntime
             // 双方 PID 可判定 → 精确判定（任何本方窗口都算归属，不因闪屏/主框架差异误拒）。
             if (ownerPid != 0 && processId != 0) return ownerPid == processId;
             long main = proc.MainWindowHandle.ToInt64();
-            if (main == 0) return true;
+            if (main == 0) return false;                     // fail-closed：本方进程主窗未建 → 不认归属
             return hwnd == unchecked((int)main);
         }
-        catch { return true; }
+        catch { return false; }                              // fail-closed：任何异常 → 不认归属
     }
+
+    /// <summary>默认归属判定的**只读取用**（测试据此钉住 fail-closed 口径，不受缝注入影响）。</summary>
+    internal static bool DefaultOwnershipMatchesForTest(dynamic app, Process proc) =>
+        DefaultOwnershipMatches(app, proc);
 
     private static bool DefaultTarchProcessCleanup(Process proc)
     {
@@ -2610,6 +2797,9 @@ public sealed partial class AcadRuntime : ICadRuntime
     {
         if (_disposed) return;
         _disposed = true;
+        // T9 复审第二轮 N-5：**测试故障注入缝**（生产恒 null，不改变任何生产路径）——
+        // 用于钉住「Dispose 抛出时调用方（TchLiveVerifier.AcadLiveSession）不得假称已停止」。
+        PreDisposeFaultInjector?.Invoke();
         // M-3(a)（修复波1）：实例销毁=桥会话结束——块定义缓存随会话清空，
         // 已销毁实例不得再返回上一会话的读数（缓存生命周期与通道目录/桥加载标记同界）。
         InvalidateBlockDefCache();

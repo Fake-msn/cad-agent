@@ -35,7 +35,18 @@ public class AcadDialogDismissTests : IDisposable
         // 默认关窗缝全部换成记录器：单测绝不投递真实 WM_CLOSE、绝不枚举真实窗口。
         AcadWindows.WindowsOfProcess = _ => Array.Empty<AcadWindows.TopLevelWindow>();
         AcadWindows.CloseWindow = _ => { };
+        // T9 复审第二轮 N-4：登记目录与存活缝必须注入（绝不写用户真实目录、不等满 ExitWait）。
+        VendorInstanceRegistry.PathProvider = () => _registryDir;
+        VendorGuard.ProcessAlive = _ => false;
+        // T9 复审第二轮 N-1：DefaultOwnershipMatches 已改 fail-closed；fake app 无 HWND → 显式注入相符。
+        AcadRuntime.OwnershipMatches = (_, __) => true;
     }
+
+    private readonly Func<string> _origRegistryPath = VendorInstanceRegistry.PathProvider;
+    private readonly Func<int, bool> _origAlive = VendorGuard.ProcessAlive;
+    private readonly Func<dynamic, Process, bool> _origOwnership = AcadRuntime.OwnershipMatches;
+    private readonly string _registryDir =
+        Path.Combine(Path.GetTempPath(), $"cadagent-t9-dismiss-{Guid.NewGuid():N}");
 
     public void Dispose()
     {
@@ -50,6 +61,10 @@ public class AcadDialogDismissTests : IDisposable
         AcadRuntime.StartupRetryAttempts = _origAttempts;
         AcadRuntime.StartupRetryDelay = _origDelay;
         AcadRuntime.DialogDismissInterval = _origDismissInterval;
+        VendorInstanceRegistry.PathProvider = _origRegistryPath;
+        VendorGuard.ProcessAlive = _origAlive;
+        AcadRuntime.OwnershipMatches = _origOwnership;
+        try { if (Directory.Exists(_registryDir)) Directory.Delete(_registryDir, recursive: true); } catch { /* 清理失败不影响用例 */ }
     }
 
     // 注入窗口快照：标题与句柄同源同序（默认标题缝由 WindowsOfProcess 派生）。

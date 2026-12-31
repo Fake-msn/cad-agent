@@ -104,6 +104,7 @@ internal static class AcadProbe
         dynamic? app = null;
         int ownPid = 0;
         bool mayQuit = false;
+        string? proofRefusal = null;
         try
         {
             app = Activator.CreateInstance(type)!;
@@ -122,21 +123,17 @@ internal static class AcadProbe
                 }
             }
 
-            // T9 复审 I-1：只登记**能证明由本次激活产生**的 PID——即手上 COM 实例自身的 PID
-            // （HWND→窗口 PID），且该 PID ∉ 激活前快照；证明不了就既不登记也不 Quit。
+            // T9 复审 I-1（第二轮收紧）：只登记**能证明由本次激活产生**的 PID——手上 COM 实例自身的
+            // PID（HWND→窗口 PID），且必须再过一遍**只读复核证明**（∉ 激活前快照 + 复核扫描可见 +
+            // StartTimeUtc ≥ 快照取样时刻 + 登记表无他方存活登记）；证明不了就既不登记也不 Quit。
             ownPid = ReadInstancePid(app);
-            mayQuit = ownPid > 0 && beforePids is not null && !beforePids.Contains(ownPid);
+            mayQuit = TryProveOwnActivation(ownPid, beforePids, _snapshotAtUtc, out proofRefusal);
             if (mayQuit) RegisterOwnInstance(ownPid, "acad-probe");
 
             if (!mayQuit)
             {
-                string why = ownPid <= 0
-                    ? $"手上 AutoCAD 实例 PID 不可判定（HWND/窗口→PID 读取失败）"
-                    : beforePids is null
-                        ? "激活前实例快照失败（无法证明手上实例由本次激活产生）"
-                        : $"手上 AutoCAD 实例 PID={ownPid} 在本次激活前已存在（可能被他方 acad 抢占）";
                 return (false,
-                    $"AutoCAD 探针**拒绝 Quit**（{why}）：绝不退出他方实例；" +
+                    $"AutoCAD 探针**拒绝 Quit**（{proofRefusal ?? "归属无法证明"}）：绝不退出他方实例；" +
                     "本轮不判可用，请人工确认该实例归属后重跑。");
             }
 
@@ -160,10 +157,32 @@ internal static class AcadProbe
             // 激活成功后异常：best-effort 收尾，不留 acad.exe（探针文档契约"失败不留实例"）。
             // I-1：只有已证明归属才允许 Quit。
             try { if (mayQuit) app.Quit(); } catch { /* 收尾失败不二次抛（RPC 已断连等） */ }
-            try { if (ownPid > 0) VendorGuard.WaitForPidsExit(new[] { ownPid }, ExitWait); } catch { /* 收尾失败不二次抛 */ }
-            return (false, $"AutoCAD 探针激活后异常（已 best-effort 收尾）：{ex.Message}；真机环境须人工排查后重跑");
+            // T9 复审第二轮 N-6：ownPid<=0 时 WaitForPidsExit 因 pid<=0 → continue 立即返回 true，
+            // 旧文案却称「已 best-effort 收尾」——**不实**。如实区分（见 DescribeCleanupOutcome）。
+            bool confirmedCleanup = false;
+            try
+            {
+                if (ownPid > 0) confirmedCleanup = VendorGuard.WaitForPidsExit(new[] { ownPid }, ExitWait);
+            }
+            catch { confirmedCleanup = false; /* 收尾失败不二次抛 */ }
+            return (false,
+                $"AutoCAD 探针激活后异常（{DescribeCleanupOutcome(ownPid, confirmedCleanup)}）：{ex.Message}；真机环境须人工排查后重跑");
         }
     });
+
+    /// <summary>
+    /// T9 复审第二轮 N-6：激活后异常分支的收尾结论文案（**纯函数**，可单测）。
+    /// <para><paramref name="ownPid"/>&lt;=0 时 <see cref="VendorGuard.WaitForPidsExit"/> 因
+    /// <c>pid&lt;=0 → continue</c> 会**立即返回 true**——那不是「已收尾」的证据。
+    /// 旧实现无论哪种情况都写「已 best-effort 收尾」，属**不实文案**；现按三种事实分别表述。</para>
+    /// </summary>
+    internal static string DescribeCleanupOutcome(int ownPid, bool confirmedExit)
+    {
+        if (ownPid <= 0) return "未能确认收尾（PID 不可判定）";
+        return confirmedExit
+            ? $"已确认本方实例退出（PID={ownPid}）"
+            : $"未能确认收尾（本方 PID={ownPid} 仍在）";
+    }
 
     public static bool Available => _probe.Value.Ok;
 
@@ -189,6 +208,7 @@ internal static class AcadProbe
     /// <summary>激活前实例 PID 快照；<c>null</c>＝快照失败 → 不得登记任何 PID（M①）。</summary>
     private static HashSet<int>? SnapshotInstancePids()
     {
+        _snapshotAtUtc = DateTime.UtcNow;   // T9 复审第二轮 I-1：取样时刻与快照同批记录
         try
         {
             var pids = new HashSet<int>();
@@ -200,6 +220,45 @@ internal static class AcadProbe
             return pids;
         }
         catch { return null; }   // M①：快照失败即跳过登记（绝不退化成空集）
+    }
+
+    /// <summary>激活前快照的取样时刻（UTC）——证明「候选实例创建晚于快照」的基准。</summary>
+    private static DateTime _snapshotAtUtc;
+
+    /// <summary>
+    /// T9 复审第二轮 I-1：探针侧归属证明（与 <c>AcadRuntime.TryProveOwnActivation</c> 同口径）。
+    /// 要求：PID&gt;0；激活前快照成功且该 PID ∉ 快照；**再取一次只读扫描**且该 PID 在其中；
+    /// <c>StartTimeUtc</c> 可读且 ≥ 快照取样时刻；登记表中不存在同一 PID+启动时间但登记进程非本进程
+    /// 且仍存活的记录。任一不成立即返回 false 并写明原因（**不登记、不 Quit**）。
+    /// </summary>
+    internal static bool TryProveOwnActivation(
+        int pid, HashSet<int>? beforePids, DateTime snapshotAtUtc, out string? refusal)
+    {
+        refusal = null;
+        if (pid <= 0) { refusal = "手上 AutoCAD 实例 PID 不可判定（HWND/窗口→PID 读取失败）"; return false; }
+        if (beforePids is null) { refusal = "激活前实例快照失败（无法证明手上实例由本次激活产生）"; return false; }
+        if (beforePids.Contains(pid)) { refusal = $"手上 AutoCAD 实例 PID={pid} 在本次激活前已存在（可能被他方 acad 抢占）"; return false; }
+
+        VendorInstanceScan rescan;
+        try { rescan = VendorGuard.ScanInstances(VendorProfiles.Acad); }
+        catch (Exception ex) { refusal = $"复核只读扫描失败（{ex.GetType().Name}），fail-closed"; return false; }
+        if (rescan.EnumerationFailed) { refusal = $"复核只读扫描 fail-closed（{rescan.Error}）"; return false; }
+
+        VendorInstanceInfo? now = rescan.Instances.FirstOrDefault(i => i.Pid == pid);
+        if (now == null) { refusal = $"复核只读扫描未发现 PID={pid}（无法证明由本次激活产生）"; return false; }
+        if (now.StartTimeUtc is not DateTime start) { refusal = $"PID={pid} 启动时间不可读（无法证明创建晚于快照时刻）"; return false; }
+        if (start.ToUniversalTime() < snapshotAtUtc)
+        {
+            refusal = $"PID={pid} 启动时间 {start.ToUniversalTime():yyyy-MM-dd HH:mm:ss}Z 早于激活前快照取样时刻 " +
+                      $"{snapshotAtUtc:yyyy-MM-dd HH:mm:ss}Z（进程创建必晚于快照）";
+            return false;
+        }
+        if (VendorGuard.HasForeignLiveOwnerRecord(VendorProfiles.Acad.ProcessName, pid, now.StartTimeUtc))
+        {
+            refusal = $"登记表中已存在 PID={pid}（同一启动时间）且登记进程非本进程并仍存活的记录（另一任务派发）";
+            return false;
+        }
+        return true;
     }
 
     private static void RegisterOwnInstance(int pid, string purpose)

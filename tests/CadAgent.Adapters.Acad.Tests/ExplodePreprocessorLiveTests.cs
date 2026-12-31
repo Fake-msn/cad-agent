@@ -10,8 +10,20 @@ namespace CadAgent.Adapters.Acad.Tests;
 /// </summary>
 [Collection("AcadLive")]
 [Trait("Category", "RequiresAutoCAD")]
-public class ExplodePreprocessorLiveTests
+public class ExplodePreprocessorLiveTests : IDisposable
 {
+    public ExplodePreprocessorLiveTests()
+    {
+        // T9 复审第二轮结构性守卫：真机类**显式**声明需要真实 COM 激活（Dispose 还原 fail-loud）。
+        AcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
+    }
+
+    public void Dispose()
+    {
+        // T9 复审第二轮结构性守卫：还原 fail-loud 默认（不得把真实激活泄漏给后续单测）。
+        TestComActivationGuard.RestoreFailLoudDefault();
+    }
+
     [SkippableFact]
     public void ExplodeAll_OnT8Specimen_CompletesWithoutUnknownDialogs_AndKeepsOriginalUntouched()
     {

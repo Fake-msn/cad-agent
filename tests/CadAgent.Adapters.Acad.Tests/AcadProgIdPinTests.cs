@@ -89,7 +89,9 @@ public class AcadProgIdPinTests : IDisposable
         public void Quit() { }
     }
 
-    private static readonly DateTime Start = new(2027, 1, 1, 3, 16, 31, DateTimeKind.Utc);
+    // T9 复审第二轮 I-1：归属证明要求候选实例 StartTimeUtc **≥ 激活前快照取样时刻**；
+    // 固定的历史时刻不再满足该口径——夹具改为「枚举时刻的现在」。**断言一字未改**。
+    private static DateTime Start => DateTime.UtcNow;
 
     // ---- 钉版本事实 ----
 

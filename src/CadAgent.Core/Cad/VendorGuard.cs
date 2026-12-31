@@ -49,8 +49,43 @@ public static class VendorGuard
     /// </summary>
     internal static Action<int> KillOwnInstance = DefaultKillOwnInstance;
 
+    /// <summary>
+    /// T9 复审第二轮 N-7：**只读观测**——本进程自启动以来经归属守卫实际**发出**清除动作的次数
+    /// （含 Own 与「本方未证实」两条路径）。**不可写**：产品/外部代码只能读，不能改。
+    /// 用于让 <c>DeepReadPreflight</c> / <c>CommandRouter</c> 的审计如实反映
+    /// 「是否调用了归属守卫 / 是否发生了清除」——旧审计只有一个 <c>foreignInstance</c> 布尔，
+    /// 掩盖了「只读探测」与「经守卫清除本工具残留」这两种语义。
+    /// </summary>
+    public static int ClearedInstanceCount => System.Threading.Volatile.Read(ref _clearedCount);
+    private static int _clearedCount;
+
     /// <summary>清除本工具残留实例的显式授权环境变量（默认关闭）。</summary>
     public const string KillOptInVariable = "CADAGENT_ALLOW_KILL_OWN_INSTANCE";
+
+    /// <summary>
+    /// T9 复审第二轮 N-3：清除**本方未证实**残留的显式授权环境变量（默认关闭）。
+    /// <para>与 <see cref="KillOptInVariable"/> **完全独立**：设 <c>1</c> **不够**，值必须是
+    /// **精确的 PID**（可逗号/分号分隔多个），即操作者必须点名授权要清除哪个进程——
+    /// 不存在「一键全清未证实实例」的开关。清除条件在 <see cref="TryClearUnprovenInstance"/>，
+    /// 逐条**严格多于** <see cref="TryClearOwnInstance"/>（不放宽任何既有 kill 安全校验）。</para>
+    /// </summary>
+    public const string KillUnprovenOptInVariable = "CADAGENT_ALLOW_KILL_UNPROVEN_INSTANCE";
+
+    /// <summary>未证实清除的授权判定缝（默认按 <see cref="KillUnprovenOptInVariable"/> 的精确 PID 值）。</summary>
+    internal static Func<int, bool> UnprovenKillAuthorized = DefaultUnprovenKillAuthorized;
+
+    private static bool DefaultUnprovenKillAuthorized(int pid)
+    {
+        if (pid <= 0) return false;
+        string? raw = Environment.GetEnvironmentVariable(KillUnprovenOptInVariable);
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        foreach (string part in raw.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            if (int.TryParse(part, out int authorized) && authorized == pid) return true;
+        return false;
+    }
+
+    /// <summary>默认授权判定的**只读取用**（测试据此钉住「仅设 1 无效 / 必须精确点名 PID」）。</summary>
+    internal static Func<int, bool> DefaultUnprovenKillAuthorizedForTest() => DefaultUnprovenKillAuthorized;
 
     /// <summary>
     /// 清除授权（**默认 false**）：仅当显式设 <see cref="KillOptInVariable"/>=1 时为真。
@@ -60,6 +95,55 @@ public static class VendorGuard
 
     private static bool DefaultKillOptIn() =>
         string.Equals(Environment.GetEnvironmentVariable(KillOptInVariable)?.Trim(), "1", StringComparison.Ordinal);
+
+    /// <summary>
+    /// 启动时间一致性（±1s 容差；任一侧不可读即**不**一致）。**public** 供适配器侧归属证明复用
+    /// 同一口径（产品程序集已从 <c>InternalsVisibleTo</c> 移除，无法直取 classifier 的 internal 成员）。
+    /// 纯比较，不触碰任何进程。
+    /// </summary>
+    public static bool StartTimeMatches(DateTime? a, DateTime? b) =>
+        VendorInstanceOwnershipClassifier.StartTimeMatches(a, b);
+
+    /// <summary>
+    /// T9 复审第二轮 I-1：登记表中是否存在「同一 PID + 同一启动时间，但登记进程**非本进程且仍存活**」
+    /// 的记录——即该实例已被**另一个活着的 CadAgent 任务**登记为它自己的实例。
+    /// <para>**fail-closed**：<paramref name="pid"/>&lt;=0、启动时间不可读、登记读失败、
+    /// 存活判定抛异常，一律返回 <c>true</c>（视为冲突 → 调用方必须拒绝登记/拒绝 Quit）。</para>
+    /// </summary>
+    public static bool HasForeignLiveOwnerRecord(string processName, int pid, DateTime? startTimeUtc)
+    {
+        if (pid <= 0 || startTimeUtc is null) return true;
+        IReadOnlyList<VendorLaunchRecord> records;
+        try { records = VendorInstanceOwnershipClassifier.RecordsReader(processName) ?? Array.Empty<VendorLaunchRecord>(); }
+        catch { return true; }   // 读失败 → 不可判定 → 冲突（拒绝）
+
+        int current;
+        try { current = CurrentProcessId(); } catch { current = -1; }
+
+        foreach (VendorLaunchRecord record in records)
+        {
+            if (record.Pid != pid) continue;
+            if (!VendorInstanceOwnershipClassifier.StartTimeMatches(record.StartTimeUtc, startTimeUtc)) continue;
+            if (record.OwnerProcessId == current) continue;
+            bool alive;
+            try { alive = ProcessAlive(record.OwnerProcessId); }
+            catch { alive = true; }   // 存活不可判定 → 保守当作仍在跑 → 冲突
+            if (alive) return true;
+        }
+        return false;
+    }
+
+    /// <summary>查某 PID 的**本方未证实**登记（无则 null）。**只读**。</summary>
+    public static VendorLaunchRecord? FindUnprovenRecord(string processName, int pid)
+    {
+        if (pid <= 0) return null;
+        IReadOnlyList<VendorLaunchRecord> records;
+        try { records = VendorInstanceOwnershipClassifier.RecordsReader(processName) ?? Array.Empty<VendorLaunchRecord>(); }
+        catch { return null; }
+        foreach (VendorLaunchRecord record in records)
+            if (record.Pid == pid && record.Unproven) return record;
+        return null;
+    }
 
     /// <summary>
     /// 只读扫描并按归属分类当前本厂商实例。
@@ -112,6 +196,7 @@ public static class VendorGuard
     {
         var deadline = DateTime.UtcNow + GuardWait;
         var cleared = new HashSet<int>();
+        var clearedUnproven = new HashSet<int>();
 
         while (true)
         {
@@ -143,6 +228,30 @@ public static class VendorGuard
                 }
                 cleared.Add(own.Pid);
                 continue;   // 清除后复核：仍存在则由 cleared 集合拦成「未能停止」
+            }
+
+            // T9 复审第二轮 N-3：**本方未证实**残留（上一轮退出归属守卫拒绝 Quit 时登记）。
+            // 它按 Unknown 分类（绝不被既有 Own 门清除），故此前只能永久轮询超时；
+            // 现提供一条**条件严格更严**的独立 opt-in 清除路径（精确点名 PID），使残留可恢复。
+            VendorInstanceInfo? unproven = scan.Instances.FirstOrDefault(
+                i => i.Ownership == VendorInstanceOwnership.Unknown && FindUnprovenRecord(profile.ProcessName, i.Pid) != null);
+            if (unproven != null)
+            {
+                VendorLaunchRecord record = FindUnprovenRecord(profile.ProcessName, unproven.Pid)!;
+                if (!UnprovenKillAuthorized(unproven.Pid))
+                    throw new CadRuntimeException(UnprovenNotAuthorizedMessage(profile, unproven, record));
+                if (clearedUnproven.Contains(unproven.Pid))
+                    throw new CadRuntimeException(UnprovenNotStoppedMessage(profile, unproven));
+                if (!TryClearUnprovenInstance(profile, unproven, record, out string? unprovenRefusal))
+                {
+                    if (DateTime.UtcNow >= deadline)
+                        throw new CadRuntimeException(
+                            UnprovenNotStoppedMessage(profile, unproven) + $"（二次校验拒绝清除：{unprovenRefusal}）");
+                    Thread.Sleep(PollInterval);
+                    continue;
+                }
+                clearedUnproven.Add(unproven.Pid);
+                continue;
             }
 
             // 只剩 Unknown（无窗口且未登记，可能是另一任务派发）→ 轮询等待至超时，如实报告。
@@ -185,6 +294,87 @@ public static class VendorGuard
         }
 
         KillOwnInstance(now.Pid);
+        System.Threading.Interlocked.Increment(ref _clearedCount);   // N-7 只读观测
+        return true;
+    }
+
+    /// <summary>
+    /// T9 复审第二轮 N-3：清除**本方未证实**残留。条件**逐条严格多于**
+    /// <see cref="TryClearOwnInstance"/>（不放宽任何既有 kill 安全校验，反而全部保留并再加码）：
+    /// <list type="number">
+    /// <item>重新只读枚举不得 fail-closed；</item>
+    /// <item>该 PID 仍在；</item>
+    /// <item>**无可见主窗口**（与 Own 路径同款）；</item>
+    /// <item>归属必须仍是 <c>Unknown</c>——**绝不得**是 <c>UserSession</c>，也**不得**是 <c>Own</c>
+    ///   （是 Own 就该走 Own 门，不在此处绕过）；</item>
+    /// <item>启动时间与**未证实登记**一致（PID 复用窗口关闭）；</item>
+    /// <item>登记仍是**未证实**记录，且登记进程是本进程或已不在（另一活着的任务登记的实例绝不清）；</item>
+    /// <item>授权仍成立且**精确点名该 PID**（<see cref="KillUnprovenOptInVariable"/>）。</item>
+    /// </list>
+    /// </summary>
+    private static bool TryClearUnprovenInstance(
+        VendorProfile profile, VendorInstanceInfo first, VendorLaunchRecord record, out string? refusal)
+    {
+        refusal = null;
+        VendorInstanceScan rescan = ScanInstances(profile);
+        if (rescan.EnumerationFailed)
+        {
+            refusal = $"二次校验枚举失败（{rescan.Error}），fail-closed 不清除";
+            return false;
+        }
+
+        VendorInstanceInfo? now = rescan.Instances.FirstOrDefault(i => i.Pid == first.Pid);
+        if (now == null) return true;   // 已自行退出，无需清除
+        if (now.HasVisibleWindow)
+        {
+            refusal = "二次校验发现可见窗口（可能是用户会话），不清除";
+            return false;
+        }
+        if (now.Ownership != VendorInstanceOwnership.Unknown)
+        {
+            refusal = $"二次校验归属为 {now.Ownership}（不是 Unknown：不得在此路径清除）";
+            return false;
+        }
+        if (record.StartTimeUtc is null || !VendorInstanceOwnershipClassifier.StartTimeMatches(now.StartTimeUtc, record.StartTimeUtc))
+        {
+            refusal = "二次校验启动时间与未证实登记不符（PID 复用窗口），不清除";
+            return false;
+        }
+
+        VendorLaunchRecord? fresh = FindUnprovenRecord(profile.ProcessName, now.Pid);
+        if (fresh == null || !fresh.Unproven)
+        {
+            refusal = "二次校验时未证实登记已不存在（可能已被正常收尾注销），不清除";
+            return false;
+        }
+        if (!VendorInstanceOwnershipClassifier.StartTimeMatches(fresh.StartTimeUtc, now.StartTimeUtc))
+        {
+            refusal = "二次校验未证实登记启动时间不符，不清除";
+            return false;
+        }
+
+        int current;
+        try { current = CurrentProcessId(); } catch { current = -1; }
+        if (fresh.OwnerProcessId != current)
+        {
+            bool alive;
+            try { alive = ProcessAlive(fresh.OwnerProcessId); }
+            catch { alive = true; }   // 存活不可判定 → 保守当作仍在 → 不清除
+            if (alive)
+            {
+                refusal = $"未证实登记的登记进程 PID={fresh.OwnerProcessId} 仍存活且非本进程（另一任务派发），不清除";
+                return false;
+            }
+        }
+
+        if (!UnprovenKillAuthorized(now.Pid))
+        {
+            refusal = $"未获针对 PID={now.Pid} 的精确授权（{KillUnprovenOptInVariable}），不清除";
+            return false;
+        }
+
+        KillOwnInstance(now.Pid);
+        System.Threading.Interlocked.Increment(ref _clearedCount);   // N-7 只读观测
         return true;
     }
 
@@ -214,6 +404,16 @@ public static class VendorGuard
                $"（{string.Join("；", unknown.Select(Describe))}），可能是另一任务派发；" +
                "不静默跳过——请待其结束后重试。";
     }
+
+    private static string UnprovenNotAuthorizedMessage(VendorProfile profile, VendorInstanceInfo info, VendorLaunchRecord record) =>
+        $"检测到**本方未证实**残留 {profile.Vendor} 实例（{Describe(info)}；登记用途=\"{record.Purpose}\"，" +
+        $"登记于 {(record.RecordedAtUtc is DateTime t ? t.ToString("yyyy-MM-dd HH:mm:ss") + "Z" : "未知")}）：" +
+        $"清除需**精确点名授权**（设 {KillUnprovenOptInVariable}={info.Pid}；仅设 1 无效）；" +
+        "未授权不代为清除，也不静默跳过。";
+
+    private static string UnprovenNotStoppedMessage(VendorProfile profile, VendorInstanceInfo info) =>
+        $"**本方未证实**残留 {profile.Vendor} 实例未能停止（{Describe(info)}）：已发出清除但进程仍在，" +
+        "不得当作干净窗口继续；请人工确认后重试。";
 
     /// <summary>
     /// 等待本厂商进程全部退出。**返回 bool**：true＝已全部退出；false＝超时仍有进程。

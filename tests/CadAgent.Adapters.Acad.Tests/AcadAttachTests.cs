@@ -89,7 +89,18 @@ public class EnsureAppTArchTests : IDisposable
         // 守卫缝：本机 acad 进程存在与否不影响单测（真机守卫语义由 VendorGuard 自测覆盖）。
         VendorGuard.ProcessNames = () => Array.Empty<string>();
         AcadRuntime.ProgIdValidator = AcadProgIdSeam.Ok;
+        // T9 复审第二轮 N-4：登记目录与存活缝必须注入（绝不写用户真实目录、不等满 ExitWait）。
+        VendorInstanceRegistry.PathProvider = () => _registryDir;
+        VendorGuard.ProcessAlive = _ => false;
+        // T9 复审第二轮 N-1：DefaultOwnershipMatches 已改 fail-closed；本类 fake app 无 HWND，
+        // 显式注入「归属相符」（各归属用例再覆盖为 false / 计数 lambda）。**断言一字未改**。
+        AcadRuntime.OwnershipMatches = (_, __) => true;
     }
+
+    private readonly Func<string> _origRegistryPath = VendorInstanceRegistry.PathProvider;
+    private readonly Func<int, bool> _origAlive = VendorGuard.ProcessAlive;
+    private readonly string _registryDir =
+        Path.Combine(Path.GetTempPath(), $"cadagent-t9-tarch-{Guid.NewGuid():N}");
 
     public void Dispose()
     {
@@ -104,6 +115,9 @@ public class EnsureAppTArchTests : IDisposable
         AcadRuntime.StartupRetryAttempts = _origAttempts;
         AcadRuntime.StartupRetryDelay = _origDelay;
         AcadRuntime.OwnershipRetryWindowOverride = _origOwnershipWindow;
+        VendorInstanceRegistry.PathProvider = _origRegistryPath;
+        VendorGuard.ProcessAlive = _origAlive;
+        try { if (Directory.Exists(_registryDir)) Directory.Delete(_registryDir, recursive: true); } catch { /* 清理失败不影响用例 */ }
     }
 
     /// <summary>假 app：Gate1 读 Version + Documents.Count（两者可配）；Visible 供复用用例走 GetInfo；

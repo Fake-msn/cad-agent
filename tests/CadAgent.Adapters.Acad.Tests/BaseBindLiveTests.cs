@@ -12,8 +12,20 @@ namespace CadAgent.Adapters.Acad.Tests;
 /// 守卫照同目录 live 测试惯例（AcadProbe 四态；AcadLive Collection 串行；不伪造绿）。</summary>
 [Trait("Category", "RequiresAutoCAD")]
 [Collection("AcadLive")]
-public class BaseBindLiveTests
+public class BaseBindLiveTests : IDisposable
 {
+    public BaseBindLiveTests()
+    {
+        // T9 复审第二轮结构性守卫：真机类**显式**声明需要真实 COM 激活（Dispose 还原 fail-loud）。
+        AcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
+    }
+
+    public void Dispose()
+    {
+        // T9 复审第二轮结构性守卫：还原 fail-loud 默认（不得把真实激活泄漏给后续单测）。
+        TestComActivationGuard.RestoreFailLoudDefault();
+    }
+
     [SkippableFact]
     public void Bind_RealAutoCad_EditsLayers_SavesCopy_LeavesArchUntouched()
     {

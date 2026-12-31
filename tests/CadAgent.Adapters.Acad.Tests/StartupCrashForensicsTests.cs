@@ -31,7 +31,18 @@ public class StartupCrashForensicsTests : IDisposable
         AcadWindows.WindowsOfProcess = _ => Array.Empty<AcadWindows.TopLevelWindow>();
         AcadWindows.CloseWindow = _ => { };
         AcadRuntime.TarchProcessCleanup = _ => true;
+        // T9 复审第二轮 N-4：登记目录与存活缝必须注入（绝不写用户真实目录、不等满 ExitWait）。
+        VendorInstanceRegistry.PathProvider = () => _registryDir;
+        VendorGuard.ProcessAlive = _ => false;
+        // T9 复审第二轮 N-1：DefaultOwnershipMatches 已改 fail-closed；fake app 无 HWND → 显式注入相符。
+        AcadRuntime.OwnershipMatches = (_, __) => true;
     }
+
+    private readonly Func<string> _origRegistryPath = VendorInstanceRegistry.PathProvider;
+    private readonly Func<int, bool> _origAlive = VendorGuard.ProcessAlive;
+    private readonly Func<dynamic, Process, bool> _origOwnership = AcadRuntime.OwnershipMatches;
+    private readonly string _registryDir =
+        Path.Combine(Path.GetTempPath(), $"cadagent-t9-forensics-{Guid.NewGuid():N}");
 
     public void Dispose()
     {
@@ -44,6 +55,10 @@ public class StartupCrashForensicsTests : IDisposable
         AcadRuntime.ProgIdValidator = _origValidator;
         AcadWindows.WindowsOfProcess = _origWindows;
         AcadWindows.CloseWindow = _origClose;
+        VendorInstanceRegistry.PathProvider = _origRegistryPath;
+        VendorGuard.ProcessAlive = _origAlive;
+        AcadRuntime.OwnershipMatches = _origOwnership;
+        try { if (Directory.Exists(_registryDir)) Directory.Delete(_registryDir, recursive: true); } catch { /* 清理失败不影响用例 */ }
     }
 
     [Theory]

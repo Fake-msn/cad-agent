@@ -40,6 +40,12 @@ public class BridgeChannelTests : IDisposable
     private readonly Func<string, Type?> _origProgId = AcadRuntime.ProgIdResolver;
     private readonly Func<Type, object?> _origCreate = AcadRuntime.CreateComInstance;
     private readonly string? _origChannelEnv = Environment.GetEnvironmentVariable(AcadRuntime.BridgeChannelEnvVar);
+    // T9 复审第二轮 N-1/N-4：归属判定缝 + 登记目录缝 + 存活缝（绝不写用户真实目录、不等满 ExitWait）。
+    private readonly Func<dynamic, Process, bool> _origOwnership = AcadRuntime.OwnershipMatches;
+    private readonly Func<string> _origRegistryPath = VendorInstanceRegistry.PathProvider;
+    private readonly Func<int, bool> _origAlive = VendorGuard.ProcessAlive;
+    private readonly string _registryDir =
+        Path.Combine(Path.GetTempPath(), $"cadagent-t9-bridge-{Guid.NewGuid():N}");
 
     public BridgeChannelTests()
     {
@@ -52,6 +58,10 @@ public class BridgeChannelTests : IDisposable
         BridgeChannel.CommandWait = TimeSpan.FromSeconds(2);
         AcadRuntime.SecurityDialogDetector = _ => false;
         VendorGuard.ProcessNames = () => Array.Empty<string>();
+        // T9 复审第二轮 N-1：DefaultOwnershipMatches 已改 fail-closed；fake app 无 HWND → 显式注入相符。
+        AcadRuntime.OwnershipMatches = (_, __) => true;
+        VendorInstanceRegistry.PathProvider = () => _registryDir;
+        VendorGuard.ProcessAlive = _ => false;
     }
 
     public void Dispose()
@@ -75,8 +85,12 @@ public class BridgeChannelTests : IDisposable
         AcadRuntime.ProgIdValidator = _origValidator;
         AcadRuntime.ProgIdResolver = _origProgId;
         AcadRuntime.CreateComInstance = _origCreate;
+        AcadRuntime.OwnershipMatches = _origOwnership;
+        VendorInstanceRegistry.PathProvider = _origRegistryPath;
+        VendorGuard.ProcessAlive = _origAlive;
         Environment.SetEnvironmentVariable(AcadRuntime.BridgeChannelEnvVar, _origChannelEnv);
         try { if (Directory.Exists(_dir)) Directory.Delete(_dir, true); } catch { /* best-effort */ }
+        try { if (Directory.Exists(_registryDir)) Directory.Delete(_registryDir, recursive: true); } catch { /* best-effort */ }
     }
 
     // ---- 请求/轮询（spec §2 三文件协议）----

@@ -122,26 +122,48 @@ public static class DeepReadPreflight
     /// <para>存在性快路径保留（既有可注入点 <see cref="ProcessNames"/> 必须保留）：无本厂商进程名即放行，
     /// 不做详情枚举/归属判定。**只读**：不启动、不附着、不关闭、不杀死任何进程
     /// （清除本工具残留仅在 <c>CADAGENT_ALLOW_KILL_OWN_INSTANCE=1</c> 显式授权 + 二次校验一致时由守卫执行）。</para>
+    /// <para>T9 复审第二轮 N-7：本方法**可能经守卫清除本工具残留**（非纯只读探测）——
+    /// 需要如实观测时用 <see cref="ForeignInstanceDispositionDetail"/>（含「是否调用了归属守卫」
+    /// 与「是否发生了清除」），审计不得只记一个 <c>foreignInstance</c> 布尔。</para>
     /// </summary>
     internal static (bool MustStop, string? Reason) ForeignInstanceDisposition()
     {
-        if (!ProcessNames().Any(n => string.Equals(n, VendorProfiles.Acad.ProcessName, StringComparison.OrdinalIgnoreCase)))
-            return (false, null);
+        var d = ForeignInstanceDispositionDetail();
+        return (d.MustStop, d.Reason);
+    }
 
+    /// <summary>
+    /// T9 复审第二轮 N-7：归属处置结论 + **副作用可观测性**。
+    /// <list type="bullet">
+    /// <item><c>GuardInvoked</c>——是否真的调用了归属守卫（存在性快路径未命中时为 false）。</item>
+    /// <item><c>Cleared</c>——本次调用期间守卫实际**发出**清除动作的次数
+    ///   （<see cref="VendorGuard.ClearedInstanceCount"/> 的差分）。</item>
+    /// </list>
+    /// </summary>
+    internal static (bool MustStop, string? Reason, bool GuardInvoked, int Cleared) ForeignInstanceDispositionDetail()
+    {
+        if (!ProcessNames().Any(n => string.Equals(n, VendorProfiles.Acad.ProcessName, StringComparison.OrdinalIgnoreCase)))
+            return (false, null, false, 0);
+
+        int before = VendorGuard.ClearedInstanceCount;
         try
         {
             OwnershipGuard(VendorProfiles.Acad);
-            return (false, null);   // 干净窗口（或本工具残留已按显式授权清除）→ 继续深读
+            return (false, null, true, VendorGuard.ClearedInstanceCount - before);   // 干净窗口（或本工具残留已按显式授权清除）→ 继续深读
         }
         catch (CadRuntimeException ex)
         {
-            return (true, ex.Message);   // UserSession / 未授权的 Own / 轮询超时的 Unknown → 如实报告并停手
+            // UserSession / 未授权的 Own / 轮询超时的 Unknown → 如实报告并停手
+            return (true, ex.Message, true, VendorGuard.ClearedInstanceCount - before);
         }
     }
 
     /// <summary>
     /// 是否存在**必须停手**的既有 CAD 实例（只读探测 + 归属判定）。
     /// <para>T9 复审 I-2：不再是「存在 AutoCAD 进程即视为他方会话」。</para>
+    /// <para>T9 复审第二轮 N-7：**方法名保留**（既有调用方/测试依赖），但语义不再是纯只读——
+    /// 在 <c>CADAGENT_ALLOW_KILL_OWN_INSTANCE=1</c> 显式授权下会经守卫清除本工具残留；
+    /// 审计侧须用 <see cref="ForeignInstanceDispositionDetail"/> 的 <c>GuardInvoked</c>/<c>Cleared</c> 体现该副作用。</para>
     /// </summary>
     public static bool ForeignInstanceRunning() => ForeignInstanceDisposition().MustStop;
 
@@ -157,17 +179,20 @@ public static class DeepReadPreflight
         string runtime = (Environment.GetEnvironmentVariable(RuntimeVariable) ?? "zwcad").Trim().ToLowerInvariant();
         // T9 复审 I-2：按归属分流（Own 按授权清除后继续 / Unknown 轮询 / UserSession 报告并停），
         // 停手时把归属明细原文一并下传给判定，供指引与审计如实披露。
-        (bool foreignMustStop, string? foreignDetail) = ForeignInstanceDisposition();
+        // T9 复审第二轮 N-7：同时下传「是否调用了归属守卫 / 是否发生了清除」供审计如实记录副作用。
+        var foreign = ForeignInstanceDispositionDetail();
         return new DeepReadInputs(
             RuntimeIsAcad: runtime == "acad",
             BridgeAvailable: bridge.Available,
             BridgeProblem: bridge.Problem,
             FontPreflightOk: fonts.Ok,
             MissingFontHint: fonts.MissingHint,
-            ForeignInstanceRunning: foreignMustStop,
+            ForeignInstanceRunning: foreign.MustStop,
             TchClassCount: tchClassCount,
             UserOptedOut: args.Contains(NoDeepFlag, StringComparer.Ordinal),
-            ForeignInstanceDetail: foreignDetail);
+            ForeignInstanceDetail: foreign.Reason,
+            ForeignGuardInvoked: foreign.GuardInvoked,
+            ForeignInstancesCleared: foreign.Cleared);
     }
 
     /// <summary>

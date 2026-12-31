@@ -18,7 +18,7 @@ namespace CadAgent.Adapters.Acad.Tests;
 /// </summary>
 [Trait("Category", "RequiresAutoCAD")]
 [Collection("AcadLive")]
-public class AcadNativeLiveTests : IClassFixture<AcadNativeLiveFixture>
+public class AcadNativeLiveTests : IClassFixture<AcadNativeLiveFixture>, IDisposable
 {
     private const string WallHandle = "21E00";
     // 读回 bbox 位移容差：镜像生产 CommandRouter.NativeLive.CheckReadback 的 BboxTolerance=1e-6。
@@ -31,6 +31,14 @@ public class AcadNativeLiveTests : IClassFixture<AcadNativeLiveFixture>
     {
         _fx = fx;
         _out = output;
+        // T9 复审第二轮结构性守卫：真机类**显式**声明需要真实 COM 激活（Dispose 还原 fail-loud）。
+        AcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
+    }
+
+    public void Dispose()
+    {
+        // T9 复审第二轮结构性守卫：还原 fail-loud 默认（不得把真实激活泄漏给后续单测）。
+        TestComActivationGuard.RestoreFailLoudDefault();
     }
 
     /// <summary>

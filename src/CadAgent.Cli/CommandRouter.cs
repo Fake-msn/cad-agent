@@ -839,7 +839,11 @@ public static partial class CommandRouter
                         fontPreflightOk = deepInputs.FontPreflightOk,
                         foreignInstance = deepInputs.ForeignInstanceRunning,
                         // T9 复审 I-2：停手时把归属明细原文记进审计（不得只记一个布尔）。
-                        foreignInstanceDetail = deepInputs.ForeignInstanceDetail
+                        foreignInstanceDetail = deepInputs.ForeignInstanceDetail,
+                        // T9 复审第二轮 N-7：foreignInstance 布尔**掩盖了副作用**——
+                        // 显式记下「是否调用了归属守卫」与「是否发生了清除」。
+                        foreignGuardInvoked = deepInputs.ForeignGuardInvoked,
+                        foreignInstancesCleared = deepInputs.ForeignInstancesCleared
                     }), hash, hash, "", ""));
                 if (deepDegraded)
                 {

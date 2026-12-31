@@ -16,10 +16,31 @@ public class ZwcadRuntimeUnitTests : IDisposable
     private readonly Func<string, Type?> _originalResolver = ZwcadRuntime.ProgIdResolver;
     private readonly Func<Type, object?> _originalCreate = ZwcadRuntime.CreateComInstance;
     private readonly Func<string[]> _originalNames = VendorGuard.ProcessNames;
+    // T9 复审第二轮 N-2：归属证明所需的缝（HWND→PID、只读枚举、登记目录、存活）。
+    private readonly Func<object?, int> _originalHwnd = ZwcadRuntime.HwndReader;
+    private readonly Func<IntPtr, int> _originalWindowPid = ZwcadRuntime.WindowProcessId;
+    private readonly Func<string, VendorProcessSnapshot[]> _originalEnumerator = VendorGuard.InstanceEnumerator;
+    private readonly Func<string> _originalRegistryPath = VendorInstanceRegistry.PathProvider;
+    private readonly Func<int, bool> _originalAlive = VendorGuard.ProcessAlive;
+    private readonly Func<string, IReadOnlyList<VendorLaunchRecord>> _originalRecords =
+        VendorInstanceOwnershipClassifier.RecordsReader;
+    private readonly string _registryDir =
+        Path.Combine(Path.GetTempPath(), $"cadagent-t9-zwcadunit-{Guid.NewGuid():N}");
 
     public ZwcadRuntimeUnitTests()
     {
         VendorGuard.ProcessNames = () => Array.Empty<string>();
+        // N-2：fake app 的 PID=4242 不在真实进程表 → 注入只读枚举缝（不触碰真实进程表），
+        // 启动时间取枚举时刻（必然晚于激活前快照取样时刻）。
+        ZwcadRuntime.HwndReader = _ => 1234;
+        ZwcadRuntime.WindowProcessId = _ => 4242;
+        VendorGuard.InstanceEnumerator = _ => new[]
+        {
+            new VendorProcessSnapshot(4242, DateTime.UtcNow, false, null),
+        };
+        VendorInstanceRegistry.PathProvider = () => _registryDir;
+        VendorGuard.ProcessAlive = _ => false;
+        VendorInstanceOwnershipClassifier.RecordsReader = _ => Array.Empty<VendorLaunchRecord>();
     }
 
     public void Dispose()
@@ -27,6 +48,13 @@ public class ZwcadRuntimeUnitTests : IDisposable
         ZwcadRuntime.ProgIdResolver = _originalResolver;
         ZwcadRuntime.CreateComInstance = _originalCreate;
         VendorGuard.ProcessNames = _originalNames;
+        ZwcadRuntime.HwndReader = _originalHwnd;
+        ZwcadRuntime.WindowProcessId = _originalWindowPid;
+        VendorGuard.InstanceEnumerator = _originalEnumerator;
+        VendorInstanceRegistry.PathProvider = _originalRegistryPath;
+        VendorGuard.ProcessAlive = _originalAlive;
+        VendorInstanceOwnershipClassifier.RecordsReader = _originalRecords;
+        try { if (Directory.Exists(_registryDir)) Directory.Delete(_registryDir, recursive: true); } catch { /* 清理失败不影响用例 */ }
     }
 
     // 假类型必须 public：dynamic 绑定从适配器程序集发起，internal 成员不可达。

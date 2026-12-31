@@ -335,7 +335,20 @@ public class EnsureAppTArchPidFilterTests : IDisposable
         AcadWindows.CloseWindow = _ => { };
         AcadRuntime.StartupRetryAttempts = 2;
         AcadRuntime.StartupRetryDelay = TimeSpan.FromMilliseconds(10);
+        // T9 复审第二轮 N-4：登记目录与存活缝必须注入——否则本类会写用户真实
+        // %LOCALAPPDATA%\CadAgent\instances\acad.json，且 ProcessIdReader 注入的 4242 若恰好存在
+        // 会让 Dispose 等满 ExitWait（15s）。
+        VendorInstanceRegistry.PathProvider = () => _registryDir;
+        VendorGuard.ProcessAlive = _ => false;
+        // T9 复审第二轮 N-1：DefaultOwnershipMatches 已改 fail-closed；fake app 无 HWND →
+        // 本类测的是「按 PID 过滤的 ROT 附着」而非归属判定，显式注入相符（各用例可再覆盖为 false）。
+        AcadRuntime.OwnershipMatches = (_, __) => true;
     }
+
+    private readonly Func<string> _origRegistryPath = VendorInstanceRegistry.PathProvider;
+    private readonly Func<int, bool> _origAlive = VendorGuard.ProcessAlive;
+    private readonly string _registryDir =
+        Path.Combine(Path.GetTempPath(), $"cadagent-t9-rotpid-{Guid.NewGuid():N}");
 
     public void Dispose()
     {
@@ -357,6 +370,9 @@ public class EnsureAppTArchPidFilterTests : IDisposable
         AcadRuntime.OwnershipRetryWindowOverride = _origOwnershipWindow;
         AcadRuntime.AttachTotalDeadlineOverride = _origAttachDeadline;
         AcadRuntime.AttachFallbackReserveOverride = _origFallbackReserve;
+        VendorInstanceRegistry.PathProvider = _origRegistryPath;
+        VendorGuard.ProcessAlive = _origAlive;
+        try { if (Directory.Exists(_registryDir)) Directory.Delete(_registryDir, recursive: true); } catch { /* 清理失败不影响用例 */ }
     }
 
     private const int LaunchedPid = 4242;

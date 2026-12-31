@@ -52,13 +52,23 @@ public sealed record VendorInstanceScan(bool EnumerationFailed, string? Error, I
 /// 本工具启动登记项：<c>{Pid, StartTime, 用途, 记录时间}</c> + 登记进程 PID
 /// （后者用于区分「本工具残留」与「另一任务派发」——登记进程仍活着且不是本进程时，
 /// 该实例属于正在跑的另一个任务，**不得**判为本工具残留）。
+/// <para><b>T9 复审第二轮 N-3</b>：<see cref="Unproven"/>=true 表示「本方**未证实**残留」——
+/// 退出归属守卫拒绝 Quit 时，把窗口内出现的候选实例登记下来，使残留**可恢复**（不再永久卡在
+/// <c>Unknown</c>）。<b>未证实记录绝不参与 <c>Own</c> 分类</b>（见
+/// <see cref="VendorInstanceOwnershipClassifier.Classify"/>），因此**不会**经既有
+/// <c>CADAGENT_ALLOW_KILL_OWN_INSTANCE</c> 门被清除；它只走一条**条件严格更严**的独立
+/// opt-in 清除路径（见 <see cref="VendorGuard"/>）。</para>
 /// </summary>
 public sealed record VendorLaunchRecord(
     int Pid,
     DateTime? StartTimeUtc,
     string Purpose,
     DateTime RecordedAtUtc,
-    int OwnerProcessId);
+    int OwnerProcessId)
+{
+    /// <summary>本方**未证实**残留标记（默认 false＝已证实的本工具启动登记）。</summary>
+    public bool Unproven { get; init; }
+}
 
 /// <summary>
 /// 启动登记（工具自己启动实例时记录；正常收尾后移除）。
@@ -90,7 +100,9 @@ public static class VendorInstanceRegistry
         return Path.Combine(PathProvider(), sb.ToString() + ".json");
     }
 
-    private sealed record Dto(int Pid, DateTime? StartTimeUtc, string? Purpose, DateTime RecordedAtUtc, int OwnerProcessId);
+    // T9 复审第二轮 N-3：DTO 末尾追加 Unproven（旧 JSON 缺该字段时反序列化取默认 false，
+    // 已证实登记的语义完全不变）。
+    private sealed record Dto(int Pid, DateTime? StartTimeUtc, string? Purpose, DateTime RecordedAtUtc, int OwnerProcessId, bool Unproven);
 
     /// <summary>读登记（绝不抛；文件缺失/损坏/不可读一律返回空表）。</summary>
     public static IReadOnlyList<VendorLaunchRecord> Read(string processName)
@@ -102,7 +114,10 @@ public static class VendorInstanceRegistry
             var dtos = JsonSerializer.Deserialize<List<Dto>>(File.ReadAllText(path));
             if (dtos == null) return Array.Empty<VendorLaunchRecord>();
             return dtos
-                .Select(d => new VendorLaunchRecord(d.Pid, d.StartTimeUtc, d.Purpose ?? string.Empty, d.RecordedAtUtc, d.OwnerProcessId))
+                .Select(d => new VendorLaunchRecord(d.Pid, d.StartTimeUtc, d.Purpose ?? string.Empty, d.RecordedAtUtc, d.OwnerProcessId)
+                {
+                    Unproven = d.Unproven,
+                })
                 .ToArray();
         }
         catch
@@ -128,6 +143,32 @@ public static class VendorInstanceRegistry
         }
     }
 
+    /// <summary>
+    /// T9 复审第二轮 N-3：登记一条**本方未证实**残留（退出归属守卫拒绝 Quit 时调用）。
+    /// <para>该记录**不参与** <c>Own</c> 分类（<see cref="VendorInstanceOwnershipClassifier.Classify"/>
+    /// 显式跳过 <c>Unproven</c>），因此绝不会被既有 <c>CADAGENT_ALLOW_KILL_OWN_INSTANCE</c> 门清除；
+    /// 它只使残留**可被识别/可恢复**（走条件严格更严的独立 opt-in 路径）。
+    /// 写失败不抛（降级为不可恢复——如实反映，不伪造）。</para>
+    /// </summary>
+    public static void RegisterUnproven(string processName, int pid, DateTime? startTimeUtc, string purpose)
+    {
+        if (pid <= 0) return;
+        try
+        {
+            var list = new List<VendorLaunchRecord>(Read(processName));
+            list.RemoveAll(r => r.Pid == pid);
+            list.Add(new VendorLaunchRecord(pid, startTimeUtc, purpose ?? string.Empty, DateTime.UtcNow, Environment.ProcessId)
+            {
+                Unproven = true,
+            });
+            Write(processName, list);
+        }
+        catch
+        {
+            // 写失败 → 残留不可自动恢复（安全侧失败；调用方另有只读披露与审计）。
+        }
+    }
+
     /// <summary>移除登记（正常收尾）。返回是否确有记录被移除。</summary>
     public static bool Unregister(string processName, int pid)
     {
@@ -145,13 +186,37 @@ public static class VendorInstanceRegistry
         }
     }
 
+    /// <summary>
+    /// T9 复审第二轮 N-3：归属决策审计落盘（**只追加、best-effort、绝不抛**）。
+    /// 落点与登记文件同目录（<c>%LOCALAPPDATA%\CadAgent\instances\&lt;进程名&gt;-audit.log</c>，
+    /// **在仓库之外**）。用于在拒绝 Quit / 拒绝登记时留下可核查的操作者指引与实例事实。
+    /// </summary>
+    public static void AppendAudit(string processName, string line)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(line)) return;
+            string path = FilePathFor(processName) + "-audit.log";
+            string? dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.AppendAllText(path,
+                DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ") + "\t" +
+                Environment.ProcessId.ToString() + "\t" +
+                line.Replace("\r", " ").Replace("\n", " ") + Environment.NewLine);
+        }
+        catch
+        {
+            // 审计落盘失败不得影响主流程（拒绝/登记决策本身仍如实反映在返回值与消息里）。
+        }
+    }
+
     private static void Write(string processName, IReadOnlyList<VendorLaunchRecord> records)
     {
         string path = FilePathFor(processName);
         string? dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
         var dtos = records
-            .Select(r => new Dto(r.Pid, r.StartTimeUtc, r.Purpose, r.RecordedAtUtc, r.OwnerProcessId))
+            .Select(r => new Dto(r.Pid, r.StartTimeUtc, r.Purpose, r.RecordedAtUtc, r.OwnerProcessId, r.Unproven))
             .ToList();
         File.WriteAllText(path, JsonSerializer.Serialize(dtos));
     }
@@ -191,6 +256,9 @@ public static class VendorInstanceOwnershipClassifier
             foreach (VendorLaunchRecord record in records)
             {
                 if (record.Pid != snapshot.Pid) continue;
+                // T9 复审第二轮 N-3：**本方未证实**登记绝不参与 Own 分类——它只让残留可识别/可恢复，
+                // 清除必须走条件严格更严的独立 opt-in 路径（见 VendorGuard），不得经既有 Own 门。
+                if (record.Unproven) continue;
                 if (!StartTimeMatches(record.StartTimeUtc, snapshot.StartTimeUtc)) continue;
                 if (record.OwnerProcessId == currentProcessId) return VendorInstanceOwnership.Own;
                 bool alive;

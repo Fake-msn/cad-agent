@@ -578,11 +578,16 @@ public static class TchLiveVerifier
                 runtime = _runtime;
                 _runtime = null;
             }
+            // T9 复审第二轮 N-5：Dispose 抛出（含 InvalidateBlockDefCache 等前置步骤）时，
+            // 属性可能停在默认 true ⇒ 假「已停止」。**Dispose 与属性读取必须同在一个 try 内**，
+            // 任何异常一律 stopped=false（绝不声称已停止）。
             bool stopped;
-            try { runtime?.Dispose(); }
-            catch { /* 收口 best-effort；失败由下面的 OwnInstanceStopped 读取兜底 */ }
-            // T9 复审 I-3：读 AcadRuntime.OwnInstanceStopped 并如实反映（读不到时保守为 false）。
-            try { stopped = runtime?.OwnInstanceStopped ?? true; }
+            try
+            {
+                runtime?.Dispose();
+                // T9 复审 I-3：读 AcadRuntime.OwnInstanceStopped 并如实反映（读不到时保守为 false）。
+                stopped = runtime?.OwnInstanceStopped ?? true;
+            }
             catch { stopped = false; }
             lock (_sync) { _ownInstanceStopped = stopped; }
         }

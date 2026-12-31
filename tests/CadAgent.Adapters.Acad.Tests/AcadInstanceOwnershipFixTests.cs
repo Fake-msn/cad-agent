@@ -79,9 +79,10 @@ public class AcadInstanceOwnershipFixTests : IDisposable
         public FakeDoc Open(string path) => new();
     }
 
-    private static readonly DateTime Start = new(2027, 1, 1, 3, 16, 31, DateTimeKind.Utc);
-
-    private static VendorProcessSnapshot Snap(int pid) => new(pid, Start, false, null);
+    // T9 复审第二轮 I-1：归属证明要求候选实例 StartTimeUtc **≥ 激活前快照取样时刻**
+    // （进程创建必晚于快照）。固定的历史时刻不再满足该口径——夹具改为「枚举时刻的现在」
+    // （枚举发生在激活之后，故必然晚于快照）。**断言一字未改**。
+    private static VendorProcessSnapshot Snap(int pid) => new(pid, DateTime.UtcNow, false, null);
 
     /// <summary>守卫快路径放行（第 1 次进程名查询为空），其后进程名查询返回 acad。</summary>
     private static Func<string[]> GuardPassesThenAcad()
