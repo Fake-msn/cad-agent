@@ -401,6 +401,10 @@ public class AcadOwnershipProofRound3Tests : IDisposable
 
         Assert.Contains("PID=7777", text);
         Assert.Empty(VendorInstanceRegistry.Read("acad"));
+        // T10 修轮5 F3（探针镜像）：零登记形态 ⇒ 尾部必须如实写「本次扫描**未新增登记**任何…」，
+        // **绝不得**再写「候选已登记」（对 BASE 必红）。既有断言一条未删、只增。
+        Assert.Contains("本次扫描**未新增登记**任何", text);
+        Assert.DoesNotContain("候选已登记", text);
         Assert.Contains("probe-quit-refused",
             File.ReadAllText(VendorInstanceRegistry.FilePathFor("acad") + "-audit.log"));
     }

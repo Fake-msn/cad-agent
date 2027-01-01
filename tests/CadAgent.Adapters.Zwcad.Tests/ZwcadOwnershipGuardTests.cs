@@ -171,4 +171,34 @@ public class ZwcadOwnershipGuardTests : IDisposable
         Assert.True(unproven.Unproven);                         // 未证实登记（绝不被既有 Own 门清除）
         Assert.Equal(7777, unproven.Pid);
     }
+
+    [Fact]
+    public void T10F3_ZeroRegistration_RefusalIsHonest_NeverClaimsCandidatesRegistered()
+    {
+        // T10 修轮5 F3：**零登记形态**——只读扫描非空，但候选被某道登记门 `continue`
+        // （本用例用「有可见窗口且非 ownProven」这道门）⇒ 拒绝文案必须如实写
+        // 「本次扫描**未新增登记**任何…」，**绝不得**再写「候选已登记」（那在真实形态下为假）。
+        // 全程零 COM / 零真机 / 零进程：ProgIdResolver / CreateComInstance / HwndReader /
+        // 进程枚举缝 / 登记目录缝 / 存活缝全部注入；**未新增任何生产缝**。
+        var app = new QuitRecordingApp();
+        ZwcadRuntime.CreateComInstance = _ => app;
+        ZwcadRuntime.HwndReader = _ => 0;                        // PID 不可判定 ⇒ 拒绝 Quit（进 BuildQuitRefusal）
+        VendorGuard.ProcessNames = () => Array.Empty<string>();  // 快照快路径 → 空集（快照**成功**，非 null）
+        VendorGuard.InstanceEnumerator = _ => new[]
+        {
+            new VendorProcessSnapshot(7777, DateTime.UtcNow, true, "他方 ZWCAD 会话"),   // 带可见窗口 ⇒ 登记门 continue
+        };
+
+        var rt = new ZwcadRuntime();
+        rt.Open("fake.dwg");
+        rt.Dispose();
+
+        Assert.Equal(0, app.QuitCalls);                          // 绝不退出他方实例
+        Assert.False(rt.OwnInstanceStopped);
+        string refusal = Assert.IsType<string>(rt.OwnInstanceQuitRefusal);
+        Assert.Contains("PID=7777", refusal);                    // 只读披露仍须如实（未改 dump）
+        Assert.Contains("本次扫描**未新增登记**任何", refusal);   // 零登记如实文案
+        Assert.DoesNotContain("候选已登记", refusal);            // **绝不得**再写「候选已登记」
+        Assert.Empty(VendorInstanceRegistry.Read("ZWCAD"));      // 一条登记都没有
+    }
 }

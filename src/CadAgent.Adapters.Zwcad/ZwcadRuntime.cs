@@ -235,6 +235,10 @@ public sealed class ZwcadRuntime : ICadRuntime
         else
         {
             sb.Append("当前只读扫描到的本厂商实例（只读，不杀不关）：");
+            // T10 修轮5 F3（与 Acad 侧同源收口）：**只在 `RegisterUnproven` 成功后**自增——尾部文案
+            // 必须如实区分「确有登记」与「一条都没登记」。**六道登记门、只读扫描 dump、`AppendAudit`、
+            // `"zwcad-unproven:"` 用途串一律不动**。
+            int registered = 0;
             foreach (VendorInstanceInfo info in scan.Instances)
             {
                 sb.Append("[PID=").Append(info.Pid)
@@ -258,12 +262,31 @@ public sealed class ZwcadRuntime : ICadRuntime
                 // T9 复审第三轮 Important-1：登记表中已有「同一 PID + 同一启动时间、登记进程非本进程
                 // 且仍存活」的记录（另一活着的任务已证实登记）→ 绝不登记（不得覆写对方的已证实记录）。
                 if (VendorGuard.HasForeignLiveOwnerRecord(Profile.ProcessName, info.Pid, info.StartTimeUtc)) continue;
-                try { VendorInstanceRegistry.RegisterUnproven(Profile.ProcessName, info.Pid, info.StartTimeUtc, "zwcad-unproven:" + reason); }
+                try
+                {
+                    VendorInstanceRegistry.RegisterUnproven(Profile.ProcessName, info.Pid, info.StartTimeUtc, "zwcad-unproven:" + reason);
+                    registered++;   // T10 修轮5 F3：**仅**在登记成功后自增
+                }
                 catch { /* 登记失败不抛 */ }
             }
-            sb.Append("其中「本方未证实」候选已登记（只读，不杀不关）；清除需**精确点名授权**（设 ")
-              .Append(VendorGuard.KillUnprovenOptInVariable)
-              .Append("=<PID>；仅设 1 无效），且仍须过二次校验（无可见窗口 + 启动时间一致 + 归属仍为 Unknown）。");
+            // T10 修轮5 F3：零条登记时**不得**再写「候选已登记」（那在真实形态下为假、
+            // 会让操作者以为设了变量就能清）。`registered > 0` 时**原样**拼既有句子。
+            if (registered > 0)
+            {
+                sb.Append("其中「本方未证实」候选已登记（只读，不杀不关）；清除需**精确点名授权**（设 ")
+                  .Append(VendorGuard.KillUnprovenOptInVariable)
+                  .Append("=<PID>；仅设 1 无效），且仍须过二次校验（无可见窗口 + 启动时间一致 + 归属仍为 Unknown）。");
+            }
+            else
+            {
+                // 零条登记的**两种归因**都覆盖（登记门未命中 **或** `RegisterUnproven` 抛异常导致
+                // **登记写入失败**），并保留「登记文件里可能**已有**历史未证实记录」这一既有记录路径。
+                // **三处零登记文案逐字一致**（Acad 生产 / Zwcad 生产 / `AcadProbe` 探针镜像）；
+                // 未改任何判定条件或清除条件。
+                sb.Append("本次扫描**未新增登记**任何「本方未证实」候选（登记门未命中或登记写入失败）⇒ 不可经 ")
+                  .Append(VendorGuard.KillUnprovenOptInVariable)
+                  .Append(" 自动清除本次扫描到的候选；若登记文件中**已有**未证实记录，仍按其既有精确点名授权规则处置，否则须人工关闭。");
+            }
         }
 
         string text = sb.ToString();

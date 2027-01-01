@@ -442,6 +442,9 @@ internal static class AcadProbe
         else
         {
             sb.Append("当前只读扫描到的本厂商实例（只读，不杀不关）：");
+            // T10 修轮5 F3（探针侧镜像，与生产侧同源收口）：**只在 `RegisterUnproven` 成功后**自增。
+            // **六道登记门、只读扫描 dump、`AppendAudit`、`"acad-probe-unproven:"` 用途串一律不动**。
+            int registered = 0;
             foreach (VendorInstanceInfo info in scan.Instances)
             {
                 sb.Append("[PID=").Append(info.Pid)
@@ -466,12 +469,26 @@ internal static class AcadProbe
                 {
                     VendorInstanceRegistry.RegisterUnproven(
                         VendorProfiles.Acad.ProcessName, info.Pid, info.StartTimeUtc, "acad-probe-unproven:" + reason);
+                    registered++;   // T10 修轮5 F3：**仅**在登记成功后自增
                 }
                 catch { /* 登记失败不抛（降级为不可自动恢复） */ }
             }
-            sb.Append("其中「本方未证实」候选已登记（只读，不杀不关）；清除需**精确点名授权**（设 ")
-              .Append(VendorGuard.KillUnprovenOptInVariable)
-              .Append("=<PID>；仅设 1 无效），且仍须过二次校验（无可见窗口 + 启动时间一致 + 归属仍为 Unknown）。");
+            // T10 修轮5 F3：零条登记时**不得**再写「候选已登记」。`registered > 0` 时**原样**拼既有句子。
+            if (registered > 0)
+            {
+                sb.Append("其中「本方未证实」候选已登记（只读，不杀不关）；清除需**精确点名授权**（设 ")
+                  .Append(VendorGuard.KillUnprovenOptInVariable)
+                  .Append("=<PID>；仅设 1 无效），且仍须过二次校验（无可见窗口 + 启动时间一致 + 归属仍为 Unknown）。");
+            }
+            else
+            {
+                // 零条登记的**两种归因**都覆盖（登记门未命中 **或** `RegisterUnproven` 抛异常导致
+                // **登记写入失败**），并保留「登记文件里可能**已有**历史未证实记录」这一既有记录路径。
+                // **三处零登记文案逐字一致**（Acad 生产 / Zwcad 生产 / 本探针镜像）。
+                sb.Append("本次扫描**未新增登记**任何「本方未证实」候选（登记门未命中或登记写入失败）⇒ 不可经 ")
+                  .Append(VendorGuard.KillUnprovenOptInVariable)
+                  .Append(" 自动清除本次扫描到的候选；若登记文件中**已有**未证实记录，仍按其既有精确点名授权规则处置，否则须人工关闭。");
+            }
         }
 
         string text = sb.ToString();

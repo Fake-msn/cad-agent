@@ -894,9 +894,13 @@ public sealed partial class AcadRuntime : ICadRuntime
             }
             else
             {
-                sb.Append("本次扫描**未登记**任何「本方未证实」候选（登记门未命中）⇒ 不可经 ")
+                // T10 修轮5 F4：零条登记的**两种归因**都要覆盖（登记门未命中 **或** `RegisterUnproven`
+                // 抛异常导致**登记写入失败**），并保留「登记文件里可能**已有**历史未证实记录」这一既有
+                // 记录路径（不写成「设了就能清」）。**三处零登记文案逐字一致**
+                // （Acad 生产 / Zwcad 生产 / `AcadProbe` 探针镜像）；未改任何判定条件或清除条件。
+                sb.Append("本次扫描**未新增登记**任何「本方未证实」候选（登记门未命中或登记写入失败）⇒ 不可经 ")
                   .Append(VendorGuard.KillUnprovenOptInVariable)
-                  .Append(" 自动清除，须人工关闭。");
+                  .Append(" 自动清除本次扫描到的候选；若登记文件中**已有**未证实记录，仍按其既有精确点名授权规则处置，否则须人工关闭。");
             }
         }
 
@@ -1612,17 +1616,26 @@ public sealed partial class AcadRuntime : ICadRuntime
     /// `RetryBusy(() => { _doc?.Close(false); })` 在它**之前**——`Close` 忙拒绝耗尽会**在复位前抛出**
     /// （`catch ... when (!IsBusyRejection(ex))` 只吞非忙异常），上一决策的陈旧拒绝 / 陈旧手上 PID
     /// 会原样残留，并可能被 `BuildQuitRefusedReport` 当作**同一次决策**配对使用。
-    /// 现把复位**前移到方法入口、`Run(...)` 之前**（与 `Dispose` 入口 `:3255-3262` 同款），
+    /// 现把复位**前移到方法入口、`Run(...)` 之前**（与 `Dispose` 方法入口的复位同款），
     /// 消除「复位在可能抛出的调用之后」这一形态。</para>
-    /// <para>**当次拒绝不丢失**：同一次 `Restart` 内 `CanQuitOwnApp` 仍会在 `Run(...)` 里把**当次**
-    /// 拒绝写回 `OwnInstanceQuitRefusal`（顺序未变）；`CanQuitOwnApp` 自身入口也会复位
-    /// `LastEndDisclosure` / `_lastInHandInstancePid`。**未新增任何生产缝、未改任何判定条件。**</para>
+    /// <para><b>T10 修轮5 F2</b>：入口复位**同时纳入** <see cref="LastEndDisclosure"/>
+    /// （条件⑤披露）——它此前只在 <see cref="CanQuitOwnApp"/> 入口复位，落在可能抛出的
+    /// `RetryBusy(_doc?.Close(false))` **之后**，故忙拒绝耗尽时上一决策的披露会残留。</para>
+    /// <para>**当次拒绝 / 当次披露不丢失**：同一次 `Restart` 内 `CanQuitOwnApp` 仍会在 `Run(...)` 里把
+    /// **当次**拒绝写回 `OwnInstanceQuitRefusal`（顺序未变）；`CanQuitOwnApp` 自身入口也会复位
+    /// `LastEndDisclosure` / `_lastInHandInstancePid`，命中条件⑤时 `AllowEndWithoutConfirmation`
+    /// 仍会把**当次**披露写回 `LastEndDisclosure`。**未新增任何生产缝、未改任何判定条件。**</para>
     /// </summary>
     public void Restart()
     {
         // T10 修轮4 N-4：决策入口先复位（**在 `Run(...)` 之前**）——陈旧值不得跨决策配对。
         OwnInstanceQuitRefusal = null;
         _lastInHandInstancePid = null;
+        // T10 修轮5 F2：`LastEndDisclosure`（条件⑤披露）此前只在 `CanQuitOwnApp` 入口复位；
+        // 若在到达它之前抛出（`RetryBusy(_doc?.Close(false))` 忙拒绝耗尽），上一决策的条件⑤披露
+        // 会原样残留。入口一并复位（方向＝少披露陈旧值；**当次**披露由同一次决策内的
+        // `CanQuitOwnApp` → `AllowEndWithoutConfirmation` 写回，不会丢失）。
+        LastEndDisclosure = null;
         Run(() =>
         {
             // 先关文档再 Quit：带开文档 Quit 会被判异常终止→下次启动弹 CUIX 修复对话框（根因 a）。
@@ -3159,9 +3172,13 @@ public sealed partial class AcadRuntime : ICadRuntime
     /// <para><b>T10 修轮4 N-2</b>：① 启动时间文案改用既有 <see cref="StartTimeText"/>（与修轮3 C 同步）；
     /// ② 点名指引**保留** <see cref="VendorGuard.KillUnprovenOptInVariable"/>（不删、不弱化），
     /// 但在其旁**追加如实 caveat + 正确变量** <see cref="VendorGuard.KillOptInVariable"/>：
-    /// 本路径的 PID 全部来自本方**已证实**启动登记（`RegisterLaunchedInstance` / `RegisterOwnInstance`
-    /// 两处填充点都走 `VendorInstanceRegistry.Register`），「未证实」变量对它**不生效**。
+    /// 「未证实」变量对本路径的 PID **不生效**（清除门要求 `Ownership==Unknown` ∧ `record.Unproven`）。
     /// **不新增任何清除能力、不改任何判定/清除条件。**</para>
+    /// <para><b>T10 修轮5 F1（前提句精度）</b>：本方法的 `own` 集合＝`_registeredPids` ∪
+    /// {本方 `/p` 启动句柄 PID}，而 `RegisterLaunchedInstance` 在 PID 不可判定 / 快照失败 /
+    /// PID 已在快照 / 启动时间不可读 / 他方存活记录 / `Register` 抛异常时**一律不登记**
+    /// ⇒ 该集合**可能含无磁盘记录的 PID**，故前提句**不得**写成「PID 全部来自已证实启动登记」
+    /// 这一在未登记形态下为假的绝对断言。</para>
     /// </summary>
     private string BuildNotStoppedReport(IEnumerable<int> ownPids)
     {
@@ -3190,11 +3207,15 @@ public sealed partial class AcadRuntime : ICadRuntime
               .Append("（精确点名；仅设 1 无效）后重跑，或人工关闭；")
               // T10 修轮4 N-2②：**保留**上面的既有指引（不删、不弱化），在其旁追加如实 caveat。
               // 事实（控制器已核实）：本方法的 PID 集合＝`_registeredPids` ∪ {本方 /p 启动句柄 PID}，
-              // 两处填充点（`RegisterLaunchedInstance` / `RegisterOwnInstance`）都走
+              // 两处填充点（`RegisterLaunchedInstance` / `RegisterOwnInstance`）**在成功时**都走
               // `VendorInstanceRegistry.Register(...)`（**已证实**记录）；
               // `CADAGENT_ALLOW_KILL_UNPROVEN_INSTANCE` 的清除门要求 `Ownership==Unknown` ∧ `record.Unproven`
               // ⇒ 该变量对本路径的 PID **不生效**。**不得**写成「设了就能清」，**不新增任何清除能力**。
-              .Append("**注意**：本路径的 PID 来自本方**已证实**启动登记 ⇒ 上述「未证实」变量对它**不生效**")
+              // T10 修轮5 F1：前提句**精度订正**——`RegisterLaunchedInstance` 在 PID 不可判定 / 快照失败 /
+              // PID 已在快照 / 启动时间不可读 / 他方存活记录 / `Register` 抛异常时**一律不登记**，
+              // 而本方法仍会把本方启动句柄 PID 放进 `own` ⇒ 该 PID **可能没有磁盘记录**。
+              // 措辞据此改为在「未登记 / 登记写入失败」形态下同样成立；**未新增任何清除能力**。
+              .Append("**注意**：本路径的 PID 来自本方启动句柄 / 已证实启动登记（**若该 PID 的登记写入失败或未登记，则记录缺失**）⇒ 上述「未证实」变量对它**不生效**")
               .Append("（清除门要求 Ownership==Unknown ∧ record.Unproven）；")
               .Append("若下次启动时该 PID **仍被分类为 Own**，须设 ").Append(VendorGuard.KillOptInVariable)
               .Append("=1 才可能代为清除，且**仍须过二次校验**（PID + 启动时间 + 无可见窗口 + 归属 Own 全部一致）；")
@@ -3295,7 +3316,9 @@ public sealed partial class AcadRuntime : ICadRuntime
               // 在**既有指引之后追加**（既有如实约束一个字未弱化）；**不新增任何清除能力**。
               .Append("；**注意**：须据登记文件确认目标 PID **以及该记录是未证实还是已证实**：")
               .Append("**未证实** → 设 ").Append(VendorGuard.KillUnprovenOptInVariable)
-              .Append("=<该精确 PID>（仅设 1 无效）；")
+              // T10 修轮5 F5：与 Own 分支对称——未证实分支此前只写「仅设 1 无效」，未写**二次校验**前提。
+              // 在既有指引**之后追加**（既有如实约束一个字未弱化）；**不新增任何清除能力**、不改任何清除条件。
+              .Append("=<该精确 PID>（仅设 1 无效）（仍须过二次校验：无可见窗口 + 启动时间一致 + 归属仍为 Unknown）；")
               .Append("**已证实且下次仍分类为 Own** → 设 ").Append(VendorGuard.KillOptInVariable)
               .Append("=1（仍须过二次校验）；两者都不满足 → 须人工关闭]");
         }
@@ -3323,6 +3346,11 @@ public sealed partial class AcadRuntime : ICadRuntime
         // **不会**因此丢失当次拒绝原文。
         OwnInstanceQuitRefusal = null;
         _lastInHandInstancePid = null;
+        // T10 修轮5 F2：`LastEndDisclosure`（条件⑤披露）此前只在 `CanQuitOwnApp` 入口复位；
+        // 若在到达它之前抛出（`PreDisposeFaultInjector` / `RetryBusy(_doc?.Close(false))` 忙拒绝耗尽），
+        // 上一决策的条件⑤披露会原样残留。入口一并复位（与 `Restart` 入口同款）；
+        // **当次**披露仍由同一次 `Dispose` 内 `CanQuitOwnApp` → `AllowEndWithoutConfirmation` 写回。
+        LastEndDisclosure = null;
         // T9 复审第二轮 N-5：**测试故障注入缝**（生产恒 null，不改变任何生产路径）——
         // 用于钉住「Dispose 抛出时调用方（TchLiveVerifier.AcadLiveSession）不得假称已停止」。
         PreDisposeFaultInjector?.Invoke();

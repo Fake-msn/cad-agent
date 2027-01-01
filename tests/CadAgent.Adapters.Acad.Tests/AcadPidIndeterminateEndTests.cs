@@ -411,7 +411,16 @@ public class AcadPidIndeterminateEndTests : IDisposable
         // `Snap(CandidatePid, …)`），故报告里除 7777 外**不得**出现任何正整数 PID——
         // 防「可动作点名 PID」借披露事实混入。**已核**：登记文件路径（`cadagent-t10f1-pid-<guid>`，
         // 小写 `pid-` 且无 `=`）、`用途="不可读"`、`StartTimeText` 文案均不产生 `PID=<数字>`。
-        Assert.DoesNotMatch(@"PID=(?!7777)[1-9]\d*", report);
+        // T10 修轮5 F8：原 `(?!7777)` 是**前缀**排除（`PID=77771` 不会被捕获）→ 加 `\b`
+        // 使其只排除「恰为 7777」的 PID；断言**只变强**（排除范围收窄）。
+        Assert.DoesNotMatch(@"PID=(?!7777\b)[1-9]\d*", report);
+
+        // ⑤ T10 修轮5 F6（本用例的真实形态**恰好走零条登记分支**：候选 PID 已在 `_registeredPids`
+        // ⇒ 命中 `BuildQuitRefusal` 的 `_registeredPids.Contains` 门 `continue`）：
+        // 拒绝原文尾部必须如实写「本次扫描**未新增登记**任何…」，**绝不得**再写「候选已登记」。
+        // 对 BASE `10e537c` **必红**（BASE 该分支写的是「本次扫描**未登记**任何」/ 修轮 3 之前写「候选已登记」）。
+        Assert.Contains("本次扫描**未新增登记**任何", report, StringComparison.Ordinal);
+        Assert.DoesNotContain("候选已登记", report, StringComparison.Ordinal);
     }
 
     // ================= T10 修轮3 B：登记文件路径推导失败 ⇒ Dispose 绝不抛 =================
@@ -536,5 +545,86 @@ public class AcadPidIndeterminateEndTests : IDisposable
         app.RejectCloseAsBusy = false;
         try { rt.Dispose(); } catch { /* 清理 best-effort：断言已完成 */ }
         _ = app;
+    }
+
+    // ================= T10 修轮5 F2：`LastEndDisclosure` 也必须纳入入口复位 =================
+
+    /// <summary>
+    /// T10 修轮5 F2：`LastEndDisclosure`（条件⑤披露）此前**只在** <c>CanQuitOwnApp</c> 入口复位；
+    /// 若在到达它之前抛出（<c>Dispose</c> 的 <c>PreDisposeFaultInjector</c> / <c>Restart</c> 的
+    /// <c>RetryBusy(_doc?.Close(false))</c> 忙拒绝耗尽），上一决策的披露会原样残留。
+    /// 入口复位后必须为 null；**当次**披露不因此丢失（同一次决策内 <c>CanQuitOwnApp</c> →
+    /// <c>AllowEndWithoutConfirmation</c> 仍会写回）。**零 CAD / 零 COM / 零进程 / 零窗口。**
+    /// </summary>
+    [Fact]
+    public void StaleEndDisclosure_IsClearedAtDisposeEntry_BeforePreDisposeFaultInjector()
+    {
+        (AcadRuntime rt, QuitRecordingApp app) = ActivatedOwnInstance();
+
+        // ---- 决策①（Restart）：条件⑤命中（他方存活任务登记过同一实例）⇒ 必须披露 ----
+        VendorLaunchRecord ours = Assert.Single(VendorInstanceRegistry.Read("acad"));
+        var foreign = new VendorLaunchRecord(OwnPid, Start, "other-live-task", DateTime.UtcNow, 999)
+        {
+            Unproven = false,
+            LaunchedByProcess = true,
+            OwnerStartTimeUtc = DateTime.UtcNow.AddHours(-3),
+        };
+        WriteRecords(ours, foreign);
+        VendorGuard.ProcessAlive = pid => pid == 999;
+
+        rt.Restart();
+        Assert.NotNull(rt.LastEndDisclosure);                 // **当次**披露未被入口复位吃掉
+
+        // ---- 决策②（Dispose）：在 `CanQuitOwnApp` **之前**抛出 ----
+        AcadRuntime.PreDisposeFaultInjector = () => throw new InvalidOperationException("Dispose 故障注入（测试）");
+        Assert.Throws<InvalidOperationException>(() => rt.Dispose());
+
+        Assert.Null(rt.LastEndDisclosure);                    // 陈旧披露**不得**跨决策残留（对 BASE 必红）
+        _ = app;
+    }
+
+    [Fact]
+    public void StaleEndDisclosure_IsClearedAtRestartEntry_BeforeAnyThrowingCall()
+    {
+        // 与上一条同源，但走 `Restart()` 入口：忙拒绝耗尽在**旧复位点之前**抛出。
+        // **全程零 CAD / 零 COM / 零进程 / 零窗口**：忙拒绝由 fake 文档注入，`ProcessLauncher` 不参与。
+        var app = new BusyCloseApp();
+        bool activated = false;
+        AcadRuntime.ProgIdResolver = _ => typeof(object);
+        AcadRuntime.CreateComInstance = _ => { activated = true; return app; };
+        VendorGuard.ProcessNames = () => activated ? new[] { "acad" } : Array.Empty<string>();
+        VendorGuard.InstanceEnumerator = _ => activated
+            ? new[] { Snap(OwnPid) }
+            : Array.Empty<VendorProcessSnapshot>();
+        AcadRuntime.StartupRetryAttempts = 2;                     // 有界：2 次后耗尽上抛
+        AcadRuntime.StartupRetryDelay = TimeSpan.FromMilliseconds(10);
+
+        var rt = new AcadRuntime();
+        rt.Open("fake.dwg");
+
+        // ---- 决策①（Restart）：条件⑤命中 ⇒ 必须披露 ----
+        VendorLaunchRecord ours = Assert.Single(VendorInstanceRegistry.Read("acad"));
+        var foreign = new VendorLaunchRecord(OwnPid, Start, "other-live-task", DateTime.UtcNow, 999)
+        {
+            Unproven = false,
+            LaunchedByProcess = true,
+            OwnerStartTimeUtc = DateTime.UtcNow.AddHours(-3),
+        };
+        WriteRecords(ours, foreign);
+        VendorGuard.ProcessAlive = pid => pid == 999;
+
+        rt.Restart();
+        Assert.NotNull(rt.LastEndDisclosure);                     // **当次**披露未被入口复位吃掉
+
+        // ---- 决策②（Restart）：重新打开文档并令其 `Close` 抛忙拒绝 ⇒ 在 `CanQuitOwnApp` 之前抛出 ----
+        VendorGuard.ProcessNames = () => Array.Empty<string>();   // 守卫快路径：不枚举、不拉起任何进程
+        rt.Open("fake.dwg");
+        app.RejectCloseAsBusy = true;
+
+        Assert.Throws<COMException>(() => rt.Restart());
+        Assert.Null(rt.LastEndDisclosure);                        // 陈旧披露**不得**跨决策残留（对 BASE 必红）
+
+        app.RejectCloseAsBusy = false;
+        try { rt.Dispose(); } catch { /* 清理 best-effort：断言已完成 */ }
     }
 }
