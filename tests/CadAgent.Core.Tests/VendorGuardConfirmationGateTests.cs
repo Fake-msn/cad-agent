@@ -22,6 +22,7 @@ public class VendorGuardConfirmationGateTests : IDisposable
         VendorInstanceOwnershipClassifier.RecordsReader;
     private readonly Func<string> _origRegistryPath = VendorInstanceRegistry.PathProvider;
     private readonly TimeSpan _origGuardWait = VendorGuard.GuardWait;
+    private readonly TimeSpan _origClearSettle = VendorGuard.ClearSettleWait;
     private readonly string _registryDir;
     private readonly List<int> _killed = new();
 
@@ -36,6 +37,7 @@ public class VendorGuardConfirmationGateTests : IDisposable
         VendorGuard.CurrentProcessId = () => 42;
         VendorGuard.ProcessAlive = _ => false;
         VendorGuard.GuardWait = TimeSpan.FromMilliseconds(60);
+        VendorGuard.ClearSettleWait = TimeSpan.FromMilliseconds(100);   // N-k：沉降上界收小（本类「进程仍在」用例会走满）
         VendorGuard.KillOwnInstance = _killed.Add;
     }
 
@@ -50,6 +52,7 @@ public class VendorGuardConfirmationGateTests : IDisposable
         VendorInstanceOwnershipClassifier.RecordsReader = _origRecords;
         VendorInstanceRegistry.PathProvider = _origRegistryPath;
         VendorGuard.GuardWait = _origGuardWait;
+        VendorGuard.ClearSettleWait = _origClearSettle;
         try { if (Directory.Exists(_registryDir)) Directory.Delete(_registryDir, recursive: true); } catch { /* 清理失败不影响用例 */ }
     }
 

@@ -15,6 +15,7 @@ public class VendorUnprovenResidueTests : IDisposable
     private readonly Func<string[]> _origNames = VendorGuard.ProcessNames;
     private readonly TimeSpan _origWait = VendorGuard.GuardWait;
     private readonly TimeSpan _origPoll = VendorGuard.PollInterval;
+    private readonly TimeSpan _origClearSettle = VendorGuard.ClearSettleWait;
     private readonly Func<string, VendorProcessSnapshot[]> _origEnumerator = VendorGuard.InstanceEnumerator;
     private readonly Func<int, bool> _origAlive = VendorGuard.ProcessAlive;
     private readonly Func<int> _origCurrentPid = VendorGuard.CurrentProcessId;
@@ -33,6 +34,7 @@ public class VendorUnprovenResidueTests : IDisposable
         _registryDir = Path.Combine(Path.GetTempPath(), $"cadagent-t9r2-unproven-{Guid.NewGuid():N}");
         VendorInstanceRegistry.PathProvider = () => _registryDir;
         VendorGuard.PollInterval = TimeSpan.FromMilliseconds(20);
+        VendorGuard.ClearSettleWait = TimeSpan.FromMilliseconds(300);   // N-k：沉降上界压到毫秒级
         VendorGuard.GuardWait = TimeSpan.FromMilliseconds(120);
         VendorGuard.CurrentProcessId = () => 42;
         VendorGuard.ProcessAlive = _ => false;
@@ -46,6 +48,7 @@ public class VendorUnprovenResidueTests : IDisposable
         VendorGuard.ProcessNames = _origNames;
         VendorGuard.GuardWait = _origWait;
         VendorGuard.PollInterval = _origPoll;
+        VendorGuard.ClearSettleWait = _origClearSettle;
         VendorGuard.InstanceEnumerator = _origEnumerator;
         VendorGuard.ProcessAlive = _origAlive;
         VendorGuard.CurrentProcessId = _origCurrentPid;
@@ -311,5 +314,74 @@ public class VendorUnprovenResidueTests : IDisposable
         var prop = typeof(VendorGuard).GetProperty(nameof(VendorGuard.ClearedInstanceCount));
         Assert.NotNull(prop);
         Assert.Null(prop!.SetMethod);
+    }
+
+    // ================= N-k（2027-01-02）：清除后退出窗口沉降 =================
+
+    [Fact]
+    public void N3_Unproven_Clears_EnumerationLingersWithinSettleWait_Proceeds()
+    {
+        // N-k：清除已发出，但进程仍在退出中（表项残留 ~0.5s 实测）→ 有界沉降等待内消失
+        // ⇒ 必须放行，不得误报「已发出清除但进程仍在」。
+        var killed = new List<int>();
+        VendorGuard.KillOwnInstance = killed.Add;
+        VendorGuard.ProcessNames = () => new[] { "acad" };
+        VendorInstanceOwnershipClassifier.RecordsReader = _ => new[] { UnprovenRecord(2852) };
+        VendorGuard.UnprovenKillAuthorized = _ => true;
+        int scans = 0;
+        VendorGuard.InstanceEnumerator = _ =>
+        {
+            scans++;
+            // 1=初次判定 2=二次校验 3=等待后首扫（仍在退出中） 4=沉降首轮（仍在） 5=已消失
+            return scans <= 4 ? new[] { Snap(2852) } : Array.Empty<VendorProcessSnapshot>();
+        };
+        VendorGuard.GuardWait = TimeSpan.FromSeconds(5);
+
+        VendorGuard.EnsureNoForeignInstance(VendorProfiles.Acad);
+
+        Assert.Equal(new[] { 2852 }, killed);
+        Assert.True(scans >= 6, $"沉降须等到枚举消失，实测扫描 {scans} 次");
+    }
+
+    [Fact]
+    public void N3_Unproven_Clears_StillPresentBeyondSettleWait_ReportsNotStopped()
+    {
+        // 上界语义：沉降到上界仍见该 PID ⇒ 必须如实报「未能停止」（不得被沉降掩盖）。
+        var killed = new List<int>();
+        VendorGuard.KillOwnInstance = killed.Add;
+        VendorGuard.ProcessNames = () => new[] { "acad" };
+        VendorGuard.InstanceEnumerator = _ => new[] { Snap(2852) };
+        VendorInstanceOwnershipClassifier.RecordsReader = _ => new[] { UnprovenRecord(2852) };
+        VendorGuard.UnprovenKillAuthorized = _ => true;
+
+        var ex = Assert.Throws<CadRuntimeException>(() => VendorGuard.EnsureNoForeignInstance(VendorProfiles.Acad));
+
+        Assert.Equal(new[] { 2852 }, killed);
+        Assert.Contains("未能停止", ex.Message);
+    }
+
+    // ================= N-l（2027-01-02）：未证实清除路径补审计行 =================
+
+    [Fact]
+    public void N3_Unproven_Clear_WritesAuditLine()
+    {
+        var killed = new List<int>();
+        VendorGuard.KillOwnInstance = killed.Add;
+        VendorGuard.ProcessNames = () => new[] { "acad" };
+        VendorInstanceOwnershipClassifier.RecordsReader = _ => new[] { UnprovenRecord(2852) };
+        VendorGuard.UnprovenKillAuthorized = _ => true;
+        int scans = 0;
+        VendorGuard.InstanceEnumerator = _ =>
+        {
+            scans++;
+            return scans <= 2 ? new[] { Snap(2852) } : Array.Empty<VendorProcessSnapshot>();
+        };
+        VendorGuard.GuardWait = TimeSpan.FromSeconds(5);
+
+        VendorGuard.EnsureNoForeignInstance(VendorProfiles.Acad);
+
+        string audit = File.ReadAllText(VendorInstanceRegistry.FilePathFor("acad") + "-audit.log");
+        Assert.Contains("cleared-unproven", audit, StringComparison.Ordinal);
+        Assert.Contains("PID=2852", audit, StringComparison.Ordinal);
     }
 }

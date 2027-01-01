@@ -17,6 +17,7 @@ public class VendorGuardOwnershipTests : IDisposable
     private readonly TimeSpan _origWait = VendorGuard.GuardWait;
     private readonly TimeSpan _origExit = VendorGuard.ExitWait;
     private readonly TimeSpan _origPoll = VendorGuard.PollInterval;
+    private readonly TimeSpan _origClearSettle = VendorGuard.ClearSettleWait;
     private readonly Func<string, VendorProcessSnapshot[]> _origEnumerator = VendorGuard.InstanceEnumerator;
     private readonly Func<int, bool> _origAlive = VendorGuard.ProcessAlive;
     private readonly Func<int> _origCurrentPid = VendorGuard.CurrentProcessId;
@@ -32,6 +33,7 @@ public class VendorGuardOwnershipTests : IDisposable
         _registryDir = Path.Combine(Path.GetTempPath(), $"cadagent-t9-guard-{Guid.NewGuid():N}");
         VendorInstanceRegistry.PathProvider = () => _registryDir;
         VendorGuard.PollInterval = TimeSpan.FromMilliseconds(20);
+        VendorGuard.ClearSettleWait = TimeSpan.FromMilliseconds(100);   // N-k：沉降上界压到毫秒级
         VendorGuard.CurrentProcessId = () => 42;
         VendorGuard.ProcessAlive = _ => false;
         VendorInstanceOwnershipClassifier.RecordsReader = _ => Array.Empty<VendorLaunchRecord>();
@@ -43,6 +45,7 @@ public class VendorGuardOwnershipTests : IDisposable
         VendorGuard.GuardWait = _origWait;
         VendorGuard.ExitWait = _origExit;
         VendorGuard.PollInterval = _origPoll;
+        VendorGuard.ClearSettleWait = _origClearSettle;
         VendorGuard.InstanceEnumerator = _origEnumerator;
         VendorGuard.ProcessAlive = _origAlive;
         VendorGuard.CurrentProcessId = _origCurrentPid;
@@ -291,5 +294,85 @@ public class VendorGuardOwnershipTests : IDisposable
         VendorGuard.ProcessNames = () => new[] { "ZWCAD" };
         VendorGuard.InstanceEnumerator = _ => throw new InvalidOperationException("异厂商进程不得做详情枚举");
         VendorGuard.EnsureNoForeignInstance(VendorProfiles.Acad);
+    }
+
+    // ---- N-k（2027-01-02）：清除后退出窗口沉降 ----
+
+    [Fact]
+    public void Own_Clears_EnumerationLingersWithinSettleWait_Proceeds()
+    {
+        // 清除已发出但进程仍在退出中（表项残留 ~0.5s）→ 有界沉降等待内消失 ⇒ 必须放行，不得误报未停止。
+        var killed = new List<int>();
+        VendorGuard.KillOwnInstance = killed.Add;
+        VendorGuard.KillOwnInstancesEnabled = true;
+        int scans = 0;
+        VendorGuard.ProcessNames = () => new[] { "acad" };
+        VendorGuard.InstanceEnumerator = _ =>
+        {
+            scans++;
+            // 1=初次判定 2=二次校验 3=等待后首扫（仍在退出中） 4=沉降首轮（仍在） 5=已消失
+            return scans <= 4 ? new[] { Snap(2852) } : Array.Empty<VendorProcessSnapshot>();
+        };
+        VendorInstanceOwnershipClassifier.RecordsReader = _ =>
+            new[] { new VendorLaunchRecord(2852, Start, "acad-com", DateTime.UtcNow, OwnerProcessId: 999) };
+        VendorGuard.GuardWait = TimeSpan.FromSeconds(5);
+
+        VendorGuard.EnsureNoForeignInstance(VendorProfiles.Acad);
+
+        Assert.Equal(new[] { 2852 }, killed);
+        Assert.True(scans >= 6, $"沉降须等到枚举消失，实测扫描 {scans} 次");
+    }
+
+    // ---- N-l（2027-01-02）：Own 清除路径补审计行 ----
+
+    [Fact]
+    public void Own_Clear_WritesAuditLine()
+    {
+        var killed = new List<int>();
+        VendorGuard.KillOwnInstance = killed.Add;
+        VendorGuard.KillOwnInstancesEnabled = true;
+        int scans = 0;
+        VendorGuard.ProcessNames = () => new[] { "acad" };
+        VendorGuard.InstanceEnumerator = _ =>
+        {
+            scans++;
+            return scans <= 2 ? new[] { Snap(2852) } : Array.Empty<VendorProcessSnapshot>();
+        };
+        VendorInstanceOwnershipClassifier.RecordsReader = _ =>
+            new[] { new VendorLaunchRecord(2852, Start, "acad-com", DateTime.UtcNow, OwnerProcessId: 999) };
+        VendorGuard.GuardWait = TimeSpan.FromSeconds(5);
+
+        VendorGuard.EnsureNoForeignInstance(VendorProfiles.Acad);
+
+        string audit = File.ReadAllText(VendorInstanceRegistry.FilePathFor("acad") + "-audit.log");
+        Assert.Contains("cleared-own", audit, StringComparison.Ordinal);
+        Assert.Contains("PID=2852", audit, StringComparison.Ordinal);
+    }
+
+    // ---- 复审 Minor-2（2027-01-02）：二次校验发现已自行退出（未发出 kill）⇒ 不得写 cleared-* 审计 ----
+
+    [Fact]
+    public void Own_AlreadyExitedBeforeDoubleCheck_DoesNotWriteClearAudit()
+    {
+        var killed = new List<int>();
+        VendorGuard.KillOwnInstance = killed.Add;
+        VendorGuard.KillOwnInstancesEnabled = true;
+        int scans = 0;
+        VendorGuard.ProcessNames = () => new[] { "acad" };
+        VendorGuard.InstanceEnumerator = _ =>
+        {
+            scans++;
+            // 1=初次判定（在场） 2=二次校验（已自行退出 → now==null → 不 kill、不写审计） 3=主循环（空 → 放行）
+            return scans == 1 ? new[] { Snap(2852) } : Array.Empty<VendorProcessSnapshot>();
+        };
+        VendorInstanceOwnershipClassifier.RecordsReader = _ =>
+            new[] { new VendorLaunchRecord(2852, Start, "acad-com", DateTime.UtcNow, OwnerProcessId: 999) };
+        VendorGuard.GuardWait = TimeSpan.FromSeconds(5);
+
+        VendorGuard.EnsureNoForeignInstance(VendorProfiles.Acad);
+
+        Assert.Empty(killed);
+        string auditPath = VendorInstanceRegistry.FilePathFor("acad") + "-audit.log";
+        Assert.False(File.Exists(auditPath), "未发出 kill 时不得写 cleared-* 审计");
     }
 }

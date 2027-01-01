@@ -33,6 +33,13 @@ public static class VendorGuard
     internal static TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
 
     /// <summary>
+    /// 清除后**退出窗口**沉降等待的上界（N-k，2027-01-02）。真机实测：进程终结后进程表项仍残留
+    /// ~0.5s（枚举仍可见），清除后立即重扫会误报「已发出清除但进程仍在」。以本值为上界、
+    /// <see cref="PollInterval"/> 为步进轮询枚举直到该 PID 消失；上界内仍见才如实报「未能停止」。
+    /// </summary>
+    internal static TimeSpan ClearSettleWait = TimeSpan.FromSeconds(3);
+
+    /// <summary>
     /// 只读实例详情枚举缝（默认真实进程枚举）。**只读**：不启动、不附着、不关闭、不杀死任何进程。
     /// </summary>
     internal static Func<string, VendorProcessSnapshot[]> InstanceEnumerator = DefaultInstanceEnumerator;
@@ -289,8 +296,15 @@ public static class VendorGuard
                 if (!KillOwnInstancesEnabled)
                     throw new CadRuntimeException(OwnNotAuthorizedMessage(profile, own));
                 if (cleared.Contains(own.Pid))
+                {
+                    // N-k（2027-01-02）：清除已发出，进程可能仍在退出中（表项残留 ~0.5s 实测）——
+                    // 有界沉降等待后再判；上界内仍见才如实报「未能停止」。
+                    // 复审 Minor-1：沉降受总预算约束（超 GuardWait 不再沉降，直接如实报未停止）——
+                    // 防枚举在「消失/重现」间抖动时反复沉降、循环次数无上界。
+                    if (DateTime.UtcNow < deadline && WaitEnumerationGone(profile, own.Pid)) continue;   // 已消失 → 回主循环
                     throw new CadRuntimeException(OwnNotStoppedMessage(profile, own));
-                if (!TryClearOwnInstance(profile, own, out string? refusal))
+                }
+                if (!TryClearOwnInstance(profile, own, out string? refusal, out bool killIssued))
                 {
                     // 二次校验不符（窗口已出现 / 启动时间变了 / 归属变了）→ **不清除**，
                     // 回到主循环按最新归属处置（下一轮会如实报用户会话或继续轮询）。
@@ -300,7 +314,9 @@ public static class VendorGuard
                     continue;
                 }
                 cleared.Add(own.Pid);
-                continue;   // 清除后复核：仍存在则由 cleared 集合拦成「未能停止」
+                // 复审 Minor-2：只有真的发出 kill 才写审计（二次校验发现已自行退出 → now==null → 未 kill，不得记 cleared-*）。
+                if (killIssued) AppendClearAudit(profile.ProcessName, "cleared-own", own.Pid, "own-residue");
+                continue;   // 清除后复核：仍存在则由 cleared 集合拦成「未能停止」（含 N-k 沉降等待）
             }
 
             // T9 复审第二轮 N-3：**本方未证实**残留（上一轮退出归属守卫拒绝 Quit 时登记）。
@@ -314,8 +330,12 @@ public static class VendorGuard
                 if (!UnprovenKillAuthorized(unproven.Pid))
                     throw new CadRuntimeException(UnprovenNotAuthorizedMessage(profile, unproven, record));
                 if (clearedUnproven.Contains(unproven.Pid))
+                {
+                    // N-k：同一退出窗口沉降；复审 Minor-1：同上受 GuardWait 总预算约束。
+                    if (DateTime.UtcNow < deadline && WaitEnumerationGone(profile, unproven.Pid)) continue;
                     throw new CadRuntimeException(UnprovenNotStoppedMessage(profile, unproven));
-                if (!TryClearUnprovenInstance(profile, unproven, record, out string? unprovenRefusal))
+                }
+                if (!TryClearUnprovenInstance(profile, unproven, record, out string? unprovenRefusal, out bool killIssued))
                 {
                     if (DateTime.UtcNow >= deadline)
                         throw new CadRuntimeException(
@@ -324,6 +344,9 @@ public static class VendorGuard
                     continue;
                 }
                 clearedUnproven.Add(unproven.Pid);
+                // N-l（2027-01-02）：该路径此前无审计行（④ 实测 auditFileExists=False）——仅在真的发出 kill 时补一条
+                //（复审 Minor-2：二次校验发现已自行退出 ⇒ 未 kill，不得记 cleared-*）。
+                if (killIssued) AppendClearAudit(profile.ProcessName, "cleared-unproven", unproven.Pid, "unproven-residue");
                 continue;
             }
 
@@ -338,9 +361,10 @@ public static class VendorGuard
     /// 清除本工具残留实例（**二次校验**：重新只读枚举，PID + 启动时间 + 无可见窗口 + 归属 Own
     /// 全部一致才动手）。返回 false 时 <paramref name="refusal"/> 写明拒绝原因。
     /// </summary>
-    private static bool TryClearOwnInstance(VendorProfile profile, VendorInstanceInfo first, out string? refusal)
+    private static bool TryClearOwnInstance(VendorProfile profile, VendorInstanceInfo first, out string? refusal, out bool killIssued)
     {
         refusal = null;
+        killIssued = false;
         VendorInstanceScan rescan = ScanInstances(profile);
         if (rescan.EnumerationFailed)
         {
@@ -371,6 +395,7 @@ public static class VendorGuard
         }
 
         KillOwnInstance(now.Pid);
+        killIssued = true;
         System.Threading.Interlocked.Increment(ref _clearedCount);   // N-7 只读观测
         return true;
     }
@@ -390,9 +415,10 @@ public static class VendorGuard
     /// </list>
     /// </summary>
     private static bool TryClearUnprovenInstance(
-        VendorProfile profile, VendorInstanceInfo first, VendorLaunchRecord record, out string? refusal)
+        VendorProfile profile, VendorInstanceInfo first, VendorLaunchRecord record, out string? refusal, out bool killIssued)
     {
         refusal = null;
+        killIssued = false;
         VendorInstanceScan rescan = ScanInstances(profile);
         if (rescan.EnumerationFailed)
         {
@@ -465,8 +491,44 @@ public static class VendorGuard
         }
 
         KillOwnInstance(now.Pid);
+        killIssued = true;
         System.Threading.Interlocked.Increment(ref _clearedCount);   // N-7 只读观测
         return true;
+    }
+
+    /// <summary>
+    /// <b>N-k（2027-01-02）</b>：清除后**退出窗口**的有界沉降等待（只读）。
+    /// <para>真机实测：进程终结后进程表项仍残留 ~0.5s（枚举仍可见），清除后立即重扫会误报
+    /// 「已发出清除但进程仍在」。以 <see cref="ClearSettleWait"/> 为上界、<see cref="PollInterval"/>
+    /// 为步进轮询枚举，直到该 PID 不再出现（返回 true）或到达上界（返回 false）。
+    /// <c>EnumerationFailed</c>/异常一律按「仍见」fail-closed，直至上界。</para>
+    /// <para>**只读**：仅调用只读扫描；不新增任何清除/杀死能力。</para>
+    /// </summary>
+    private static bool WaitEnumerationGone(VendorProfile profile, int pid)
+    {
+        var sw = Stopwatch.StartNew();
+        while (true)
+        {
+            bool stillSeen;
+            try
+            {
+                VendorInstanceScan scan = ScanInstances(profile);
+                stillSeen = scan.EnumerationFailed || scan.Instances.Any(i => i.Pid == pid);
+            }
+            catch { stillSeen = true; }
+            if (!stillSeen) return true;
+            if (sw.Elapsed >= ClearSettleWait) return false;
+            // 复审 Minor-3：步进不超过剩余预算（上界不越界）。
+            TimeSpan remaining = ClearSettleWait - sw.Elapsed;
+            Thread.Sleep(remaining < PollInterval ? remaining : PollInterval);
+        }
+    }
+
+    /// <summary>清除动作的审计行（N-l，只追加、best-effort、绝不抛）。</summary>
+    private static void AppendClearAudit(string processName, string kind, int pid, string what)
+    {
+        try { VendorInstanceRegistry.AppendAudit(processName, kind + "\tPID=" + pid + "\t" + what); }
+        catch { /* 审计落盘失败不影响主流程 */ }
     }
 
     private static string Describe(VendorInstanceInfo info) =>
