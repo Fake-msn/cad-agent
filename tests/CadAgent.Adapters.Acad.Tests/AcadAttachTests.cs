@@ -275,21 +275,31 @@ public class EnsureAppTArchTests : IDisposable
     }
 
     // 复审修复波：已附着（_app 由 ROT 赋值）→ 优雅 Quit 优先；Quit 成功不再动进程句柄。
+    //
+    // **T10 修轮1 N1（Tier A）改写**（逐条理由见 task-10-report.md「被改断言清单」）：
+    // 本用例的 fake `new Process()` **未启动** ⇒ 本方启动进程句柄的 PID 不可读（`SafeProcessId`→0），
+    // 且 fake app 无 HWND ⇒ 手上实例 PID 也不可判定 ⇒ **候选 PID 判不出**。
+    // 旧实现（PID 不可判定分支直接 `return true`）会**绕过**统一免确认判定 / 审计 / 条件⑤ 直接
+    // 对一个**身份无法核验**的 COM 实例发 `Quit()`；T10 修轮1 N1 要求该情形**必须拒绝并落审计**
+    // （简报断言③）。故本用例的期望值由「优雅 Quit 1 次、不升级 Kill」改为
+    // 「**拒绝**免确认 Quit（0 次）+ 降级为**只碰本方启动进程句柄**的清理」——
+    // 方向**只收紧**（绝不对无法核验身份的实例发 Quit），本方进程仍被清理（不残留）。
     [Fact]
-    public void EnsureAppTArch_Gate1Timeout_AttachedApp_QuitsGracefullyWithoutProcessKill()
+    public void EnsureAppTArch_Gate1Timeout_AttachedApp_PidIndeterminate_RefusesQuitAndCleansOwnProcessOnly()
     {
         AcadRuntime.StartupRetryAttempts = 2;
         AcadRuntime.StartupRetryDelay = TimeSpan.FromMilliseconds(10);
-        AcadRuntime.ProcessLauncher = _ => new Process();
-        bool cleanupCalled = false;
-        AcadRuntime.TarchProcessCleanup = _ => { cleanupCalled = true; return true; };
+        Process? launched = null;
+        AcadRuntime.ProcessLauncher = _ => launched = new Process();
+        Process? cleaned = null;
+        AcadRuntime.TarchProcessCleanup = p => { cleaned = p; return true; };
         var fake = new GateApp("19.1s (LMS Tech)", 0); // 附着成功但未就绪
         AcadAttach.ActiveObjectResolver = _ => fake;
         using var rt = new AcadRuntime();
 
         Assert.Throws<CadRuntimeException>(() => { rt.EnsureAppTArch("TElec20V5"); });
-        Assert.Equal(1, fake.QuitCalls);   // 优雅优先
-        Assert.False(cleanupCalled);       // Quit 成功→不升级为 Kill
+        Assert.Equal(0, fake.QuitCalls);   // 候选 PID 判不出 ⇒ **不得**对身份无法核验的实例发 Quit
+        Assert.Same(launched, cleaned);    // 降级为只碰**本方启动进程句柄**的清理（绝不碰他方实例）
     }
 
     // 复审修复波（finding 2）：launcher 异常不得被吞——包装消息须含 Win32 真因，inner 保留。

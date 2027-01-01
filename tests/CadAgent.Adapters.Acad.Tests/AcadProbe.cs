@@ -197,7 +197,12 @@ internal static class AcadProbe
         ProgIdValidation validation = VendorProgIdRegistry.Validate(
             VendorProfiles.Acad.ProgId, VendorProfiles.Acad.ExpectedLocalServerMarker);
         if (!validation.Ok)
+        {
+            // T10 修轮1 N2：本路径此前**漏记跑后进程数审计**（AuditAfter 为 null），
+            // 而「钉版本校验失败」恰是最需要可复核证据的早退分支之一。补记（只读）。
+            RecordAuditAfter();
             return (false, $"AutoCAD ProgID 钉版本校验失败（{validation.Problem}）：{validation.Message}");
+        }
 
         // ③ 归属守卫（不再「有 acad 进程就 Skip」）：Own 需显式授权才清除 / Unknown 轮询等待 /
         //    UserSession 立即如实报告且不代为关闭。异常消息即实际现象。
@@ -207,6 +212,9 @@ internal static class AcadProbe
         }
         catch (CadRuntimeException ex)
         {
+            // T10 修轮1 N2：**发现非本方进程**这条路径此前同样漏记跑后审计（AuditAfter 为 null），
+            // 而它恰恰是「本轮有 CAD 进程在场」最需要留痕的一条。补记（只读，绝不关闭/杀死）。
+            RecordAuditAfter();
             return (false, ex.Message);
         }
 
@@ -268,6 +276,10 @@ internal static class AcadProbe
             // 「忘记注入即变红」这条结构性性质在探针缝上**不成立**。
             // 本层只会收到装配级 fail-loud 桩抛的 InvalidOperationException（真实 COM 激活失败
             // 抛的是 COMException / TargetInvocationException），故此 rethrow 不改变真机语义。
+            //
+            // T10 修轮1 N2：**重抛前补记跑后进程数审计**（只读）——本路径此前漏记，
+            // 使「任一返回路径 AuditAfter 非 null」不成立；重抛语义一字未改。
+            RecordAuditAfter();
             throw;
         }
         catch (Exception ex)

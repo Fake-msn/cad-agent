@@ -178,10 +178,9 @@ public static class VendorGuard
                 $"PID={pid} 的启动登记读失败（fail-closed）：不得免确认", null);
         }
 
-        int current;
-        try { current = CurrentProcessId(); }
-        catch { current = -1; }   // 读不到本进程号 → 任何记录都算「他方」→ 条件⑤触发审计披露（安全侧）
-
+        // T10 修轮1 N8：旧实现此处读了一次 `CurrentProcessId()` 存进 `current` 却**从未使用**
+        // （条件⑤的「他方存活」判定由下面的 `HasForeignLiveOwnerRecord` 内部按同一口径重算，
+        // 「本进程号读不到 → 任何记录都算他方」的 fail-closed 语义**不变**）。删除死变量。
         bool foreignLive = HasForeignLiveOwnerRecord(processName, pid, actualStartTimeUtc);
 
         return VendorEndConfirmation.Decide(

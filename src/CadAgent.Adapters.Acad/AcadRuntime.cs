@@ -575,14 +575,18 @@ public sealed partial class AcadRuntime : ICadRuntime
     /// <b>T10（2027-01-01）</b>：手上实例是否**由本进程 COM 激活创建**（判据见
     /// <see cref="VendorEndConfirmation.AcadActivationCreatedProof"/>，即 <see cref="TryProveOwnActivation"/> 通过）。
     /// <para>它与 <see cref="_appOwnershipProven"/> **不是**同一件事：后者在 TArch 路径上由
-    /// 「本方 /p 启动进程句柄 + OwnershipMatches」置真（那也是**创建**），但**附着既有实例**
-    /// （ROT 取到既有实例）绝不得置真本字段——<b>附着不是创建</b>，一律不得免确认。</para>
+    /// 「本方 /p 启动进程句柄 + OwnershipMatches」置真——**TArch 路径实为本方 <c>/p</c> 拉起，
+    /// 是「创建」而非「附着」**（<c>provenByAttach</c> 只是沿用 T9 的命名，勿被字面误导）；
+    /// 真正的**附着既有实例**（ROT 取到他方/既有实例）**不是创建**，绝不得置真本字段，
+    /// 一律不得免确认。</para>
     /// </summary>
     private bool _createdByComActivation;
 
     /// <summary>
     /// <b>T10</b>：最近一次免确认结束判定的**如实披露**（条件⑤成立＝他方存活任务登记过同一实例时非空）。
     /// 供调用方 / 报告披露「结束了另一存活任务登记过的实例」，**不得静默**。
+    /// <para><b>T10 修轮1 N5</b>：每次 <see cref="CanQuitOwnApp"/> 决策入口**先复位为 null**
+    /// ——上一次收尾的陈旧披露绝不得被下一次未命中的收尾继续暴露。</para>
     /// </summary>
     public string? LastEndDisclosure { get; private set; }
 
@@ -723,7 +727,11 @@ public sealed partial class AcadRuntime : ICadRuntime
         // TArch 路径的归属证明来自「本方 /p 启动进程句柄 + OwnershipMatches（fail-closed）」，
         // **不依赖登记是否成功**——登记失败/快照失败不得反过来撤销已成立的归属证明。
         _appOwnershipProven = provenByAttach;
-        // T10：创建证明只在 COM 激活期证明成立时置真；附着（provenByAttach / ROT 既有实例）**不是创建**。
+        // T10：创建证明（`_createdByComActivation`）只在走 `TryProveOwnActivation` 的 **COM 激活期证明**
+        // 成立时置真（见本方法末尾 `_createdByComActivation = !provenByAttach`）。
+        // **勿把 `provenByAttach:true` 读成「附着」**：TArch 路径实为**本方 `/p` 拉起 + OwnershipMatches**
+        // ——那是**创建**（`provenByAttach` 只是沿用 T9 的命名）。真正的**附着既有实例**
+        // （ROT 取到他方/既有实例）**不是创建**，其创建证明来自记录上的 `LaunchedByProcess`，或一律不得免确认。
         _createdByComActivation = false;
         _lastProofRefusal = null;
         if (_app == null) return;
@@ -883,10 +891,19 @@ public sealed partial class AcadRuntime : ICadRuntime
     /// （本次进程生命周期写下 ∧ 非未证实 ∧ 创建证明（非附着）∧ 启动时间一致且目标存活 ∧
     /// 他方存活登记并存时落审计并披露）。<b>任一条不满足 → 不得免确认 → 拒绝 Quit 并如实报告</b>
     /// （退化为确认门或不动作）。</para>
+    /// <para><b>T10 修轮1 N1（Tier A）</b>：PID **不可判定**分支此前**直接放行**（`_appOwnershipProven
+    /// && createdProof`），**绕过**统一判定 / 审计 / 条件⑤。现改为：归属守卫一条不放宽，成立后
+    /// **一律路由进 <see cref="AllowEndWithoutConfirmation"/>**（候选 PID ＝ 本方 `ProcessLauncher`
+    /// 句柄，或本方登记**唯一**时取它；判不出也照进 → 一律拒绝并落审计）。
+    /// ⇒ 自本轮起「免确认判定结论**一律**落审计」在本方法内**不再有早退绕过**。</para>
     /// </summary>
     private bool CanQuitOwnApp(out string? refusal)
     {
         refusal = null;
+        // T10 修轮1 N5：`LastEndDisclosure` 只在条件⑤命中时赋值、从不复位 → 上一次收尾的
+        // 陈旧披露会被下一次**未命中**的收尾继续暴露，与文档「命中时非空」矛盾。
+        // 每次决策入口先复位（与 `OwnInstanceQuitRefusal` 同款）。
+        LastEndDisclosure = null;
         var app = _app;
         if (app == null) return true;   // 无实例可退
 
@@ -915,21 +932,40 @@ public sealed partial class AcadRuntime : ICadRuntime
             return false;
         }
 
-        // T10：PID 不可判定 ⇒ 条件④的「PID + StartTime 只读复核扫描」判据**无法使用**。
-        // 但条件④还有一条**更强**的等价判据：本方 Process 句柄身份仍成立
-        // （`_launchedProc != null` ⇒ 该实例是本进程经 ProcessLauncher 亲自拉起，不是被附着的既有实例）。
-        // 条件③（创建证明）在此由「本进程 COM 激活期证明」或「本方 ProcessLauncher 句柄」给出；
-        // **附着既有实例（两者皆无）一律不得免确认**。
+        // ---- T10 修轮1 N1（Tier A）：PID 不可判定分支**不得**绕过统一判定 ----
+        // 旧实现在此直接 `return true`（`_appOwnershipProven && createdProof`）：**不经过**
+        // `VendorEndConfirmation.Decide`、**不落** `AppendEndAudit`、**不复查条件⑤**（他方存活
+        // 任务的已证实记录）、**也不复核条件①/②**；登记失败（无记录）时比统一判定**更宽**。
+        // 现改为：① 既有归属守卫 + 创建证明**一条不放宽**（不成立即维持既有拒绝 + 只读披露 + 审计）；
+        // ② 成立后**一律路由进 `AllowEndWithoutConfirmation`**（放行前再扫一次 + 五条件逐条 +
+        // **拒绝与放行都落审计** + 条件⑤时写 `LastEndDisclosure` 与 `AppendAudit`）；
+        // ③ 候选 PID 判不出（<=0）也照样进统一判定 —— 它对 `pid<=0` 一律拒绝并落审计（**不静默**）。
         bool createdProof = _createdByComActivation || _launchedProc != null;
-        if (_appOwnershipProven && createdProof) return true;
+        if (!_appOwnershipProven || !createdProof)
+        {
+            refusal = BuildQuitRefusal(
+                "手上 AutoCAD 实例 PID 不可判定（HWND/窗口→PID 读取失败）" +
+                (!_appOwnershipProven
+                    ? "且激活期未能证明归属"
+                    : "：虽在激活期已证明归属，但**拿不到创建证明**（既非本进程 COM 激活创建，也无本方 ProcessLauncher 句柄）" +
+                      "——附着既有实例一律不得免确认") +
+                (_lastProofRefusal != null ? $"（{_lastProofRefusal}）" : ""));
+            return false;
+        }
 
-        refusal = BuildQuitRefusal(
-            "手上 AutoCAD 实例 PID 不可判定（HWND/窗口→PID 读取失败）" +
-            (_appOwnershipProven
-                ? "：虽在激活期已证明归属，但**拿不到创建证明**（既非本进程 COM 激活创建，也无本方 ProcessLauncher 句柄）" +
-                  "——附着既有实例一律不得免确认"
-                : "且激活期未能证明归属") +
-            (_lastProofRefusal != null ? $"（{_lastProofRefusal}）" : ""));
+        // 候选 PID：本方 `ProcessLauncher` 句柄优先；否则**仅当本方登记唯一**时取它。
+        // 绝不「就近取一个」：多条登记时无法确定手上实例对应哪一条 ⇒ 判不出 ⇒ 进统一判定后被拒。
+        int candidate = SafeProcessId(_launchedProc);
+        if (candidate <= 0 && _registeredPids.Count == 1) candidate = _registeredPids[0];
+
+        if (AllowEndWithoutConfirmation(candidate, out string? unifiedRefusal)) return true;
+
+        // 统一判定已落审计（`AppendEndAudit`）与拒绝披露（`BuildQuitRefusal`）；此处只把
+        // 「手上实例 PID 不可判定」这一事实如实拼进拒绝文案，**不再重复落审计**。
+        refusal = unifiedRefusal == null
+            ? null
+            : "手上 AutoCAD 实例 PID 不可判定（HWND/窗口→PID 读取失败）；" +
+              $"按候选 PID={candidate} 路由进统一免确认判定后**被拒**：{unifiedRefusal}";
         return false;
     }
 
@@ -3096,6 +3132,8 @@ public sealed partial class AcadRuntime : ICadRuntime
 
     /// <summary>
     /// <b>T10</b>：最近一次收尾的**可动作**报告（未停止时非空；含可动作 PID + StartTime + 用途）。
+    /// <para><b>T10 修轮1 N5</b>：每次 <see cref="Dispose"/> 决策入口**先复位为 null**
+    /// ——上一次收尾的陈旧「未能停止」报告绝不得被下一次成功收尾继续暴露。</para>
     /// </summary>
     public string? OwnInstanceStopReport { get; private set; }
 
@@ -3145,6 +3183,9 @@ public sealed partial class AcadRuntime : ICadRuntime
         // T9（逐条口径 1）：等待结果必须**如实反映**——本方 PID 未全部退出（或 Quit 因归属被拒）时
         // OwnInstanceStopped=false，且**保留启动登记**（下次按 Own 处置，可在显式授权下清除），
         // 绝不静默当已停止。M④：按本方 PID 判定，不把他方 acad 进程误报成本方。
+        // T10 修轮1 N5：`OwnInstanceStopReport` 只在命中时赋值、从不复位 → 上一次收尾的陈旧
+        // 「未能停止」报告会被下一次**成功**收尾继续暴露，与文档「未停止时非空」矛盾。决策入口先复位。
+        OwnInstanceStopReport = null;
         OwnInstanceStopped = VerifyOwnInstancesStopped(hadApp);
         if (OwnInstanceStopped)
             UnregisterOwnInstances();
