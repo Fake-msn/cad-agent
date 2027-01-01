@@ -3152,11 +3152,51 @@ public sealed partial class AcadRuntime : ICadRuntime
     }
 
     /// <summary>
+    /// <b>T10 修轮3 C</b>：只读扫描得到的启动时间文案——把**三种**形态分开写
+    /// （旧实现一律写「不可读」，把「扫描失败」与「扫描成功但未发现该 PID」混为一谈）。
+    /// <para>① 只读扫描 fail-closed → 「不可读（只读扫描 fail-closed）」；
+    /// ② 扫描成功但该 PID 不在其中 → 「扫描未发现该 PID（可能已退出）」；
+    /// ③ 该 PID 在其中但 <c>StartTimeUtc</c> 为 null → 「启动时间不可读」。</para>
+    /// <para>**纯格式化**：不启动、不附着、不关闭、不杀死任何进程。</para>
+    /// </summary>
+    private static string StartTimeText(VendorInstanceScan scan, VendorInstanceInfo? info)
+    {
+        if (scan.EnumerationFailed) return "不可读（只读扫描 fail-closed）";
+        if (info is null) return "扫描未发现该 PID（可能已退出）";
+        return info.StartTimeUtc is DateTime t
+            ? t.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss") + "Z"
+            : "启动时间不可读";
+    }
+
+    /// <summary>
+    /// <b>T10 修轮3 B</b>：登记文件路径的**只读**推导，**绝不抛**。
+    /// <para>同方法的 <c>ScanInstances</c> 与 <c>PurposeOf</c> 都有保护；唯独
+    /// <see cref="VendorGuard.RegistryFilePathFor"/> 直取 <c>PathProvider()</c>——路径推导失败会让
+    /// <see cref="Dispose"/> 抛出（改动前该分支只拼字符串、不会抛）。失败时如实写
+    /// 「不可读（路径推导失败）」，**绝不因此让 <see cref="Dispose"/> 抛**。</para>
+    /// </summary>
+    private static string RegistryFilePathOrUnreadable()
+    {
+        try { return VendorGuard.RegistryFilePathFor(Profile.ProcessName); }
+        catch { return "不可读（路径推导失败）"; }
+    }
+
+    /// <summary>
     /// <b>T10 修轮2 #4</b>：Quit **被拒**（因此**未发出 Quit**）时的**可动作**未停止报告。
     /// <para>必须含：可动作 PID + StartTime + 用途 + **精确点名指引**
     /// （<see cref="VendorGuard.KillUnprovenOptInVariable"/>=<c>PID</c>；仅设 <c>1</c> 无效）。</para>
     /// <para>PID **不可判定**时：如实写「PID 不可判定（HWND/窗口→PID 读取失败）」+ 用途（若可读）
     /// + 登记文件路径，**绝不编造 PID**、**绝不**把候选 PID（代理）当作可动作 PID 报出。</para>
+    /// <para><b>T10 修轮3 A（如实措辞）</b>：PID 不可判定形态下，报告里**确实可能出现正整数 PID**——
+    /// 内嵌的拒绝原文（<see cref="OwnInstanceQuitRefusal"/>）会带出 <c>按候选 PID=&lt;n&gt;</c> /
+    /// <c>手上 AutoCAD 实例 PID=&lt;n&gt;</c>，且 <see cref="BuildQuitRefusal"/> 会对**只读扫描到的每个实例**
+    /// dump <c>[PID=…，启动时间=…]</c>。故本报告**不得**再写「不给出任何点名 PID」这种在真实形态下为假的
+    /// 绝对断言；只承诺**不给出任何可动作点名 PID**（内嵌的候选 / 扫描 PID 仅为**路由与披露事实**，
+    /// **不得**直接用于授权）。</para>
+    /// <para><b>T10 修轮3 D（如实 caveat）</b>：点名指引在部分 Quit 被拒形态下**不可动作**——
+    /// <see cref="VendorGuard.KillUnprovenOptInVariable"/> 只对**未证实**登记生效（清除门要求
+    /// <c>Ownership==Unknown</c> ∧ <c>record.Unproven</c>）；手上实例是本方**已证实**登记的 Quit 被拒形态
+    /// 下设该变量**不会清除任何东西**，故指引旁必须写明该 caveat（**不得**因此删掉指引）。</para>
     /// <para>**只读**：只做一次只读扫描（<see cref="VendorGuard.ScanInstances"/>）与登记用途读取，
     /// 不启动、不附着、不关闭、不杀死任何进程。</para>
     /// </summary>
@@ -3178,17 +3218,21 @@ public sealed partial class AcadRuntime : ICadRuntime
                 : scan.Instances.FirstOrDefault(i => i.Pid == pid);
             sb.Append("[PID=").Append(pid)
               .Append("，启动时间=")
-              .Append(info?.StartTimeUtc is DateTime t ? t.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss") + "Z" : "不可读")
+              .Append(StartTimeText(scan, info))
               .Append("，用途=\"").Append(VendorGuard.PurposeOf(Profile.ProcessName, pid)).Append("\"；")
               .Append("可动作：设 ").Append(VendorGuard.KillUnprovenOptInVariable).Append('=').Append(pid)
-              .Append("（精确点名；仅设 1 无效）后重跑，或人工关闭]");
+              .Append("（精确点名；仅设 1 无效）后重跑，或人工关闭；")
+              // T10 修轮3 D：该变量只覆盖「未证实」残留；已证实登记的 Quit 被拒形态下它不生效。
+              .Append("**注意**：本变量只对**未证实**登记生效（清除门要求 Ownership==Unknown ∧ record.Unproven）——")
+              .Append("若该 PID 在登记中为**已证实**记录，设本变量**不会清除任何东西**，须人工关闭]");
         }
         else
         {
-            sb.Append("[PID 不可判定（HWND/窗口→PID 读取失败）——**不得编造 PID**，故本报告**不给出任何点名 PID**；")
+            sb.Append("[PID 不可判定（HWND/窗口→PID 读取失败）——**不得编造 PID**；")
+              .Append("本报告**不给出任何可动作点名 PID**（内嵌拒绝原文中的候选 PID 与只读扫描 dump 的 PID 仅为**路由与披露事实**，**不得**直接用于授权）；")
               .Append("用途=\"").Append(VendorGuard.PurposeOf(Profile.ProcessName, pid))
               .Append("\"（PID 不可判定 ⇒ 无法按 PID 读登记用途）；")
-              .Append("登记文件=").Append(VendorGuard.RegistryFilePathFor(Profile.ProcessName))
+              .Append("登记文件=").Append(RegistryFilePathOrUnreadable())
               .Append("（只读；请据该文件人工确认目标 PID 后，再设 ").Append(VendorGuard.KillUnprovenOptInVariable)
               .Append("=<该精确 PID>；仅设 1 无效）]");
         }
@@ -3208,6 +3252,14 @@ public sealed partial class AcadRuntime : ICadRuntime
     {
         if (_disposed) return;
         _disposed = true;
+        // T10 修轮3 E：**陈旧值不得跨决策配对**。此前 `OwnInstanceQuitRefusal` / `_lastInHandInstancePid`
+        // 只在 `Run(...)` 内部（`CanQuitOwnApp` 之前）复位；若在复位之前抛异常（被外层 `catch` 吞掉），
+        // 两者会**同时**保留上一决策的陈旧值，并被 `BuildQuitRefusedReport` 当作**同一次决策**配对使用。
+        // 决策入口先置 null（与 `CanQuitOwnApp` 决策入口同款）；同一次 `Dispose` 内 `CanQuitOwnApp`
+        // 仍会在 `Run(...)` 里把**当次**拒绝写回 `OwnInstanceQuitRefusal`（顺序未变），
+        // **不会**因此丢失当次拒绝原文。
+        OwnInstanceQuitRefusal = null;
+        _lastInHandInstancePid = null;
         // T9 复审第二轮 N-5：**测试故障注入缝**（生产恒 null，不改变任何生产路径）——
         // 用于钉住「Dispose 抛出时调用方（TchLiveVerifier.AcadLiveSession）不得假称已停止」。
         PreDisposeFaultInjector?.Invoke();

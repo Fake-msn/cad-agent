@@ -40,11 +40,17 @@ public class AcadPidIndeterminateEndTests : IDisposable
     private readonly Func<string, object?> _origActive = AcadAttach.ActiveObjectResolver;
     private readonly Func<dynamic, Process, bool> _origOwnership = AcadRuntime.OwnershipMatches;
     private readonly Func<Process, int> _origPidReader = AcadRuntime.ProcessIdReader;
+    private readonly Func<Process, DateTime?> _origLaunchStart = AcadRuntime.LaunchStartTimeReader;
+    private readonly Func<string, int, object?> _origRotAttachByPid = AcadAttach.RotAttachByPid;
+    private readonly Func<int, AcadWindows.TopLevelWindow[]> _origWindowsOfProcess = AcadWindows.WindowsOfProcess;
+    private readonly Action<IntPtr> _origCloseWindow = AcadWindows.CloseWindow;
+    private readonly Action? _origFaultInjector = AcadRuntime.PreDisposeFaultInjector;
     private readonly int _origAttempts = AcadRuntime.StartupRetryAttempts;
     private readonly TimeSpan _origDelay = AcadRuntime.StartupRetryDelay;
     private readonly string _registryDir;
 
     private const int OwnPid = 4242;
+    private const int CandidatePid = 7777;   // T10 修轮3 A：真实形态的候选 PID（>0）
     private static readonly DateTime Start = DateTime.UtcNow.AddHours(1);   // 恒 ≥ 激活前快照取样时刻
 
     public AcadPidIndeterminateEndTests()
@@ -83,6 +89,11 @@ public class AcadPidIndeterminateEndTests : IDisposable
         AcadAttach.ActiveObjectResolver = _origActive;
         AcadRuntime.OwnershipMatches = _origOwnership;
         AcadRuntime.ProcessIdReader = _origPidReader;
+        AcadRuntime.LaunchStartTimeReader = _origLaunchStart;
+        AcadAttach.RotAttachByPid = _origRotAttachByPid;
+        AcadWindows.WindowsOfProcess = _origWindowsOfProcess;
+        AcadWindows.CloseWindow = _origCloseWindow;
+        AcadRuntime.PreDisposeFaultInjector = _origFaultInjector;
         AcadRuntime.StartupRetryAttempts = _origAttempts;
         AcadRuntime.StartupRetryDelay = _origDelay;
         try { if (Directory.Exists(_registryDir)) Directory.Delete(_registryDir, recursive: true); } catch { /* 清理失败不影响用例 */ }
@@ -282,28 +293,57 @@ public class AcadPidIndeterminateEndTests : IDisposable
         Assert.Contains("不可判定", audit, StringComparison.Ordinal);
     }
 
-    // ================= T10 修轮2 #4：Quit 被拒且 PID 不可判定 ⇒ 如实报「不可判定」，绝不编造 PID =================
+    // ================= T10 修轮2 #4 / 修轮3 A：Quit 被拒且 PID 不可判定 ⇒ 如实报「不可判定」，绝不给出可动作点名 PID =================
+
+    /// <summary>
+    /// T10 修轮3 A：真实形态（<c>candidate&gt;0</c> ∧ 只读扫描**非空**）的 TArch 夹具。
+    /// <para>零进程：<c>ProcessLauncher</c> 返回**未启动**的 <see cref="Process"/>（<c>SafeProcessId</c> 恒 0）；
+    /// <see cref="AcadRuntime.ProcessIdReader"/> 缝让该 fake 句柄返回正整数 <c>7777</c>
+    /// ⇒ 启动即登记 ⇒ 本方登记唯一 ⇒ <c>CanQuitOwnApp</c> 的候选 PID=<c>7777</c>&gt;0。</para>
+    /// <para>零 COM / 零 ROT / 零真窗口：<see cref="AcadAttach.RotAttachByPid"/>、
+    /// <see cref="AcadWindows.WindowsOfProcess"/>、<see cref="AcadWindows.CloseWindow"/> 全部注入。</para>
+    /// </summary>
+    private (AcadRuntime Rt, GateApp App) TArchLaunchedWithCandidatePid()
+    {
+        var app = new GateApp();
+        AcadRuntime.StartupRetryAttempts = 2;
+        AcadRuntime.StartupRetryDelay = TimeSpan.FromMilliseconds(10);
+        AcadRuntime.ProcessLauncher = _ => new Process();              // **未启动** → 绝不拉起任何进程
+        AcadRuntime.ProcessIdReader = _ => CandidatePid;               // 缝：fake 句柄返回正整数 PID
+        AcadRuntime.LaunchStartTimeReader = _ => Start;               // 缝：登记用启动时间（不触进程表）
+        AcadRuntime.OwnershipMatches = (_, __) => true;
+        AcadAttach.RotAttachByPid = (_, __) => app;                   // 缝：零 ROT / 零 COM
+        AcadWindows.WindowsOfProcess = _ => Array.Empty<AcadWindows.TopLevelWindow>();   // 零真窗口枚举
+        AcadWindows.CloseWindow = _ => throw new InvalidOperationException("测试绝不得触碰真实窗口");
+        VendorGuard.ProcessNames = () => Array.Empty<string>();       // 守卫快路径：启动前无本厂商进程
+        VendorGuard.InstanceEnumerator = _ => new[] { new VendorProcessSnapshot(CandidatePid, Start, false, null) };
+        AcadWindows.HwndReader = _ => 0;                              // **手上实例 PID 不可判定**（全程）
+
+        var rt = new AcadRuntime();
+        rt.EnsureAppTArch("TElec20V5");
+        return (rt, app);
+    }
 
     [Fact]
     public void QuitRefused_PidIndeterminate_ReportsHonestly_NeverFabricatesPid()
     {
-        // TArch 形态：本方 /p 启动进程句柄在手（创建证明成立）但句柄 PID 不可读（未启动的 fake），
-        // 本方登记为空 ⇒ **候选 PID 判不出**；手上实例 PID 不可判定（HWND 不可读，全程）。
-        // ⇒ Quit 被拒，未停止报告必须**如实**写「PID 不可判定」+ 用途 + 登记文件路径，
-        //   且**不得**出现任何编造/代理 PID。
-        AcadRuntime.StartupRetryAttempts = 2;
-        AcadRuntime.StartupRetryDelay = TimeSpan.FromMilliseconds(10);
-        AcadRuntime.ProcessLauncher = _ => new Process();   // 未启动 → SafeProcessId 恒 0
-        AcadRuntime.OwnershipMatches = (_, __) => true;
-        var app = new GateApp();
-        AcadAttach.ActiveObjectResolver = _ => app;
-        VendorGuard.ProcessNames = () => Array.Empty<string>();
-        VendorGuard.InstanceEnumerator = _ => Array.Empty<VendorProcessSnapshot>();
-        AcadWindows.HwndReader = _ => 0;                   // 手上实例 PID 不可判定（全程）
+        // **真实形态**（T10 修轮3 A）：candidate>0 ∧ 只读扫描非空。
+        // 旧夹具形状（candidate==0 ∧ 扫描为空）下的负向断言
+        // `DoesNotMatch(@"PID=[1-9]\d*")` / `DoesNotContain("[PID=")` 在真实形态下**必红**
+        // ——`CanQuitOwnApp` 会把 `按候选 PID=7777` 拼进拒绝原文，`BuildQuitRefusal` 还会对
+        // 只读扫描到的每个实例 dump `[PID=…，启动时间=…]`，二者都被 `BuildQuitRefusedReport`
+        // 经 `OwnInstanceQuitRefusal` **原样嵌入**报告。故本用例改为断言
+        // 「**没有可动作点名 PID**」而非「没有任何 PID」。
+        (AcadRuntime rt, GateApp app) = TArchLaunchedWithCandidatePid();
+        VendorLaunchRecord registered = Assert.Single(VendorInstanceRegistry.Read("acad"));
+        Assert.Equal(CandidatePid, registered.Pid);                   // 候选 PID 的来源：本方登记唯一
+        Assert.True(registered.LaunchedByProcess);
 
-        var rt = new AcadRuntime();
-        rt.EnsureAppTArch("TElec20V5");
-        Assert.Empty(VendorInstanceRegistry.Read("acad"));
+        // 收尾时只读扫描**非空**且启动时间与登记不一致（PID 复用形态）⇒ 统一判定拒绝。
+        VendorGuard.InstanceEnumerator = _ => new[]
+        {
+            new VendorProcessSnapshot(CandidatePid, Start.AddHours(5), false, null),
+        };
 
         rt.Dispose();
 
@@ -318,11 +358,76 @@ public class AcadPidIndeterminateEndTests : IDisposable
         Assert.Contains(VendorInstanceRegistry.FilePathFor("acad"), report, StringComparison.Ordinal);
         Assert.Contains("启动登记**已保留**", report, StringComparison.Ordinal);
 
-        // **绝不编造 PID**：报告里不得出现任何正整数 PID，也不得出现「点名=<数字>」形式的可动作指引，
-        // 更不得出现可动作 PID 段（`[PID=`）。
-        Assert.DoesNotMatch(@"PID=[1-9]\d*", report);
+        // T10 修轮3 A①：报告**不得**再写「不给出任何点名 PID」这种在真实形态下为假的绝对断言，
+        // 必须改为如实措辞「不给出任何**可动作**点名 PID」+「不得直接用于授权」。
+        Assert.DoesNotContain("不给出任何点名 PID", report, StringComparison.Ordinal);
+        Assert.Contains("不给出任何可动作点名 PID", report, StringComparison.Ordinal);
+        Assert.Contains("**不得**直接用于授权", report, StringComparison.Ordinal);
+
+        // **真实形态下成立的断言**（替换原夹具形状的三条）：
+        // ① 报告里**确实**出现正整数 PID（候选 PID + 只读扫描 dump）——如实披露事实，不是可动作 PID；
+        Assert.Contains("按候选 PID=" + CandidatePid, report, StringComparison.Ordinal);
+        Assert.Contains("[PID=" + CandidatePid, report, StringComparison.Ordinal);
+        // ② 但**绝不得**出现「点名=<数字>」形式的可动作指引；
         Assert.DoesNotMatch(@"CADAGENT_ALLOW_KILL_UNPROVEN_INSTANCE=\d", report);
-        Assert.DoesNotContain("[PID=", report, StringComparison.Ordinal);
+        // ③ 也**绝不得**出现可动作 PID 段（「可动作：设 …」）。
+        Assert.DoesNotContain("可动作：设", report, StringComparison.Ordinal);
+    }
+
+    // ================= T10 修轮3 B：登记文件路径推导失败 ⇒ Dispose 绝不抛 =================
+
+    [Fact]
+    public void QuitRefused_RegistryPathDerivationFails_DisposeDoesNotThrow_AndReportsUnreadable()
+    {
+        // `VendorGuard.RegistryFilePathFor` 直取 `PathProvider()`；同方法的 `ScanInstances` /
+        // `PurposeOf` 都有保护，唯独它没有 → 路径推导失败会让 `Dispose` 抛出
+        // （改动前该分支只拼字符串、不会抛）。修后必须如实写「登记文件=不可读（路径推导失败）」。
+        AcadRuntime.StartupRetryAttempts = 2;
+        AcadRuntime.StartupRetryDelay = TimeSpan.FromMilliseconds(10);
+        AcadRuntime.ProcessLauncher = _ => new Process();   // 未启动 → SafeProcessId 恒 0
+        AcadRuntime.OwnershipMatches = (_, __) => true;
+        var app = new GateApp();
+        AcadAttach.ActiveObjectResolver = _ => app;
+        VendorGuard.ProcessNames = () => Array.Empty<string>();
+        VendorGuard.InstanceEnumerator = _ => Array.Empty<VendorProcessSnapshot>();
+        AcadWindows.HwndReader = _ => 0;                   // 手上实例 PID 不可判定（全程）
+
+        var rt = new AcadRuntime();
+        rt.EnsureAppTArch("TElec20V5");
+
+        // 路径推导缝抛异常（登记读/写/审计都各自有 try/catch，不受影响）。
+        VendorInstanceRegistry.PathProvider = () => throw new InvalidOperationException("路径推导失败（测试注入）");
+
+        rt.Dispose();                                      // **绝不得抛**
+
+        Assert.Equal(0, app.QuitCalls);
+        Assert.False(rt.OwnInstanceStopped);
+        string report = Assert.IsType<string>(rt.OwnInstanceStopReport);
+        Assert.Contains("登记文件=不可读（路径推导失败）", report, StringComparison.Ordinal);
+    }
+
+    // ================= T10 修轮3 E：陈旧拒绝 / 陈旧手上 PID 不得跨决策配对 =================
+
+    [Fact]
+    public void StaleQuitRefusal_IsClearedAtDisposeEntry_NeverPairedAcrossDecisions()
+    {
+        // 第一次决策（Restart）留下 `OwnInstanceQuitRefusal` + `_lastInHandInstancePid`；
+        // 第二次决策（Dispose）在进入 `CanQuitOwnApp` **之前**就抛异常 ⇒ 陈旧值**不得**残留，
+        // 更**不得**被 `BuildQuitRefusedReport` 当作同一次决策配对使用。
+        (AcadRuntime rt, QuitRecordingApp app) = ActivatedOwnInstance();
+        // 条件①不满足（记录不是由本次进程生命周期写下）⇒ 拒绝 Quit。
+        VendorInstanceOwnershipClassifier.CurrentProcessStartUtc = () => DateTime.UtcNow.AddHours(9);
+
+        rt.Restart();
+        string stale = Assert.IsType<string>(rt.OwnInstanceQuitRefusal);
+        Assert.Contains("不得免确认结束", stale, StringComparison.Ordinal);
+
+        AcadRuntime.PreDisposeFaultInjector = () => throw new InvalidOperationException("Dispose 故障注入（测试）");
+        Assert.Throws<InvalidOperationException>(() => rt.Dispose());
+
+        Assert.Null(rt.OwnInstanceQuitRefusal);            // 陈旧拒绝不得跨决策残留
+        Assert.Null(rt.OwnInstanceStopReport);             // 陈旧值不得被配对成报告
+        _ = app;
     }
 
     // ================= N5：披露值不得跨决策残留 =================
