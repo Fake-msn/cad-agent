@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using CadAgent.Adapters.Acad;
 using CadAgent.Core.Cad;
 
@@ -133,6 +134,39 @@ public class AcadPidIndeterminateEndTests : IDisposable
         private readonly int _count;
         public GateDocs(int count) => _count = count;
         public int Count => _count;
+    }
+
+    /// <summary>
+    /// T10 修轮4 N-4 夹具：假 COM 应用——<c>Documents.Open</c> 返回的文档可在需要时把
+    /// <c>Close</c> 变成**忙拒绝**（<c>RPC_E_CALL_REJECTED</c>），由生产 <c>RetryBusy</c> 有界重试
+    /// 后耗尽上抛。**零 COM、零真机、零进程、零窗口**。
+    /// </summary>
+    public sealed class BusyCloseApp
+    {
+        public int QuitCalls { get; private set; }
+        public bool Visible { get; set; }
+        /// <summary>true 时本应用打开的文档 <c>Close</c> 抛忙拒绝（测试注入）。</summary>
+        public bool RejectCloseAsBusy { get; set; }
+        public BusyCloseDocuments Documents => new(this);
+        public void Quit() => QuitCalls++;
+    }
+
+    public sealed class BusyCloseDocuments
+    {
+        private readonly BusyCloseApp _app;
+        public BusyCloseDocuments(BusyCloseApp app) => _app = app;
+        public BusyCloseDoc Open(string path) => new(_app);
+    }
+
+    public sealed class BusyCloseDoc
+    {
+        private readonly BusyCloseApp _app;
+        public BusyCloseDoc(BusyCloseApp app) => _app = app;
+        public void Close(bool save)
+        {
+            if (_app.RejectCloseAsBusy)
+                throw new COMException("RPC_E_CALL_REJECTED（测试注入的忙拒绝）", unchecked((int)0x80010001));
+        }
     }
 
     private static VendorProcessSnapshot Snap(int pid) => new(pid, Start, false, null);
@@ -372,6 +406,12 @@ public class AcadPidIndeterminateEndTests : IDisposable
         Assert.DoesNotMatch(@"CADAGENT_ALLOW_KILL_UNPROVEN_INSTANCE=\d", report);
         // ③ 也**绝不得**出现可动作 PID 段（「可动作：设 …」）。
         Assert.DoesNotContain("可动作：设", report, StringComparison.Ordinal);
+        // ④ T10 修轮4 N-5（排他性补强）：本夹具的只读扫描**只含** CandidatePid(7777)
+        // （`TArchLaunchedWithCandidatePid` 的 `InstanceEnumerator` 与本用例收尾时的覆写都只返回
+        // `Snap(CandidatePid, …)`），故报告里除 7777 外**不得**出现任何正整数 PID——
+        // 防「可动作点名 PID」借披露事实混入。**已核**：登记文件路径（`cadagent-t10f1-pid-<guid>`，
+        // 小写 `pid-` 且无 `=`）、`用途="不可读"`、`StartTimeText` 文案均不产生 `PID=<数字>`。
+        Assert.DoesNotMatch(@"PID=(?!7777)[1-9]\d*", report);
     }
 
     // ================= T10 修轮3 B：登记文件路径推导失败 ⇒ Dispose 绝不抛 =================
@@ -451,6 +491,50 @@ public class AcadPidIndeterminateEndTests : IDisposable
 
         rt.Restart();                                      // 第二次决策：无实例 ⇒ 陈旧披露**不得**继续暴露
         Assert.Null(rt.LastEndDisclosure);
+        _ = app;
+    }
+
+    // ================= T10 修轮4 N-4：Restart 入口复位必须在**任何可能抛出的调用之前** =================
+
+    [Fact]
+    public void StaleQuitRefusal_IsClearedAtRestartEntry_BeforeAnyThrowingCall()
+    {
+        // 决策①（Restart）留下陈旧 `OwnInstanceQuitRefusal`；决策②（Restart）在**旧复位点之前**
+        // ——即 `RetryBusy(() => { _doc?.Close(false); })` 忙拒绝耗尽——抛出。
+        // 旧实现下复位位于该调用**之后** ⇒ 陈旧拒绝原样残留，并可能被 `BuildQuitRefusedReport`
+        // 当作**同一次决策**配对使用。修后入口（`Run(...)` 之前）即复位 ⇒ 必须为 null。
+        // **全程零 CAD / 零 COM / 零进程 / 零窗口**：忙拒绝由 fake 文档注入，`ProcessLauncher` 不参与。
+        var app = new BusyCloseApp();
+        bool activated = false;
+        AcadRuntime.ProgIdResolver = _ => typeof(object);
+        AcadRuntime.CreateComInstance = _ => { activated = true; return app; };
+        VendorGuard.ProcessNames = () => activated ? new[] { "acad" } : Array.Empty<string>();
+        VendorGuard.InstanceEnumerator = _ => activated
+            ? new[] { Snap(OwnPid) }
+            : Array.Empty<VendorProcessSnapshot>();
+        AcadRuntime.StartupRetryAttempts = 2;                     // 有界：2 次后耗尽上抛
+        AcadRuntime.StartupRetryDelay = TimeSpan.FromMilliseconds(10);
+
+        var rt = new AcadRuntime();
+        rt.Open("fake.dwg");
+
+        // ---- 决策①：条件①不满足（记录不是由本次进程生命周期写下）⇒ 拒绝 Quit ⇒ 留下陈旧拒绝 ----
+        VendorInstanceOwnershipClassifier.CurrentProcessStartUtc = () => DateTime.UtcNow.AddHours(9);
+        rt.Restart();
+        string stale = Assert.IsType<string>(rt.OwnInstanceQuitRefusal);
+        Assert.Contains("不得免确认结束", stale, StringComparison.Ordinal);   // **当次**拒绝原文未被入口复位吃掉
+
+        // ---- 重新打开文档（`_doc` 重新非空），并令其 `Close` 抛忙拒绝 ----
+        VendorGuard.ProcessNames = () => Array.Empty<string>();   // 守卫快路径：不枚举、不拉起任何进程
+        rt.Open("fake.dwg");
+        app.RejectCloseAsBusy = true;
+
+        // ---- 决策②：忙拒绝耗尽 ⇒ 在**旧复位点之前**抛出 ----
+        Assert.Throws<COMException>(() => rt.Restart());
+        Assert.Null(rt.OwnInstanceQuitRefusal);                   // 陈旧拒绝**不得**跨决策残留
+
+        app.RejectCloseAsBusy = false;
+        try { rt.Dispose(); } catch { /* 清理 best-effort：断言已完成 */ }
         _ = app;
     }
 }

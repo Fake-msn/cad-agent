@@ -844,6 +844,10 @@ public sealed partial class AcadRuntime : ICadRuntime
         else
         {
             sb.Append("当前只读扫描到的本厂商实例（只读，不杀不关）：");
+            // T10 修轮4 N-1：**只在 `RegisterUnproven` 成功后**自增——尾部文案必须如实区分
+            // 「确有登记」与「一条都没登记（登记门未命中）」。**六道登记门、只读扫描 dump、
+            // `AppendAudit` 一律不动**。
+            int registered = 0;
             foreach (VendorInstanceInfo info in scan.Instances)
             {
                 sb.Append("[PID=").Append(info.Pid)
@@ -876,12 +880,24 @@ public sealed partial class AcadRuntime : ICadRuntime
                 {
                     VendorInstanceRegistry.RegisterUnproven(
                         Profile.ProcessName, info.Pid, info.StartTimeUtc, "acad-unproven:" + reason);
+                    registered++;   // T10 修轮4 N-1：**仅**在登记成功后自增
                 }
                 catch { /* 登记失败不抛（降级为不可自动恢复） */ }
             }
-            sb.Append("其中「本方未证实」候选已登记（只读，不杀不关）；清除需**精确点名授权**（设 ")
-              .Append(VendorGuard.KillUnprovenOptInVariable)
-              .Append("=<PID>；仅设 1 无效），且仍须过二次校验（无可见窗口 + 启动时间一致 + 归属仍为 Unknown）。");
+            // T10 修轮4 N-1：零条登记时**不得**再写「候选已登记」（那在真实形态下为假、
+            // 会让操作者以为设了变量就能清）。`registered > 0` 时**原样**拼既有句子。
+            if (registered > 0)
+            {
+                sb.Append("其中「本方未证实」候选已登记（只读，不杀不关）；清除需**精确点名授权**（设 ")
+                  .Append(VendorGuard.KillUnprovenOptInVariable)
+                  .Append("=<PID>；仅设 1 无效），且仍须过二次校验（无可见窗口 + 启动时间一致 + 归属仍为 Unknown）。");
+            }
+            else
+            {
+                sb.Append("本次扫描**未登记**任何「本方未证实」候选（登记门未命中）⇒ 不可经 ")
+                  .Append(VendorGuard.KillUnprovenOptInVariable)
+                  .Append(" 自动清除，须人工关闭。");
+            }
         }
 
         string text = sb.ToString();
@@ -1589,28 +1605,47 @@ public sealed partial class AcadRuntime : ICadRuntime
         { throw new CadRuntimeException($"Close 失败: {ex.Message}", ex); }
     });
 
-    public void Restart() => Run(() =>
+    /// <summary>
+    /// 重启（先关文档再 Quit）。
+    /// <para><b>T10 修轮4 N-4（陈旧值窗口，与修轮3 E 同类）</b>：`OwnInstanceQuitRefusal` 与
+    /// `_lastInHandInstancePid` 此前只在 `Run(...)` **内部**（`CanQuitOwnApp` 之前）复位，而
+    /// `RetryBusy(() => { _doc?.Close(false); })` 在它**之前**——`Close` 忙拒绝耗尽会**在复位前抛出**
+    /// （`catch ... when (!IsBusyRejection(ex))` 只吞非忙异常），上一决策的陈旧拒绝 / 陈旧手上 PID
+    /// 会原样残留，并可能被 `BuildQuitRefusedReport` 当作**同一次决策**配对使用。
+    /// 现把复位**前移到方法入口、`Run(...)` 之前**（与 `Dispose` 入口 `:3255-3262` 同款），
+    /// 消除「复位在可能抛出的调用之后」这一形态。</para>
+    /// <para>**当次拒绝不丢失**：同一次 `Restart` 内 `CanQuitOwnApp` 仍会在 `Run(...)` 里把**当次**
+    /// 拒绝写回 `OwnInstanceQuitRefusal`（顺序未变）；`CanQuitOwnApp` 自身入口也会复位
+    /// `LastEndDisclosure` / `_lastInHandInstancePid`。**未新增任何生产缝、未改任何判定条件。**</para>
+    /// </summary>
+    public void Restart()
     {
-        // 先关文档再 Quit：带开文档 Quit 会被判异常终止→下次启动弹 CUIX 修复对话框（根因 a）。
-        // I2：每个基元独立忙重试——Close 成功后 Quit 被拒仅重试 Quit，不重复 Close。
-        // 忙拒绝耗尽→上抛（M3 边界，调用方降级）；非忙错误忽略（崩溃后 Close/Quit 可能失败）。
-        try { RetryBusy(() => { _doc?.Close(false); }); } catch (Exception ex) when (!IsBusyRejection(ex)) { /* 崩溃后 Close 可能失败，忽略 */ }
-        _doc = null;
-        // T9 复审 I-1：Quit 前必须证明手上实例由本方启动——无法证明即**拒绝 Quit**（绝不退出他方实例）。
-        OwnInstanceQuitRefusal = null;   // 每次决策先复位：上一次 Restart 的拒绝不得污染本次判定
-        if (CanQuitOwnApp(out string? refusal))
+        // T10 修轮4 N-4：决策入口先复位（**在 `Run(...)` 之前**）——陈旧值不得跨决策配对。
+        OwnInstanceQuitRefusal = null;
+        _lastInHandInstancePid = null;
+        Run(() =>
         {
-            try { RetryBusy(() => { _app?.Quit(); }); } catch (Exception ex) when (!IsBusyRejection(ex)) { /* 崩溃后 Quit 可能失败，忽略 */ }
-        }
-        else
-        {
-            OwnInstanceQuitRefusal = refusal;
-        }
-        _app = null;
-        _appOwnershipProven = false;
-        _createdByComActivation = false;   // T10：创建证明随实例放手一并失效
-        _bridgeLoaded = false;   // Quit 后新实例未 NETLOAD：桥注册随进程销毁
-    });
+            // 先关文档再 Quit：带开文档 Quit 会被判异常终止→下次启动弹 CUIX 修复对话框（根因 a）。
+            // I2：每个基元独立忙重试——Close 成功后 Quit 被拒仅重试 Quit，不重复 Close。
+            // 忙拒绝耗尽→上抛（M3 边界，调用方降级）；非忙错误忽略（崩溃后 Close/Quit 可能失败）。
+            try { RetryBusy(() => { _doc?.Close(false); }); } catch (Exception ex) when (!IsBusyRejection(ex)) { /* 崩溃后 Close 可能失败，忽略 */ }
+            _doc = null;
+            // T9 复审 I-1：Quit 前必须证明手上实例由本方启动——无法证明即**拒绝 Quit**（绝不退出他方实例）。
+            // （入口已复位 `OwnInstanceQuitRefusal`；此处不再重复复位，避免留下「复位在可能抛出的调用之后」的形态。）
+            if (CanQuitOwnApp(out string? refusal))
+            {
+                try { RetryBusy(() => { _app?.Quit(); }); } catch (Exception ex) when (!IsBusyRejection(ex)) { /* 崩溃后 Quit 可能失败，忽略 */ }
+            }
+            else
+            {
+                OwnInstanceQuitRefusal = refusal;   // **当次**拒绝原文照写（不因入口复位而丢失）
+            }
+            _app = null;
+            _appOwnershipProven = false;
+            _createdByComActivation = false;   // T10：创建证明随实例放手一并失效
+            _bridgeLoaded = false;   // Quit 后新实例未 NETLOAD：桥注册随进程销毁
+        });
+    }
 
     private dynamic ModelSpace()
     {
@@ -3121,6 +3156,12 @@ public sealed partial class AcadRuntime : ICadRuntime
     /// <summary>
     /// <b>T10</b>：未停止时的**可动作**报告（PID + StartTime + 用途），供操作者直接照着处理。
     /// 只读扫描，不关闭、不杀死任何进程。
+    /// <para><b>T10 修轮4 N-2</b>：① 启动时间文案改用既有 <see cref="StartTimeText"/>（与修轮3 C 同步）；
+    /// ② 点名指引**保留** <see cref="VendorGuard.KillUnprovenOptInVariable"/>（不删、不弱化），
+    /// 但在其旁**追加如实 caveat + 正确变量** <see cref="VendorGuard.KillOptInVariable"/>：
+    /// 本路径的 PID 全部来自本方**已证实**启动登记（`RegisterLaunchedInstance` / `RegisterOwnInstance`
+    /// 两处填充点都走 `VendorInstanceRegistry.Register`），「未证实」变量对它**不生效**。
+    /// **不新增任何清除能力、不改任何判定/清除条件。**</para>
     /// </summary>
     private string BuildNotStoppedReport(IEnumerable<int> ownPids)
     {
@@ -3140,10 +3181,24 @@ public sealed partial class AcadRuntime : ICadRuntime
                 : scan.Instances.FirstOrDefault(i => i.Pid == pid);
             sb.Append("[PID=").Append(pid)
               .Append("，启动时间=")
-              .Append(info?.StartTimeUtc is DateTime t ? t.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss") + "Z" : "不可读")
+              // T10 修轮4 N-2①：与修轮3 C 同步——用既有 `StartTimeText` 区分
+              // 「扫描 fail-closed / 扫描成功但未发现该 PID / 该 PID 在但启动时间不可读」三种形态，
+              // 不再一律写「不可读」（纯格式化，不新增任何动作）。
+              .Append(StartTimeText(scan, info))
               .Append("，用途=\"").Append(VendorGuard.PurposeOf(Profile.ProcessName, pid)).Append("\"；")
               .Append("可动作：设 ").Append(VendorGuard.KillUnprovenOptInVariable).Append('=').Append(pid)
-              .Append("（精确点名；仅设 1 无效）后重跑，或人工关闭]");
+              .Append("（精确点名；仅设 1 无效）后重跑，或人工关闭；")
+              // T10 修轮4 N-2②：**保留**上面的既有指引（不删、不弱化），在其旁追加如实 caveat。
+              // 事实（控制器已核实）：本方法的 PID 集合＝`_registeredPids` ∪ {本方 /p 启动句柄 PID}，
+              // 两处填充点（`RegisterLaunchedInstance` / `RegisterOwnInstance`）都走
+              // `VendorInstanceRegistry.Register(...)`（**已证实**记录）；
+              // `CADAGENT_ALLOW_KILL_UNPROVEN_INSTANCE` 的清除门要求 `Ownership==Unknown` ∧ `record.Unproven`
+              // ⇒ 该变量对本路径的 PID **不生效**。**不得**写成「设了就能清」，**不新增任何清除能力**。
+              .Append("**注意**：本路径的 PID 来自本方**已证实**启动登记 ⇒ 上述「未证实」变量对它**不生效**")
+              .Append("（清除门要求 Ownership==Unknown ∧ record.Unproven）；")
+              .Append("若下次启动时该 PID **仍被分类为 Own**，须设 ").Append(VendorGuard.KillOptInVariable)
+              .Append("=1 才可能代为清除，且**仍须过二次校验**（PID + 启动时间 + 无可见窗口 + 归属 Own 全部一致）；")
+              .Append("若已变为 Unknown / 用户会话 / 记录缺失，则**两个变量都不生效**，须人工关闭]");
         }
         if (!any) sb.Append("[无可判定 PID]");
         if (scan.EnumerationFailed) sb.Append("（只读扫描 fail-closed：").Append(scan.Error).Append("）");
@@ -3234,7 +3289,15 @@ public sealed partial class AcadRuntime : ICadRuntime
               .Append("\"（PID 不可判定 ⇒ 无法按 PID 读登记用途）；")
               .Append("登记文件=").Append(RegistryFilePathOrUnreadable())
               .Append("（只读；请据该文件人工确认目标 PID 后，再设 ").Append(VendorGuard.KillUnprovenOptInVariable)
-              .Append("=<该精确 PID>；仅设 1 无效）]");
+              .Append("=<该精确 PID>；仅设 1 无效）")
+              // T10 修轮4 N-3：PID 不可判定分支此前**没有** 修轮3 D 的 caveat——指引只给了
+              // 「未证实」变量，对「已证实」记录**不生效**（清除门要求 Ownership==Unknown ∧ record.Unproven）。
+              // 在**既有指引之后追加**（既有如实约束一个字未弱化）；**不新增任何清除能力**。
+              .Append("；**注意**：须据登记文件确认目标 PID **以及该记录是未证实还是已证实**：")
+              .Append("**未证实** → 设 ").Append(VendorGuard.KillUnprovenOptInVariable)
+              .Append("=<该精确 PID>（仅设 1 无效）；")
+              .Append("**已证实且下次仍分类为 Own** → 设 ").Append(VendorGuard.KillOptInVariable)
+              .Append("=1（仍须过二次校验）；两者都不满足 → 须人工关闭]");
         }
         if (scan.EnumerationFailed) sb.Append("（只读扫描 fail-closed：").Append(scan.Error).Append("）");
         sb.Append("；启动登记**已保留**（下次仍按本工具残留处置），**不得**用「可用」掩盖未停止。");
