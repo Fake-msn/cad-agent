@@ -265,7 +265,13 @@ public sealed class ZwcadRuntime : ICadRuntime
                 try
                 {
                     VendorInstanceRegistry.RegisterUnproven(Profile.ProcessName, info.Pid, info.StartTimeUtc, "zwcad-unproven:" + reason);
-                    registered++;   // T10 修轮5 F3：**仅**在登记成功后自增
+                    // T10 断路器裁定 N-1（与 Acad 侧同款）：`RegisterUnproven` 整体包在 try/catch 内
+                    // ⇒ **「未抛出」≠「已落盘」**；写盘失败时它仍正常返回，据此计数会谎称「候选已登记」。
+                    // 改为**读回校验**后才计数；`Read` 读失败返回空表 ⇒ 不计数（落零登记如实分支）。
+                    foreach (VendorLaunchRecord persisted in VendorInstanceRegistry.Read(Profile.ProcessName))
+                    {
+                        if (persisted.Pid == info.Pid && persisted.Unproven) { registered++; break; }
+                    }
                 }
                 catch { /* 登记失败不抛 */ }
             }

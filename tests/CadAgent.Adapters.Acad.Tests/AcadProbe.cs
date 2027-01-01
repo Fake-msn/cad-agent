@@ -469,7 +469,13 @@ internal static class AcadProbe
                 {
                     VendorInstanceRegistry.RegisterUnproven(
                         VendorProfiles.Acad.ProcessName, info.Pid, info.StartTimeUtc, "acad-probe-unproven:" + reason);
-                    registered++;   // T10 修轮5 F3：**仅**在登记成功后自增
+                    // T10 断路器裁定 N-1（探针镜像同款）：`RegisterUnproven` 整体包在 try/catch 内
+                    // ⇒ **「未抛出」≠「已落盘」**；改为**读回校验**后才计数（`Read` fail-closed 返回空表
+                    // ⇒ 不计数，落零登记如实分支）。**未改任何登记门、未新增生产缝。**
+                    foreach (VendorLaunchRecord persisted in VendorInstanceRegistry.Read(VendorProfiles.Acad.ProcessName))
+                    {
+                        if (persisted.Pid == info.Pid && persisted.Unproven) { registered++; break; }
+                    }
                 }
                 catch { /* 登记失败不抛（降级为不可自动恢复） */ }
             }

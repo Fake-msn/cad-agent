@@ -423,4 +423,41 @@ public class AcadOwnershipProofRound3Tests : IDisposable
         Assert.False(foreign.Unproven);
         Assert.Equal(999, foreign.OwnerProcessId);
     }
+
+    // ================= T10 断路器裁定 N-1：`RegisterUnproven` 未抛出 ≠ 已落盘 =================
+
+    [Fact]
+    public void T10Breaker_RegistryWriteFails_RefusalNeverClaimsCandidatesRegistered()
+    {
+        // `RegisterUnproven` 整体包在 try/catch 内（`Read` 自身 fail-closed 返回空表、写盘异常被吞）
+        // ⇒ 写盘失败时它**仍正常返回**。仅凭「未抛出」计数会让 `>0` 分支谎称「候选已登记」，
+        // 而磁盘上一条都没有 ⇒ 操作者照做设变量也清不掉任何东西。
+        // 修后必须**读回校验**才计数 ⇒ 落零登记如实分支（对 BASE `4e8b0bb` 必红）。
+        // 全程零 COM / 零进程 / 零窗口：只注入既有缝。
+        const int pid = 7791;
+        VendorGuard.InstanceEnumerator = _ => new[] { Snap(pid, Start) };
+        VendorInstanceRegistry.PathProvider = () => throw new InvalidOperationException("登记目录不可写（测试注入）");
+
+        string text = AcadProbe.BuildQuitRefusal("写盘失败形态", new HashSet<int>(), snapshotAtUtc: DateTime.UtcNow.AddMinutes(-5));
+
+        Assert.Contains("PID=" + pid, text);
+        Assert.Contains("本次扫描**未新增登记**任何", text);
+        Assert.DoesNotContain("候选已登记", text);
+        Assert.Empty(VendorInstanceRegistry.Read("acad"));
+    }
+
+    [Fact]
+    public void T10Breaker_RegistryWriteSucceeds_RefusalStillClaimsCandidatesRegistered()
+    {
+        // 正向对照：写盘成功时读回校验必须**仍计入** ⇒ 「候选已登记」文案不得被读回校验误伤。
+        const int pid = 7792;
+        VendorGuard.InstanceEnumerator = _ => new[] { Snap(pid, Start) };
+
+        string text = AcadProbe.BuildQuitRefusal("写盘成功形态", new HashSet<int>(), snapshotAtUtc: DateTime.UtcNow.AddMinutes(-5));
+
+        Assert.Contains("候选已登记", text);
+        VendorLaunchRecord record = Assert.Single(VendorInstanceRegistry.Read("acad"));
+        Assert.Equal(pid, record.Pid);
+        Assert.True(record.Unproven);
+    }
 }
