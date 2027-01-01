@@ -276,7 +276,15 @@ public class VendorUnprovenResidueTests : IDisposable
         VendorGuard.ProcessNames = () => new[] { "acad" };
         VendorGuard.InstanceEnumerator = _ => new[] { Snap(2852) };
         VendorInstanceOwnershipClassifier.RecordsReader = _ =>
-            new[] { new VendorLaunchRecord(2852, Start, "acad-com", DateTime.UtcNow, OwnerProcessId: 42) };
+            new[]
+            {
+                // T9 收口轮（第五轮）Important-1：本判据**只补字段、不放宽**——Own 现在还要求
+                // 「记录由本次进程生命周期写下」。
+                new VendorLaunchRecord(2852, Start, "acad-com", DateTime.UtcNow, OwnerProcessId: 42)
+                {
+                    OwnerStartTimeUtc = VendorInstanceOwnershipClassifier.CurrentProcessStartUtc(),
+                },
+            };
 
         Assert.Throws<CadRuntimeException>(() => VendorGuard.EnsureNoForeignInstance(VendorProfiles.Acad));
         Assert.Empty(killed);

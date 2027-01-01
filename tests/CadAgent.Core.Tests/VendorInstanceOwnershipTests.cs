@@ -57,7 +57,15 @@ public class VendorInstanceOwnershipTests : IDisposable
     [Fact]
     public void Classify_RegistryHitWithSelfOwner_IsOwn()
     {
-        var records = new[] { new VendorLaunchRecord(2852, Snap(2852).StartTimeUtc, "acad-com", DateTime.UtcNow, OwnerProcessId: 42) };
+        // T9 收口轮（第五轮）Important-1：本判据**只补字段、不放宽**——记录现在还必须证明
+        // 「由本次进程生命周期写下」（OwnerStartTimeUtc 与本进程启动时间 ±1s 一致）。
+        var records = new[]
+        {
+            new VendorLaunchRecord(2852, Snap(2852).StartTimeUtc, "acad-com", DateTime.UtcNow, OwnerProcessId: 42)
+            {
+                OwnerStartTimeUtc = VendorInstanceOwnershipClassifier.CurrentProcessStartUtc(),
+            },
+        };
         var ownership = VendorInstanceOwnershipClassifier.Classify(Snap(2852), records, currentProcessId: 42, _ => true);
         Assert.Equal(VendorInstanceOwnership.Own, ownership);
     }

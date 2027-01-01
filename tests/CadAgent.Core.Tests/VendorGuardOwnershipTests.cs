@@ -22,6 +22,7 @@ public class VendorGuardOwnershipTests : IDisposable
     private readonly Func<int> _origCurrentPid = VendorGuard.CurrentProcessId;
     private readonly Func<string, IReadOnlyList<VendorLaunchRecord>> _origRecords =
         VendorInstanceOwnershipClassifier.RecordsReader;
+    private readonly Func<string> _origRegistryPath = VendorInstanceRegistry.PathProvider;
     private readonly Action<int> _origKill = VendorGuard.KillOwnInstance;
     private readonly bool _origKillEnabled = VendorGuard.KillOwnInstancesEnabled;
     private readonly string _registryDir;
@@ -46,6 +47,11 @@ public class VendorGuardOwnershipTests : IDisposable
         VendorGuard.ProcessAlive = _origAlive;
         VendorGuard.CurrentProcessId = _origCurrentPid;
         VendorInstanceOwnershipClassifier.RecordsReader = _origRecords;
+        // T9 收口轮（第五轮）Important-2：构造函数覆盖了 PathProvider 却**从不还原** →
+        // 同进程内后跑的类（如 TestInstanceRegistryGuardTests，断言的是「装配级默认落点」）
+        // 会读到本类已删除的临时目录。这是**顺序依赖**（装配级 DisableTestParallelization=true，
+        // 不存在类间并行），不是并行竞态。
+        VendorInstanceRegistry.PathProvider = _origRegistryPath;
         VendorGuard.KillOwnInstance = _origKill;
         VendorGuard.KillOwnInstancesEnabled = _origKillEnabled;
         try { if (Directory.Exists(_registryDir)) Directory.Delete(_registryDir, recursive: true); } catch { /* 清理失败不影响用例 */ }

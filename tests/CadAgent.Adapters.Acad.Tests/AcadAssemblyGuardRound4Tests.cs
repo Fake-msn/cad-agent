@@ -63,24 +63,32 @@ public class AcadAssemblyGuardRound4Tests
         // 本用例模拟「另一真机类已显式 opt-in」，构造并 Dispose 该钉子类后 opt-in 必须仍在。
         var realCom = TestComActivationGuard.AllowRealComActivation();
         var realLauncher = (Func<string, Process?>)AcadRuntime.DefaultProcessLauncher;
+        // T9 收口轮（第五轮）Minor-4：**补钉第 3 条缝**。旧用例只钉 CreateComInstance / ProcessLauncher，
+        // 「单独回退 RestoreProbeFailLoudDefault()」这条缺口抓不到。取委托不调用、不激活任何 CAD。
+        var realProbe = TestComActivationGuard.RealProbeActivationDelegate();
         try
         {
             AcadRuntime.CreateComInstance = realCom;
             AcadRuntime.ProcessLauncher = realLauncher;
+            AcadProbe.CreateComInstance = realProbe;
 
             using (var pin = new TchLiveS1DeliveryEvidenceTests())
             {
                 // 构造本身不得改写任何缝（该类从不激活）。
                 Assert.Equal(realCom.Method, AcadRuntime.CreateComInstance.Method);
+                Assert.Equal(realProbe.Method, AcadProbe.CreateComInstance.Method);
             }   // Dispose 在此执行
 
             Assert.Equal(realCom.Method, AcadRuntime.CreateComInstance.Method);
             Assert.Equal(realLauncher.Method, AcadRuntime.ProcessLauncher.Method);
+            // 第五轮补钉：Dispose 后探针激活缝的显式 opt-in 也必须仍在。
+            Assert.Equal(realProbe.Method, AcadProbe.CreateComInstance.Method);
         }
         finally
         {
             TestComActivationGuard.RestoreFailLoudDefault();
             TestComActivationGuard.RestoreProcessLaunchFailLoudDefault();
+            TestComActivationGuard.RestoreProbeFailLoudDefault();
         }
     }
 }

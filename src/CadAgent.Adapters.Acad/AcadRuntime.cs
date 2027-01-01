@@ -116,6 +116,18 @@ public sealed partial class AcadRuntime : ICadRuntime
     // （fake Process 拿不到真实 PID，不得为测此路径去 Start 真进程）。
     internal static Func<Process, int> ProcessIdReader = p => SafeProcessId(p);
 
+    /// <summary>
+    /// <b>T9 收口轮（第五轮）Minor-6</b>：本方启动进程句柄的**启动时间**读取缝
+    /// （默认 <c>proc.StartTime.ToUniversalTime()</c>；**不改生产行为**）。
+    /// <para>存在的唯一目的：让 <see cref="RegisterLaunchedInstance"/> 能在**零 CAD 进程**的前提下被
+    /// 单元测试驱动——测试用 <c>Process.GetCurrentProcess()</c>（测试进程自身，**绝非 CAD**）充当
+    /// 「被启动句柄」，并经本缝注入固定/不可读值来覆盖各拒绝分支。</para>
+    /// <para>**只读**：不启动、不附着、不关闭、不杀死任何进程。</para>
+    /// </summary>
+    internal static Func<Process, DateTime?> LaunchStartTimeReader = DefaultLaunchStartTimeReader;
+
+    internal static DateTime? DefaultLaunchStartTimeReader(Process proc) => proc.StartTime.ToUniversalTime();
+
     // 本方进程退出判定缝（评审 follow-up 1 / I2）：附着轮询期间每轮询问——已退出即中止，
     // 不再空转满 180s。默认 HasExited（依 proc 句柄判定：句柄身份≠PID 号，故同号新进程
     // 不会让已退出的本方句柄"复活"，PID 复用窗口因此被关上）；fake/未启动句柄抛
@@ -662,16 +674,20 @@ public sealed partial class AcadRuntime : ICadRuntime
     /// 启动时间取**本方 <see cref="Process"/> 句柄**的 <c>StartTime</c>（不重扫进程表）。</para>
     /// <para><b>安全口径（一条不放宽）</b>：PID 不可判定 / 激活前快照失败 / PID 已在快照中 /
     /// 启动时间不可读 / 登记表已有他方存活任务的已证实记录 → **一律不登记**（安全侧失败）。</para>
+    /// <para><b>T9 收口轮（第五轮）Minor-6</b>：由 <c>private</c> 改 <c>internal</c>（**不改行为**），
+    /// 并把启动时间读取改走 <see cref="LaunchStartTimeReader"/> 缝，使本方法可在**零 CAD 进程**下
+    /// 被单元测试直接驱动（测试以 <c>Process.GetCurrentProcess()</c> 充当「被启动句柄」）。</para>
     /// </summary>
-    private void RegisterLaunchedInstance(HashSet<int>? beforePids, int processId, Process proc, string purpose)
+    internal void RegisterLaunchedInstance(HashSet<int>? beforePids, int processId, Process proc, string purpose)
     {
         if (processId <= 0) return;                    // PID 不可判定 → 不登记
         if (beforePids is null) return;                // M①：快照失败 → 不得登记任何 PID
         if (beforePids.Contains(processId)) return;    // 启动前就在场 → 不是本次启动产生
 
         DateTime? start;
-        try { start = proc.StartTime.ToUniversalTime(); }   // 本方句柄，不重扫
+        try { start = LaunchStartTimeReader(proc); }   // 本方句柄，不重扫
         catch { return; }                              // 启动时间不可读 → 登记了也判不成 Own
+        if (start is null) return;                     // 同上（缝返回 null ＝ 不可读）→ 不登记
 
         try
         {

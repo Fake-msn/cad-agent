@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 
@@ -80,6 +81,18 @@ public sealed record VendorLaunchRecord(
     /// <para>默认 <c>false</c>（旧 JSON 缺该字段时反序列化取默认，既有语义完全不变）。</para>
     /// </summary>
     public bool LaunchedByProcess { get; init; }
+
+    /// <summary>
+    /// <b>T9 收口轮（第五轮）Important-1</b>：写下这条记录的**进程自身的启动时间（UTC）**。
+    /// <para>它回答的问题是「这条记录是否由**本次进程生命周期**写下」——只比
+    /// <see cref="OwnerProcessId"/> 的 PID 号是**不够**的：上一 CadAgent 进程崩溃未
+    /// <c>Unregister</c> → 新进程复用到同一 PID → 陈旧的 <c>LaunchedByProcess=true</c> 记录
+    /// 会被误当成「本进程自己写的」，其残留实例（已被用户接管出窗口）即可被判 <c>Own</c>，
+    /// 在 <c>CADAGENT_ALLOW_KILL_OWN_INSTANCE=1</c> 下可被清除。</para>
+    /// <para><b>fail-closed</b>：旧登记（缺该字段）反序列化得 <c>null</c> → **一律不得判
+    /// <c>Own</c>**（方向只收紧）；写侧缝读不到本进程启动时间时同样写 <c>null</c>。</para>
+    /// </summary>
+    public DateTime? OwnerStartTimeUtc { get; init; }
 }
 
 /// <summary>
@@ -114,7 +127,8 @@ public static class VendorInstanceRegistry
 
     // T9 复审第二轮 N-3：DTO 末尾追加 Unproven；第四轮再追加 LaunchedByProcess
     // （旧 JSON 缺这两个字段时反序列化取默认 false，已证实登记的语义完全不变）。
-    private sealed record Dto(int Pid, DateTime? StartTimeUtc, string? Purpose, DateTime RecordedAtUtc, int OwnerProcessId, bool Unproven, bool LaunchedByProcess);
+    // 第五轮再追加 OwnerStartTimeUtc（旧 JSON 缺该字段时反序列化取默认 null → fail-closed，不得判 Own）。
+    private sealed record Dto(int Pid, DateTime? StartTimeUtc, string? Purpose, DateTime RecordedAtUtc, int OwnerProcessId, bool Unproven, bool LaunchedByProcess, DateTime? OwnerStartTimeUtc);
 
     /// <summary>读登记（绝不抛；文件缺失/损坏/不可读一律返回空表）。</summary>
     public static IReadOnlyList<VendorLaunchRecord> Read(string processName)
@@ -130,6 +144,7 @@ public static class VendorInstanceRegistry
                 {
                     Unproven = d.Unproven,
                     LaunchedByProcess = d.LaunchedByProcess,
+                    OwnerStartTimeUtc = d.OwnerStartTimeUtc,
                 })
                 .ToArray();
         }
@@ -161,6 +176,7 @@ public static class VendorInstanceRegistry
             list.Add(new VendorLaunchRecord(pid, startTimeUtc, purpose ?? string.Empty, DateTime.UtcNow, Environment.ProcessId)
             {
                 LaunchedByProcess = launchedByProcess,
+                OwnerStartTimeUtc = ReadWriterProcessStartUtc(),
             });
             Write(processName, list);
         }
@@ -192,6 +208,7 @@ public static class VendorInstanceRegistry
             list.Add(new VendorLaunchRecord(pid, startTimeUtc, purpose ?? string.Empty, DateTime.UtcNow, Environment.ProcessId)
             {
                 Unproven = true,
+                OwnerStartTimeUtc = ReadWriterProcessStartUtc(),
             });
             Write(processName, list);
         }
@@ -199,6 +216,18 @@ public static class VendorInstanceRegistry
         {
             // 写失败 → 残留不可自动恢复（安全侧失败；调用方另有只读披露与审计）。
         }
+    }
+
+    /// <summary>
+    /// <b>T9 收口轮（第五轮）Important-1</b>：读「写下本记录的进程自身的启动时间（UTC）」。
+    /// <para>缝抛异常 / 读不到 → <c>null</c>；写下的记录因此**永不可能**被判 <c>Own</c>
+    /// （<see cref="VendorInstanceOwnershipClassifier.WrittenByCurrentProcessLifetime"/> 对 <c>null</c> 恒 false）
+    /// ——**fail-closed**，方向只收紧。</para>
+    /// </summary>
+    private static DateTime? ReadWriterProcessStartUtc()
+    {
+        try { return VendorInstanceOwnershipClassifier.CurrentProcessStartUtc(); }
+        catch { return null; }
     }
 
     /// <summary>
@@ -268,7 +297,7 @@ public static class VendorInstanceRegistry
         string? dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
         var dtos = records
-            .Select(r => new Dto(r.Pid, r.StartTimeUtc, r.Purpose, r.RecordedAtUtc, r.OwnerProcessId, r.Unproven, r.LaunchedByProcess))
+            .Select(r => new Dto(r.Pid, r.StartTimeUtc, r.Purpose, r.RecordedAtUtc, r.OwnerProcessId, r.Unproven, r.LaunchedByProcess, r.OwnerStartTimeUtc))
             .ToList();
         File.WriteAllText(path, JsonSerializer.Serialize(dtos));
     }
@@ -281,6 +310,44 @@ public static class VendorInstanceOwnershipClassifier
 {
     /// <summary>登记读取缝（默认走 <see cref="VendorInstanceRegistry.Read"/>）。</summary>
     internal static Func<string, IReadOnlyList<VendorLaunchRecord>> RecordsReader = VendorInstanceRegistry.Read;
+
+    /// <summary>
+    /// <b>T9 收口轮（第五轮）Important-1</b>：**本进程自身的启动时间（UTC）**读取缝
+    /// （默认 <c>Process.GetCurrentProcess().StartTime.ToUniversalTime()</c>；取不到返回 <c>null</c>）。
+    /// <para>只读本进程自身——**不枚举进程表、不启动 / 附着 / 关闭 / 杀死任何进程**。</para>
+    /// <para>用途：证明「这条登记确实由**本次进程生命周期**写下」（只比 PID 号不足以排除 PID 复用）。
+    /// 缝抛异常 / 返回 <c>null</c> → fail-closed，不得判 <c>Own</c>。</para>
+    /// </summary>
+    internal static Func<DateTime?> CurrentProcessStartUtc = DefaultCurrentProcessStartUtc;
+
+    private static DateTime? DefaultCurrentProcessStartUtc()
+    {
+        try
+        {
+            using Process self = Process.GetCurrentProcess();
+            return self.StartTime.ToUniversalTime();
+        }
+        catch
+        {
+            return null;   // 读不到本进程启动时间 → fail-closed（不得判 Own）
+        }
+    }
+
+    /// <summary>
+    /// <b>T9 收口轮（第五轮）Important-1</b>：该记录是否由**本次进程生命周期**写下。
+    /// <para>判据：<c>OwnerStartTimeUtc != null</c> 且与 <see cref="CurrentProcessStartUtc"/>（±1s）一致。
+    /// 旧登记缺该字段（<c>null</c>）→ 恒 false（fail-closed）；缝抛异常 → false。</para>
+    /// <para><b>方向只收紧</b>：本方法只会让原本判 <c>Own</c> 的记录退化为不判 <c>Own</c>，
+    /// 绝不新增任何 <c>Own</c>。</para>
+    /// </summary>
+    internal static bool WrittenByCurrentProcessLifetime(VendorLaunchRecord record)
+    {
+        if (record.OwnerStartTimeUtc is null) return false;
+        DateTime? current;
+        try { current = CurrentProcessStartUtc(); }
+        catch { return false; }   // 缝抛异常 → 不可判定 → fail-closed
+        return StartTimeMatches(record.OwnerStartTimeUtc, current);
+    }
 
     /// <summary>启动时间一致性（±1s 容差；任一侧不可读即**不**一致 → 不得判 Own）。</summary>
     internal static bool StartTimeMatches(DateTime? a, DateTime? b)
@@ -300,7 +367,10 @@ public static class VendorInstanceOwnershipClassifier
     /// <para><b>绝不放宽</b>：① <c>Unproven</c> 记录不参与；② **非 ProcessLauncher 登记**
     /// （COM 激活路径）不参与——COM 激活得到无窗口实例，出现可见窗口即用户接管；
     /// ③ **登记进程已死**的记录<b>绝不得</b>覆盖可见窗口规则（无法区分 PID 复用后的真用户会话）；
-    /// ④ 启动时间必须 ±1s 一致（PID 复用窗口关闭）；⑤ 他方存活任务的记录不参与。</para>
+    /// ④ 启动时间必须 ±1s 一致（PID 复用窗口关闭）；⑤ 他方存活任务的记录不参与；
+    /// ⑥ <b>第五轮收紧</b>：记录必须由**本次进程生命周期**写下
+    /// （<c>OwnerStartTimeUtc != null</c> 且与 <see cref="CurrentProcessStartUtc"/> ±1s 一致）——
+    /// 只比 PID 号无法排除「上一进程崩溃未 Unregister + 新进程复用同一 PID」的陈旧记录。</para>
     /// </summary>
     internal static bool HasOwnProvenLaunchRecord(
         int pid,
@@ -316,6 +386,8 @@ public static class VendorInstanceOwnershipClassifier
             if (!record.LaunchedByProcess) continue;   // 仅本方 ProcessLauncher（/p）启动时写下的记录
             if (record.OwnerProcessId != currentProcessId) continue;   // 仅本进程自己写的
             if (!StartTimeMatches(record.StartTimeUtc, startTimeUtc)) continue;
+            // 第五轮 Important-1：还必须证明「这条记录出自本次进程生命周期」（PID 复用窗口）。
+            if (!WrittenByCurrentProcessLifetime(record)) continue;
             return true;
         }
         return false;
@@ -353,7 +425,16 @@ public static class VendorInstanceOwnershipClassifier
                 // 清除必须走条件严格更严的独立 opt-in 路径（见 VendorGuard），不得经既有 Own 门。
                 if (record.Unproven) continue;
                 if (!StartTimeMatches(record.StartTimeUtc, snapshot.StartTimeUtc)) continue;
-                if (record.OwnerProcessId == currentProcessId) return VendorInstanceOwnership.Own;
+                if (record.OwnerProcessId == currentProcessId)
+                {
+                    // 第五轮 Important-1：PID 号命中**还不够**——必须同时证明「这条记录由本次进程
+                    // 生命周期写下」（OwnerStartTimeUtc 与本进程启动时间 ±1s 一致）。
+                    // 旧记录缺该字段（null）/ PID 复用后的陈旧记录 → **不得判 Own**（fail-closed，
+                    // 方向只收紧）：本记录到此为止，绝不退到下面「登记进程已死 → Own」的残留清理路径
+                    // （该路径本轮不动，但本进程号命中的陈旧记录不得经它复活）。
+                    if (WrittenByCurrentProcessLifetime(record)) return VendorInstanceOwnership.Own;
+                    break;
+                }
                 bool alive;
                 try { alive = ownerProcessAlive(record.OwnerProcessId); }
                 catch { alive = true; }   // 存活不可判定 → 保守当作"仍在跑"（不判 Own，绝不误清）

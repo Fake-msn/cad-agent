@@ -157,6 +157,9 @@ public class VendorRegistryRound4Tests : IDisposable
             new VendorLaunchRecord(2852, Start, "acad-tarch:TElec20V5", DateTime.UtcNow, Self)
             {
                 LaunchedByProcess = true,
+                // T9 收口轮（第五轮）Important-1：本判据**只补字段、不放宽**——Own 现在还要求
+                // 「记录由本次进程生命周期写下」。
+                OwnerStartTimeUtc = VendorInstanceOwnershipClassifier.CurrentProcessStartUtc(),
             },
         };
 
