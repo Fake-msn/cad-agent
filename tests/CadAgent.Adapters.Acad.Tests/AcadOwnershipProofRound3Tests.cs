@@ -286,17 +286,16 @@ public class AcadOwnershipProofRound3Tests : IDisposable
             AcadProbe.CreateComInstance.Method);
 
         VendorGuard.ProcessNames = () => Array.Empty<string>();   // 归属守卫快路径放行（只读，不启动）
-        try
-        {
-            var ex = Assert.Throws<InvalidOperationException>(() => { _ = AcadProbe.Available; });
-            Assert.Contains("结构性守卫", ex.Message);
-            Assert.Contains("AcadProbe", ex.Message);
-        }
-        finally
-        {
-            // 丢弃被缓存的异常结论，避免进程级 Lazy 污染后续（真机）类。
-            AcadProbe.ResetProbeForTests();
-        }
+
+        // **T9 门禁修复**：本用例**不再**依赖「断言前/后调用 ResetProbeForTests() 把缓存清空」这条
+        // 其它类的纪律——探针缓存已按**激活缝身份**分槽：此刻当前缝是 fail-loud 桩，
+        // 任何真机类留下的结论都**只**属于真实缝那一槽，本用例读不到它 ⇒ 必然重新求值并 fail-loud。
+        // （证明见 `AcadProbeSeamScopedCacheTests`：「已存在缓存结论 + 缝还原为 fail-loud ⇒ 必抛」。）
+        // 旧的 `finally { ResetProbeForTests(); }` 同时被移除：它会**清掉真机缝的结论**，
+        // 使其后的真机类再求值一次（=全量门禁多拉起一次 AutoCAD），而结构性修之后它已无必要。
+        var ex = Assert.Throws<InvalidOperationException>(() => { _ = AcadProbe.Available; });
+        Assert.Contains("结构性守卫", ex.Message);
+        Assert.Contains("AcadProbe", ex.Message);
     }
 
     [Fact]

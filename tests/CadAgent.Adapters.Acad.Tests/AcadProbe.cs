@@ -39,6 +39,15 @@ internal static class AcadProbe
     internal static object? DefaultCreateComInstance(Type t) => Activator.CreateInstance(t);
 
     /// <summary>
+    /// T9 门禁修复：ProgID → <see cref="Type"/> 的**解析缝**（默认逐字等价于
+    /// <c>Type.GetTypeFromProgID</c>，生产/真机行为不变）。存在的唯一理由：让「探针缓存按激活缝身份
+    /// 分槽」的零 CAD 用例能在**不依赖本机注册表事实**的前提下确定性地走到激活缝——
+    /// 否则「本机无 AutoCAD ProgID」时探针在①就早退，fail-loud 断言会因环境而假红。
+    /// **只读注册表，绝不激活任何 COM、绝不启动任何进程**。
+    /// </summary>
+    internal static Func<string, Type?> ProgIdTypeResolver = Type.GetTypeFromProgID;
+
+    /// <summary>
     /// 探针 Lazy 求值次数（**只读计数器：读它不触发求值**）——
     /// 供「未授权时真机探针不被触碰」的用例钉住：先记 before、调用被测入口、再断 unchanged。
     /// 求值即意味着可能 COM 激活 AutoCAD，故该计数是「是否触达真机探针」的可断言信号。
@@ -91,14 +100,57 @@ internal static class AcadProbe
     // 的用例能在断言后丢弃被缓存的结论，避免进程级 Lazy 把结构性守卫异常缓存下来污染后续真机类
     // （真机类读 Available 时会拿到缓存的异常而不是重新求值）。生产/真机路径从不调用
     // ResetProbeForTests。
-    private static Lazy<(bool Ok, string Reason)> _probe = CreateLazy();
+    //
+    // **T9 门禁修复（2027-01-01，收口后全量门禁暴露的顺序依赖）**：旧的**单槽进程级 Lazy** 会把
+    // 「上一轮真机类留下的结论」返回给**未 opt-in** 的读取者——「未显式 opt-in ⇒ 读 Available 必
+    // fail-loud」这条结构性保证在全量顺序下**不成立**（缓存 Ok=true ⇒ 后续 Skip.IfNot 静默通过；
+    // Ok=false ⇒ 静默 Skip）。现改为**按「产出该结论时的激活缝身份」分槽**：
+    //   ① 读 Available / SkipReason 时先取**当前** CreateComInstance 委托，命中同身份槽位即复用其缓存
+    //      （**同一真实缝下重复读不产生额外求值**——否则全量门禁会多次拉起 AutoCAD）；
+    //   ② 当前缝身份与任何槽位都不同 ⇒ **另起一个槽位并求值一次**（当前缝为 fail-loud 桩时即抛
+    //      InvalidOperationException，由既有 `catch (InvalidOperationException) { throw; }` 透出，
+    //      **绝不**被 ClassifyActivationFailure 吞成 Available==false）；
+    //   ③ 任何槽位的结论都**只**能被同一身份的缝读走，**绝不**跨身份泄漏。
+    // 身份判定见 <see cref="IsSameActivationSeam"/>（ReferenceEquals 或同一 Method+Target）。
+    private static readonly object _cacheLock = new();
+
+    private static readonly List<(Func<Type, object?> Seam, Lazy<(bool Ok, string Reason)> Lazy)> _caches = new();
+
+    /// <summary>
+    /// 激活缝身份判定：**同一委托实例**，或**同一 Method + 同一 Target**（<see cref="Delegate.Equals"/>）。
+    /// <para>只用 <c>ReferenceEquals</c> 不够：每个真机类在构造函数里重新执行
+    /// <c>AcadProbe.CreateComInstance = AcadProbe.DefaultCreateComInstance</c>（方法组转换**每次都新建
+    /// 委托实例**），严格 ReferenceEquals 会把「第二个真机类」判成新身份 ⇒ 每个真机类各求值一次 ⇒
+    /// **全量门禁多次拉起 AutoCAD**（正是硬约束禁止的）。<c>Delegate.Equals</c> 覆盖 ReferenceEquals，
+    /// 且对「同一方法的两个委托实例」为真、对「fail-loud 桩 vs 真实缝 / 任意注入缝」为假。</para>
+    /// </summary>
+    private static bool IsSameActivationSeam(Func<Type, object?> a, Func<Type, object?> b)
+        => ReferenceEquals(a, b) || a.Equals(b);
+
+    /// <summary>当前激活缝对应的缓存槽位（不存在即新建一个**未求值**的 Lazy）。</summary>
+    private static Lazy<(bool Ok, string Reason)> LazyForCurrentSeam()
+    {
+        Func<Type, object?> seam = CreateComInstance;
+        lock (_cacheLock)
+        {
+            foreach ((Func<Type, object?> cachedSeam, Lazy<(bool Ok, string Reason)> cachedLazy) in _caches)
+                if (IsSameActivationSeam(cachedSeam, seam))
+                    return cachedLazy;
+
+            var created = CreateLazy();
+            _caches.Add((seam, created));
+            return created;
+        }
+    }
+
+    private static (bool Ok, string Reason) CurrentConclusion() => LazyForCurrentSeam().Value;
 
     private static Lazy<(bool Ok, string Reason)> CreateLazy() => new(() =>
     {
         Interlocked.Increment(ref _evaluations);
 
         // ① ProgID 解析（只读注册表，不激活）
-        var type = Type.GetTypeFromProgID(VendorProfiles.Acad.ProgId);
+        var type = ProgIdTypeResolver(VendorProfiles.Acad.ProgId);
         if (type == null)
             return (false, $"本机无 AutoCAD ProgID 注册（{VendorProfiles.Acad.ProgId}），跳过真机测试");
 
@@ -215,17 +267,20 @@ internal static class AcadProbe
             : $"未能确认收尾（本方 PID={ownPid} 仍在）";
     }
 
-    public static bool Available => _probe.Value.Ok;
+    public static bool Available => CurrentConclusion().Ok;
 
     /// <summary>
-    /// **测试专用**：丢弃已缓存的探针结论（<see cref="Available"/> / <see cref="SkipReason"/>）。
-    /// 只供「经 <see cref="Available"/> 路径断言 fail-loud」的用例在断言后还原，避免把结构性守卫
-    /// 异常缓存给后续真机类。真机类与产品代码从不调用本方法。
+    /// **测试专用**：丢弃**全部**已缓存的探针结论（<see cref="Available"/> / <see cref="SkipReason"/>）。
+    /// 语义保持「强制丢弃缓存」（**含**真机缝的结论），故调用它会让后续真机类**重新求值一次**；
+    /// 结构性修之后「未 opt-in ⇒ fail-loud」已不再依赖本方法，真机类与产品代码从不调用它。
     /// </summary>
-    internal static void ResetProbeForTests() => _probe = CreateLazy();
+    internal static void ResetProbeForTests()
+    {
+        lock (_cacheLock) _caches.Clear();
+    }
 
     /// <summary>跳过原因（与 Available 同一次 Lazy 求值记录；先读 Available 再读本属性）。</summary>
-    public static string SkipReason => _probe.Value.Reason;
+    public static string SkipReason => CurrentConclusion().Reason;
 
     // ---- 本方实例登记（Own 归属依据；登记文件在仓库之外） ----
 
