@@ -1439,12 +1439,17 @@ public class TchLiveVerifierRealAutoCadTests : IDisposable
     {
         // T9 复审第二轮结构性守卫：真机类**显式**声明需要真实 COM 激活（Dispose 还原 fail-loud）。
         AcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
+        // T9 复审第三轮 Important-2：真机类同时显式声明「真实进程启动」与「真实探针求值」。
+        AcadRuntime.ProcessLauncher = TestComActivationGuard.AllowRealProcessLaunch();
+        TestComActivationGuard.AllowRealProbeActivation();
     }
 
     public void Dispose()
     {
         // T9 复审第二轮结构性守卫：还原 fail-loud 默认（不得把真实激活泄漏给后续单测）。
         TestComActivationGuard.RestoreFailLoudDefault();
+        TestComActivationGuard.RestoreProcessLaunchFailLoudDefault();
+        TestComActivationGuard.RestoreProbeFailLoudDefault();
     }
 
     [SkippableFact]
@@ -2204,16 +2209,16 @@ internal static class TchLiveS1DeliveryEvidence
 [Collection("AcadLive")]
 public class TchLiveS1DeliveryEvidenceTests : IDisposable
 {
-    public TchLiveS1DeliveryEvidenceTests()
-    {
-        // T9 复审第二轮结构性守卫：真机类**显式**声明需要真实 COM 激活（Dispose 还原 fail-loud）。
-        AcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
-    }
+    // T9 复审第三轮 Minor-6：本类**从不激活**——授权门在 harness 第一条语句拦下，且只读
+    // AcadProbe.Evaluations 计数器（读计数器不触发求值）。故**不得** opt-in 真实 COM 激活：
+    // 那等于对本类撤掉 fail-loud 结构性保护（忘记注入即变红），而本类根本不需要它。
+    // 构造函数已删除（不再改写任何全局缝）；Dispose 仅把三条缝还原成 fail-loud 默认（安全方向）。
 
     public void Dispose()
     {
-        // T9 复审第二轮结构性守卫：还原 fail-loud 默认（不得把真实激活泄漏给后续单测）。
         TestComActivationGuard.RestoreFailLoudDefault();
+        TestComActivationGuard.RestoreProcessLaunchFailLoudDefault();
+        TestComActivationGuard.RestoreProbeFailLoudDefault();
     }
 
     /// <summary>证据现状快照（目录存在性 + report.md 存在性/字节/写入时间）：未授权调用前后必须完全一致。</summary>

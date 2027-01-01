@@ -156,7 +156,12 @@ public static class VendorInstanceRegistry
         try
         {
             var list = new List<VendorLaunchRecord>(Read(processName));
-            list.RemoveAll(r => r.Pid == pid);
+            // T9 复审第三轮 Important-1：**绝不得**移除「登记进程非本进程且仍存活」的记录
+            // ——那可能是另一个活着的 CadAgent 任务刚写下的**已证实**记录。旧实现
+            // `RemoveAll(r => r.Pid == pid)` 会把它一并删掉：① 另一任务失去 Own 分类，
+            // 无法再经授权清除自己的残留；② 其后设 CADAGENT_ALLOW_KILL_UNPROVEN_INSTANCE=<pid>
+            // 时条件⑥被我们自己的覆写绕过，**可能杀掉另一存活任务的实例**。
+            list.RemoveAll(r => r.Pid == pid && !IsForeignLiveOwnerRecord(r));
             list.Add(new VendorLaunchRecord(pid, startTimeUtc, purpose ?? string.Empty, DateTime.UtcNow, Environment.ProcessId)
             {
                 Unproven = true,
@@ -167,6 +172,18 @@ public static class VendorInstanceRegistry
         {
             // 写失败 → 残留不可自动恢复（安全侧失败；调用方另有只读披露与审计）。
         }
+    }
+
+    /// <summary>
+    /// 该记录是否由「**另一个仍存活的** CadAgent 任务」登记（<c>OwnerProcessId</c> 非本进程且仍存活）。
+    /// <para>存活判定复用 <see cref="VendorGuard.ProcessAlive"/> 缝（单测注入一处即全覆盖）；
+    /// **fail-closed**：判定抛异常一律保守当作「仍在跑」→ 记录受保护、不得被移除。</para>
+    /// </summary>
+    private static bool IsForeignLiveOwnerRecord(VendorLaunchRecord record)
+    {
+        if (record.OwnerProcessId == Environment.ProcessId) return false;
+        try { return VendorGuard.ProcessAlive(record.OwnerProcessId); }
+        catch { return true; }   // 存活不可判定 → 保守当作仍在跑 → 不得移除
     }
 
     /// <summary>移除登记（正常收尾）。返回是否确有记录被移除。</summary>

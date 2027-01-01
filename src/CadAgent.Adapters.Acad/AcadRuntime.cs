@@ -79,6 +79,11 @@ public sealed partial class AcadRuntime : ICadRuntime
     // **在仓库之外**（结构上不可能入库）。登记失败降级为「未登记」→ 后续按 Unknown 轮询（安全侧）。
     private readonly List<int> _registeredPids = new();
 
+    // T9 复审第三轮 Minor-1：按 PID 记住**登记时**的启动时间——放行 Quit 前必须复核
+    // 「手上的 PID 仍是登记时的那个进程」（PID 复用窗口），仅凭 `_registeredPids.Contains(pid)`
+    // 放行等于把同号新进程当成自己的实例退出。
+    private readonly Dictionary<int, DateTime?> _registeredStartTimes = new();
+
     // 切片A §4.1：天正 profile 感知启动的 exe 启动缝（测试注入；单元测试不得拉起真机）。
     // T10 真机核定收紧（2026-11-25）：原假定「安装 AutoCAD 2014 的真机环境 PATH 可解析
     // acad.exe」**实证失败**——Workstation 安装不写 PATH，裸 Process.Start("acad.exe")
@@ -92,7 +97,12 @@ public sealed partial class AcadRuntime : ICadRuntime
     private const string DefaultAcadExecutableName = "acad.exe";
 
     // 返回 null=启动失败（UseShellExecute 时 Process.Start 亦可能返回 null）。
-    internal static Func<string, Process?> ProcessLauncher = profileName =>
+    // T9 复审第三轮 Important-2：默认值收敛为**具名方法**，供装配级结构性守卫把默认换成
+    // fail-loud 桩（忘记注入即变红，绝不真的 Process.Start(acad.exe /p …)），真机类显式 opt-in
+    // 后再装回本方法。生产行为逐字不变。
+    internal static Func<string, Process?> ProcessLauncher = DefaultProcessLauncher;
+
+    internal static Process? DefaultProcessLauncher(string profileName) =>
         Process.Start(BuildStartInfo(profileName, AcadExecutableResolver() ?? DefaultAcadExecutableName));
 
     // 本方启动进程 PID 读取缝（fix/acad-rot-pid-filter）：ROT 按 PID 过滤附着需要本方 PID。
@@ -689,6 +699,7 @@ public sealed partial class AcadRuntime : ICadRuntime
 
             VendorInstanceRegistry.Register(Profile.ProcessName, pid, start, purpose);
             if (!_registeredPids.Contains(pid)) _registeredPids.Add(pid);
+            _registeredStartTimes[pid] = start;   // Minor-1：放行 Quit 前据此复核启动时间
         }
         catch { /* 登记失败降级为未登记（后续按 Unknown 轮询），安全侧失败 */ }
     }
@@ -733,6 +744,14 @@ public sealed partial class AcadRuntime : ICadRuntime
                 if (_beforePids.Contains(info.Pid)) continue;
                 if (info.HasVisibleWindow) continue;
                 if (_registeredPids.Contains(info.Pid)) continue;
+                // T9 复审第三轮 Minor-2：启动时间**早于**快照取样时刻的候选已被**正面证伪**
+                // （进程创建必晚于快照 → 它不可能由本次激活产生），不得登记为「本方未证实」残留
+                // ——那等于把他方实例标记成本方可清除候选。
+                if (info.StartTimeUtc is DateTime disproven && disproven.ToUniversalTime() < _snapshotAtUtc) continue;
+                // T9 复审第三轮 Important-1：登记表中已有「同一 PID + 同一启动时间、登记进程非本进程
+                // 且仍存活」的记录（另一活着的 CadAgent 任务已证实登记）→ **绝不登记**：
+                // 登记会覆写掉对方的已证实记录，使对方失去 Own 分类、无法再经授权清除自己的残留。
+                if (VendorGuard.HasForeignLiveOwnerRecord(Profile.ProcessName, info.Pid, info.StartTimeUtc)) continue;
                 try
                 {
                     VendorInstanceRegistry.RegisterUnproven(
@@ -767,7 +786,17 @@ public sealed partial class AcadRuntime : ICadRuntime
         int pid = ReadInstancePid(app);
         if (pid > 0)
         {
-            if (_registeredPids.Contains(pid)) return true;
+            if (_registeredPids.Contains(pid))
+            {
+                // T9 复审第三轮 Minor-1：仅凭 PID 号放行不够——必须复核启动时间
+                // （放行 Quit 前再扫一次），否则 PID 复用后会把同号新进程当本方实例退出。
+                if (RegisteredStartTimeStillMatches(pid, out string? startRefusal)) return true;
+                int launchedOwn = SafeProcessId(_launchedProc);
+                if (launchedOwn > 0 && launchedOwn == pid) return true;   // TArch：本方 /p 启动进程句柄身份仍成立
+                refusal = BuildQuitRefusal(
+                    $"手上 AutoCAD 实例 PID={pid} 已登记但放行 Quit 前复核启动时间失败（{startRefusal}）");
+                return false;
+            }
             int launched = SafeProcessId(_launchedProc);
             if (launched > 0 && launched == pid) return true;   // TArch：本方 /p 启动进程
             refusal = BuildQuitRefusal(
@@ -796,6 +825,49 @@ public sealed partial class AcadRuntime : ICadRuntime
             try { VendorInstanceRegistry.Unregister(Profile.ProcessName, pid); } catch { /* best-effort */ }
         }
         _registeredPids.Clear();
+        _registeredStartTimes.Clear();
+    }
+
+    /// <summary>
+    /// T9 复审第三轮 Minor-1：放行 Quit 前的**启动时间复核**（只读）。
+    /// <para>要求：登记表里记着该 PID 的启动时间；**再取一次只读扫描**且该 PID 仍可见；
+    /// 当前启动时间与登记时一致（±1s）。任一不成立即 <c>false</c>（fail-closed：
+    /// 复核不了就拒绝 Quit，绝不凭 PID 号放行）。</para>
+    /// </summary>
+    private bool RegisteredStartTimeStillMatches(int pid, out string? refusal)
+    {
+        refusal = null;
+        if (!_registeredStartTimes.TryGetValue(pid, out DateTime? registered))
+        {
+            refusal = $"未记录 PID={pid} 登记时的启动时间，无法复核";
+            return false;
+        }
+
+        VendorInstanceScan rescan;
+        try { rescan = VendorGuard.ScanInstances(Profile); }
+        catch (Exception ex)
+        {
+            refusal = $"复核只读扫描失败（{ex.GetType().Name}），fail-closed";
+            return false;
+        }
+        if (rescan.EnumerationFailed)
+        {
+            refusal = $"复核只读扫描 fail-closed（{rescan.Error}）";
+            return false;
+        }
+
+        VendorInstanceInfo? now = rescan.Instances.FirstOrDefault(i => i.Pid == pid);
+        if (now == null)
+        {
+            refusal = $"复核只读扫描未发现 PID={pid}（无法证明仍是登记时的那个进程）";
+            return false;
+        }
+        if (!VendorGuard.StartTimeMatches(registered, now.StartTimeUtc))
+        {
+            refusal = $"PID={pid} 当前启动时间与登记时不一致（PID 复用窗口），不得凭 PID 号放行";
+            return false;
+        }
+        return true;
     }
 
     // 启动窗口拒绝重试：仅对 RPC_E_CALL_REJECTED/RPC_E_SERVERCALL_RETRYLATER 重试，

@@ -373,6 +373,16 @@ public static class VendorGuard
             return false;
         }
 
+        // T9 复审第三轮 Important-1：发出清除动作前**再查一次**登记表中是否存在
+        // 「同一 PID + 同一启动时间、登记进程非本进程且仍存活」的记录——那是另一个活着的
+        // CadAgent 任务已证实登记的实例，**绝不得**被本路径清除（上面的 `fresh` 只看了
+        // 第一条未证实记录，条件⑥因此会被我们自己的未证实记录绕过）。
+        if (HasForeignLiveOwnerRecord(profile.ProcessName, now.Pid, now.StartTimeUtc))
+        {
+            refusal = $"登记表中存在 PID={now.Pid}（同一启动时间）且登记进程非本进程并仍存活的记录（另一任务派发），不清除";
+            return false;
+        }
+
         KillOwnInstance(now.Pid);
         System.Threading.Interlocked.Increment(ref _clearedCount);   // N-7 只读观测
         return true;

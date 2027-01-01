@@ -121,19 +121,35 @@ public class AcadOwnershipProofRound2Tests : IDisposable
     public void I1_ForeignLiveOwnerRecord_RefusesQuitAndRegistersNothing()
     {
         // 另一活着的 CadAgent 任务已登记该 PID+启动时间 → 属另一任务派发，绝不登记、绝不 Quit。
+        //
+        // **T9 复审第三轮 Important-1（本用例被点名修改）**：
+        // 旧断言 `Assert.Empty(VendorInstanceRegistry.Read("acad").Where(r => !r.Unproven))`
+        // ① 用**解耦的内存 reader**（`RecordsReader = _ => new[]{…}`）驱动守卫，测试**看不见真实登记文件**；
+        // ② 只断言「没有已证实记录」，等于**主动放行**拒绝分支把对方的已证实记录覆写成本方未证实记录。
+        // 那是**不安全行为**：另一任务失去 Own 分类、无法再经授权清除自己的残留；其后设
+        // CADAGENT_ALLOW_KILL_UNPROVEN_INSTANCE=<pid> 时条件⑥被我们自己的覆写绕过，可能杀掉另一存活任务的实例。
+        // 现改为：**读真实登记文件**（RecordsReader → VendorInstanceRegistry.Read），并断言对方的
+        // 已证实记录**原封不动**、我们一条未证实记录都没写。断言只**变强**（旧判据「不得登记本方已证实记录」仍成立）。
         var app = new QuitRecordingApp();
         bool activated = false;
+        // 候选实例启动时间取**未来**时刻：恒 ≥ 激活前快照取样时刻，避免被 Minor-2「正面证伪」分支先拦下
+        // 而使本用例测不到 Important-1 的覆写路径。
+        DateTime start = DateTime.UtcNow.AddHours(1);
         AcadRuntime.ProgIdResolver = _ => typeof(object);
         AcadRuntime.CreateComInstance = _ => { activated = true; return app; };
         VendorGuard.ProcessNames = () => activated ? new[] { "acad" } : Array.Empty<string>();
         VendorGuard.InstanceEnumerator = _ => activated
-            ? new[] { Snap(4242) }
+            ? new[] { Snap(4242, start) }
             : Array.Empty<VendorProcessSnapshot>();
-        VendorInstanceOwnershipClassifier.RecordsReader = _ => new[]
-        {
-            // 登记进程 999 仍存活且非本进程（42）。
-            new VendorLaunchRecord(4242, DateTime.UtcNow, "acad-com", DateTime.UtcNow, OwnerProcessId: 999),
-        };
+
+        // 把另一任务（登记进程 999，仍存活且非本进程 42）的**已证实**记录写进**真实登记文件**。
+        VendorInstanceOwnershipClassifier.RecordsReader = VendorInstanceRegistry.Read;
+        Directory.CreateDirectory(_registryDir);
+        File.WriteAllText(VendorInstanceRegistry.FilePathFor("acad"),
+            "[{\"Pid\":4242,\"StartTimeUtc\":\"" + start.ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ") +
+            "\",\"Purpose\":\"acad-com-other-task\",\"RecordedAtUtc\":\"" +
+            DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ") +
+            "\",\"OwnerProcessId\":999,\"Unproven\":false}]");
         VendorGuard.ProcessAlive = pid => pid == 999;
 
         var rt = new AcadRuntime();
@@ -141,9 +157,16 @@ public class AcadOwnershipProofRound2Tests : IDisposable
         rt.Dispose();
 
         Assert.Equal(0, app.QuitCalls);
-        Assert.Empty(VendorInstanceRegistry.Read("acad").Where(r => !r.Unproven));
         Assert.False(rt.OwnInstanceStopped);
         Assert.Contains("另一任务派发", rt.OwnInstanceQuitRefusal);
+
+        // 真实登记文件：对方的已证实记录必须原封不动，且我们一条未证实记录都不许写。
+        var records = VendorInstanceRegistry.Read("acad");
+        var foreign = Assert.Single(records);
+        Assert.Equal(4242, foreign.Pid);
+        Assert.False(foreign.Unproven);
+        Assert.Equal(999, foreign.OwnerProcessId);
+        Assert.Equal("acad-com-other-task", foreign.Purpose);
     }
 
     [Fact]

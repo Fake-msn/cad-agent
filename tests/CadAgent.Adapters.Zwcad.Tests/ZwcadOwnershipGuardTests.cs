@@ -120,6 +120,12 @@ public class ZwcadOwnershipGuardTests : IDisposable
     {
         // 「∉ 激活前快照」不足以证明归属（窗口内出现的他方进程同样 ∉ 快照）：
         // 复核扫描显示该 PID 的启动时间**早于**快照取样时刻 → 拒绝登记 + 拒绝 Quit。
+        //
+        // **T9 复审第三轮 Minor-2（本用例被点名修改）**：旧断言
+        // `Assert.Empty(Read("ZWCAD").Where(r => !r.Unproven))` 只禁「已证实登记」，等于**钉住**
+        // 「被正面证伪的实例仍被登记为本方未证实」这一**不正确行为**——启动时间早于快照取样时刻
+        // 证明该进程不可能由本次激活产生，登记它等于把他方实例标记成本方可清除候选。
+        // 现改为**一条记录都不许登记**（已证实与未证实都不许）。断言只**变强**。
         var app = new QuitRecordingApp();
         ZwcadRuntime.CreateComInstance = _ => app;
         VendorGuard.ProcessNames = () => Array.Empty<string>();   // 快照快路径 → 空集
@@ -133,7 +139,7 @@ public class ZwcadOwnershipGuardTests : IDisposable
         rt.Dispose();
 
         Assert.Equal(0, app.QuitCalls);
-        Assert.Empty(VendorInstanceRegistry.Read("ZWCAD").Where(r => !r.Unproven));
+        Assert.Empty(VendorInstanceRegistry.Read("ZWCAD"));
         Assert.False(rt.OwnInstanceStopped);
         Assert.Contains("早于激活前快照取样时刻", rt.OwnInstanceQuitRefusal);
     }

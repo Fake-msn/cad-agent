@@ -20,12 +20,17 @@ public class AcadExportSnapshotLiveTests : IDisposable
     {
         // T9 复审第二轮结构性守卫：真机类**显式**声明需要真实 COM 激活（Dispose 还原 fail-loud）。
         AcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
+        // T9 复审第三轮 Important-2：真机类同时显式声明「真实进程启动」与「真实探针求值」。
+        AcadRuntime.ProcessLauncher = TestComActivationGuard.AllowRealProcessLaunch();
+        TestComActivationGuard.AllowRealProbeActivation();
     }
 
     public void Dispose()
     {
         // T9 复审第二轮结构性守卫：还原 fail-loud 默认（不得把真实激活泄漏给后续单测）。
         TestComActivationGuard.RestoreFailLoudDefault();
+        TestComActivationGuard.RestoreProcessLaunchFailLoudDefault();
+        TestComActivationGuard.RestoreProbeFailLoudDefault();
     }
 
     private const string Cjk = "中文标注测试";

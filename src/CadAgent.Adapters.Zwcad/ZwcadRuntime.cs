@@ -53,6 +53,8 @@ public sealed class ZwcadRuntime : ICadRuntime
 
     // ---- T9 复审第二轮 N-2：本方实例启动登记 + 退出归属守卫 ----
     private readonly List<int> _registeredPids = new();
+    // T9 复审第三轮 Minor-1（与 Acad 侧同款）：按 PID 记住登记时的启动时间，放行 Quit 前复核。
+    private readonly Dictionary<int, DateTime?> _registeredStartTimes = new();
     private HashSet<int>? _beforePids;
     private DateTime _snapshotAtUtc;
     private bool _appOwnershipProven;
@@ -202,6 +204,7 @@ public sealed class ZwcadRuntime : ICadRuntime
 
             VendorInstanceRegistry.Register(Profile.ProcessName, pid, start, purpose);
             if (!_registeredPids.Contains(pid)) _registeredPids.Add(pid);
+            _registeredStartTimes[pid] = start;   // Minor-1：放行 Quit 前据此复核启动时间
         }
         catch { /* 登记失败降级为未登记（后续按 Unknown 轮询），安全侧失败 */ }
     }
@@ -238,6 +241,12 @@ public sealed class ZwcadRuntime : ICadRuntime
                 if (_beforePids.Contains(info.Pid)) continue;
                 if (info.HasVisibleWindow) continue;
                 if (_registeredPids.Contains(info.Pid)) continue;
+                // T9 复审第三轮 Minor-2：启动时间**早于**快照取样时刻 = 已被正面证伪
+                // （进程创建必晚于快照），不得登记为「本方未证实」残留。
+                if (info.StartTimeUtc is DateTime disproven && disproven.ToUniversalTime() < _snapshotAtUtc) continue;
+                // T9 复审第三轮 Important-1：登记表中已有「同一 PID + 同一启动时间、登记进程非本进程
+                // 且仍存活」的记录（另一活着的任务已证实登记）→ 绝不登记（不得覆写对方的已证实记录）。
+                if (VendorGuard.HasForeignLiveOwnerRecord(Profile.ProcessName, info.Pid, info.StartTimeUtc)) continue;
                 try { VendorInstanceRegistry.RegisterUnproven(Profile.ProcessName, info.Pid, info.StartTimeUtc, "zwcad-unproven:" + reason); }
                 catch { /* 登记失败不抛 */ }
             }
@@ -262,7 +271,14 @@ public sealed class ZwcadRuntime : ICadRuntime
         int pid = ReadInstancePid(app);
         if (pid > 0)
         {
-            if (_registeredPids.Contains(pid)) return true;
+            if (_registeredPids.Contains(pid))
+            {
+                // T9 复审第三轮 Minor-1（与 Acad 侧同款）：仅凭 PID 号放行不够，必须复核启动时间。
+                if (RegisteredStartTimeStillMatches(pid, out string? startRefusal)) return true;
+                refusal = BuildQuitRefusal(
+                    $"手上 ZWCAD 实例 PID={pid} 已登记但放行 Quit 前复核启动时间失败（{startRefusal}）");
+                return false;
+            }
             refusal = BuildQuitRefusal(
                 $"手上 ZWCAD 实例 PID={pid} 未能证明由本次激活产生" +
                 (_lastProofRefusal != null ? $"（{_lastProofRefusal}）" : "（无本方登记）"));
@@ -276,6 +292,46 @@ public sealed class ZwcadRuntime : ICadRuntime
         return false;
     }
 
+    /// <summary>
+    /// T9 复审第三轮 Minor-1：放行 Quit 前的**启动时间复核**（只读，fail-closed）。
+    /// 要求：登记表里记着该 PID 的启动时间；再取一次只读扫描且该 PID 仍可见；启动时间一致（±1s）。
+    /// </summary>
+    private bool RegisteredStartTimeStillMatches(int pid, out string? refusal)
+    {
+        refusal = null;
+        if (!_registeredStartTimes.TryGetValue(pid, out DateTime? registered))
+        {
+            refusal = $"未记录 PID={pid} 登记时的启动时间，无法复核";
+            return false;
+        }
+
+        VendorInstanceScan rescan;
+        try { rescan = VendorGuard.ScanInstances(Profile); }
+        catch (Exception ex)
+        {
+            refusal = $"复核只读扫描失败（{ex.GetType().Name}），fail-closed";
+            return false;
+        }
+        if (rescan.EnumerationFailed)
+        {
+            refusal = $"复核只读扫描 fail-closed（{rescan.Error}）";
+            return false;
+        }
+
+        VendorInstanceInfo? now = rescan.Instances.FirstOrDefault(i => i.Pid == pid);
+        if (now == null)
+        {
+            refusal = $"复核只读扫描未发现 PID={pid}（无法证明仍是登记时的那个进程）";
+            return false;
+        }
+        if (!VendorGuard.StartTimeMatches(registered, now.StartTimeUtc))
+        {
+            refusal = $"PID={pid} 当前启动时间与登记时不一致（PID 复用窗口），不得凭 PID 号放行";
+            return false;
+        }
+        return true;
+    }
+
     private void UnregisterOwnInstances()
     {
         foreach (int pid in _registeredPids)
@@ -283,6 +339,7 @@ public sealed class ZwcadRuntime : ICadRuntime
             try { VendorInstanceRegistry.Unregister(Profile.ProcessName, pid); } catch { /* best-effort */ }
         }
         _registeredPids.Clear();
+        _registeredStartTimes.Clear();
     }
 
     /// <summary>收尾如实判定：Quit 被拒 / 本方 PID 未全部退出 / 持有过实例却证明不了归属 → false。</summary>
@@ -332,24 +389,35 @@ public sealed class ZwcadRuntime : ICadRuntime
         { throw new CadRuntimeException($"Close 失败: {ex.Message}", ex); }
     });
 
-    public void Restart() => Run(() =>
+    public void Restart()
     {
-        // 先关文档再 Quit：带开文档 Quit 会被 ZWCAD 判异常终止→下次启动弹修复对话框
-        try { _doc?.Close(false); } catch { /* 崩溃后 Close 可能失败，忽略 */ }
-        _doc = null;
-        // T9 复审第二轮 N-2：Quit 前必须过归属守卫（绝不退出他方实例）。
-        OwnInstanceQuitRefusal = null;
-        if (CanQuitOwnApp(out string? refusal))
+        bool hadApp = false;
+        Run(() =>
         {
-            try { _app?.Quit(); } catch { /* 崩溃后 Quit 可能失败，忽略 */ }
-        }
-        else
-        {
-            OwnInstanceQuitRefusal = refusal;
-        }
-        _app = null;
-        _appOwnershipProven = false;
-    });
+            // 先关文档再 Quit：带开文档 Quit 会被 ZWCAD 判异常终止→下次启动弹修复对话框
+            try { _doc?.Close(false); } catch { /* 崩溃后 Close 可能失败，忽略 */ }
+            _doc = null;
+            // T9 复审第二轮 N-2：Quit 前必须过归属守卫（绝不退出他方实例）。
+            OwnInstanceQuitRefusal = null;
+            hadApp = _app != null;
+            if (CanQuitOwnApp(out string? refusal))
+            {
+                try { _app?.Quit(); } catch { /* 崩溃后 Quit 可能失败，忽略 */ }
+            }
+            else
+            {
+                OwnInstanceQuitRefusal = refusal;
+            }
+            _app = null;
+            _appOwnershipProven = false;
+        });
+        // T9 复审第三轮 Minor-5：Restart 与 Dispose 必须同口径收尾——旧实现既不等待本方 PID 退出、
+        // 也不注销登记、不清 `_registeredPids`，会留下「登记仍在但运行时已放手」的悬挂状态
+        // （下一次 EnsureApp 的激活前快照把它算成既有实例，或让收尾判定误等一个已无关的 PID）。
+        // 等待放在 STA 队列**之外**（与 Dispose 同口径），避免占用串行队列。
+        OwnInstanceStopped = VerifyOwnInstancesStopped(hadApp);
+        if (OwnInstanceStopped) UnregisterOwnInstances();   // 注销 + 清 _registeredPids/_registeredStartTimes
+    }
 
     // 3j 绘制操作：ModelSpace dynamic COM（ZWCAD 镜像 AutoCAD API）；
     // 点以 double[3] variant 数组传递；失败统一 CadRuntimeException。

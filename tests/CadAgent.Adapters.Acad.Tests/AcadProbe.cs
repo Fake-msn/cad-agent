@@ -25,6 +25,14 @@ internal static class AcadProbe
     private static int _evaluations;
 
     /// <summary>
+    /// T9 复审第三轮 Important-2：探针的 **COM 激活缝**。默认真实激活；装配级结构性守卫
+    /// （<see cref="TestComActivationGuard"/>）把默认值换成 **fail-loud 桩**——任何忘记显式
+    /// opt-in 的类读到 <see cref="Available"/> 都只会**变红**，绝不真的拉起 AutoCAD
+    /// （旧实现直接 `Activator.CreateInstance(type)`，正是此前事故中拉起实例的路径）。
+    /// </summary>
+    internal static Func<Type, object?> CreateComInstance = t => Activator.CreateInstance(t);
+
+    /// <summary>
     /// 探针 Lazy 求值次数（**只读计数器：读它不触发求值**）——
     /// 供「未授权时真机探针不被触碰」的用例钉住：先记 before、调用被测入口、再断 unchanged。
     /// 求值即意味着可能 COM 激活 AutoCAD，故该计数是「是否触达真机探针」的可断言信号。
@@ -107,7 +115,7 @@ internal static class AcadProbe
         string? proofRefusal = null;
         try
         {
-            app = Activator.CreateInstance(type)!;
+            app = CreateComInstance(type)!;
             // 真机核定（2026-11-24，AutoCAD 2014）：激活返回≠初始化完成，启动窗口内
             // Visible=false 被拒（实测约 0.4s 后恢复）。拒绝有两种包装形态：
             // Invoke 层→COMException(0x80010001)；GetIDsOfNames 层→MissingMemberException
@@ -132,9 +140,10 @@ internal static class AcadProbe
 
             if (!mayQuit)
             {
-                return (false,
-                    $"AutoCAD 探针**拒绝 Quit**（{proofRefusal ?? "归属无法证明"}）：绝不退出他方实例；" +
-                    "本轮不判可用，请人工确认该实例归属后重跑。");
+                // T9 复审第三轮 Minor-3：旧实现既不落审计也不登记未证实，且**留下已激活实例**——
+                // 操作者拿不到可动作的 PID，残留也无法经精确点名授权恢复。现补：只读披露 + 审计 +
+                // 「本方未证实」登记（登记条件与运行时同一套，绝不放宽 kill 安全）。
+                return (false, BuildQuitRefusal(proofRefusal ?? "归属无法证明", beforePids, _snapshotAtUtc));
             }
 
             app!.Quit();
@@ -259,6 +268,71 @@ internal static class AcadProbe
             return false;
         }
         return true;
+    }
+
+    /// <summary>
+    /// T9 复审第三轮 Minor-3：探针**拒绝 Quit** 分支的只读披露 + 审计 + 「本方未证实」登记
+    /// （**只读**：不启动、不附着、不关闭、不杀死任何进程；纯函数式的可单测入口）。
+    /// <para>登记条件与运行时 <c>AcadRuntime.BuildQuitRefusal</c> 同一套，**不放宽任何 kill 安全**：
+    /// ① 激活前快照必须成功（<paramref name="beforePids"/> 非 null）；② 该 PID ∉ 快照；
+    /// ③ 无可见主窗口；④ 启动时间不得**早于**快照取样时刻（Minor-2：早于即被正面证伪）；
+    /// ⑤ 登记表中不得存在「同一 PID + 同一启动时间、登记进程非本进程且仍存活」的记录
+    /// （Important-1：绝不覆写另一存活任务的已证实登记）。</para>
+    /// </summary>
+    internal static string BuildQuitRefusal(string reason, HashSet<int>? beforePids, DateTime snapshotAtUtc)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append("AutoCAD 探针**拒绝 Quit**（").Append(reason).Append("）：绝不退出他方实例；")
+          .Append("**已激活的实例留在场上**（本工具不代为关闭），本轮不判可用。");
+
+        VendorInstanceScan scan;
+        try { scan = VendorGuard.ScanInstances(VendorProfiles.Acad); }
+        catch (Exception ex)
+        {
+            scan = new VendorInstanceScan(true, $"{ex.GetType().Name}: {ex.Message}", Array.Empty<VendorInstanceInfo>());
+        }
+
+        if (scan.EnumerationFailed)
+        {
+            sb.Append("当前只读扫描 fail-closed（").Append(scan.Error).Append("）：无法列举实例事实。");
+        }
+        else if (scan.Instances.Count == 0)
+        {
+            sb.Append("当前只读扫描未发现本厂商实例。");
+        }
+        else
+        {
+            sb.Append("当前只读扫描到的本厂商实例（只读，不杀不关）：");
+            foreach (VendorInstanceInfo info in scan.Instances)
+            {
+                sb.Append("[PID=").Append(info.Pid)
+                  .Append("，启动时间=").Append(info.StartTimeUtc is DateTime t ? t.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss") + "Z" : "不可读")
+                  .Append(info.HasVisibleWindow ? "，窗口标题=\"" + info.WindowTitle + "\"" : "，无可见窗口")
+                  .Append("]；");
+
+                if (beforePids is null) continue;             // 快照失败 → 不登记（不得放宽 kill 安全）
+                if (beforePids.Contains(info.Pid)) continue;   // 激活前就在场 → 他方实例
+                if (info.HasVisibleWindow) continue;           // 可能是用户会话
+                // Minor-2：启动时间早于快照取样时刻 → 已被正面证伪，不得登记为本方未证实残留。
+                if (info.StartTimeUtc is DateTime disproven && disproven.ToUniversalTime() < snapshotAtUtc) continue;
+                // Important-1：另一活着的任务已证实登记该 PID+启动时间 → 绝不登记（不得覆写）。
+                if (VendorGuard.HasForeignLiveOwnerRecord(VendorProfiles.Acad.ProcessName, info.Pid, info.StartTimeUtc)) continue;
+                try
+                {
+                    VendorInstanceRegistry.RegisterUnproven(
+                        VendorProfiles.Acad.ProcessName, info.Pid, info.StartTimeUtc, "acad-probe-unproven:" + reason);
+                }
+                catch { /* 登记失败不抛（降级为不可自动恢复） */ }
+            }
+            sb.Append("其中「本方未证实」候选已登记（只读，不杀不关）；清除需**精确点名授权**（设 ")
+              .Append(VendorGuard.KillUnprovenOptInVariable)
+              .Append("=<PID>；仅设 1 无效），且仍须过二次校验（无可见窗口 + 启动时间一致 + 归属仍为 Unknown）。");
+        }
+
+        string text = sb.ToString();
+        try { VendorInstanceRegistry.AppendAudit(VendorProfiles.Acad.ProcessName, "probe-quit-refused\t" + text); }
+        catch { /* 审计落盘失败不影响主流程 */ }
+        return text;
     }
 
     private static void RegisterOwnInstance(int pid, string purpose)
