@@ -451,3 +451,35 @@ s1 1634/2302（71.0%）、s3 1990/2004（99.3%）、elec-01 49/55（89.1%）；�
 3. **§17.3 的 `written 2287 / expected 2287` 已由测试钉住**：`WriteForDelivery_ArchS1_FakeLiveSession_PinsDocumentedTchCounts` 断 `TchExpected == 2287 && TchWritten == 2287`（标本缺席按既有 Skip 口径），不再只断两者相等（0/0 回归会漏检）。
 4. **对既有 AutoCAD 实例的行为（读码结论，未在本机验证真机路径）**：真机路径 = `TchLiveVerifier.AcadLiveSession.Open` → `AcadRuntime.Open` → `EnsureApp()`（`AcadRuntime.cs:860/412`；**不走** `EnsureAppTArch`，故 `ProcessLauncher` / `CleanupTArchFailure` / `DefaultTarchProcessCleanup`（CloseMainWindow→Kill，`AcadRuntime.cs:736-808`）在本路径**不可达**）。`EnsureApp` 第一步 `VendorGuard.EnsureNoForeignInstance`（`AcadRuntime.cs:419` → `VendorGuard.cs:18-29`）在存在任何 `acad` 进程时 10s 后抛 → **对既有实例既不附着、也不启动、也不退出、也不杀死**，异常由 `TchLiveVerifier.Verify` 收成 Blocked。守卫通过（干净窗口）时 `Activator.CreateInstance`（`AcadRuntime.cs:424`）**启动新实例**，收尾 `AcadRuntime.Dispose`（`:2361-2393`）对本方实例 `Quit` 并 `WaitForProcessExit`（只等不杀）。**残留风险（须披露）**：守卫检查与 `CreateInstance` 之间存在竞态窗口（`AcadRuntime.cs:419→424`；`AcadProbe.cs:31→41`），窗口内若出现他方 acad 进程，COM 激活可能返回**既有实例**，随后 `AcadProbe` 的 `app.Quit()`（`AcadProbe.cs:56/71`）或 `Dispose` 的 `_app?.Quit()`（`AcadRuntime.cs:2380`）会**退出既有实例**，与本机「只附着、不退出既有实例」纪律冲突。故 harness 新增**既有实例前置拒绝**（只读进程枚举）：检出即落「未取证」并 Skip，不进入 `AcadProbe`。**需用户确认项**：执行前必须先关闭 AutoCAD 2017（PID 25656）。只读面：`AcadLiveSession.ProcessId`（`TchLiveVerifier.cs:429-469`）与修复框探针（EnumWindows + GetWindowTextW）不发任何消息；发 WM_CLOSE 的 `AcadWindows.DismissDialogs` 在本路径不可达（`_launchedProc` 为 null → PID 0 早退）。
 5. **§17.5 的残差不变**：s1 的门禁③ Verified 证据与产物**仍缺失**，G3-11 **未闭合**；本节不改门禁③ 判定、不改 `TchWritebackService.cs:309-314`、不接线 CLI。
+
+## 18 T8 收口（2027-01-01；只追加，不改写 §0–§17.6）
+
+> 本节为 P1 批次 T8（docs-only）收口；不改任何代码/测试/golden。
+
+### 18.1 G3-11（s1 真机取证）——已闭合
+
+- 2027-01-01 12:58Z 在 HEAD `dd7142f` 通过：`取证结论：通过（门禁③ 三判据全过）`；`Ok=True`、`LiveGate=Verified`、`TchWritten/TchExpected=2287/2287`、`Dropped=0`；门禁③ `Verified=True`、`Blocked=False`、`EntityCount=6628`（文件基线 6628 / 未知图元 TCH 2177；修复框探针 有效观测 61/61 轮；真机计数 6628；句柄抽样对账 64/64）；产物 `outputs/tch-writeback-acceptance/live-s1/live-delivered-s1.dwg`（2,886,999 字节）；证据 `live-evidence/s1-fix4-20270101T125825Z-report.md`、`outputs/gate-p1-t10-s1-fix4.log`；跑前/跑后 `acad=0 ZWCAD=0`，kill 门全程未设。
+- 执行形态：三门 env `CADAGENT_LIVE_LANE=1` + `CADAGENT_RUNTIME=acad` + `CADAGENT_LIVE_S1_DELIVERY=1`；COM 激活钉版本 `AutoCAD.Application.21`（`ExpectedLocalServerMarker="AutoCAD 2017"`）→ **AutoCAD 2017**；未走 `ProcessLauncher /p "TElec20V5"`（那条是 **AutoCAD 2014**、带可见窗口）。
+- 阻塞链（本轮已解）：① 文案把配置上界当已等待时长（`8d21c63` 改实测时长并拆分两形态）；② 探针 `app.Quit()` 忙拒绝（`0x8001010A`）无重试（`8d21c63` 补有界重试）；③ 等待返回后立即扫描的 ~0.5s 退出竞态（`dd7142f` 加有界枚举沉降 `SettleWait=3s/250ms`）。另 `71fe90d` 收口 N-i/N-h/N-j。
+- §17.4 的「需先关闭 AutoCAD 2017 / 授权提示框」前提**已不再需要**：现行由授权闸 + 归属判定 + 按需启停；2017 许可提示本机已不再出现。
+
+### 18.2 §12.3 残差逐条处置（2027-01-01）
+
+| # | 状态 | 说明 / 触发条件 |
+|---|---|---|
+| 1 门禁③ 真机 Verified 证据缺失 | **已闭合** | s1 已取证（§18.1）；s3 既有证据在。 |
+| 2 修复弹框标题针未用真机损坏样本校准 | 继续 defer | 触发条件：有真实损坏样本时校准；本轮无样本。 |
+| 3 N7/N10 → PR#73 后续 ticket | 继续 defer（范围外） | — |
+| 4 `Ver18Set=18` 特判未复核 / `g_nSaveTArchVer` 未追 | 继续 defer | 需真机/内核级证据；触发：出现相关缺陷时。 |
+| 5 elec01/02 重复句柄 `Material` | **已闭合** | P1 Task 1/2（写侧去重 + 读侧闸；205/205、342/342）。 |
+| 6 AC1018 文本保真未判定 | 继续 defer（披露） | 门禁对 AC1018 文本差异只记 `Notes` 不判失败。 |
+| 7 保守验证边界（V1/V3/V4/V5） | 继续 defer（披露） | §7 允许。 |
+| 8 门禁② 口径（不含头变量/CRC） | 保持披露 | CRC/页校验和由真机门③ 承担。 |
+| 9 门禁③ 是 opt-in | 保持设计 | 交付入口 `WriteForDelivery` 强制注入。 |
+| 10 `TchKernelParams` 未被写回消费 | 继续 defer | P2+ 重序列化写回时接入。 |
+| 11 字节透传不重序列化参考/句柄流 | 保持设计 | — |
+
+### 18.3 数字（T8 时点，可溯源）
+
+- 默认全量门禁（closeout2 态，未设 `CADAGENT_LIVE_LANE`）：**6687/0/58**（11 项目；`outputs/gate-p1-t10-closeout2.log`）。
+- 授权门禁最后一次实测：**6692/0/39**（`1a721f4`，`outputs/gate-p1-task10-live.log`）；其后 fix3/fix4/closeout 新增 14 条用例，**授权门禁未重跑**（待补）。

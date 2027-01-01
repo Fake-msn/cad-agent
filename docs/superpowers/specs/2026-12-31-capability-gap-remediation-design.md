@@ -51,7 +51,7 @@
 | G3-8 | 表条目丢弃分支当前不可达 / notext `Layer −1` 根因未定位（现由门禁② 兜住） | **低** | 维持门禁② 兜底；若有真实触发再深挖 | 不出现无门禁兜底的静默丢失 |
 | G3-9 | 对象枚举基于 `_cadObjects`（无注册表遗漏兜底） | **低** | 视需要补显式表枚举兜底（成本中） | 枚举与表对比无遗漏 |
 | G3-10 | Shape 未在含 Shape 的真实标本验证（本语料 0 个） | **低** | 得标本后补测；否则披露 | 标本用例或披露 |
-| G3-11 | 门禁③ 真机 Verified 仅 s3 标本有证据 | **中**：交付门证据只覆盖一个标本/一种版本（AC1018） | **harness 已就绪（2027-01-01，P1 Task 6）；真机取证未执行**：新增 s1（AC1027）交付取证用例 `TchLiveVerifierRealAutoCadTests.Deliver_ArchS1_WriteForDelivery_LiveGate_ArchivesEvidence`——走交付入口 `WriteForDelivery(source, output, plans: null, liveVerify: TchLiveVerifier.Gate(deadline), allowRegisteredLoss: false)`（既有 s3 真机用例只跑 `WriteIdentity`，不覆盖交付入口），deadline 沿用既有 s3 口径（3 分钟），证据（报告 + 产物 dwg）落 `outputs/tch-writeback-acceptance/live-s1/`（`outputs/` gitignored）。**默认 Skip**：须同时给 `CADAGENT_RUNTIME=acad` 与本 harness 显式开关 `CADAGENT_LIVE_S1_DELIVERY=1`，两门都在任何 CAD 触碰（`AcadProbe`/`AcadRuntime`）之前判定（授权判定 `TchLiveS1DeliveryEvidence.IsAuthorized()` 已由 `TchLiveS1DeliveryEvidenceTests` 四组合钉住：未授权不创建证据目录、不产出/改写报告、不求值 `AcadProbe`）；harness 另含**既有 AutoCAD 实例前置拒绝**（只读进程枚举；检出即落「未取证」并 Skip）与**异常路径取证**（交付调用抛异常仍落异常原文报告并处置半截产物）；证据先落盘再断言，Blocked/未取证一律落原文，结论只由实际信号推出（`Ok` + `LiveGate=Verified` + 判定 `Verified && !Blocked` 三者同时成立才写「通过」，未验证不得写成通过）。非真机路径已钉住（零 COM）：s1 未注入 `liveVerify` → `LiveGate=Rejected` 且不产出文件；注入假会话（我方读侧取真实文件基线）→ s1 真能走到门禁③ 判定并放行（`written 2287 / expected 2287` 已由 `WriteForDelivery_ArchS1_FakeLiveSession_PinsDocumentedTchCounts` 钉住，0/0 回归不再漏检；`Dropped` 空、三判据各留观测证据），负向（假会话计数不符）由门禁③ 阻断且隔离分支成立（Reason 不含写前闸/读侧重复句柄闸/门禁①② 标记）。**真机取证仍待用户关闭正在运行的 AutoCAD 2017 后授权执行**（既有实例守卫 `VendorGuard.EnsureNoForeignInstance` 在存在任何 `acad` 进程时必抛） | harness 就绪且默认不触发真机；非真机路径有测试钉住；**取证结论仍缺**：s1 的 Verified 证据与产物尚未取得（**不得写成已闭合**），须在干净窗口实跑后归档；不可用时交付 Blocked 原文 + 守卫/授权原因的诊断报告 |
+| G3-11 | 门禁③ 真机 Verified 仅 s3 标本有证据 | **中**：交付门证据只覆盖一个标本/一种版本（AC1018） | **已闭合（2027-01-01 12:58Z，T8 回填；harness 就绪 + 真机取证通过）**：新增 s1（AC1027）交付取证用例 `TchLiveVerifierRealAutoCadTests.Deliver_ArchS1_WriteForDelivery_LiveGate_ArchivesEvidence`——走交付入口 `WriteForDelivery(source, output, plans: null, liveVerify: TchLiveVerifier.Gate(deadline), allowRegisteredLoss: false)`（既有 s3 真机用例只跑 `WriteIdentity`，不覆盖交付入口），deadline 沿用既有 s3 口径（3 分钟），证据（报告 + 产物 dwg）落 `outputs/tch-writeback-acceptance/live-s1/`（`outputs/` gitignored）。**默认 Skip**：须同时给 `CADAGENT_RUNTIME=acad` 与本 harness 显式开关 `CADAGENT_LIVE_S1_DELIVERY=1`，两门都在任何 CAD 触碰（`AcadProbe`/`AcadRuntime`）之前判定（授权判定 `TchLiveS1DeliveryEvidence.IsAuthorized()` 已由 `TchLiveS1DeliveryEvidenceTests` 四组合钉住：未授权不创建证据目录、不产出/改写报告、不求值 `AcadProbe`）；harness 另含**既有 AutoCAD 实例前置拒绝**（只读进程枚举；检出即落「未取证」并 Skip）与**异常路径取证**（交付调用抛异常仍落异常原文报告并处置半截产物）；证据先落盘再断言，Blocked/未取证一律落原文，结论只由实际信号推出（`Ok` + `LiveGate=Verified` + 判定 `Verified && !Blocked` 三者同时成立才写「通过」，未验证不得写成通过）。非真机路径已钉住（零 COM）：s1 未注入 `liveVerify` → `LiveGate=Rejected` 且不产出文件；注入假会话（我方读侧取真实文件基线）→ s1 真能走到门禁③ 判定并放行（`written 2287 / expected 2287` 已由 `WriteForDelivery_ArchS1_FakeLiveSession_PinsDocumentedTchCounts` 钉住，0/0 回归不再漏检；`Dropped` 空、三判据各留观测证据），负向（假会话计数不符）由门禁③ 阻断且隔离分支成立（Reason 不含写前闸/读侧重复句柄闸/门禁①② 标记）。**真机取证已于 2027-01-01 12:58Z 通过**（HEAD `dd7142f`；三门 env `CADAGENT_LIVE_LANE=1` + `CADAGENT_RUNTIME=acad` + `CADAGENT_LIVE_S1_DELIVERY=1`；跑前/跑后 `acad=0 ZWCAD=0`；kill 门全程未设；此前的真机阻塞链＝文案把配置上界当已等时长→探针 Quit 忙拒绝无重试→等待返回后立即扫描的 ~0.5s 退出竞态，已由 `8d21c63`/`dd7142f` 修复叠代） | **已闭合（s1+s3 双标本）**：`取证结论：通过（门禁③ 三判据全过）`；`Ok=True`、`LiveGate=Verified`、`TchWritten/TchExpected=2287/2287`、`Dropped=0`；门禁③ `Verified=True`、`Blocked=False`、`EntityCount=6628`（文件基线 6628/未知图元 TCH 2177；修复框探针 有效观测 61/61 轮；真机计数 6628；句柄抽样对账 64/64）；产物 `outputs/tch-writeback-acceptance/live-s1/live-delivered-s1.dwg`（2,886,999 字节）；证据 `live-evidence/s1-fix4-20270101T125825Z-report.md`、`outputs/gate-p1-t10-s1-fix4.log`；**标本缺席按 Skip（M51）** |
 | G3-12 | 写回 P2–P5 切片未做（flags 条件段 / CLI PlanPreview 接线 / 布局视口 / 可编辑字段范围） | **中**（范围外，各自独立 spec） | 按写回 spec §0 的边界，不在 P1 内做；按需立 spec | — |
 
 ### 1.4 假尺寸审计（dim_audit）
@@ -95,15 +95,15 @@
 |---|---|---|---|---|---|
 | P0 | G3-2 | VisualStyle 类型级豁免 → 改句柄级（**已闭合**，2026-12-31） | 低 | 无（改句柄级后混合场景不再掩盖） | 无（域很窄） |
 | P0 | G5-2 | 字体目录发现不全（**已闭合**，2026-12-31） | 中 | 无（已补天正 SYS 与 UserDataCache/漫游 Support 发现） | 无 |
-| P0 | G3-11 | 真机 Verified 只 s3 | 中 | 无（门禁阻断） | 交付（多标本） |
+| P0 | G3-11 | 真机 Verified 只 s3（**已闭合**：2027-01-01 12:58Z s1 通过，Verified 6628/2287/61/64、产物 2,886,999 B、跑前后 `acad=0`） | 中 | 无（门禁阻断） | 无（s1+s3 双标本） |
 | P0 | G4-1 | 路线史文档改写（**已闭合**，2026-12-31） | 低 | 无 | 无 |
 | P0 | G2-1 | 四项容差清单审（**已闭合**，2026-12-31） | 低–中 | 有（单位异常图错判） | 几何/比例 |
 | P0 | G6-5 | CLI 侧车未加载（**CLI 侧已闭合**，2026-12-31；export 接线留待 G6-1 ②） | 中 | 无（性能/多次源重建） | 性能 |
-| P1 | G1-1 | PR#74（37 类）合并 | 中 | 无 | 用户仍见未解析警示 |
-| P1 | G3-6 | 重复句柄 Material | 中 | 无（fail-closed） | 2/4 标本写回 |
+| P1 | G1-1 | PR#74（37 类）合并（**已闭合**：main `befbf91`，本地同步 `7a0cb46`） | 中 | 无 | 无 |
+| P1 | G3-6 | 重复句柄 Material（**已闭合**，P1 Task 1/2：写侧按句柄去重，elec01 205/205、elec02 342/342 可写回） | 中 | 无（fail-closed） | 无（两标本可写回） |
 | P1 | G3-7 | AC1018 TableEntity 写侧缺失（**已定案选项 b：明确不支持 + fail-closed**，2026-12-31） | 中 | 无（写前闸 HardReject，报错点名类型/句柄/版本门槛） | 该类图写回（**仍阻断**，未修） |
-| P1 | G6-2 | 图签结构化字段 | 中 | 无 | 结构化图签 |
-| P1 | G6-3 | 符号算量模板匹配 | 中 | 无 | 算量能力 |
+| P1 | G6-2 | 图签结构化字段（**已闭合**，P1 Task 4 + 复审修复 I1–I5） | 中 | 无 | 无 |
+| P1 | G6-3 | 符号算量模板匹配（**子集闭合**，P1 Task 5 + 复审修复 I1–I3；Pass1/Pass3 未做，已披露） | 中 | 无 | 无（子集） |
 | P2 | G6-1 | DWG 级批量拆分导出 | 高 | 无（需先写回 P4） | 产品缺口 |
 | P2 | G5-1 | SHX 移植 | 中–高 | 无 | 离线渲染 |
 | P2 | G1-4 | 加密 0x05/0x04 | 中 | 无（fail-closed） | 旧版加密对象 |
@@ -117,12 +117,18 @@
 2. **第二批（需授权/中等）**：G1-1（PR#74 合并授权）、G3-6（Material 根因）、G3-7（TableEntity 写侧选项）、G6-2（图签字段）、G6-3（符号算量）。
 3. **第三批（大/高风险，各自独立立 spec）**：G6-1（DWG 级拆分导出，依赖写回 P4）、G5-1（SHX 移植）、G1-4（加密解码）、G3-12（写回 P2–P5）。
 4. 每批完成以「定向测试 + 全量门禁 + 证据归档」收口；涉及产品的改动遵守既有门禁与真机取证口径（见 `2026-12-30-tch-writeback-pipeline-design.md` §9/§15）。
+5. **执行状态回填（2027-01-01，T8）**：第一批 6 项全部闭合（G3-2/G5-2/G4-1/G2-1/G6-5 CLI 侧/G3-11 s1）；第二批 5 项全部落地（G1-1 已合 main `befbf91`；G3-6/G6-2/G6-3 已实现并过复审；G3-7 定案选项 b，含 TableEntity 的 AC1018 仍阻断）；第三批未做（范围外，各自独立 spec）。
 
 ## 4 非目标与披露
 
 - 本 spec 不改任何产品代码/测试/golden；只定影响与取舍。
 - **不**把「保持披露」的残差冒充已修；G1-2/G1-3/G1-4/G1-5/G2-2/G3-1/G3-3/G3-4/G3-5/G3-8/G3-9/G3-10/G5-3/G6-4 在各自行处置列已写明。
 - **不**从 maiyulao v12+（AGPL）取任何代码；v11.7.0 是唯一 MIT 源（G5-1 / G6-3）。
+- **R8 披露**：`TitleBlockExtractor`（G6-2）与 `SymbolTakeoff`（G6-3）为库级能力，**尚未接线到 CLI/View 消费方**（extractors/takeoff 未接线）。
+- **T9 两条启动路径形态相反（按版本区分）**：COM 激活路径（`AcadProbe`/`AcadRuntime.EnsureApp`→`Activator.CreateInstance`；`VendorProfiles.Acad.ProgId="AutoCAD.Application.21"`、`ExpectedLocalServerMarker="AutoCAD 2017"`、兜底 `AutoCAD.Application`）→ **AutoCAD 2017**，命令行 `/Automation -Embedding`、父 `svchost`、无顶层窗口；`ProcessLauncher` 路径（`EnsureAppTArch("TElec20V5")`→`acad.exe /p "TElec20V5"`）→ **AutoCAD 2014**、带可见主窗口。
+- **T9 归属与免确认口径**：实例归属分 `Own` / `UserSession` / `Unknown`；破坏性确认门＝env + 精确 PID 点名（不弹框）；免确认仅限**本进程自己创建**的实例（COM 激活期证明或 `LaunchedByProcess`）；未证实（Unproven）残留走独立 opt-in `CADAGENT_ALLOW_KILL_UNPROVEN_INSTANCE=<精确 PID>`（仅设 `1` 无效），`Own` 走 `CADAGENT_ALLOW_KILL_OWN_INSTANCE=1`；两者均有二次校验。
+- **T10 真机授权闸**：`CADAGENT_LIVE_LANE=1`（默认关；仅去空白后逐字 `1`）同时约束真机用例与 `AcadProbe` 自拉起；未授权时任何真机用例落「未取证」并 Skip（不触碰 CAD 进程）。默认全量门禁 **6687/0/58**（closeout2 态）；授权门禁最后一次实测 **6692/0/39**（`1a721f4`，其后 fix3/fix4/closeout 新增 14 条用例未重跑授权门禁——待补）。
+- **deferred Minors 处置（2027-01-01，T8 汇总）**：**全量明细（逐条编号/状态/触发条件/风险方向）以账本 `.superpowers/sdd/2026-12-31-capability-gap-p1-batch/progress.md` 为唯一权威记录**（按任务行：Task 1 两条 parked 见 R6；Task 2 M3–M7 + M8–M11＝11 条；Task 3 M12–M19＝8 条；Task 4 M20–M27 + M28–M33 + 4 out-of-scope＝15 条；Task 5 8+6+3 条；Task 6 M41…＝6 条；Task 7 M57/M58 等；T9 M①–M⑨ 与第五轮 N1–N6；T10 多轮 N-*）。处置结论：除已在各任务/修轮/复审中修掉者外，余者**维持停放（defer）**，触发条件与风险方向逐条见账本（本处不重复抄录，避免与账本失同步；亦**未把停放项写成已闭合**）。
 
 ## 5 参考文档索引
 

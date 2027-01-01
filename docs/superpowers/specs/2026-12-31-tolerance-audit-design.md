@@ -76,7 +76,7 @@ if (!(Math.Abs(b1[i] - b0[i] - deltas[i]) <= BboxTolerance))
 - **语义**：`CheckReadback` 的 move 读回验证——期望值 `b0 + (Dx, Dy, 0, Dx, Dy, 0)` 是**解析精确平移**，`b1` 是 CAD 读回 bbox；判据是二者之差的浮点残差，必须接近 0。非有限守卫（`!(... <= tol)`）保证 NaN/Inf 分量 fail-closed。
 - **为何不改**：
   - 不是几何容差而是**读回正确性窗口**：它要抓的是「平移没生效/用错 dx/读回旧值」这类量级远超 1e-6 的错误；换成 `ScaleContext` 派生值（随图幅增大）只会把窗口放宽、降低对静默错位的敏感度，与 fail-closed 目标相反。
-  - 绝对 1e-6 在常用坐标域内长期有余量：double 在 1e6 处 ulp≈1.2e-10、1e8 处≈1.5e-8、1e9 处≈1.2e-7，均远小于 1e-6；mm 制图纸平移量通常 1e1–1e5。无证据显示单位/量级导致错判。
+  - 绝对 1e-6 的余量**随坐标量级递减**（与 §1 表第 4 行同口径）：double 在 1e6 处 ulp≈1.2e-10（余量≈3.9 个数量级）、1e8 处≈1.5e-8（约 1.8 个数量级）、1e9 处≈1.2e-7（b0/b1/delta 各带 ≤1 ulp 时最坏残差≈3.6e-7，余量仅≈2.8 倍、**不足 1 个数量级**）；mm 制图纸平移量通常 1e1–1e5（余量 ≥4 个数量级）。无证据显示单位/量级导致错判。
   - 该守卫在 CLI 读回栈内，无场景图幅/文字高上下文可构造 `ScaleContext`；另 `AcadNativeLiveTests` L25 明确「镜像生产 `CommandRouter.NativeLive.CheckReadback` 的 `BboxTolerance=1e-6`」，字面量属生产↔测试共钉合同。
 - **邻近说明（不在四项清单内）**：`src/CadAgent.TArchBridge/ExplodeReplaceCommand.cs` L50 另有同名 `BboxTolerance = 1e-3`，用于炸开前后 bbox 外扩检查（仅 X/Y，绝对 mm 松弛，只告警/披露）；同属绝对几何松弛而非比例判定，一并维持不改，待后续独立评估。
 - **判定**：**不改**（结构性读回舍入比对）；行为由 NativeLive 相关用例与 `AcadNativeLiveTests` 锁定，本次无代码/测试改动。
