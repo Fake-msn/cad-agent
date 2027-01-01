@@ -10,6 +10,7 @@ namespace CadAgent.Core.Tests;
 /// 二次校验不符即拒绝清除 / <c>WaitForProcessExit</c> 超时返回 false。
 /// </para>
 /// </summary>
+[Collection("CadAgentRegistrySeams")]
 public class VendorGuardOwnershipTests : IDisposable
 {
     private readonly Func<string[]> _origNames = VendorGuard.ProcessNames;

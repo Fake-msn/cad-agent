@@ -7,6 +7,7 @@ namespace CadAgent.Core.Tests;
 /// 全程**只读 + 注入**：枚举缝、存活缝、登记文件路径缝全部注入，
 /// **绝不启动 / 附着 / 关闭 / 杀死任何真实进程**（<c>KillOwnInstance</c> 缝在本文件内一律注入记录器）。
 /// </summary>
+[Collection("CadAgentRegistrySeams")]
 public class VendorInstanceOwnershipTests : IDisposable
 {
     private readonly Func<string, VendorProcessSnapshot[]> _origEnumerator = VendorGuard.InstanceEnumerator;

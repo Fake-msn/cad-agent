@@ -22,7 +22,12 @@ public sealed class ZwcadRuntime : ICadRuntime
     // COM 激活 seam（与 AcadRuntime 同款，PR#18 修复波 Important#1 回归测试注入点）：
     // 生产默认真实反射/激活，行为不变；测试注入假 app/doc 钉住 Close 包装契约。
     internal static Func<string, Type?> ProgIdResolver = Type.GetTypeFromProgID;
-    internal static Func<Type, object?> CreateComInstance = t => Activator.CreateInstance(t);
+
+    // T9 复审第四轮 New-4：默认值收敛为**具名方法**（与 Acad 侧 DefaultProcessLauncher 同款），
+    // 使装配级结构性守卫的「身份断言」可与生产默认逐字比对 Method。生产行为逐字不变。
+    internal static Func<Type, object?> CreateComInstance = DefaultCreateComInstance;
+
+    internal static object? DefaultCreateComInstance(Type t) => Activator.CreateInstance(t);
 
     // T9 复审第二轮 N-2：手上实例 HWND / 窗口→PID 读取缝（与 Acad 侧 AcadWindows 同款口径）。
     // **只读**：不启动、不附着、不关闭、不杀死任何进程。
@@ -239,7 +244,13 @@ public sealed class ZwcadRuntime : ICadRuntime
 
                 if (_beforePids is null) continue;      // 快照失败 → 不登记（不得放宽 kill 安全）
                 if (_beforePids.Contains(info.Pid)) continue;
-                if (info.HasVisibleWindow) continue;
+                // T9 复审第四轮（归属分类缺口）④：与 Classify / 两条清除路径**同一最窄例外**——
+                // 只有**本进程自己**的已证实启动登记（非 Unproven + 启动时间一致）才算本方实例；
+                // 该例外成立时**不再走未证实登记**（已证实记录在册，重复登记只会覆写它）。
+                bool ownProven = VendorGuard.HasOwnProvenLaunchRecord(
+                    Profile.ProcessName, info.Pid, info.StartTimeUtc);
+                if (info.HasVisibleWindow && !ownProven) continue;   // 可能是用户会话
+                if (ownProven) continue;
                 if (_registeredPids.Contains(info.Pid)) continue;
                 // T9 复审第三轮 Minor-2：启动时间**早于**快照取样时刻 = 已被正面证伪
                 // （进程创建必晚于快照），不得登记为「本方未证实」残留。

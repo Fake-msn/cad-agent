@@ -271,11 +271,32 @@ public class AcadOwnershipProofRound3Tests : IDisposable
     {
         // 结构性守卫（Important-2）：读 AcadProbe.Available 会走 Activator.CreateInstance——
         // 正是此前事故中拉起实例的路径；未显式 opt-in 时必须是 fail-loud。
-        TestComActivationGuard.InstallFailLoudDefault();
+        //
+        // **T9 复审第四轮 New-2**：旧用例**直调委托**，绕过了 `AcadProbe._probe` 里那条
+        // `catch (Exception ex)`——守卫的 fail-loud `InvalidOperationException` 被
+        // `ClassifyActivationFailure`（只返字符串、从不 rethrow）吞成 `Available==false`，
+        // 再被 `Skip.IfNot(...)` **静默跳过**而非变红。旧用例因此**测不到**这条。
+        // 现改为**经 `Available` 路径**断言。
+        //
+        // **先做身份断言（不求值探针、不调用任何被测委托）**：守卫被摘掉时本行即红，
+        // 后续**不会**求值 `Available`，因此本用例**绝不可能**拉起 AutoCAD。
+        // （身份参照物用 `AllowRealProbeActivation()` 返回的**真实委托**——取委托不调用、不激活。）
+        Assert.NotEqual(
+            TestComActivationGuard.RealProbeActivationDelegate().Method,
+            AcadProbe.CreateComInstance.Method);
 
-        var ex = Assert.Throws<InvalidOperationException>(() => AcadProbe.CreateComInstance(typeof(object)));
-        Assert.Contains("结构性守卫", ex.Message);
-        Assert.Contains("AcadProbe", ex.Message);
+        VendorGuard.ProcessNames = () => Array.Empty<string>();   // 归属守卫快路径放行（只读，不启动）
+        try
+        {
+            var ex = Assert.Throws<InvalidOperationException>(() => { _ = AcadProbe.Available; });
+            Assert.Contains("结构性守卫", ex.Message);
+            Assert.Contains("AcadProbe", ex.Message);
+        }
+        finally
+        {
+            // 丢弃被缓存的异常结论，避免进程级 Lazy 污染后续（真机）类。
+            AcadProbe.ResetProbeForTests();
+        }
     }
 
     [Fact]
@@ -283,23 +304,35 @@ public class AcadOwnershipProofRound3Tests : IDisposable
     {
         TestComActivationGuard.InstallFailLoudDefault();
 
-        // 显式 opt-in 后三条缝都必须真的换成真实实现……
-        AcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
-        AcadRuntime.ProcessLauncher = TestComActivationGuard.AllowRealProcessLaunch();
-        TestComActivationGuard.AllowRealProbeActivation();
-        Assert.Equal(((Func<string, Process?>)AcadRuntime.DefaultProcessLauncher).Method,
-            AcadRuntime.ProcessLauncher.Method);
-        // typeof(object) 不是 COM 类型：Activator.CreateInstance 只造一个普通对象，不激活任何 CAD。
-        Assert.NotNull(AcadRuntime.CreateComInstance(typeof(object)));
-        Assert.NotNull(AcadProbe.CreateComInstance(typeof(object)));
+        // T9 复审第四轮 Minor-6：装回真实缝后必须 try/finally 还原——旧实现只靠类 Dispose 兜底，
+        // 中途断言失败会把真实激活泄漏给同进程后续用例。
+        try
+        {
+            // 显式 opt-in 后三条缝都必须真的换成真实实现……
+            AcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
+            AcadRuntime.ProcessLauncher = TestComActivationGuard.AllowRealProcessLaunch();
+            TestComActivationGuard.AllowRealProbeActivation();
+            Assert.Equal(((Func<string, Process?>)AcadRuntime.DefaultProcessLauncher).Method,
+                AcadRuntime.ProcessLauncher.Method);
+            // typeof(object) 不是 COM 类型：Activator.CreateInstance 只造一个普通对象，不激活任何 CAD。
+            Assert.NotNull(AcadRuntime.CreateComInstance(typeof(object)));
+            Assert.NotNull(AcadProbe.CreateComInstance(typeof(object)));
 
-        // ……且可还原回 fail-loud（不得把真实激活泄漏给后续单测）。
-        TestComActivationGuard.RestoreFailLoudDefault();
-        TestComActivationGuard.RestoreProcessLaunchFailLoudDefault();
-        TestComActivationGuard.RestoreProbeFailLoudDefault();
-        Assert.Throws<InvalidOperationException>(() => AcadRuntime.CreateComInstance(typeof(object)));
-        Assert.Throws<InvalidOperationException>(() => AcadRuntime.ProcessLauncher("TElec20V5"));
-        Assert.Throws<InvalidOperationException>(() => AcadProbe.CreateComInstance(typeof(object)));
+            // ……且可还原回 fail-loud（不得把真实激活泄漏给后续单测）。
+            TestComActivationGuard.RestoreFailLoudDefault();
+            TestComActivationGuard.RestoreProcessLaunchFailLoudDefault();
+            TestComActivationGuard.RestoreProbeFailLoudDefault();
+            Assert.Throws<InvalidOperationException>(() => AcadRuntime.CreateComInstance(typeof(object)));
+            Assert.Throws<InvalidOperationException>(() => AcadRuntime.ProcessLauncher("TElec20V5"));
+            Assert.Throws<InvalidOperationException>(() => AcadProbe.CreateComInstance(typeof(object)));
+        }
+        finally
+        {
+            // Minor-6：无论中途断言成败，三条缝都必须回到 fail-loud（安全方向）。
+            TestComActivationGuard.RestoreFailLoudDefault();
+            TestComActivationGuard.RestoreProcessLaunchFailLoudDefault();
+            TestComActivationGuard.RestoreProbeFailLoudDefault();
+        }
     }
 
     // ================= Minor-6：授权门钉子类不得 opt-in 真实激活 =================

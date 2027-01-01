@@ -2212,13 +2212,15 @@ public class TchLiveS1DeliveryEvidenceTests : IDisposable
     // T9 复审第三轮 Minor-6：本类**从不激活**——授权门在 harness 第一条语句拦下，且只读
     // AcadProbe.Evaluations 计数器（读计数器不触发求值）。故**不得** opt-in 真实 COM 激活：
     // 那等于对本类撤掉 fail-loud 结构性保护（忘记注入即变红），而本类根本不需要它。
-    // 构造函数已删除（不再改写任何全局缝）；Dispose 仅把三条缝还原成 fail-loud 默认（安全方向）。
+    // 构造函数已删除（不再改写任何全局缝）。
+    //
+    // T9 复审第四轮 Minor-7：本类既已不再 opt-in，Dispose 就**不得**再无条件 Restore* 三条缝——
+    // 那会跨类覆盖他人**显式**的 opt-in（并行/串行交错的真机类会被静默打回 fail-loud）。
+    // 本类从不改写任何缝，故 Dispose 为空（保持 IDisposable 以兼容既有 pin 用例的 `pin.Dispose()`）。
 
     public void Dispose()
     {
-        TestComActivationGuard.RestoreFailLoudDefault();
-        TestComActivationGuard.RestoreProcessLaunchFailLoudDefault();
-        TestComActivationGuard.RestoreProbeFailLoudDefault();
+        // 无条件 Restore* 已移除（Minor-7）：本类从不 opt-in，不得覆盖他人显式 opt-in。
     }
 
     /// <summary>证据现状快照（目录存在性 + report.md 存在性/字节/写入时间）：未授权调用前后必须完全一致。</summary>

@@ -30,7 +30,13 @@ internal static class AcadProbe
     /// opt-in 的类读到 <see cref="Available"/> 都只会**变红**，绝不真的拉起 AutoCAD
     /// （旧实现直接 `Activator.CreateInstance(type)`，正是此前事故中拉起实例的路径）。
     /// </summary>
-    internal static Func<Type, object?> CreateComInstance = t => Activator.CreateInstance(t);
+    internal static Func<Type, object?> CreateComInstance = DefaultCreateComInstance;
+
+    /// <summary>
+    /// T9 复审第四轮 New-3：生产默认收敛为**具名方法**，使结构性守卫的「身份断言」可与生产默认
+    /// 逐字比对 <c>Method</c>（旧 lambda 形态下守卫被摘掉也拿不到可比的参照物）。行为逐字不变。
+    /// </summary>
+    internal static object? DefaultCreateComInstance(Type t) => Activator.CreateInstance(t);
 
     /// <summary>
     /// 探针 Lazy 求值次数（**只读计数器：读它不触发求值**）——
@@ -81,7 +87,13 @@ internal static class AcadProbe
         $"本方实例未能停止（PID={pidText}）{foreignNote}：Quit 已发出但进程仍在（等待 {ExitWait}）——" +
         "**不得**当作可用；本工具不代为杀死它，请人工确认后重跑（残留实例会被记为本工具残留，授权后可清除）。";
 
-    private static readonly Lazy<(bool Ok, string Reason)> _probe = new(() =>
+    // T9 复审第四轮 New-2：字段改为**非 readonly** + 可重建，使「经 Available 路径断言 fail-loud」
+    // 的用例能在断言后丢弃被缓存的结论，避免进程级 Lazy 把结构性守卫异常缓存下来污染后续真机类
+    // （真机类读 Available 时会拿到缓存的异常而不是重新求值）。生产/真机路径从不调用
+    // ResetProbeForTests。
+    private static Lazy<(bool Ok, string Reason)> _probe = CreateLazy();
+
+    private static Lazy<(bool Ok, string Reason)> CreateLazy() => new(() =>
     {
         Interlocked.Increment(ref _evaluations);
 
@@ -155,6 +167,16 @@ internal static class AcadProbe
             if (ok) UnregisterOwnInstances();
             return (ok, reason);
         }
+        catch (InvalidOperationException)
+        {
+            // T9 复审第四轮 New-2：**结构性守卫的 fail-loud 必须穿透**，绝不得被本 catch 吞成
+            // 「Available==false → Skip.IfNot 静默跳过」。旧实现把它交给下面的通用 catch，
+            // 经 ClassifyActivationFailure（只返字符串、从不 rethrow）变成「不可用」→
+            // 「忘记注入即变红」这条结构性性质在探针缝上**不成立**。
+            // 本层只会收到装配级 fail-loud 桩抛的 InvalidOperationException（真实 COM 激活失败
+            // 抛的是 COMException / TargetInvocationException），故此 rethrow 不改变真机语义。
+            throw;
+        }
         catch (Exception ex)
         {
             if (app == null)
@@ -194,6 +216,13 @@ internal static class AcadProbe
     }
 
     public static bool Available => _probe.Value.Ok;
+
+    /// <summary>
+    /// **测试专用**：丢弃已缓存的探针结论（<see cref="Available"/> / <see cref="SkipReason"/>）。
+    /// 只供「经 <see cref="Available"/> 路径断言 fail-loud」的用例在断言后还原，避免把结构性守卫
+    /// 异常缓存给后续真机类。真机类与产品代码从不调用本方法。
+    /// </summary>
+    internal static void ResetProbeForTests() => _probe = CreateLazy();
 
     /// <summary>跳过原因（与 Available 同一次 Lazy 求值记录；先读 Available 再读本属性）。</summary>
     public static string SkipReason => _probe.Value.Reason;
@@ -312,7 +341,13 @@ internal static class AcadProbe
 
                 if (beforePids is null) continue;             // 快照失败 → 不登记（不得放宽 kill 安全）
                 if (beforePids.Contains(info.Pid)) continue;   // 激活前就在场 → 他方实例
-                if (info.HasVisibleWindow) continue;           // 可能是用户会话
+                // T9 复审第四轮（归属分类缺口）④：与 Classify / 两条清除路径**同一最窄例外**——
+                // 只有**本进程自己**的已证实启动登记（非 Unproven + 启动时间一致）才算本方实例；
+                // 该例外成立时**不再走未证实登记**（已证实记录在册，重复登记只会覆写它）。
+                bool ownProven = VendorGuard.HasOwnProvenLaunchRecord(
+                    VendorProfiles.Acad.ProcessName, info.Pid, info.StartTimeUtc);
+                if (info.HasVisibleWindow && !ownProven) continue;   // 可能是用户会话
+                if (ownProven) continue;
                 // Minor-2：启动时间早于快照取样时刻 → 已被正面证伪，不得登记为本方未证实残留。
                 if (info.StartTimeUtc is DateTime disproven && disproven.ToUniversalTime() < snapshotAtUtc) continue;
                 // Important-1：另一活着的任务已证实登记该 PID+启动时间 → 绝不登记（不得覆写）。

@@ -72,7 +72,7 @@ internal static class TestComActivationGuard
     /// 真机类**显式**声明「本类需要真实 COM 激活」。返回的委托可直接赋给
     /// <see cref="AcadRuntime.CreateComInstance"/>；<see cref="RestoreFailLoudDefault"/> 负责还原。
     /// </summary>
-    internal static Func<Type, object?> AllowRealComActivation() => t => Activator.CreateInstance(t);
+    internal static Func<Type, object?> AllowRealComActivation() => AcadRuntime.DefaultCreateComInstance;
 
     /// <summary>还原 COM 激活 fail-loud 默认（真机类 <c>Dispose</c> 里调用，防止泄漏给后续单测）。</summary>
     internal static void RestoreFailLoudDefault() => AcadRuntime.CreateComInstance = FailLoud;
@@ -86,8 +86,14 @@ internal static class TestComActivationGuard
     /// <summary>还原进程启动 fail-loud 默认。</summary>
     internal static void RestoreProcessLaunchFailLoudDefault() => AcadRuntime.ProcessLauncher = LaunchFailLoud;
 
+    /// <summary>
+    /// 探针真实激活委托的**只读取用**（**不赋值、不调用、不激活任何 CAD**）——
+    /// 供「身份断言优先」的安全探针比对 <c>Delegate.Method</c>。
+    /// </summary>
+    internal static Func<Type, object?> RealProbeActivationDelegate() => AcadProbe.DefaultCreateComInstance;
+
     /// <summary>真机类**显式**声明「本类会求值 <see cref="AcadProbe"/>（=可能 COM 激活 AutoCAD）」。</summary>
-    internal static void AllowRealProbeActivation() => AcadProbe.CreateComInstance = t => Activator.CreateInstance(t);
+    internal static void AllowRealProbeActivation() => AcadProbe.CreateComInstance = AcadProbe.DefaultCreateComInstance;
 
     /// <summary>还原探针激活 fail-loud 默认。</summary>
     internal static void RestoreProbeFailLoudDefault() => AcadProbe.CreateComInstance = ProbeFailLoud;

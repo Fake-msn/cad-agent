@@ -21,6 +21,8 @@ public class ZwcadDrawingOpsTests : IDisposable
 
     public ZwcadDrawingOpsTests()
     {
+        // T9 复审第四轮 New-4：真机类**显式**声明需要真实 COM 激活（装配级默认是 fail-loud 桩）。
+        ZwcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
         Directory.CreateDirectory(_project);
         _dxf = DxfFixture.CreateTempDxf(DxfFixture.AddSampleLine);
         _dwg = Path.Combine(_project, "ops.dwg");
@@ -28,6 +30,8 @@ public class ZwcadDrawingOpsTests : IDisposable
 
     public void Dispose()
     {
+        // T9 复审第四轮 New-4：还原 fail-loud 默认（不得把真实激活泄漏给后续单测）。
+        TestComActivationGuard.RestoreFailLoudDefault();
         // ZWCAD 进程退出释放文件锁有延迟——重试删除（失败路径亦不残留锁冲突）
         for (int i = 0; i < 10; i++)
         {

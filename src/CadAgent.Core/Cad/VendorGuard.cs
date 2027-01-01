@@ -133,6 +133,28 @@ public static class VendorGuard
         return false;
     }
 
+    /// <summary>
+    /// <b>T9 复审第四轮（归属分类缺口）</b>：该 PID 是否存在**本进程自己**写下的**已证实**启动登记
+    /// （非 <c>Unproven</c> + <c>OwnerProcessId == 本进程</c> + 启动时间一致）。
+    /// <para>这是「可见主窗口 ⇒ 用户会话」规则的**唯一**最窄例外，供两条清除路径
+    /// （<see cref="TryClearOwnInstance"/> / <see cref="TryClearUnprovenInstance"/>）与三处
+    /// <c>BuildQuitRefusal</c> 的 <c>HasVisibleWindow</c> 判断**同口径**复用。</para>
+    /// <para>**fail-closed**：<paramref name="pid"/>&lt;=0、启动时间不可读、登记读失败、
+    /// 当前进程号读失败，一律返回 <c>false</c>（即「不得覆盖可见窗口规则」）。</para>
+    /// </summary>
+    public static bool HasOwnProvenLaunchRecord(string processName, int pid, DateTime? startTimeUtc)
+    {
+        if (pid <= 0 || startTimeUtc is null) return false;
+        IReadOnlyList<VendorLaunchRecord> records;
+        try { records = VendorInstanceOwnershipClassifier.RecordsReader(processName) ?? Array.Empty<VendorLaunchRecord>(); }
+        catch { return false; }   // 读失败 → 不得判本方已证实（安全侧）
+
+        int current;
+        try { current = CurrentProcessId(); } catch { return false; }
+
+        return VendorInstanceOwnershipClassifier.HasOwnProvenLaunchRecord(pid, startTimeUtc, records, current);
+    }
+
     /// <summary>查某 PID 的**本方未证实**登记（无则 null）。**只读**。</summary>
     public static VendorLaunchRecord? FindUnprovenRecord(string processName, int pid)
     {
@@ -282,7 +304,11 @@ public static class VendorGuard
             refusal = $"二次校验归属已变为 {now.Ownership}（不代为关闭/清除）";
             return false;
         }
-        if (now.HasVisibleWindow)
+        // T9 复审第四轮（归属分类缺口）：本方 ProcessLauncher 拉起的实例**必然带可见主窗口**，
+        // 旧实现在此一律拒绝清除 → 自己拉起的实例永久不可清理。改用与 Classify **同一最窄例外**
+        // （本进程自己的已证实启动登记 + 启动时间一致）；其余校验一条不动。
+        if (now.HasVisibleWindow &&
+            !HasOwnProvenLaunchRecord(profile.ProcessName, now.Pid, now.StartTimeUtc))
         {
             refusal = "二次校验发现可见窗口（可能是用户会话），不清除";
             return false;
@@ -325,7 +351,11 @@ public static class VendorGuard
 
         VendorInstanceInfo? now = rescan.Instances.FirstOrDefault(i => i.Pid == first.Pid);
         if (now == null) return true;   // 已自行退出，无需清除
-        if (now.HasVisibleWindow)
+        // T9 复审第四轮（归属分类缺口）：与 Own 路径**同一最窄例外**（本进程自己的已证实启动登记
+        // + 启动时间一致）；其余校验一条不动。注意：本方已证实登记的实例会被 Classify 判成 Own，
+        // 随后由下面的「归属必须仍是 Unknown」条件拒绝——本路径**不因此获得**任何清除能力。
+        if (now.HasVisibleWindow &&
+            !HasOwnProvenLaunchRecord(profile.ProcessName, now.Pid, now.StartTimeUtc))
         {
             refusal = "二次校验发现可见窗口（可能是用户会话），不清除";
             return false;

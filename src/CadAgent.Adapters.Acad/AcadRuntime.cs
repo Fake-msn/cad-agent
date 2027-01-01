@@ -67,7 +67,13 @@ public sealed partial class AcadRuntime : ICadRuntime
     private bool _lastBlockDefsRequested;
 
     internal static Func<string, Type?> ProgIdResolver = Type.GetTypeFromProgID;
-    internal static Func<Type, object?> CreateComInstance = t => Activator.CreateInstance(t);
+
+    // T9 复审第四轮 New-3：默认值收敛为**具名方法**（与 DefaultProcessLauncher 同款），
+    // 使装配级结构性守卫的「身份断言」可与生产默认**逐字比对 Method**（旧 lambda 形态下
+    // 守卫被摘掉也拿不到可比的参照物，身份断言会假绿）。生产行为逐字不变。
+    internal static Func<Type, object?> CreateComInstance = DefaultCreateComInstance;
+
+    internal static object? DefaultCreateComInstance(Type t) => Activator.CreateInstance(t);
 
     // T9（R20）：ProgID 钉版本**只读**校验缝。默认读 HKCR：ProgID → CLSID → LocalServer32，
     // 要求 LocalServer32 含 Profile.ExpectedLocalServerMarker（AutoCAD 2017）。
@@ -646,6 +652,39 @@ public sealed partial class AcadRuntime : ICadRuntime
         return true;
     }
 
+    /// <summary>
+    /// <b>T9 复审第四轮（归属分类缺口）①：启动即登记。</b>
+    /// <para>旧实现的登记在 <c>EnsureAppTArch</c> 的**末尾**（附着 + Gate1 之后，数十秒至 180s），
+    /// 期间本方实例已在场却**没有任何登记**；且 <c>ProcessLauncher</c> 走
+    /// <c>UseShellExecute=true</c>、无 <c>WindowStyle=Hidden</c> → **必然带可见主窗口**
+    /// （事故实例已证），故 <c>Classify</c> 判 <c>UserSession</c> → 永久不可清理、
+    /// 与真用户会话不可区分。现把登记**前移到拿到 processId 之后立刻**，
+    /// 启动时间取**本方 <see cref="Process"/> 句柄**的 <c>StartTime</c>（不重扫进程表）。</para>
+    /// <para><b>安全口径（一条不放宽）</b>：PID 不可判定 / 激活前快照失败 / PID 已在快照中 /
+    /// 启动时间不可读 / 登记表已有他方存活任务的已证实记录 → **一律不登记**（安全侧失败）。</para>
+    /// </summary>
+    private void RegisterLaunchedInstance(HashSet<int>? beforePids, int processId, Process proc, string purpose)
+    {
+        if (processId <= 0) return;                    // PID 不可判定 → 不登记
+        if (beforePids is null) return;                // M①：快照失败 → 不得登记任何 PID
+        if (beforePids.Contains(processId)) return;    // 启动前就在场 → 不是本次启动产生
+
+        DateTime? start;
+        try { start = proc.StartTime.ToUniversalTime(); }   // 本方句柄，不重扫
+        catch { return; }                              // 启动时间不可读 → 登记了也判不成 Own
+
+        try
+        {
+            if (VendorGuard.HasForeignLiveOwnerRecord(Profile.ProcessName, processId, start.Value)) return;
+            // launchedByProcess:true —— 本方 /p 拉起的实例**必然带可见主窗口**，
+            // 这是「可见窗口 ⇒ 用户会话」规则下判 Own 的唯一凭据（见 VendorLaunchRecord）。
+            VendorInstanceRegistry.Register(Profile.ProcessName, processId, start, purpose, launchedByProcess: true);
+            if (!_registeredPids.Contains(processId)) _registeredPids.Add(processId);
+            _registeredStartTimes[processId] = start;
+        }
+        catch { /* 登记失败降级为未登记（后续按 Unknown 轮询），安全侧失败 */ }
+    }
+
     private void RegisterOwnInstance(HashSet<int>? beforePids, string purpose, int knownOwnPid = 0, bool provenByAttach = false)
     {
         _beforePids = beforePids;
@@ -697,7 +736,25 @@ public sealed partial class AcadRuntime : ICadRuntime
             }
             catch { /* 取不到启动时间 → 记 null（后续分类按非 Own 处理，安全侧失败） */ }
 
-            VendorInstanceRegistry.Register(Profile.ProcessName, pid, start, purpose);
+            // T9 复审第四轮 New-1：登记前**无条件**复查「他方存活任务的已证实登记」——
+            // 旧实现只在 !provenByAttach（即走 TryProveOwnActivation）时过这道门，
+            // 而 TArch 路径以 provenByAttach:true **绕过**了它，直达 Register。
+            // （Register 自身现已不再移除他方存活记录，但本检查进一步保证**不写重复的竞争记录**。）
+            // start 为 null 时该门 fail-closed 返回 true，但那会误拒一切「启动时间不可读」的登记；
+            // 启动时间不可读的记录本来就绝不会被判 Own（StartTimeMatches 恒 false），故此处只在
+            // 启动时间可读时复查，不放宽任何 kill 安全。
+            if (start is DateTime startUtc &&
+                VendorGuard.HasForeignLiveOwnerRecord(Profile.ProcessName, pid, startUtc))
+            {
+                _lastProofRefusal =
+                    $"登记表中已存在 PID={pid}（同一启动时间）且登记进程非本进程并仍存活的记录（另一任务派发）——不登记";
+                _appOwnershipProven = false;
+                return;
+            }
+
+            // TArch（/p 启动）路径的登记必须保留 LaunchedByProcess 标记——本方 /p 实例必然带可见主窗口，
+            // 少了这个标记它会退回 UserSession（永久不可清理）。COM 激活路径恒为 false。
+            VendorInstanceRegistry.Register(Profile.ProcessName, pid, start, purpose, launchedByProcess: provenByAttach);
             if (!_registeredPids.Contains(pid)) _registeredPids.Add(pid);
             _registeredStartTimes[pid] = start;   // Minor-1：放行 Quit 前据此复核启动时间
         }
@@ -742,7 +799,13 @@ public sealed partial class AcadRuntime : ICadRuntime
                 // 等于放宽 kill 安全；此时只做只读披露 + 审计。
                 if (_beforePids is null) continue;
                 if (_beforePids.Contains(info.Pid)) continue;
-                if (info.HasVisibleWindow) continue;
+                // T9 复审第四轮（归属分类缺口）④：与 Classify / 两条清除路径**同一最窄例外**——
+                // 只有**本进程自己**的已证实启动登记（非 Unproven + 启动时间一致）才算本方实例；
+                // 该例外成立时**不再走未证实登记**（已证实记录在册，重复登记只会覆写它）。
+                bool ownProven = VendorGuard.HasOwnProvenLaunchRecord(
+                    Profile.ProcessName, info.Pid, info.StartTimeUtc);
+                if (info.HasVisibleWindow && !ownProven) continue;   // 可能是用户会话
+                if (ownProven) continue;
                 if (_registeredPids.Contains(info.Pid)) continue;
                 // T9 复审第三轮 Minor-2：启动时间**早于**快照取样时刻的候选已被**正面证伪**
                 // （进程创建必晚于快照 → 它不可能由本次激活产生），不得登记为「本方未证实」残留
@@ -925,6 +988,10 @@ public sealed partial class AcadRuntime : ICadRuntime
         if (!pinned.Ok)
             throw new CadRuntimeException($"AutoCAD ProgID 钉版本校验失败（{pinned.Problem}）：{pinned.Message}");
         HashSet<int>? beforePids = SnapshotInstancePids();
+        // T9 复审第四轮（归属分类缺口）④：激活前快照须在**启动之前**就挂到实例字段上，
+        // 否则附着/Gate1 失败路径的 BuildQuitRefusal 读到的仍是 null（=不得登记任何未证实候选），
+        // 本方可见残留进不了未证实恢复路径。取值与 RegisterOwnInstance 完全一致。
+        _beforePids = beforePids;
         Process? proc = null;
         Timer? dismissal = null;   // 关窗节拍句柄：finally 必 dispose（不遗留线程/回调）
         int processId = 0;
@@ -939,6 +1006,10 @@ public sealed partial class AcadRuntime : ICadRuntime
             _launchedProc = proc;
             // 关窗节拍须在 ROT 附着之前起：模态框会挡住 COM 调用（Gate1/附着均被拒）。
             processId = ProcessIdReader(proc);
+            // T9 复审第四轮（归属分类缺口）①：**启动即登记**——本方 /p 拉起的实例必然带可见主窗口，
+            // 登记若等到附着 + Gate1 之后（数十秒至 180s），窗口期内它会被判 UserSession。
+            // 启动时间取本方 Process 句柄的 StartTime（不重扫进程表）。
+            RegisterLaunchedInstance(beforePids, processId, proc, "acad-tarch:" + profileName);
             dismissal = StartInformationalDialogDismissal(processId);
             // B8：附着总时限从这里开始计时（PID 过滤、单次回退、归属重试共用同一 Stopwatch）。
             TimeSpan attachTotal = AttachTotalDeadlineOverride ?? AttachTotalDeadline;

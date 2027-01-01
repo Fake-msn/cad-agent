@@ -11,6 +11,7 @@ namespace CadAgent.Core.Tests;
 /// **绝不启动 / 附着 / 关闭 / 杀死任何真实进程**（<c>KillOwnInstance</c> 缝在本文件内一律注入记录器）。
 /// </para>
 /// </summary>
+[Collection("CadAgentRegistrySeams")]
 public class VendorOwnershipFixTests : IDisposable
 {
     private readonly Func<string[]> _origNames = VendorGuard.ProcessNames;

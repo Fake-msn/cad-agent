@@ -68,6 +68,18 @@ public sealed record VendorLaunchRecord(
 {
     /// <summary>本方**未证实**残留标记（默认 false＝已证实的本工具启动登记）。</summary>
     public bool Unproven { get; init; }
+
+    /// <summary>
+    /// <b>T9 复审第四轮（归属分类缺口）</b>：该记录是否由本方 <c>ProcessLauncher</c>
+    /// （<c>acad.exe /p …</c>，<c>UseShellExecute=true</c>、无 <c>WindowStyle=Hidden</c> →
+    /// **必然带可见主窗口**）在**启动时**写下。
+    /// <para>这是「可见主窗口 ⇒ 用户会话」规则的**唯一**豁免凭据：只有这类记录（且
+    /// <c>OwnerProcessId == 本进程</c>、非 <c>Unproven</c>、启动时间一致）才允许把带可见窗口的实例
+    /// 判成 <c>Own</c>。**COM 激活路径写下的登记一律不带此标记**——COM 激活得到的是无窗口实例，
+    /// 一旦出现可见窗口就说明用户接管了它，必须仍判 <c>UserSession</c>。</para>
+    /// <para>默认 <c>false</c>（旧 JSON 缺该字段时反序列化取默认，既有语义完全不变）。</para>
+    /// </summary>
+    public bool LaunchedByProcess { get; init; }
 }
 
 /// <summary>
@@ -100,9 +112,9 @@ public static class VendorInstanceRegistry
         return Path.Combine(PathProvider(), sb.ToString() + ".json");
     }
 
-    // T9 复审第二轮 N-3：DTO 末尾追加 Unproven（旧 JSON 缺该字段时反序列化取默认 false，
-    // 已证实登记的语义完全不变）。
-    private sealed record Dto(int Pid, DateTime? StartTimeUtc, string? Purpose, DateTime RecordedAtUtc, int OwnerProcessId, bool Unproven);
+    // T9 复审第二轮 N-3：DTO 末尾追加 Unproven；第四轮再追加 LaunchedByProcess
+    // （旧 JSON 缺这两个字段时反序列化取默认 false，已证实登记的语义完全不变）。
+    private sealed record Dto(int Pid, DateTime? StartTimeUtc, string? Purpose, DateTime RecordedAtUtc, int OwnerProcessId, bool Unproven, bool LaunchedByProcess);
 
     /// <summary>读登记（绝不抛；文件缺失/损坏/不可读一律返回空表）。</summary>
     public static IReadOnlyList<VendorLaunchRecord> Read(string processName)
@@ -117,6 +129,7 @@ public static class VendorInstanceRegistry
                 .Select(d => new VendorLaunchRecord(d.Pid, d.StartTimeUtc, d.Purpose ?? string.Empty, d.RecordedAtUtc, d.OwnerProcessId)
                 {
                     Unproven = d.Unproven,
+                    LaunchedByProcess = d.LaunchedByProcess,
                 })
                 .ToArray();
         }
@@ -127,14 +140,28 @@ public static class VendorInstanceRegistry
         }
     }
 
-    /// <summary>登记本工具启动的实例（同 PID 覆盖旧记录）。写失败不抛（降级为未登记）。</summary>
-    public static void Register(string processName, int pid, DateTime? startTimeUtc, string purpose)
+    /// <summary>
+    /// 登记本工具启动的实例（同 PID 覆盖旧记录）。写失败不抛（降级为未登记）。
+    /// <para><b>T9 复审第四轮 New-1</b>：旧实现是无条件 <c>RemoveAll(r =&gt; r.Pid == pid)</c>，
+    /// 会把「另一个**仍存活的** CadAgent 任务刚写下的已证实记录」一并删掉——对方随即失去
+    /// <c>Own</c> 分类、无法再经授权清除自己的残留。该窗口不是理论 TOCTOU：
+    /// <c>EnsureNoForeignInstance</c> 在启动**之前**跑（此时无进程，立即放行），窗口 =
+    /// 启动到登记之间的整个附着 + Gate1（数十秒至 180s）。且 TArch 路径以
+    /// <c>provenByAttach:true</c> 调用 <c>RegisterOwnInstance</c>，**跳过</c>了
+    /// <c>TryProveOwnActivation</c>（其中的 <c>HasForeignLiveOwnerRecord</c> 才是唯一护栏），
+    /// 直达本方法。现与 <see cref="RegisterUnproven"/> 同款：<b>绝不移除他方存活记录</b>。</para>
+    /// </summary>
+    public static void Register(string processName, int pid, DateTime? startTimeUtc, string purpose, bool launchedByProcess = false)
     {
         try
         {
             var list = new List<VendorLaunchRecord>(Read(processName));
-            list.RemoveAll(r => r.Pid == pid);
-            list.Add(new VendorLaunchRecord(pid, startTimeUtc, purpose ?? string.Empty, DateTime.UtcNow, Environment.ProcessId));
+            // New-1：同 PID 但登记进程**非本进程且仍存活**的记录绝不得移除（另一活着的任务）。
+            list.RemoveAll(r => r.Pid == pid && !IsForeignLiveOwnerRecord(r));
+            list.Add(new VendorLaunchRecord(pid, startTimeUtc, purpose ?? string.Empty, DateTime.UtcNow, Environment.ProcessId)
+            {
+                LaunchedByProcess = launchedByProcess,
+            });
             Write(processName, list);
         }
         catch
@@ -178,10 +205,18 @@ public static class VendorInstanceRegistry
     /// 该记录是否由「**另一个仍存活的** CadAgent 任务」登记（<c>OwnerProcessId</c> 非本进程且仍存活）。
     /// <para>存活判定复用 <see cref="VendorGuard.ProcessAlive"/> 缝（单测注入一处即全覆盖）；
     /// **fail-closed**：判定抛异常一律保守当作「仍在跑」→ 记录受保护、不得被移除。</para>
+    /// <para><b>T9 复审第四轮 Minor-5</b>：本进程判定原先用 <see cref="Environment.ProcessId"/>，
+    /// 而 <see cref="VendorGuard"/> 各处（<c>HasForeignLiveOwnerRecord</c> / <c>ScanInstances</c> /
+    /// <c>TryClearUnprovenInstance</c>）用 <see cref="VendorGuard.CurrentProcessId"/> 缝——
+    /// 生产两者相等，**测试里分裂**（单测把缝注入成 42 时，本进程自己刚写的记录会被误判成他方）。
+    /// 现统一走缝；缝抛异常时 fail-closed 退化为 <see cref="Environment.ProcessId"/>。</para>
     /// </summary>
     private static bool IsForeignLiveOwnerRecord(VendorLaunchRecord record)
     {
-        if (record.OwnerProcessId == Environment.ProcessId) return false;
+        int current;
+        try { current = VendorGuard.CurrentProcessId(); }
+        catch { current = Environment.ProcessId; }
+        if (record.OwnerProcessId == current) return false;
         try { return VendorGuard.ProcessAlive(record.OwnerProcessId); }
         catch { return true; }   // 存活不可判定 → 保守当作仍在跑 → 不得移除
     }
@@ -233,7 +268,7 @@ public static class VendorInstanceRegistry
         string? dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
         var dtos = records
-            .Select(r => new Dto(r.Pid, r.StartTimeUtc, r.Purpose, r.RecordedAtUtc, r.OwnerProcessId, r.Unproven))
+            .Select(r => new Dto(r.Pid, r.StartTimeUtc, r.Purpose, r.RecordedAtUtc, r.OwnerProcessId, r.Unproven, r.LaunchedByProcess))
             .ToList();
         File.WriteAllText(path, JsonSerializer.Serialize(dtos));
     }
@@ -255,8 +290,45 @@ public static class VendorInstanceOwnershipClassifier
     }
 
     /// <summary>
+    /// <b>T9 复审第四轮（归属分类缺口）</b>：**本进程自己**经 <c>ProcessLauncher</c>（/p）写下、
+    /// 且**已证实**的启动记录是否存在
+    /// （<c>Pid</c> 相同 + <b>非</b> <c>Unproven</c> + <c>LaunchedByProcess</c>
+    /// + <c>OwnerProcessId == currentProcessId</c> + 启动时间一致）。
+    /// <para>这是「可见主窗口 ⇒ 用户会话」规则的**唯一**最窄例外：只有**本进程自己**用
+    /// <c>ProcessLauncher</c> 拉起并在**启动时**即登记的实例（<c>UseShellExecute=true</c>、
+    /// 无 <c>WindowStyle=Hidden</c> → 必然带可见主窗口）才允许判 <c>Own</c>。</para>
+    /// <para><b>绝不放宽</b>：① <c>Unproven</c> 记录不参与；② **非 ProcessLauncher 登记**
+    /// （COM 激活路径）不参与——COM 激活得到无窗口实例，出现可见窗口即用户接管；
+    /// ③ **登记进程已死**的记录<b>绝不得</b>覆盖可见窗口规则（无法区分 PID 复用后的真用户会话）；
+    /// ④ 启动时间必须 ±1s 一致（PID 复用窗口关闭）；⑤ 他方存活任务的记录不参与。</para>
+    /// </summary>
+    internal static bool HasOwnProvenLaunchRecord(
+        int pid,
+        DateTime? startTimeUtc,
+        IReadOnlyList<VendorLaunchRecord>? records,
+        int currentProcessId)
+    {
+        if (records == null) return false;
+        foreach (VendorLaunchRecord record in records)
+        {
+            if (record.Pid != pid) continue;
+            if (record.Unproven) continue;
+            if (!record.LaunchedByProcess) continue;   // 仅本方 ProcessLauncher（/p）启动时写下的记录
+            if (record.OwnerProcessId != currentProcessId) continue;   // 仅本进程自己写的
+            if (!StartTimeMatches(record.StartTimeUtc, startTimeUtc)) continue;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
     /// 分类一个只读快照。判定优先级 <c>UserSession → Own → Unknown</c>（M③ 收紧）：
     /// 有可见主窗口即 <c>UserSession</c>（**绝不得**判 <c>Own</c>——<c>Own</c> 是唯一可被清除的类别）。
+    /// <para><b>T9 复审第四轮（归属分类缺口）</b>：本方 <c>ProcessLauncher</c> 走
+    /// <c>UseShellExecute=true</c>、无 <c>WindowStyle=Hidden</c> → **必然带可见主窗口**
+    /// （事故实例已证）。旧实现把这类本方实例一律判 <c>UserSession</c>，导致
+    /// 「自己拉起的实例永久不可清理，且与真用户会话不可区分」。现只加**一条最窄例外**：
+    /// 见 <see cref="HasOwnProvenLaunchRecord"/>。</para>
     /// </summary>
     public static VendorInstanceOwnership Classify(
         VendorProcessSnapshot snapshot,
@@ -266,7 +338,11 @@ public static class VendorInstanceOwnershipClassifier
     {
         // M③：分类本身必须安全——可见主窗口 = 用户会话，先于任何登记命中判定。
         // （旧实现 Own 优先：已登记实例一旦变成可见用户会话仍判 Own，只靠清除前二次校验兜底。）
-        if (snapshot.HasVisibleWindow) return VendorInstanceOwnership.UserSession;
+        // 第四轮最窄例外：**本进程自己**的已证实启动登记 + 启动时间一致 → 才允许判 Own。
+        if (snapshot.HasVisibleWindow)
+            return HasOwnProvenLaunchRecord(snapshot.Pid, snapshot.StartTimeUtc, records, currentProcessId)
+                ? VendorInstanceOwnership.Own
+                : VendorInstanceOwnership.UserSession;
 
         if (records != null)
         {

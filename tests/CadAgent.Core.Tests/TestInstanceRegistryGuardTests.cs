@@ -10,6 +10,7 @@ namespace CadAgent.Core.Tests;
 /// <see cref="VendorGuard.ExitWait"/>）。
 /// <para>本类只断言「默认落点不在用户真实目录」，**不写任何文件、不触碰任何进程**。</para>
 /// </summary>
+[Collection("CadAgentRegistrySeams")]
 public class TestInstanceRegistryGuardTests
 {
     [Fact]
