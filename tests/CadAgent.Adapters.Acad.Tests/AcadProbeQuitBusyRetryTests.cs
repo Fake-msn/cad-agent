@@ -228,4 +228,41 @@ public class AcadProbeQuitBusyRetryTests : IDisposable
         Assert.Equal(1, app.QuitCalls);
         Assert.True(scansAfterQuit >= 3, $"沉降须轮询直到枚举消失，Quit 后实测扫描次数 {scansAfterQuit}");
     }
+
+    // ---- 异常收尾路径（N-j）：已确认退出后先让枚举沉降，再记跑后审计 ----
+
+    [Fact]
+    public void ExceptionPath_ConfirmedCleanup_SettlesEnumerationBeforeAuditAfter()
+    {
+        // 非忙错误 ⇒ 异常收尾路径；ProcessAlive=false ⇒ confirmedCleanup=true。
+        // Quit 之后枚举仍残留一次（模拟 ~0.5s 窗口）⇒ 沉降后跑后审计不应再见到 acad。
+        bool quitTried = false;
+        var app = new ScriptedQuitApp
+        {
+            QuitFailure = _ =>
+            {
+                quitTried = true;
+                return new COMException("非忙错误（不得重试）", unchecked((int)0x80040155));
+            },
+        };
+        int scansAfterQuit = 0;
+        VendorGuard.InstanceEnumerator = _ =>
+        {
+            if (!quitTried) return new[] { new VendorProcessSnapshot(OwnPid, Start, false, null) };
+            return Interlocked.Increment(ref scansAfterQuit) <= 1
+                ? new[] { new VendorProcessSnapshot(OwnPid, Start, false, null) }
+                : Array.Empty<VendorProcessSnapshot>();
+        };
+        AcadProbe.CreateComInstance = _ => app;
+
+        bool available = AcadProbe.Available;
+        string reason = AcadProbe.SkipReason;
+
+        Assert.False(available);
+        Assert.Contains("激活后异常", reason);
+        Assert.Contains("已确认本方实例退出", reason);
+        Assert.NotNull(AcadProbe.AuditAfter);
+        Assert.Equal(0, AcadProbe.AuditAfter!.TotalCount);
+        Assert.True(scansAfterQuit >= 3, $"异常路径须先沉降再记审计，Quit 后实测枚举次数 {scansAfterQuit}");
+    }
 }

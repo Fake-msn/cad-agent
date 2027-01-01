@@ -170,6 +170,37 @@ public class AcadProbeActivationClassifyFixTests : IDisposable
         Assert.Contains("上界", reason);
         // 旧形态把**配置上界**当**已等待时长**写进文案（「等待 00:00:20」），本轮实测已证伪。
         Assert.DoesNotContain("进程仍在（等待", reason);
+        // N-h：报告须给出**实际登记文件路径**（测试宿主登记目录被重定向时操作者才找得到记录）。
+        Assert.Contains("登记文件=", reason);
+    }
+
+    [Fact]
+    public void StopReason_EnumerationFailed_FailsClosed_NeverAvailable()
+    {
+        // 只读扫描 fail-closed（枚举失败）⇒ 不得判可用。既有盲区：合成项 Pid=0 被 `Pid > 0` 过滤后，
+        // exited==true 会落「已停止」。修后必须 fail-closed 并写明「无法确认本方实例已退出」。
+        var (ok, reason) = AcadProbe.DecideAfterQuit(
+            exited: true,
+            new VendorInstanceScan(true, "InvalidOperationException: boom",
+                new[] { Info(0, VendorInstanceOwnership.Unknown) }),
+            ownPids: new[] { 4242 });
+
+        Assert.False(ok);
+        Assert.Contains("fail-closed", reason);
+        Assert.Contains("无法确认本方实例已退出", reason);
+        Assert.Contains("PID=4242", reason);
+        // F1（复审 Minor）：fail-closed 分支同样必须给实际登记文件路径（与 NotStoppedReason 同款）。
+        Assert.Contains("登记文件=", reason);
+
+        // F2（复审 Minor）：显式空集合不得写成「PID=不可读」——没有“读”这个动作。
+        var (ok2, reason2) = AcadProbe.DecideAfterQuit(
+            exited: true,
+            new VendorInstanceScan(true, "InvalidOperationException: boom", Array.Empty<VendorInstanceInfo>()),
+            ownPids: Array.Empty<int>());
+
+        Assert.False(ok2);
+        Assert.Contains("PID=（未提供本方 PID）", reason2);
+        Assert.DoesNotContain("PID=不可读", reason2);
     }
 
     [Fact]

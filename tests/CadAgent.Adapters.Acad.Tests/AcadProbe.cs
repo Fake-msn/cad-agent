@@ -96,6 +96,21 @@ internal static class AcadProbe
     {
         var all = remaining.Instances.Where(i => i.Pid > 0).ToArray();
 
+        // 只读扫描 fail-closed（枚举失败）⇒ **不得**判可用：合成项 Pid=0 会被 `Pid > 0` 过滤掉，
+        // 若继续往下走，exited==true 且 ownLeft 为空会落「已停止」——「查不到」不等于「已退出」。
+        if (remaining.EnumerationFailed)
+        {
+            // F2（复审 Minor）：三态——有 PID 就列出；显式传空集合写「（未提供本方 PID）」（无「读」这个动作，
+            // 不得写成「不可读」）；只有未传（null）才写「不可读」。
+            string ids = ownPids is { Count: > 0 }
+                ? string.Join(",", ownPids.OrderBy(p => p))
+                : ownPids is null ? "不可读" : "（未提供本方 PID）";
+            return (false,
+                $"本方实例未能停止（PID={ids}）：只读扫描 fail-closed（{remaining.Error}）⇒ 无法确认本方实例已退出——" +
+                "**不得**当作可用；本工具不代为杀死它，请人工确认后重跑（残留实例会被记为本工具残留，授权后可清除）" +
+                $"；登记文件={RegistryFilePathText()}。");
+        }
+
         if (ownPids is null)
         {
             if (exited && !remaining.HasAny)
@@ -145,7 +160,18 @@ internal static class AcadProbe
               $"{VendorGuard.KillOptInVariable} 与 {VendorGuard.KillUnprovenOptInVariable} 对它**均不生效**，须人工关闭";
         return $"本方实例未能停止（PID={pidText}）{foreignNote}：{cause}——" +
                "**不得**当作可用；本工具不代为杀死它，请人工确认后重跑（残留实例会被记为本工具残留，授权后可清除）" +
-               registration + "。";
+               registration + $"；登记文件={RegistryFilePathText()}。";
+    }
+
+    /// <summary>
+    /// **实际**登记文件路径（只读、绝不抛）。
+    /// <para>N-h：测试装配的 `TestInstanceRegistryGuard` 会把登记目录重定向到临时目录——报告给出真实路径，
+    /// 操作者才能找到记录（否则按默认路径去找会「查无此文件」而以为「可清除」）。</para>
+    /// </summary>
+    private static string RegistryFilePathText()
+    {
+        try { return VendorGuard.RegistryFilePathFor(VendorProfiles.Acad.ProcessName); }
+        catch { return "不可读（路径推导失败）"; }
     }
 
     /// <summary>只读扫描结果里是否仍枚举到本方 PID 之一。</summary>
@@ -410,6 +436,12 @@ internal static class AcadProbe
                 if (ownPid > 0) confirmedCleanup = VendorGuard.WaitForPidsExit(new[] { ownPid }, ExitWait);
             }
             catch { confirmedCleanup = false; /* 收尾失败不二次抛 */ }
+            if (confirmedCleanup)
+            {
+                // 与主路径同款（N-j）：HasExited 翻真后进程表项仍残留 ~0.5s；先让枚举沉降再记跑后审计，
+                // 否则 AuditAfter 会落在残窗内把「已退出」记成 acad=1。沉降只影响审计观测，不改结论。
+                try { WaitEnumerationToSettle(new[] { ownPid }); } catch { /* best-effort */ }
+            }
             string registrationNote = ownPid > 0 && !HasRegistryRecordFor(ownPid)
                 ? "；另：登记**读回校验未命中**（登记文件无该 PID 记录，或登记文件不可读）⇒ 后续按 Unknown / 用户会话处置，" +
                   $"{VendorGuard.KillOptInVariable} 与 {VendorGuard.KillUnprovenOptInVariable} 对它**均不生效**，须人工关闭"
