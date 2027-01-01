@@ -306,4 +306,34 @@ public class AcadEndConfirmationTests : IDisposable
         // 登记确实保留（未注销）。
         Assert.Contains(VendorInstanceRegistry.Read("acad"), r => r.Pid == OwnPid);
     }
+
+    // ================= T10 修轮2 #4：Quit 被拒（PID 可判定）⇒ 未停止报告必须可动作 =================
+
+    [Fact]
+    public void QuitRefused_PidDeterminable_ReportsActionablePidStartTimePurposeAndExactNaming()
+    {
+        // 条件①不满足（记录出自另一个进程生命周期）⇒ **拒绝 Quit**（未发出 Quit）；
+        // 手上实例 PID **可判定**（HWND→PID 缝返回 4242）⇒ 报告必须含
+        // 可动作 PID + StartTime + 用途 + **精确点名指引**（仅设 1 无效），并保留启动登记。
+        (AcadRuntime rt, QuitRecordingApp app) = ActivatedOwnInstance();
+        VendorInstanceOwnershipClassifier.CurrentProcessStartUtc = () => DateTime.UtcNow.AddHours(9);
+
+        rt.Dispose();
+
+        Assert.Equal(0, app.QuitCalls);                      // **未发出 Quit**
+        Assert.False(rt.OwnInstanceStopped);
+        Assert.False(string.IsNullOrWhiteSpace(rt.OwnInstanceQuitRefusal));
+
+        string report = Assert.IsType<string>(rt.OwnInstanceStopReport);
+        Assert.Contains($"PID={OwnPid}", report, StringComparison.Ordinal);              // 可动作 PID
+        Assert.Contains("启动时间=", report, StringComparison.Ordinal);                    // StartTime
+        Assert.Contains("用途=\"acad-com\"", report, StringComparison.Ordinal);            // 用途
+        Assert.Contains(
+            VendorGuard.KillUnprovenOptInVariable + "=" + OwnPid, report, StringComparison.Ordinal);   // 精确点名
+        Assert.Contains("仅设 1 无效", report, StringComparison.Ordinal);
+        Assert.Contains("**未发出 Quit**", report, StringComparison.Ordinal);
+        Assert.Contains("启动登记**已保留**", report, StringComparison.Ordinal);
+        // 登记确实保留（未注销）。
+        Assert.Contains(VendorInstanceRegistry.Read("acad"), r => r.Pid == OwnPid);
+    }
 }

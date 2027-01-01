@@ -488,6 +488,17 @@ public static class VendorGuard
         return "无登记";
     }
 
+    /// <summary>
+    /// <b>T10 修轮2 #4</b>：本厂商登记文件路径（**只读**；不读内容、不写、不触碰任何进程）。
+    /// <para>用途：PID **不可判定**时的「未停止可动作报告」必须点名登记文件，供操作者人工核对
+    /// 目标 PID 后再走精确点名授权（<see cref="KillUnprovenOptInVariable"/>）。</para>
+    /// <para>之所以在 <c>VendorGuard</c> 上开一个**只读**公开入口：<c>VendorInstanceRegistry.FilePathFor</c>
+    /// 是 internal，而 <c>CadAgent.Core.csproj</c> 有意**不把产品程序集**放进
+    /// <c>InternalsVisibleTo</c>（T9 复审 M⑥），适配器无法直取；本方法只暴露路径字符串，
+    /// 不引入任何清除/杀死能力，方向只收紧。</para>
+    /// </summary>
+    public static string RegistryFilePathFor(string processName) => VendorInstanceRegistry.FilePathFor(processName);
+
     private static string UserSessionMessage(VendorProfile profile, VendorInstanceScan scan)
     {
         var sessions = scan.Instances.Where(i => i.Ownership == VendorInstanceOwnership.UserSession);

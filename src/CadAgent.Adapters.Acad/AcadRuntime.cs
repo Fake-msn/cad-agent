@@ -590,6 +590,17 @@ public sealed partial class AcadRuntime : ICadRuntime
     /// </summary>
     public string? LastEndDisclosure { get; private set; }
 
+    /// <summary>
+    /// <b>T10 修轮2 #4</b>：最近一次 <see cref="CanQuitOwnApp"/> 决策时**手上实例自身**的 PID
+    /// （<c>&gt;0</c>＝可判定；<c>null</c>＝**不可判定**，HWND/窗口→PID 读取失败）。
+    /// <para>仅供「Quit 被拒」时的**可动作**未停止报告（<see cref="BuildQuitRefusedReport"/>）使用；
+    /// **绝不**据此发出任何动作（不关闭、不杀死、不附着）。</para>
+    /// <para>**候选 PID（代理）绝不写入本字段**——不可判定时如实报「PID 不可判定」，**绝不编造 PID**。</para>
+    /// <para>每次 <see cref="CanQuitOwnApp"/> 决策入口**先复位为 null**（与 <see cref="LastEndDisclosure"/> /
+    /// <see cref="OwnInstanceQuitRefusal"/> 同款），陈旧值不得跨决策残留。</para>
+    /// </summary>
+    private int? _lastInHandInstancePid;
+
     /// <summary>手上 COM 实例的进程 PID（实例 HWND → 窗口 PID）；0＝不可判定。**只读**，不触碰任何进程。</summary>
     private static int ReadInstancePid(object? app)
     {
@@ -904,10 +915,14 @@ public sealed partial class AcadRuntime : ICadRuntime
         // 陈旧披露会被下一次**未命中**的收尾继续暴露，与文档「命中时非空」矛盾。
         // 每次决策入口先复位（与 `OwnInstanceQuitRefusal` 同款）。
         LastEndDisclosure = null;
+        // T10 修轮2 #4：手上实例 PID 每次决策入口先复位（陈旧值不得跨决策残留）；
+        // 决策时按**手上实例自身**记录（>0 可判定 / null 不可判定），候选 PID（代理）不写入。
+        _lastInHandInstancePid = null;
         var app = _app;
         if (app == null) return true;   // 无实例可退
 
         int pid = ReadInstancePid(app);
+        _lastInHandInstancePid = pid > 0 ? pid : null;
         if (pid > 0)
         {
             if (_registeredPids.Contains(pid))
@@ -955,6 +970,8 @@ public sealed partial class AcadRuntime : ICadRuntime
 
         // 候选 PID：本方 `ProcessLauncher` 句柄优先；否则**仅当本方登记唯一**时取它。
         // 绝不「就近取一个」：多条登记时无法确定手上实例对应哪一条 ⇒ 判不出 ⇒ 进统一判定后被拒。
+        // T10 修轮2 #7：**候选 PID 只是手上实例的代理**——身份保证来自激活期 `_appOwnershipProven`，
+        // 且 `_app` 存活期间不被替换（`EnsureApp` / `EnsureAppTArch` 在 `_app != null` 时早退复用）。
         int candidate = SafeProcessId(_launchedProc);
         if (candidate <= 0 && _registeredPids.Count == 1) candidate = _registeredPids[0];
 
@@ -962,10 +979,12 @@ public sealed partial class AcadRuntime : ICadRuntime
 
         // 统一判定已落审计（`AppendEndAudit`）与拒绝披露（`BuildQuitRefusal`）；此处只把
         // 「手上实例 PID 不可判定」这一事实如实拼进拒绝文案，**不再重复落审计**。
-        refusal = unifiedRefusal == null
-            ? null
-            : "手上 AutoCAD 实例 PID 不可判定（HWND/窗口→PID 读取失败）；" +
-              $"按候选 PID={candidate} 路由进统一免确认判定后**被拒**：{unifiedRefusal}";
+        // T10 修轮2 #5：旧实现写 `refusal = unifiedRefusal == null ? null : "…"`——该 null 分支
+        // **不可达**（`AllowEndWithoutConfirmation` 返回 false 时 `refusal` 必为 `BuildQuitRefusal(...)`
+        // 的非空串）；且它一旦可达就会让 `OwnInstanceQuitRefusal` 保持 null ⇒
+        // `VerifyOwnInstancesStopped` 走不到「Quit 被拒」早退分支。故改为**无条件拼接**。
+        refusal = "手上 AutoCAD 实例 PID 不可判定（HWND/窗口→PID 读取失败）；" +
+                  $"按候选 PID={candidate} 路由进统一免确认判定后**被拒**：{unifiedRefusal}";
         return false;
     }
 
@@ -3069,9 +3088,11 @@ public sealed partial class AcadRuntime : ICadRuntime
     {
         if (OwnInstanceQuitRefusal != null)
         {
-            OwnInstanceStopReport =
-                "本方实例未能停止（Quit 被拒）：" + OwnInstanceQuitRefusal +
-                "；启动登记**已保留**（下次仍按本工具残留处置）。";
+            // T10 修轮2 #4：Quit 被拒早退分支此前只写「Quit 被拒 + 启动登记已保留」，
+            // **缺可动作 PID / StartTime / 用途 / 精确点名指引**（N1 收紧后该分支更常命中）。
+            // 现改为与 `BuildNotStoppedReport` 同款的可动作报告；PID 不可判定时**如实**写
+            // 「PID 不可判定」+ 用途（若可读）+ 登记文件路径，**绝不编造 PID**。
+            OwnInstanceStopReport = BuildQuitRefusedReport();
             return false;
         }
 
@@ -3127,6 +3148,52 @@ public sealed partial class AcadRuntime : ICadRuntime
         if (!any) sb.Append("[无可判定 PID]");
         if (scan.EnumerationFailed) sb.Append("（只读扫描 fail-closed：").Append(scan.Error).Append("）");
         sb.Append("；启动登记**已保留**，**不得**用「可用」掩盖未停止。");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// <b>T10 修轮2 #4</b>：Quit **被拒**（因此**未发出 Quit**）时的**可动作**未停止报告。
+    /// <para>必须含：可动作 PID + StartTime + 用途 + **精确点名指引**
+    /// （<see cref="VendorGuard.KillUnprovenOptInVariable"/>=<c>PID</c>；仅设 <c>1</c> 无效）。</para>
+    /// <para>PID **不可判定**时：如实写「PID 不可判定（HWND/窗口→PID 读取失败）」+ 用途（若可读）
+    /// + 登记文件路径，**绝不编造 PID**、**绝不**把候选 PID（代理）当作可动作 PID 报出。</para>
+    /// <para>**只读**：只做一次只读扫描（<see cref="VendorGuard.ScanInstances"/>）与登记用途读取，
+    /// 不启动、不附着、不关闭、不杀死任何进程。</para>
+    /// </summary>
+    private string BuildQuitRefusedReport()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append("本方实例未能停止（Quit 被拒）：").Append(OwnInstanceQuitRefusal)
+          .Append("；**未发出 Quit**（本工具绝不退出无法证明归属/不得免确认的实例）；");
+
+        VendorInstanceScan scan;
+        try { scan = VendorGuard.ScanInstances(Profile); }
+        catch (Exception ex) { scan = new VendorInstanceScan(true, $"{ex.GetType().Name}: {ex.Message}", Array.Empty<VendorInstanceInfo>()); }
+
+        int pid = _lastInHandInstancePid ?? 0;   // 只认**手上实例自身**的 PID；候选 PID（代理）绝不写入
+        if (pid > 0)
+        {
+            VendorInstanceInfo? info = scan.EnumerationFailed
+                ? null
+                : scan.Instances.FirstOrDefault(i => i.Pid == pid);
+            sb.Append("[PID=").Append(pid)
+              .Append("，启动时间=")
+              .Append(info?.StartTimeUtc is DateTime t ? t.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss") + "Z" : "不可读")
+              .Append("，用途=\"").Append(VendorGuard.PurposeOf(Profile.ProcessName, pid)).Append("\"；")
+              .Append("可动作：设 ").Append(VendorGuard.KillUnprovenOptInVariable).Append('=').Append(pid)
+              .Append("（精确点名；仅设 1 无效）后重跑，或人工关闭]");
+        }
+        else
+        {
+            sb.Append("[PID 不可判定（HWND/窗口→PID 读取失败）——**不得编造 PID**，故本报告**不给出任何点名 PID**；")
+              .Append("用途=\"").Append(VendorGuard.PurposeOf(Profile.ProcessName, pid))
+              .Append("\"（PID 不可判定 ⇒ 无法按 PID 读登记用途）；")
+              .Append("登记文件=").Append(VendorGuard.RegistryFilePathFor(Profile.ProcessName))
+              .Append("（只读；请据该文件人工确认目标 PID 后，再设 ").Append(VendorGuard.KillUnprovenOptInVariable)
+              .Append("=<该精确 PID>；仅设 1 无效）]");
+        }
+        if (scan.EnumerationFailed) sb.Append("（只读扫描 fail-closed：").Append(scan.Error).Append("）");
+        sb.Append("；启动登记**已保留**（下次仍按本工具残留处置），**不得**用「可用」掩盖未停止。");
         return sb.ToString();
     }
 

@@ -282,6 +282,49 @@ public class AcadPidIndeterminateEndTests : IDisposable
         Assert.Contains("不可判定", audit, StringComparison.Ordinal);
     }
 
+    // ================= T10 修轮2 #4：Quit 被拒且 PID 不可判定 ⇒ 如实报「不可判定」，绝不编造 PID =================
+
+    [Fact]
+    public void QuitRefused_PidIndeterminate_ReportsHonestly_NeverFabricatesPid()
+    {
+        // TArch 形态：本方 /p 启动进程句柄在手（创建证明成立）但句柄 PID 不可读（未启动的 fake），
+        // 本方登记为空 ⇒ **候选 PID 判不出**；手上实例 PID 不可判定（HWND 不可读，全程）。
+        // ⇒ Quit 被拒，未停止报告必须**如实**写「PID 不可判定」+ 用途 + 登记文件路径，
+        //   且**不得**出现任何编造/代理 PID。
+        AcadRuntime.StartupRetryAttempts = 2;
+        AcadRuntime.StartupRetryDelay = TimeSpan.FromMilliseconds(10);
+        AcadRuntime.ProcessLauncher = _ => new Process();   // 未启动 → SafeProcessId 恒 0
+        AcadRuntime.OwnershipMatches = (_, __) => true;
+        var app = new GateApp();
+        AcadAttach.ActiveObjectResolver = _ => app;
+        VendorGuard.ProcessNames = () => Array.Empty<string>();
+        VendorGuard.InstanceEnumerator = _ => Array.Empty<VendorProcessSnapshot>();
+        AcadWindows.HwndReader = _ => 0;                   // 手上实例 PID 不可判定（全程）
+
+        var rt = new AcadRuntime();
+        rt.EnsureAppTArch("TElec20V5");
+        Assert.Empty(VendorInstanceRegistry.Read("acad"));
+
+        rt.Dispose();
+
+        Assert.Equal(0, app.QuitCalls);                    // **未发出 Quit**
+        Assert.False(rt.OwnInstanceStopped);
+
+        string report = Assert.IsType<string>(rt.OwnInstanceStopReport);
+        Assert.Contains("PID 不可判定（HWND/窗口→PID 读取失败）", report, StringComparison.Ordinal);
+        Assert.Contains("不得编造 PID", report, StringComparison.Ordinal);
+        Assert.Contains("用途=", report, StringComparison.Ordinal);                       // 用途（读不到就如实写不可读）
+        Assert.Contains("登记文件=", report, StringComparison.Ordinal);
+        Assert.Contains(VendorInstanceRegistry.FilePathFor("acad"), report, StringComparison.Ordinal);
+        Assert.Contains("启动登记**已保留**", report, StringComparison.Ordinal);
+
+        // **绝不编造 PID**：报告里不得出现任何正整数 PID，也不得出现「点名=<数字>」形式的可动作指引，
+        // 更不得出现可动作 PID 段（`[PID=`）。
+        Assert.DoesNotMatch(@"PID=[1-9]\d*", report);
+        Assert.DoesNotMatch(@"CADAGENT_ALLOW_KILL_UNPROVEN_INSTANCE=\d", report);
+        Assert.DoesNotContain("[PID=", report, StringComparison.Ordinal);
+    }
+
     // ================= N5：披露值不得跨决策残留 =================
 
     [Fact]
