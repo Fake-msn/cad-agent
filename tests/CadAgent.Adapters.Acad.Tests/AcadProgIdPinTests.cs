@@ -257,6 +257,8 @@ public class AcadProgIdPinTests : IDisposable
         AcadWindows.HwndReader = _ => 1234;
         AcadWindows.WindowProcessId = _ => 4242;
         VendorGuard.ProcessAlive = _ => false;
+        // T10（免确认结束判定）：必须读**真实登记文件**——类级解耦 reader 会让本方刚写下的记录不可见。
+        VendorInstanceOwnershipClassifier.RecordsReader = VendorInstanceRegistry.Read;
 
         var rt = new AcadRuntime();
         rt.Open("fake.dwg");

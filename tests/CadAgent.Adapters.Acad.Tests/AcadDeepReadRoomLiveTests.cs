@@ -70,7 +70,7 @@ public class AcadDeepReadRoomLiveTests : IDisposable
     /// 非空（COM 读参真的读到了）且与 stdout deepRead.native 一致；stdout obstacles 与 overlay 一致。
     /// 收尾把逐图事实追加到证据目录（验收报告引用；结论只对本标本成立）。
     /// </summary>
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void AutoDeepRead_OnNativeTarchSpecimen_YieldsWallsRoomsObstacles()
     {
         // 守卫⓪（先于探针）：授权门 + 标本目录实际路径状态披露（R6：skip 原因必须带实际路径）。
@@ -153,7 +153,7 @@ public class AcadDeepReadRoomLiveTests : IDisposable
     /// <c>DeepReadAutoScanTests.Scan_CensusPresent_PreflightProbeThrows_FailClosedCensusFailed</c>
     /// 以 fake 探针钉住，本用例只证真实标本的正向事实。
     /// </summary>
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void AutoDeepRead_OnT3Export_IsSkippedAsCensusZero()
     {
         // T3 对照件实际路径（R6：按实际仓库相对路径解析，Skip 原因写明路径）。

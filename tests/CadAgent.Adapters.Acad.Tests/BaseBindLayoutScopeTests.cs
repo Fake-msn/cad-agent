@@ -99,7 +99,7 @@ public class BaseBindLayoutScopeTests : IDisposable
         }
     }
 
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void Bind_BlockInsertedInEveryPaperLayout_CountsOnlyActiveOnce_DeletesBlockDefEntities()
     {
         Skip.IfNot(AcadProbe.Available, AcadProbe.SkipReason);
@@ -195,7 +195,7 @@ public class BaseBindLayoutScopeTests : IDisposable
         }
     }
 
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void Bind_BlockReferencedOnlyFromInactiveLayout_IsCountedZeroAndKept_WhileActiveOneIsDeleted()
     {
         Skip.IfNot(AcadProbe.Available, AcadProbe.SkipReason);
@@ -289,7 +289,7 @@ public class BaseBindLayoutScopeTests : IDisposable
         }
     }
 
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void Bind_NestedInsert_CountsDirectlyWithoutTransitiveExpansion()
     {
         Skip.IfNot(AcadProbe.Available, AcadProbe.SkipReason);

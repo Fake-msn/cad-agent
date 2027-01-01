@@ -38,6 +38,7 @@ public class AcadOwnershipProofRound3Tests : IDisposable
     private readonly Func<IntPtr, int> _origWindowPid = AcadWindows.WindowProcessId;
     private readonly Func<string, Process?> _origLauncher = AcadRuntime.ProcessLauncher;
     private readonly Func<Type, object?> _origProbeCreate = AcadProbe.CreateComInstance;
+    private readonly Func<bool> _origLaneAuthorized = LiveLaneGate.Authorized;
     private readonly string _registryDir;
 
     /// <summary>候选实例的启动时间：取**未来**时刻，确保恒 ≥ 激活前快照取样时刻
@@ -57,6 +58,10 @@ public class AcadOwnershipProofRound3Tests : IDisposable
         VendorGuard.ExitWait = TimeSpan.FromMilliseconds(120);
         AcadWindows.HwndReader = _ => 1234;
         AcadWindows.WindowProcessId = _ => 4242;
+        // T10：本类的结构性守卫用例要断言「未 opt-in ⇒ 读 Available 必 fail-loud」，
+        // 这条只有在**真机通道已授权**时才测得到（未授权时探针在授权闸处即返回「未取证」）。
+        // 其余缝全部注入/为 fail-loud ⇒ **绝不启动、不附着、不关闭、不杀死任何 CAD 进程**。
+        LiveLaneGate.Authorized = () => true;
     }
 
     public void Dispose()
@@ -75,6 +80,7 @@ public class AcadOwnershipProofRound3Tests : IDisposable
         AcadWindows.WindowProcessId = _origWindowPid;
         AcadRuntime.ProcessLauncher = _origLauncher;
         AcadProbe.CreateComInstance = _origProbeCreate;
+        LiveLaneGate.Authorized = _origLaneAuthorized;
         try { if (Directory.Exists(_registryDir)) Directory.Delete(_registryDir, recursive: true); } catch { /* 清理失败不影响用例 */ }
     }
 

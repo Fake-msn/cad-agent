@@ -48,7 +48,7 @@ public class ZwcadEnsureBlockLiveTests : IDisposable
     /// <summary>测试专用不支持基元：确定性触发 EnsureBlock 中途失败（首基元已落地→残留部分块）。</summary>
     private sealed record UnsupportedPrimitive : BlockPrimitive;
 
-    [Fact]
+    [LiveLaneFact]
     public void EnsureBlock_MidFailure_ReentryCompletes_RealVendor()
     {
         using var rt = new ZwcadRuntime();
@@ -72,7 +72,7 @@ public class ZwcadEnsureBlockLiveTests : IDisposable
         Assert.Contains(doc.Entities.OfType<Insert>(), i => i.Block?.Name == "SYM");
     }
 
-    [Fact]
+    [LiveLaneFact]
     public void EnsureBlock_PreexistingUserBlock_ReusedNonDestructive_RealVendor()
     {
         using var rt = new ZwcadRuntime();

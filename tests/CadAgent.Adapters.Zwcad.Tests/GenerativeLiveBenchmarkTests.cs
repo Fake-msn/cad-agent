@@ -79,7 +79,7 @@ public class GenerativeLiveBenchmarkTests : IDisposable
             Task.FromResult<IReadOnlyList<string>>(new[] { "m" });
     }
 
-    [Fact]
+    [LiveLaneFact]
     public void GenerativePlan_LiveVendorExecution_ReadBack()
     {
         Assert.Equal(0, Run("llm", "add", "--name", "p", "--endpoint", "https://api.test/v1",

@@ -45,7 +45,7 @@ public class ZwcadDrawingOpsTests : IDisposable
         }
     }
 
-    [Fact]
+    [LiveLaneFact]
     public void DrawingOps_LiveVendorSession_ReadBack()
     {
         using var rt = new ZwcadRuntime();

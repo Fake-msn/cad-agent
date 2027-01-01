@@ -66,7 +66,7 @@ public class AcadNativeLiveTests : IClassFixture<AcadNativeLiveFixture>, IDispos
     /// TDbWall 21E00 的 LeftWidth/Height/Volume 逐字相等，Class=Wall、ReadOk=true、Layer 非空。
     /// census 计数只记日志（不硬断言 census 数字——标本/版本可变）。
     /// </summary>
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void ReadNativeParams_LiveSpecimen_TDbWallParamsVerbatim()
     {
         RequireLiveEnvironment();
@@ -95,7 +95,7 @@ public class AcadNativeLiveTests : IClassFixture<AcadNativeLiveFixture>, IDispos
     /// ② 忙窗 A 注入：运行时**创建后第一个** COM 数据调用即 ReadNativeParams(copyPath)——
     /// 不额外 sleep，启动窗口拒绝由生产 RetryBusy/Gate1 吸收；结果须全量可用（21E00 在列）。
     /// </summary>
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void BusyWindow_FirstReadRightAfterCreation_AbsorbedByProductionRetries()
     {
         RequireLiveEnvironment();
@@ -125,7 +125,7 @@ public class AcadNativeLiveTests : IClassFixture<AcadNativeLiveFixture>, IDispos
     /// c. DeleteByHandle(21E00) 最后 → 重读缺该句柄。
     /// 全程不 SaveAs：关闭丢弃内存修改，副本字节不变（金丝雀断言）。
     /// </summary>
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void HandleOps_OnCopy_ChangeLayerMoveStaleDelete_ReadBack()
     {
         RequireLiveEnvironment();

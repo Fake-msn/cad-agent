@@ -29,7 +29,7 @@ public class ZwcadRuntimeTests : IDisposable
         if (File.Exists(_dwg)) File.Delete(_dwg);
     }
 
-    [Fact]
+    [LiveLaneFact]
     public void GetInfo_Available_Version()
     {
         using var rt = new ZwcadRuntime();
@@ -39,7 +39,7 @@ public class ZwcadRuntimeTests : IDisposable
         Assert.False(string.IsNullOrEmpty(info.Version));
     }
 
-    [Fact]
+    [LiveLaneFact]
     public void OpenSaveAs_RoundTrip_EntityCountPreserved()
     {
         using var rt = new ZwcadRuntime();

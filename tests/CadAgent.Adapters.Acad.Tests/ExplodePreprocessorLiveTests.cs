@@ -29,7 +29,7 @@ public class ExplodePreprocessorLiveTests : IDisposable
         TestComActivationGuard.RestoreProbeFailLoudDefault();
     }
 
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void ExplodeAll_OnT8Specimen_CompletesWithoutUnknownDialogs_AndKeepsOriginalUntouched()
     {
         // —— 四道守卫（照 BaseBindLiveTests）——

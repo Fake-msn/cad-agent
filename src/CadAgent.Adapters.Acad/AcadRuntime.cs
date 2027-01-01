@@ -462,6 +462,7 @@ public sealed partial class AcadRuntime : ICadRuntime
             EnsureChannelDir();
             VendorGuard.EnsureNoForeignInstance(Profile);
             _appOwnershipProven = false;
+            _createdByComActivation = false;   // T10：创建证明随实例放手一并失效
             HashSet<int>? beforePids = SnapshotInstancePids();
             Type type = ResolveLaunchType(out string progId);
             try
@@ -569,6 +570,21 @@ public sealed partial class AcadRuntime : ICadRuntime
 
     /// <summary>激活期是否已证明「手上实例由本次激活产生」（TArch 路径经 OwnershipMatches 证明）。</summary>
     private bool _appOwnershipProven;
+
+    /// <summary>
+    /// <b>T10（2027-01-01）</b>：手上实例是否**由本进程 COM 激活创建**（判据见
+    /// <see cref="VendorEndConfirmation.AcadActivationCreatedProof"/>，即 <see cref="TryProveOwnActivation"/> 通过）。
+    /// <para>它与 <see cref="_appOwnershipProven"/> **不是**同一件事：后者在 TArch 路径上由
+    /// 「本方 /p 启动进程句柄 + OwnershipMatches」置真（那也是**创建**），但**附着既有实例**
+    /// （ROT 取到既有实例）绝不得置真本字段——<b>附着不是创建</b>，一律不得免确认。</para>
+    /// </summary>
+    private bool _createdByComActivation;
+
+    /// <summary>
+    /// <b>T10</b>：最近一次免确认结束判定的**如实披露**（条件⑤成立＝他方存活任务登记过同一实例时非空）。
+    /// 供调用方 / 报告披露「结束了另一存活任务登记过的实例」，**不得静默**。
+    /// </summary>
+    public string? LastEndDisclosure { get; private set; }
 
     /// <summary>手上 COM 实例的进程 PID（实例 HWND → 窗口 PID）；0＝不可判定。**只读**，不触碰任何进程。</summary>
     private static int ReadInstancePid(object? app)
@@ -707,6 +723,8 @@ public sealed partial class AcadRuntime : ICadRuntime
         // TArch 路径的归属证明来自「本方 /p 启动进程句柄 + OwnershipMatches（fail-closed）」，
         // **不依赖登记是否成功**——登记失败/快照失败不得反过来撤销已成立的归属证明。
         _appOwnershipProven = provenByAttach;
+        // T10：创建证明只在 COM 激活期证明成立时置真；附着（provenByAttach / ROT 既有实例）**不是创建**。
+        _createdByComActivation = false;
         _lastProofRefusal = null;
         if (_app == null) return;
 
@@ -741,6 +759,9 @@ public sealed partial class AcadRuntime : ICadRuntime
         }
 
         _appOwnershipProven = true;
+        // T10（免确认条件③）：只有**走了 TryProveOwnActivation 的 COM 激活路径**才构成
+        // 「本进程 COM 激活期证明」；TArch 路径的创建证明来自记录上的 LaunchedByProcess。
+        _createdByComActivation = !provenByAttach;
         try
         {
             DateTime? start = null;
@@ -765,6 +786,7 @@ public sealed partial class AcadRuntime : ICadRuntime
                 _lastProofRefusal =
                     $"登记表中已存在 PID={pid}（同一启动时间）且登记进程非本进程并仍存活的记录（另一任务派发）——不登记";
                 _appOwnershipProven = false;
+                _createdByComActivation = false;   // T10：创建证明随实例放手一并失效
                 return;
             }
 
@@ -855,6 +877,12 @@ public sealed partial class AcadRuntime : ICadRuntime
     /// <para>T9 复审第二轮 I-1：<b>已删除</b>「PID ∉ 激活前快照即放行」这条放行条件——
     /// 窗口内出现的他方 acad 同样「∉ 快照」。放行只接受：已登记的本方 PID / 本方 <c>/p</c>
     /// 启动进程句柄 / 激活期已证明归属。</para>
+    /// <para><b>T10（2027-01-01）收紧</b>：以上「归属可证」只解决了「是不是本方的」，**不等于**
+    /// 「是不是<b>本进程自己创建</b>的」。放行 Quit 现在还必须过
+    /// <see cref="VendorGuard.DecideEndWithoutConfirmation"/> 的**五条免确认条件**
+    /// （本次进程生命周期写下 ∧ 非未证实 ∧ 创建证明（非附着）∧ 启动时间一致且目标存活 ∧
+    /// 他方存活登记并存时落审计并披露）。<b>任一条不满足 → 不得免确认 → 拒绝 Quit 并如实报告</b>
+    /// （退化为确认门或不动作）。</para>
     /// </summary>
     private bool CanQuitOwnApp(out string? refusal)
     {
@@ -869,26 +897,85 @@ public sealed partial class AcadRuntime : ICadRuntime
             {
                 // T9 复审第三轮 Minor-1：仅凭 PID 号放行不够——必须复核启动时间
                 // （放行 Quit 前再扫一次），否则 PID 复用后会把同号新进程当本方实例退出。
-                if (RegisteredStartTimeStillMatches(pid, out string? startRefusal)) return true;
+                if (RegisteredStartTimeStillMatches(pid, out string? startRefusal))
+                    return AllowEndWithoutConfirmation(pid, out refusal);
                 int launchedOwn = SafeProcessId(_launchedProc);
-                if (launchedOwn > 0 && launchedOwn == pid) return true;   // TArch：本方 /p 启动进程句柄身份仍成立
+                if (launchedOwn > 0 && launchedOwn == pid)
+                    return AllowEndWithoutConfirmation(pid, out refusal);   // TArch：本方 /p 启动进程句柄身份仍成立
                 refusal = BuildQuitRefusal(
                     $"手上 AutoCAD 实例 PID={pid} 已登记但放行 Quit 前复核启动时间失败（{startRefusal}）");
                 return false;
             }
             int launched = SafeProcessId(_launchedProc);
-            if (launched > 0 && launched == pid) return true;   // TArch：本方 /p 启动进程
+            if (launched > 0 && launched == pid)
+                return AllowEndWithoutConfirmation(pid, out refusal);   // TArch：本方 /p 启动进程
             refusal = BuildQuitRefusal(
                 $"手上 AutoCAD 实例 PID={pid} 未能证明由本次激活产生" +
                 (_lastProofRefusal != null ? $"（{_lastProofRefusal}）" : "（无本方登记、无本方 /p 启动进程句柄）"));
             return false;
         }
 
-        if (_appOwnershipProven) return true;   // 激活期已证明归属（PID 现已不可判定）
+        // T10：PID 不可判定 ⇒ 条件④的「PID + StartTime 只读复核扫描」判据**无法使用**。
+        // 但条件④还有一条**更强**的等价判据：本方 Process 句柄身份仍成立
+        // （`_launchedProc != null` ⇒ 该实例是本进程经 ProcessLauncher 亲自拉起，不是被附着的既有实例）。
+        // 条件③（创建证明）在此由「本进程 COM 激活期证明」或「本方 ProcessLauncher 句柄」给出；
+        // **附着既有实例（两者皆无）一律不得免确认**。
+        bool createdProof = _createdByComActivation || _launchedProc != null;
+        if (_appOwnershipProven && createdProof) return true;
+
         refusal = BuildQuitRefusal(
-            "手上 AutoCAD 实例 PID 不可判定（HWND/窗口→PID 读取失败）且激活期未能证明归属" +
+            "手上 AutoCAD 实例 PID 不可判定（HWND/窗口→PID 读取失败）" +
+            (_appOwnershipProven
+                ? "：虽在激活期已证明归属，但**拿不到创建证明**（既非本进程 COM 激活创建，也无本方 ProcessLauncher 句柄）" +
+                  "——附着既有实例一律不得免确认"
+                : "且激活期未能证明归属") +
             (_lastProofRefusal != null ? $"（{_lastProofRefusal}）" : ""));
         return false;
+    }
+
+    /// <summary>
+    /// <b>T10</b>：对已通过归属守卫的 PID 再过一遍**免确认结束五条件**。
+    /// <para>① 条件⑤（他方存活任务登记过同一实例）成立时**仍可结束**，但**必须落审计 +
+    /// 如实披露**（<see cref="LastEndDisclosure"/>），**不得静默**。</para>
+    /// <para>② 任一条不满足 → 拒绝 Quit 并如实报告（<see cref="BuildQuitRefusal"/> 另落审计与未证实登记）。</para>
+    /// </summary>
+    private bool AllowEndWithoutConfirmation(int pid, out string? refusal)
+    {
+        refusal = null;
+
+        // 放行前**再取一次只读扫描**：既证明目标此刻在场（存活），也给出实际启动时间。
+        DateTime? actualStart = null;
+        try
+        {
+            VendorInstanceScan rescan = VendorGuard.ScanInstances(Profile);
+            if (!rescan.EnumerationFailed)
+                actualStart = rescan.Instances.FirstOrDefault(i => i.Pid == pid)?.StartTimeUtc;
+        }
+        catch { actualStart = null; }   // 扫描异常 → 不可判定 → 条件④不满足
+
+        VendorEndDecision decision = VendorGuard.DecideEndWithoutConfirmation(
+            Profile.ProcessName, pid, actualStart, _createdByComActivation);
+
+        // 判定结论一律落审计（拒绝与放行都要留痕；只追加、best-effort、绝不抛）。
+        VendorGuard.AppendEndAudit(Profile.ProcessName, pid, decision);
+
+        if (!decision.Exempt)
+        {
+            refusal = BuildQuitRefusal($"手上 AutoCAD 实例 PID={pid} **不得免确认结束**（{decision.Reason}）");
+            return false;
+        }
+
+        if (decision.RequiresAudit)
+        {
+            LastEndDisclosure = decision.Reason;
+            try
+            {
+                VendorInstanceRegistry.AppendAudit(
+                    Profile.ProcessName, "ended-instance-registered-by-another-live-task\tPID=" + pid + "\t" + decision.Reason);
+            }
+            catch { /* 审计落盘失败不影响主流程 */ }
+        }
+        return true;
     }
 
     /// <summary>
@@ -1288,6 +1375,7 @@ public sealed partial class AcadRuntime : ICadRuntime
         _doc = null;
         _launchedProc = null; // 失败清理后下次 EnsureAppTArch 须真正重启（不残留失效句柄）
         _appOwnershipProven = false;
+        _createdByComActivation = false;   // T10：创建证明随实例放手一并失效
         _bridgeLoaded = false; // 进程级 NETLOAD 注册随实例销毁失效（新进程须重装）
         bool quit;
         if (app != null && mayQuit)
@@ -1465,6 +1553,7 @@ public sealed partial class AcadRuntime : ICadRuntime
         }
         _app = null;
         _appOwnershipProven = false;
+        _createdByComActivation = false;   // T10：创建证明随实例放手一并失效
         _bridgeLoaded = false;   // Quit 后新实例未 NETLOAD：桥注册随进程销毁
     });
 
@@ -2936,21 +3025,79 @@ public sealed partial class AcadRuntime : ICadRuntime
     /// 收尾可验证性判定（M④ + I-1）：本方 PID 全部退出才为 true。
     /// Quit 被拒（<see cref="OwnInstanceQuitRefusal"/> 非 null）或激活过却无法证明归属时，
     /// **一律 false**（不得声称已停止）。
+    /// <para><b>T10（停止可验证 + 可动作）</b>：未停止时把**可动作 PID + StartTime + 用途**写进
+    /// <see cref="OwnInstanceStopReport"/>，并**保留启动登记**（<see cref="Dispose"/> 只在
+    /// <c>OwnInstanceStopped==true</c> 时才注销）；结论里**不得**用「可用」掩盖未停止。</para>
     /// </summary>
     private bool VerifyOwnInstancesStopped(bool hadApp)
     {
-        if (OwnInstanceQuitRefusal != null) return false;
+        if (OwnInstanceQuitRefusal != null)
+        {
+            OwnInstanceStopReport =
+                "本方实例未能停止（Quit 被拒）：" + OwnInstanceQuitRefusal +
+                "；启动登记**已保留**（下次仍按本工具残留处置）。";
+            return false;
+        }
 
         var own = new HashSet<int>(_registeredPids);
         int launched = SafeProcessId(_launchedProc);
         if (launched > 0) own.Add(launched);
 
         if (own.Count > 0)
-            return VendorGuard.WaitForPidsExit(own, VendorGuard.ExitWait);
+        {
+            bool stopped = VendorGuard.WaitForPidsExit(own, VendorGuard.ExitWait);
+            if (!stopped) OwnInstanceStopReport = BuildNotStoppedReport(own);
+            return stopped;
+        }
 
         // 无任何可证明的本方 PID：从未持有实例 → 无本方实例；持有过却证明不了归属 → 不得声称已停止。
-        return !hadApp;
+        if (hadApp)
+        {
+            OwnInstanceStopReport =
+                "本方实例未能停止：曾持有 AutoCAD 实例却**无法证明归属**，因此连「本方 PID」都判不出来；" +
+                "不得声称已停止。";
+            return false;
+        }
+        return true;
     }
+
+    /// <summary>
+    /// <b>T10</b>：未停止时的**可动作**报告（PID + StartTime + 用途），供操作者直接照着处理。
+    /// 只读扫描，不关闭、不杀死任何进程。
+    /// </summary>
+    private string BuildNotStoppedReport(IEnumerable<int> ownPids)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append("本方实例未能停止（Quit 已发出但进程仍在，等待 ").Append(VendorGuard.ExitWait).Append("）：");
+        VendorInstanceScan scan;
+        try { scan = VendorGuard.ScanInstances(Profile); }
+        catch (Exception ex) { scan = new VendorInstanceScan(true, $"{ex.GetType().Name}: {ex.Message}", Array.Empty<VendorInstanceInfo>()); }
+
+        bool any = false;
+        foreach (int pid in ownPids.OrderBy(p => p))
+        {
+            if (pid <= 0) continue;
+            any = true;
+            VendorInstanceInfo? info = scan.EnumerationFailed
+                ? null
+                : scan.Instances.FirstOrDefault(i => i.Pid == pid);
+            sb.Append("[PID=").Append(pid)
+              .Append("，启动时间=")
+              .Append(info?.StartTimeUtc is DateTime t ? t.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss") + "Z" : "不可读")
+              .Append("，用途=\"").Append(VendorGuard.PurposeOf(Profile.ProcessName, pid)).Append("\"；")
+              .Append("可动作：设 ").Append(VendorGuard.KillUnprovenOptInVariable).Append('=').Append(pid)
+              .Append("（精确点名；仅设 1 无效）后重跑，或人工关闭]");
+        }
+        if (!any) sb.Append("[无可判定 PID]");
+        if (scan.EnumerationFailed) sb.Append("（只读扫描 fail-closed：").Append(scan.Error).Append("）");
+        sb.Append("；启动登记**已保留**，**不得**用「可用」掩盖未停止。");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// <b>T10</b>：最近一次收尾的**可动作**报告（未停止时非空；含可动作 PID + StartTime + 用途）。
+    /// </summary>
+    public string? OwnInstanceStopReport { get; private set; }
 
     public void Dispose()
     {
@@ -2988,6 +3135,7 @@ public sealed partial class AcadRuntime : ICadRuntime
                 }
                 _app = null;
                 _appOwnershipProven = false;
+                _createdByComActivation = false;   // T10：创建证明随实例放手一并失效
             });
         }
         catch { /* 队列已关闭等 */ }

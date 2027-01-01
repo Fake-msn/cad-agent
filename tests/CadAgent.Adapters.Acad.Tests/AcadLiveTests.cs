@@ -77,7 +77,7 @@ public class AcadLiveTests : IDisposable
         }
     }
 
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void GetInfo_LiveVendorSession_Available()
     {
         Skip.If(!AcadProbe.Available, AcadProbe.SkipReason);
@@ -88,7 +88,7 @@ public class AcadLiveTests : IDisposable
         Assert.False(string.IsNullOrEmpty(info.Version));
     }
 
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void DrawingOps_LiveVendorSession_ReadBack()
     {
         Skip.If(!AcadProbe.Available, AcadProbe.SkipReason);
@@ -121,7 +121,7 @@ public class AcadLiveTests : IDisposable
         Assert.Contains(doc.Entities.OfType<Circle>(), c => Math.Abs(c.Radius - 7.5) < 1e-6);
     }
 
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void OpenSaveAs_RoundTrip_EntityCountPreserved()
     {
         Skip.If(!AcadProbe.Available, AcadProbe.SkipReason);
@@ -134,7 +134,7 @@ public class AcadLiveTests : IDisposable
         Assert.Equal(1, doc.Entities.Count());
     }
 
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void UserProfileCuix_ZipIntact()
     {
         var files = CuixLocator.FindCuix(VendorProfiles.Acad);

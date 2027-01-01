@@ -155,6 +155,58 @@ public static class VendorGuard
         return VendorInstanceOwnershipClassifier.HasOwnProvenLaunchRecord(pid, startTimeUtc, records, current);
     }
 
+    /// <summary>
+    /// <b>T10（2027-01-01）：免确认结束判定（5 条件逐条；任一不满足即不得免确认）。</b>
+    /// <para>缝全部走本类既有缝（<see cref="VendorInstanceOwnershipClassifier.RecordsReader"/> /
+    /// <see cref="CurrentProcessId"/> / <see cref="ProcessAlive"/>），与
+    /// <see cref="HasForeignLiveOwnerRecord"/> **同一口径**；**纯只读**：不启动、不附着、不关闭、不杀死任何进程。</para>
+    /// <para><b>fail-closed</b>：登记读失败 / 当前进程号读失败 / 他方存活判定不可用，一律**不得免确认**。</para>
+    /// </summary>
+    /// <param name="processName">厂商进程名。</param>
+    /// <param name="pid">目标实例 PID。</param>
+    /// <param name="actualStartTimeUtc">**放行前再取一次只读扫描**得到的该 PID 启动时间（null＝不可见/不可读）。</param>
+    /// <param name="comActivationCreatedProof">调用方按 <see cref="VendorEndConfirmation.AcadActivationCreatedProof"/>
+    /// 判定的「本进程 COM 激活期证明」。<b>附着既有实例必须传 false。</b></param>
+    public static VendorEndDecision DecideEndWithoutConfirmation(
+        string processName, int pid, DateTime? actualStartTimeUtc, bool comActivationCreatedProof)
+    {
+        IReadOnlyList<VendorLaunchRecord> records;
+        try { records = VendorInstanceOwnershipClassifier.RecordsReader(processName) ?? Array.Empty<VendorLaunchRecord>(); }
+        catch
+        {
+            return new VendorEndDecision(false, false,
+                $"PID={pid} 的启动登记读失败（fail-closed）：不得免确认", null);
+        }
+
+        int current;
+        try { current = CurrentProcessId(); }
+        catch { current = -1; }   // 读不到本进程号 → 任何记录都算「他方」→ 条件⑤触发审计披露（安全侧）
+
+        bool foreignLive = HasForeignLiveOwnerRecord(processName, pid, actualStartTimeUtc);
+
+        return VendorEndConfirmation.Decide(
+            pid, actualStartTimeUtc, comActivationCreatedProof, foreignLive, records);
+    }
+
+    /// <summary>
+    /// <b>T10：把免确认结束结论落审计（只追加、best-effort、绝不抛）。</b>
+    /// 条件⑤成立（他方存活任务登记过同一实例）时**必须**调用——不得静默结束。
+    /// </summary>
+    public static void AppendEndAudit(string processName, int pid, VendorEndDecision decision)
+    {
+        if (decision == null) return;
+        try
+        {
+            VendorInstanceRegistry.AppendAudit(
+                processName,
+                "end-without-confirmation\tPID=" + pid +
+                "\texempt=" + (decision.Exempt ? "true" : "false") +
+                "\tauditRequired=" + (decision.RequiresAudit ? "true" : "false") +
+                "\t" + decision.Reason);
+        }
+        catch { /* 审计落盘失败不影响主流程（判定本身已如实反映在返回值与消息里） */ }
+    }
+
     /// <summary>查某 PID 的**本方未证实**登记（无则 null）。**只读**。</summary>
     public static VendorLaunchRecord? FindUnprovenRecord(string processName, int pid)
     {
@@ -422,6 +474,21 @@ public static class VendorGuard
         $"PID={info.Pid}，启动时间={(info.StartTimeUtc is DateTime t ? t.ToString("yyyy-MM-dd HH:mm:ss") + "Z" : "不可读")}" +
         $"{(info.HasVisibleWindow ? $"，窗口标题=\"{info.WindowTitle}\"" : "，无可见窗口")}";
 
+    /// <summary>
+    /// <b>T10（停止可验证 + 可动作）</b>：某 PID 的登记用途（只读；读不到 → 「不可读」）。
+    /// 未停止时必须报出**可动作 PID + StartTime + 用途**，使操作者能直接照着处理。
+    /// </summary>
+    public static string PurposeOf(string processName, int pid)
+    {
+        if (pid <= 0) return "不可读";
+        IReadOnlyList<VendorLaunchRecord> records;
+        try { records = VendorInstanceOwnershipClassifier.RecordsReader(processName) ?? Array.Empty<VendorLaunchRecord>(); }
+        catch { return "不可读（登记读失败）"; }
+        foreach (VendorLaunchRecord record in records)
+            if (record.Pid == pid) return string.IsNullOrWhiteSpace(record.Purpose) ? "（空）" : record.Purpose;
+        return "无登记";
+    }
+
     private static string UserSessionMessage(VendorProfile profile, VendorInstanceScan scan)
     {
         var sessions = scan.Instances.Where(i => i.Ownership == VendorInstanceOwnership.UserSession);
@@ -434,7 +501,8 @@ public static class VendorGuard
         $"（设 {KillOptInVariable}=1）；未授权不代为清除，也不静默跳过。";
 
     private static string OwnNotStoppedMessage(VendorProfile profile, VendorInstanceInfo own) =>
-        $"本工具残留 {profile.Vendor} 实例未能停止（{Describe(own)}）：已发出清除但进程仍在，" +
+        $"本工具残留 {profile.Vendor} 实例未能停止（{Describe(own)}，登记用途=\"{PurposeOf(profile.ProcessName, own.Pid)}\"）：" +
+        "已发出清除但进程仍在，**启动登记已保留**（下次仍按本工具残留处置）；" +
         "不得当作干净窗口继续；请人工确认后重试。";
 
     private static string UnknownTimeoutMessage(VendorProfile profile, VendorInstanceScan scan)
@@ -449,11 +517,13 @@ public static class VendorGuard
         $"检测到**本方未证实**残留 {profile.Vendor} 实例（{Describe(info)}；登记用途=\"{record.Purpose}\"，" +
         $"登记于 {(record.RecordedAtUtc is DateTime t ? t.ToString("yyyy-MM-dd HH:mm:ss") + "Z" : "未知")}）：" +
         $"清除需**精确点名授权**（设 {KillUnprovenOptInVariable}={info.Pid}；仅设 1 无效）；" +
+        $"**点名与实际目标 PID 不一致 → 不动作并报错（绝不「就近取一个」）**；" +
         "未授权不代为清除，也不静默跳过。";
 
     private static string UnprovenNotStoppedMessage(VendorProfile profile, VendorInstanceInfo info) =>
-        $"**本方未证实**残留 {profile.Vendor} 实例未能停止（{Describe(info)}）：已发出清除但进程仍在，" +
-        "不得当作干净窗口继续；请人工确认后重试。";
+        $"**本方未证实**残留 {profile.Vendor} 实例未能停止（{Describe(info)}，" +
+        $"登记用途=\"{PurposeOf(profile.ProcessName, info.Pid)}\"）：已发出清除但进程仍在，" +
+        "**登记已保留**；不得当作干净窗口继续；请人工确认后重试。";
 
     /// <summary>
     /// 等待本厂商进程全部退出。**返回 bool**：true＝已全部退出；false＝超时仍有进程。

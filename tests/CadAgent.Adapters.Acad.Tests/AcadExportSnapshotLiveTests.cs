@@ -35,7 +35,7 @@ public class AcadExportSnapshotLiveTests : IDisposable
 
     private const string Cjk = "中文标注测试";
 
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void Export_Acad_WorkingDxfSnapshot_RoundTripCjk()
     {
         Skip.If(!AcadProbe.Available, AcadProbe.SkipReason);

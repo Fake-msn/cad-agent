@@ -57,6 +57,25 @@ internal static class AcadProbe
     /// <summary>探针收尾等待本方实例退出的上界。</summary>
     internal static TimeSpan ExitWait = TimeSpan.FromSeconds(20);
 
+    // ---- T10：进程数审计（只读；通道侧） ----
+    // 真机通道跑**前后**各记录一次 acad 与 ZWCAD 的进程数（附 PID 列表）。
+    // **发现非本方登记的进程 → 立即停下报告，不得关闭或杀死**——本探针只读、绝不关闭/杀死任何进程。
+    private static VendorProcessAuditSnapshot? _auditBefore;
+    private static VendorProcessAuditSnapshot? _auditAfter;
+
+    /// <summary>最近一次探针求值**跑前**的进程数审计快照（只读；未求值/未授权为 null）。</summary>
+    internal static VendorProcessAuditSnapshot? AuditBefore => _auditBefore;
+
+    /// <summary>最近一次探针求值**跑后**的进程数审计快照（只读；未跑完为 null）。</summary>
+    internal static VendorProcessAuditSnapshot? AuditAfter => _auditAfter;
+
+    /// <summary>记录跑后进程数审计（**只读**；异常一律吞掉并记 null，绝不影响探针结论）。</summary>
+    private static void RecordAuditAfter()
+    {
+        try { _auditAfter = VendorProcessAudit.AuditCadAndZwcad(); }
+        catch { _auditAfter = null; }
+    }
+
     /// <summary>
     /// 收尾判定的**纯函数**（单测可钉，不触 COM / 不触进程）：
     /// 只有本方实例**确实全部退出**才判可用；未退出一律不可用并写明 PID。
@@ -149,10 +168,30 @@ internal static class AcadProbe
     {
         Interlocked.Increment(ref _evaluations);
 
+        // ⓪ T10（2027-01-01）：**真机通道授权闸**——未设 CADAGENT_LIVE_LANE=1 时，
+        //    探针**在任何 ProgID 解析 / 归属守卫 / COM 激活之前**即返回显式「未取证」。
+        //    这使**全量门禁不得自行拉起 AutoCAD**（R37）；真机用例据此落「未取证」Skip
+        //    （**不是通过、不是静默**）。判定缝抛异常一律 fail-closed 当作未授权。
+        if (!LiveLaneGate.IsAuthorized)
+        {
+            // 未授权：仍如实记录跑前/跑后进程数（**只读**），作为「本轮未触碰任何 CAD 进程」的可复核证据。
+            try { _auditBefore = VendorProcessAudit.AuditCadAndZwcad(); } catch { _auditBefore = null; }
+            RecordAuditAfter();
+            return (false, LiveLaneGate.NotTakenReason);
+        }
+
+        // 进程数审计（只读；跑前）。发现非本方登记的进程 → 只如实记录，**绝不关闭或杀死**。
+        VendorProcessAuditSnapshot auditBefore = VendorProcessAudit.AuditCadAndZwcad();
+        _auditBefore = auditBefore;
+        _auditAfter = null;
+
         // ① ProgID 解析（只读注册表，不激活）
         var type = ProgIdTypeResolver(VendorProfiles.Acad.ProgId);
         if (type == null)
+        {
+            RecordAuditAfter();
             return (false, $"本机无 AutoCAD ProgID 注册（{VendorProfiles.Acad.ProgId}），跳过真机测试");
+        }
 
         // ② 钉版本只读校验（CLSID → LocalServer32 须指向期望版本；孤儿注册在此即被准确点名）
         ProgIdValidation validation = VendorProgIdRegistry.Validate(
@@ -207,6 +246,7 @@ internal static class AcadProbe
                 // T9 复审第三轮 Minor-3：旧实现既不落审计也不登记未证实，且**留下已激活实例**——
                 // 操作者拿不到可动作的 PID，残留也无法经精确点名授权恢复。现补：只读披露 + 审计 +
                 // 「本方未证实」登记（登记条件与运行时同一套，绝不放宽 kill 安全）。
+                RecordAuditAfter();
                 return (false, BuildQuitRefusal(proofRefusal ?? "归属无法证明", beforePids, _snapshotAtUtc));
             }
 
@@ -217,6 +257,7 @@ internal static class AcadProbe
             (bool ok, string reason) = DecideAfterQuit(
                 exited, VendorGuard.ScanInstances(VendorProfiles.Acad), ownPids);
             if (ok) UnregisterOwnInstances();
+            RecordAuditAfter();
             return (ok, reason);
         }
         catch (InvalidOperationException)
@@ -234,6 +275,7 @@ internal static class AcadProbe
             if (app == null)
             {
                 // 激活层即失败：区分四类（已有实例拒绝呼叫 / 孤儿注册 / 注册表事实不可判定 / 其它）。
+                RecordAuditAfter();
                 return (false, ClassifyActivationFailure(ex));
             }
 
@@ -248,6 +290,7 @@ internal static class AcadProbe
                 if (ownPid > 0) confirmedCleanup = VendorGuard.WaitForPidsExit(new[] { ownPid }, ExitWait);
             }
             catch { confirmedCleanup = false; /* 收尾失败不二次抛 */ }
+            RecordAuditAfter();
             return (false,
                 $"AutoCAD 探针激活后异常（{DescribeCleanupOutcome(ownPid, confirmedCleanup)}）：{ex.Message}；真机环境须人工排查后重跑");
         }

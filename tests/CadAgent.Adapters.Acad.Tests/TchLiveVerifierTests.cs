@@ -1452,7 +1452,7 @@ public class TchLiveVerifierRealAutoCadTests : IDisposable
         TestComActivationGuard.RestoreProbeFailLoudDefault();
     }
 
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void Verify_RealAutoCad_NoRepairDialog_CountsPreserved()
     {
         // ⓪ 真机授权门（不设环境变量绝不拉起 AutoCAD 实例；探针本身会 COM 激活）
@@ -1498,7 +1498,7 @@ public class TchLiveVerifierRealAutoCadTests : IDisposable
     /// 本用例体全部委托给 <see cref="TchLiveS1DeliveryHarness.Run"/>——授权门是该方法的**第一条语句**，
     /// 由 <c>TchLiveS1DeliveryEvidenceTests</c> 钉住（未授权：不进入真机路径、不创建证据目录、不求值 <c>AcadProbe</c>）。
     /// </summary>
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void Deliver_ArchS1_WriteForDelivery_LiveGate_ArchivesEvidence()
         => TchLiveS1DeliveryHarness.Run();
 }

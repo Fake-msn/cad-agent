@@ -38,7 +38,9 @@ public class AcadInstanceOwnershipFixTests : IDisposable
         VendorProgIdRegistry.RegistrationReader = progId =>
             new ProgIdRegistration(progId, true, "{0D327DA6-B4DF-4842-B833-2CFF84F0948F}",
                 @"C:\Program Files\Autodesk\AutoCAD 2017\acad.exe /Automation", null);
-        VendorInstanceOwnershipClassifier.RecordsReader = _ => Array.Empty<VendorLaunchRecord>();
+        // T10（免确认结束判定）：必须读**真实登记文件**——解耦的内存 reader 会让「本方刚写下的记录」
+        // 不可见，等于让正向路径（免确认结束）永远不可达。断言一字未改。
+        VendorInstanceOwnershipClassifier.RecordsReader = VendorInstanceRegistry.Read;
         VendorGuard.ProcessAlive = _ => false;
         VendorGuard.ExitWait = TimeSpan.FromMilliseconds(120);
     }

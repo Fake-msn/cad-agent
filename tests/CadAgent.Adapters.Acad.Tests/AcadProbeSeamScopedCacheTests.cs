@@ -34,6 +34,7 @@ public class AcadProbeSeamScopedCacheTests : IDisposable
     private readonly Func<object?, int> _origHwnd = AcadWindows.HwndReader;
     private readonly Func<IntPtr, int> _origWindowPid = AcadWindows.WindowProcessId;
     private readonly TimeSpan _origExit = VendorGuard.ExitWait;
+    private readonly Func<bool> _origLaneAuthorized = LiveLaneGate.Authorized;
     private readonly string _registryDir;
 
     public AcadProbeSeamScopedCacheTests()
@@ -56,6 +57,10 @@ public class AcadProbeSeamScopedCacheTests : IDisposable
         AcadWindows.HwndReader = _ => 0;
         AcadWindows.WindowProcessId = _ => 0;
         VendorGuard.ExitWait = TimeSpan.FromMilliseconds(50);
+        // T10：本类测的是**探针本身**（分槽缓存 / fail-loud 透出），必须先把真机通道授权闸打开，
+        // 否则探针在授权闸处即返回「未取证」、根本走不到激活缝与分槽缓存（那是另一组用例的职责）。
+        // 其余缝全部注入/为 fail-loud ⇒ **绝不启动、不附着、不关闭、不杀死任何 CAD 进程**。
+        LiveLaneGate.Authorized = () => true;
     }
 
     public void Dispose()
@@ -72,6 +77,7 @@ public class AcadProbeSeamScopedCacheTests : IDisposable
         AcadWindows.HwndReader = _origHwnd;
         AcadWindows.WindowProcessId = _origWindowPid;
         VendorGuard.ExitWait = _origExit;
+        LiveLaneGate.Authorized = _origLaneAuthorized;
         // **故意不调用** AcadProbe.ResetProbeForTests()：它会连带清掉**真机缝**那一槽的结论，
         // 使其后的真机类再求值一次（=全量门禁多拉起一次 AutoCAD）。本类留下的槽位全部按
         // **本进程内唯一**的假缝身份分槽，任何其它类都读不到，无需清理。

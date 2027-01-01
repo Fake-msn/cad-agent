@@ -53,7 +53,7 @@ public class FidelityE2ETests : IDisposable
         return (code, outW.ToString(), errW.ToString());
     }
 
-    [Fact]
+    [LiveLaneFact]
     public void LiveFidelity_Export_RoundTrip_AuditPackage_Anchor()
     {
         CommandRouter.RuntimeFactory = () => new ZwcadRuntime();
