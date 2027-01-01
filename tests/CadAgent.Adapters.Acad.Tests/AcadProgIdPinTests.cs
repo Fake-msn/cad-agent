@@ -170,13 +170,25 @@ public class AcadProgIdPinTests : IDisposable
         AcadRuntime.ProgIdResolver = _ => typeof(object);
         AcadRuntime.CreateComInstance = _ => throw new COMException(
             "被呼叫方拒绝接收呼叫。", unchecked((int)0x80010001));
+        // 2027-01-01：激活忙拒绝现做有界重试；本用例收小重试参数保持毫秒级（断言一字未改）。
+        int oldAttempts = AcadRuntime.StartupRetryAttempts;
+        TimeSpan oldDelay = AcadRuntime.StartupRetryDelay;
+        AcadRuntime.StartupRetryAttempts = 2;
+        AcadRuntime.StartupRetryDelay = TimeSpan.FromMilliseconds(1);
+        try
+        {
+            using var rt = new AcadRuntime();
+            var ex = Assert.Throws<CadRuntimeException>(() => rt.Open("fake.dwg"));
 
-        using var rt = new AcadRuntime();
-        var ex = Assert.Throws<CadRuntimeException>(() => rt.Open("fake.dwg"));
-
-        Assert.Contains("已有实例拒绝接收呼叫", ex.Message);
-        Assert.Contains("0x80010001", ex.Message);
-        Assert.DoesNotContain("孤儿注册", ex.Message);
+            Assert.Contains("已有实例拒绝接收呼叫", ex.Message);
+            Assert.Contains("0x80010001", ex.Message);
+            Assert.DoesNotContain("孤儿注册", ex.Message);
+        }
+        finally
+        {
+            AcadRuntime.StartupRetryAttempts = oldAttempts;
+            AcadRuntime.StartupRetryDelay = oldDelay;
+        }
     }
 
     [Fact]
@@ -278,5 +290,63 @@ public class AcadProgIdPinTests : IDisposable
         var rt = new AcadRuntime();
         rt.Dispose();
         Assert.True(rt.OwnInstanceStopped);
+    }
+
+    // ---- 2027-01-01 授权门禁回归：激活忙拒绝（0x80010001）有界重试 + 失败孤儿登记 ----
+
+    [Fact]
+    public void Activation_BusyRejectedTwice_RetriesUntilSuccess()
+    {
+        AcadRuntime.ProgIdResolver = _ => typeof(object);
+        int calls = 0;
+        AcadRuntime.CreateComInstance = _ =>
+        {
+            calls++;
+            if (calls <= 2) throw new COMException("被呼叫方拒绝接收呼叫。", unchecked((int)0x80010001));
+            return new FakeApp();
+        };
+        int oldAttempts = AcadRuntime.StartupRetryAttempts;
+        TimeSpan oldDelay = AcadRuntime.StartupRetryDelay;
+        AcadRuntime.StartupRetryAttempts = 5;
+        AcadRuntime.StartupRetryDelay = TimeSpan.FromMilliseconds(1);
+        try
+        {
+            using var rt = new AcadRuntime();
+            rt.Open("fake.dwg");
+            Assert.Equal(3, calls);
+        }
+        finally
+        {
+            AcadRuntime.StartupRetryAttempts = oldAttempts;
+            AcadRuntime.StartupRetryDelay = oldDelay;
+        }
+    }
+
+    [Fact]
+    public void Activation_BusyForever_RegistersOrphanAsUnproven()
+    {
+        AcadRuntime.ProgIdResolver = _ => typeof(object);
+        AcadRuntime.CreateComInstance = _ => throw new COMException(
+            "被呼叫方拒绝接收呼叫。", unchecked((int)0x80010001));
+        // 激活失败后枚举缝看到「∉ 激活前快照、无可见窗口」的新 PID（模拟被本次激活拉起的孤儿）。
+        VendorGuard.InstanceEnumerator = _ => new[] { new VendorProcessSnapshot(7777, DateTime.UtcNow, false, null) };
+        int oldAttempts = AcadRuntime.StartupRetryAttempts;
+        TimeSpan oldDelay = AcadRuntime.StartupRetryDelay;
+        AcadRuntime.StartupRetryAttempts = 2;
+        AcadRuntime.StartupRetryDelay = TimeSpan.FromMilliseconds(1);
+        try
+        {
+            using var rt = new AcadRuntime();
+            var ex = Assert.Throws<CadRuntimeException>(() => rt.Open("fake.dwg"));
+            Assert.Contains("7777", ex.Message);
+            VendorLaunchRecord rec = Assert.Single(VendorInstanceRegistry.Read("acad"));
+            Assert.Equal(7777, rec.Pid);
+            Assert.True(rec.Unproven);
+        }
+        finally
+        {
+            AcadRuntime.StartupRetryAttempts = oldAttempts;
+            AcadRuntime.StartupRetryDelay = oldDelay;
+        }
     }
 }

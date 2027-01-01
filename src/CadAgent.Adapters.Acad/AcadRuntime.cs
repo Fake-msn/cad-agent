@@ -465,19 +465,73 @@ public sealed partial class AcadRuntime : ICadRuntime
             _createdByComActivation = false;   // T10：创建证明随实例放手一并失效
             HashSet<int>? beforePids = SnapshotInstancePids();
             Type type = ResolveLaunchType(out string progId);
-            try
+            // 2027-01-01 授权门禁回归：上一实例刚退出后（~0.06s）立即 CoCreateInstance 可能被
+            // 0x80010001 RPC_E_CALL_REJECTED（被呼叫方拒绝接收呼叫）拒绝——新服务器启动期忙。
+            // 「忙拒绝＝该单个 COM 基元未被执行」⇒ 单调用有界重试安全；沿用 StartupRetryAttempts/Delay。
+            for (int i = 0; ; i++)
             {
-                _app = CreateComInstance(type)
-                    ?? throw new CadRuntimeException("AutoCAD COM 实例创建失败");
-            }
-            catch (Exception ex) when (ex is not CadRuntimeException)
-            {
-                throw ClassifyActivationFailure(progId, ex);
+                try
+                {
+                    _app = CreateComInstance(type)
+                        ?? throw new CadRuntimeException("AutoCAD COM 实例创建失败");
+                    break;
+                }
+                catch (Exception ex) when (ex is not CadRuntimeException && IsBusyRejection(ex) && i < StartupRetryAttempts - 1)
+                {
+                    Thread.Sleep(StartupRetryDelay);
+                }
+                catch (Exception ex) when (ex is not CadRuntimeException)
+                {
+                    // 激活失败善后：这次 CoCreateInstance 可能已把新的 acad 进程拉起（未登记、无窗口）→
+                    // 登记为「本方未证实」残留并把 PID 写进消息；绝不自动 kill。
+                    var orphans = RegisterActivationOrphans(beforePids);
+                    CadRuntimeException classified = ClassifyActivationFailure(progId, ex);
+                    if (orphans.Count > 0)
+                    {
+                        classified = new CadRuntimeException(
+                            classified.Message +
+                            $"；另：本次激活失败已拉起新 acad 进程但未取得 COM 对象，已把 PID={string.Join(",", orphans)} " +
+                            $"记为「本方未证实」残留（可用 {VendorGuard.KillUnprovenOptInVariable}=<精确 PID> 在下次启动前精确点名清除，或人工关闭）",
+                            classified);
+                    }
+                    throw classified;
+                }
             }
             SetVisibleStartupReady();
             RegisterOwnInstance(beforePids, "acad-com");
         }
         return _app;
+    }
+
+    /// <summary>
+    /// 激活失败善后（2027-01-01 授权门禁回归）：<c>CreateComInstance</c> 抛异常时可能已把新 acad 进程拉起
+    /// （未取得 COM 对象 → 无人 Quit）。只读扫描把「∉ 激活前快照 ∧ 无可见窗口 ∧ 启动时间不早于快照时刻 ∧
+    /// 不在他方存活登记中」的新 PID 登记为**本方未证实**残留（<see cref="VendorInstanceRegistry.RegisterUnproven"/>，
+    /// 可经精确点名授权清除），**绝不自动 kill**；否则该进程无登记无窗口，会被后续
+    /// <see cref="VendorGuard.EnsureNoForeignInstance"/> 当作「另一任务派发」的 Unknown 实例而 10s 超时级联。
+    /// </summary>
+    private List<int> RegisterActivationOrphans(HashSet<int>? beforePids)
+    {
+        var registered = new List<int>();
+        try
+        {
+            if (beforePids == null) return registered;   // 快照失败 → 无法区分新旧 → 不登记（安全侧）
+            VendorInstanceScan scan = VendorGuard.ScanInstances(Profile);
+            if (scan.EnumerationFailed) return registered;
+            foreach (VendorInstanceInfo info in scan.Instances)
+            {
+                if (info.Pid <= 0) continue;
+                if (beforePids.Contains(info.Pid)) continue;
+                if (info.HasVisibleWindow) continue;
+                if (info.StartTimeUtc is DateTime st && st.ToUniversalTime() < _snapshotAtUtc) continue;
+                if (VendorGuard.HasForeignLiveOwnerRecord(Profile.ProcessName, info.Pid, info.StartTimeUtc)) continue;
+                VendorInstanceRegistry.RegisterUnproven(Profile.ProcessName, info.Pid, info.StartTimeUtc,
+                    "acad-com-activation-orphan");
+                registered.Add(info.Pid);
+            }
+        }
+        catch { /* 善后 best-effort，不得掩盖原异常 */ }
+        return registered;
     }
 
     /// <summary>
