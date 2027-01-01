@@ -336,4 +336,41 @@ public class AcadEndConfirmationTests : IDisposable
         // 登记确实保留（未注销）。
         Assert.Contains(VendorInstanceRegistry.Read("acad"), r => r.Pid == OwnPid);
     }
+
+    // ================= 收尾文案诚实性（2027-01-01 只读诊断后的修法） =================
+
+    [Fact]
+    public void NotStopped_ReportsMeasuredWait_NotConfiguredBound()
+    {
+        (AcadRuntime rt, QuitRecordingApp app) = ActivatedOwnInstance();
+        VendorGuard.ProcessAlive = _ => true;   // 恒存活 ⇒ 等满上界（120ms）后仍未退出
+
+        rt.Dispose();
+
+        Assert.Equal(1, app.QuitCalls);
+        Assert.False(rt.OwnInstanceStopped);
+        string report = Assert.IsType<string>(rt.OwnInstanceStopReport);
+        Assert.Contains("实际等待", report, StringComparison.Ordinal);
+        Assert.Contains("上界", report, StringComparison.Ordinal);
+        // 旧形态把**配置上界**当**已等待时长**写进文案（「等待 00:00:15」），实测已证伪。
+        Assert.DoesNotContain("进程仍在，等待", report, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RegistrationWriteFailed_ReportDisclosesReadBackMiss()
+    {
+        // 登记目录不可写 ⇒ `VendorInstanceRegistry.Register` 静默降级为未落盘（内存集合仍含本方 PID）。
+        VendorInstanceRegistry.PathProvider = () => throw new InvalidOperationException("登记目录不可写（测试注入）");
+        (AcadRuntime rt, QuitRecordingApp app) = ActivatedOwnInstance();
+
+        rt.Dispose();
+
+        Assert.Equal(0, app.QuitCalls);   // 无磁盘记录 ⇒ 免确认条件不成立 ⇒ 不得凭内存集合放行 Quit
+        Assert.False(rt.OwnInstanceStopped);
+        string report = Assert.IsType<string>(rt.OwnInstanceStopReport);
+        // 报告必须**如实**披露「读回校验未命中」——不得让操作者以为登记在册、可以走 kill 变量。
+        Assert.Contains("读回校验未命中", report, StringComparison.Ordinal);
+        // 该形态下两个 kill 变量都不可达（无磁盘记录）⇒ 指引旁必须如实写明，不得只给「可动作」指引。
+        Assert.Contains("均不生效", report, StringComparison.Ordinal);
+    }
 }

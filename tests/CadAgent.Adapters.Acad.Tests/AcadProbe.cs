@@ -84,7 +84,8 @@ internal static class AcadProbe
     /// <paramref name="ownPids"/> 为 null 时保留旧口径（任意残留都算未停止）。</para>
     /// </summary>
     internal static (bool Ok, string Reason) DecideAfterQuit(
-        bool exited, VendorInstanceScan remaining, IReadOnlyCollection<int>? ownPids = null)
+        bool exited, VendorInstanceScan remaining, IReadOnlyCollection<int>? ownPids = null,
+        TimeSpan? waited = null, bool registrationPersisted = true)
     {
         var all = remaining.Instances.Where(i => i.Pid > 0).ToArray();
 
@@ -94,7 +95,7 @@ internal static class AcadProbe
                 return (true, string.Empty);
 
             string pidText = all.Length > 0 ? string.Join(",", all.Select(i => i.Pid.ToString())) : "不可读";
-            return (false, NotStoppedReason(pidText, null));
+            return (false, NotStoppedReason(pidText, null, exited, waited, registrationPersisted));
         }
 
         var ownSet = new HashSet<int>(ownPids);
@@ -108,12 +109,62 @@ internal static class AcadProbe
         string foreignNote = foreign.Length > 0
             ? $"（另有非本方实例在场 PID={string.Join(",", foreign.Select(i => i.Pid.ToString()))}，不计入本方收尾）"
             : null;
-        return (false, NotStoppedReason(ownText, foreignNote));
+        return (false, NotStoppedReason(ownText, foreignNote, exited, waited, registrationPersisted));
     }
 
-    private static string NotStoppedReason(string pidText, string? foreignNote) =>
-        $"本方实例未能停止（PID={pidText}）{foreignNote}：Quit 已发出但进程仍在（等待 {ExitWait}）——" +
-        "**不得**当作可用；本工具不代为杀死它，请人工确认后重跑（残留实例会被记为本工具残留，授权后可清除）。";
+    private static string NotStoppedReason(
+        string pidText, string? foreignNote, bool exited, TimeSpan? waited, bool registrationPersisted)
+    {
+        string waitedText = waited is TimeSpan w
+            ? $"实际等待 {w.TotalSeconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}s（上界 {ExitWait}）"
+            : $"实际等待时长不可测（未计时；上界 {ExitWait}）";
+        string cause = exited
+            ? $"等待**已提前返回**（本方 PID 被判已退出，{waitedText}），但随后的只读扫描**仍在进程表中见到该 PID**" +
+              "（存活缝判已退出、枚举缝仍可见；退出中/僵尸形态为推测）"
+            : $"Quit 已发出但进程仍在（{waitedText}）";
+        string registration = registrationPersisted
+            ? string.Empty
+            : $"；另：PID={pidText} **读回校验未命中**（登记文件无该 PID 记录，或登记文件不可读）⇒ 后续按 Unknown / 用户会话处置，" +
+              $"{VendorGuard.KillOptInVariable} 与 {VendorGuard.KillUnprovenOptInVariable} 对它**均不生效**，须人工关闭";
+        return $"本方实例未能停止（PID={pidText}）{foreignNote}：{cause}——" +
+               "**不得**当作可用；本工具不代为杀死它，请人工确认后重跑（残留实例会被记为本工具残留，授权后可清除）" +
+               registration + "。";
+    }
+
+    /// <summary>
+    /// 探针 <c>Quit</c> 的**忙拒绝有界重试**（与生产 <c>AcadRuntime.RetryBusy</c> 同一判定
+    /// <see cref="IsStartupRejection"/> 与同一组 <c>StartupRetryAttempts</c>/<c>StartupRetryDelay</c>）。
+    /// <para>真机实测（2027-01-01）：<c>app.Quit()</c> 抛 <c>0x8001010A RPC_E_SERVERCALL_RETRYLATER</c>
+    /// 后进程一直存活——旧实现无重试，异常路径再试一次即吞，20s 等待后仍留残留实例。</para>
+    /// </summary>
+    private static void QuitWithBusyRetry(dynamic app)
+    {
+        for (int i = 0; ; i++)
+        {
+            try { app.Quit(); return; }
+            catch (Exception ex) when (IsStartupRejection(ex) && i < AcadRuntime.StartupRetryAttempts - 1)
+            {
+                Thread.Sleep(AcadRuntime.StartupRetryDelay);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 登记**读回校验**（只读）：登记文件中是否存在该 PID 的记录。
+    /// <para><c>VendorInstanceRegistry.Read</c> 读失败一律返回空表 ⇒ <c>false</c> 同时覆盖
+    /// 「无记录」与「登记文件不可读」——两种形态都**不得**声称已登记。</para>
+    /// </summary>
+    private static bool HasRegistryRecordFor(int pid)
+    {
+        if (pid <= 0) return false;
+        try
+        {
+            foreach (VendorLaunchRecord record in VendorInstanceRegistry.Read(VendorProfiles.Acad.ProcessName))
+                if (record.Pid == pid) return true;
+            return false;
+        }
+        catch { return false; }
+    }
 
     // T9 复审第四轮 New-2：字段改为**非 readonly** + 可重建，使「经 Available 路径断言 fail-loud」
     // 的用例能在断言后丢弃被缓存的结论，避免进程级 Lazy 把结构性守卫异常缓存下来污染后续真机类
@@ -258,12 +309,15 @@ internal static class AcadProbe
                 return (false, BuildQuitRefusal(proofRefusal ?? "归属无法证明", beforePids, _snapshotAtUtc));
             }
 
-            app!.Quit();
+            QuitWithBusyRetry(app);
             // T9 复审 M④：停止必须可验证，且按**本方 PID** 判定（不把他方 acad 进程误报成本方）。
             var ownPids = new[] { ownPid };
+            var waited = System.Diagnostics.Stopwatch.StartNew();
             bool exited = VendorGuard.WaitForPidsExit(ownPids, ExitWait);
+            waited.Stop();
             (bool ok, string reason) = DecideAfterQuit(
-                exited, VendorGuard.ScanInstances(VendorProfiles.Acad), ownPids);
+                exited, VendorGuard.ScanInstances(VendorProfiles.Acad), ownPids,
+                waited.Elapsed, HasRegistryRecordFor(ownPid));
             if (ok) UnregisterOwnInstances();
             RecordAuditAfter();
             return (ok, reason);
@@ -293,7 +347,7 @@ internal static class AcadProbe
 
             // 激活成功后异常：best-effort 收尾，不留 acad.exe（探针文档契约"失败不留实例"）。
             // I-1：只有已证明归属才允许 Quit。
-            try { if (mayQuit) app.Quit(); } catch { /* 收尾失败不二次抛（RPC 已断连等） */ }
+            try { if (mayQuit) QuitWithBusyRetry(app); } catch { /* 收尾失败不二次抛（RPC 已断连等） */ }
             // T9 复审第二轮 N-6：ownPid<=0 时 WaitForPidsExit 因 pid<=0 → continue 立即返回 true，
             // 旧文案却称「已 best-effort 收尾」——**不实**。如实区分（见 DescribeCleanupOutcome）。
             bool confirmedCleanup = false;
@@ -302,9 +356,13 @@ internal static class AcadProbe
                 if (ownPid > 0) confirmedCleanup = VendorGuard.WaitForPidsExit(new[] { ownPid }, ExitWait);
             }
             catch { confirmedCleanup = false; /* 收尾失败不二次抛 */ }
+            string registrationNote = ownPid > 0 && !HasRegistryRecordFor(ownPid)
+                ? "；另：登记**读回校验未命中**（登记文件无该 PID 记录，或登记文件不可读）⇒ 后续按 Unknown / 用户会话处置，" +
+                  $"{VendorGuard.KillOptInVariable} 与 {VendorGuard.KillUnprovenOptInVariable} 对它**均不生效**，须人工关闭"
+                : string.Empty;
             RecordAuditAfter();
             return (false,
-                $"AutoCAD 探针激活后异常（{DescribeCleanupOutcome(ownPid, confirmedCleanup)}）：{ex.Message}；真机环境须人工排查后重跑");
+                $"AutoCAD 探针激活后异常（{DescribeCleanupOutcome(ownPid, confirmedCleanup)}）：{ex.Message}；真机环境须人工排查后重跑{registrationNote}");
         }
     });
 

@@ -3158,8 +3158,10 @@ public sealed partial class AcadRuntime : ICadRuntime
 
         if (own.Count > 0)
         {
+            var waited = System.Diagnostics.Stopwatch.StartNew();
             bool stopped = VendorGuard.WaitForPidsExit(own, VendorGuard.ExitWait);
-            if (!stopped) OwnInstanceStopReport = BuildNotStoppedReport(own);
+            waited.Stop();
+            if (!stopped) OwnInstanceStopReport = BuildNotStoppedReport(own, waited.Elapsed);
             return stopped;
         }
 
@@ -3188,10 +3190,12 @@ public sealed partial class AcadRuntime : ICadRuntime
     /// ⇒ 该集合**可能含无磁盘记录的 PID**，故前提句**不得**写成「PID 全部来自已证实启动登记」
     /// 这一在未登记形态下为假的绝对断言。</para>
     /// </summary>
-    private string BuildNotStoppedReport(IEnumerable<int> ownPids)
+    private string BuildNotStoppedReport(IEnumerable<int> ownPids, TimeSpan waited)
     {
         var sb = new System.Text.StringBuilder();
-        sb.Append("本方实例未能停止（Quit 已发出但进程仍在，等待 ").Append(VendorGuard.ExitWait).Append("）：");
+        sb.Append("本方实例未能停止（Quit 已发出但进程仍在，实际等待 ")
+          .Append(waited.TotalSeconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))
+          .Append("s，上界 ").Append(VendorGuard.ExitWait).Append("）：");
         VendorInstanceScan scan;
         try { scan = VendorGuard.ScanInstances(Profile); }
         catch (Exception ex) { scan = new VendorInstanceScan(true, $"{ex.GetType().Name}: {ex.Message}", Array.Empty<VendorInstanceInfo>()); }
@@ -3266,6 +3270,24 @@ public sealed partial class AcadRuntime : ICadRuntime
     }
 
     /// <summary>
+    /// 登记**读回校验**（只读）：登记文件中是否存在该 PID 的记录。
+    /// <para><c>VendorInstanceRegistry.Read</c> 读失败一律返回空表 ⇒ <c>false</c> 同时覆盖
+    /// 「无记录」与「登记文件不可读」——两种形态都**不得**声称已登记（真机实测 2027-01-01：
+    /// <c>Register</c> 写失败静默降级，报告却曾让操作者以为登记在册、可以走 kill 变量）。</para>
+    /// </summary>
+    private static bool RegistryHasRecordFor(int pid)
+    {
+        if (pid <= 0) return false;
+        try
+        {
+            foreach (VendorLaunchRecord record in VendorInstanceRegistry.Read(Profile.ProcessName))
+                if (record.Pid == pid) return true;
+            return false;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
     /// <b>T10 修轮2 #4</b>：Quit **被拒**（因此**未发出 Quit**）时的**可动作**未停止报告。
     /// <para>必须含：可动作 PID + StartTime + 用途 + **精确点名指引**
     /// （<see cref="VendorGuard.KillUnprovenOptInVariable"/>=<c>PID</c>；仅设 <c>1</c> 无效）。</para>
@@ -3300,15 +3322,27 @@ public sealed partial class AcadRuntime : ICadRuntime
             VendorInstanceInfo? info = scan.EnumerationFailed
                 ? null
                 : scan.Instances.FirstOrDefault(i => i.Pid == pid);
+            bool recordPersisted = RegistryHasRecordFor(pid);
             sb.Append("[PID=").Append(pid)
               .Append("，启动时间=")
               .Append(StartTimeText(scan, info))
-              .Append("，用途=\"").Append(VendorGuard.PurposeOf(Profile.ProcessName, pid)).Append("\"；")
+              .Append("，用途=\"").Append(VendorGuard.PurposeOf(Profile.ProcessName, pid)).Append("\"")
+              .Append(recordPersisted
+                  ? "，读回校验通过（登记文件中有该 PID 记录）"
+                  : "，读回校验未命中（登记文件无该 PID 记录，或登记文件不可读）")
+              .Append("；")
               .Append("可动作：设 ").Append(VendorGuard.KillUnprovenOptInVariable).Append('=').Append(pid)
               .Append("（精确点名；仅设 1 无效）后重跑，或人工关闭；")
               // T10 修轮3 D：该变量只覆盖「未证实」残留；已证实登记的 Quit 被拒形态下它不生效。
               .Append("**注意**：本变量只对**未证实**登记生效（清除门要求 Ownership==Unknown ∧ record.Unproven）——")
-              .Append("若该 PID 在登记中为**已证实**记录，设本变量**不会清除任何东西**，须人工关闭]");
+              .Append("若该 PID 在登记中为**已证实**记录，设本变量**不会清除任何东西**，须人工关闭")
+              // 读回校验未命中 ⇒ 该 PID 无磁盘记录：两个 kill 变量的清除门都不可达（未证实门要求
+              // record.Unproven，Own 门要求已证实登记），既有指引在此形态下**不可动作**——如实写明。
+              .Append(recordPersisted
+                  ? string.Empty
+                  : "；**读回校验未命中 ⇒ 该 PID 无磁盘记录**，" + VendorGuard.KillUnprovenOptInVariable +
+                    " 与 " + VendorGuard.KillOptInVariable + " 对它**均不生效**，须人工关闭")
+              .Append("]");
         }
         else
         {

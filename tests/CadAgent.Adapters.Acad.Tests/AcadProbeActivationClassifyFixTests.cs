@@ -152,4 +152,69 @@ public class AcadProbeActivationClassifyFixTests : IDisposable
         Assert.False(ok);
         Assert.Contains("PID=4242", reason);
     }
+
+    // ---- 收尾文案诚实性（2027-01-01 只读诊断后的修法）：实测等待时长 + 两种形态必须可区分 ----
+
+    [Fact]
+    public void StopReason_TimeoutBranch_ReportsMeasuredWait_NotConfiguredBound()
+    {
+        var (ok, reason) = AcadProbe.DecideAfterQuit(
+            exited: false,
+            Scan(Info(4242, VendorInstanceOwnership.Own)),
+            ownPids: new[] { 4242 },
+            waited: TimeSpan.FromSeconds(3.2));
+
+        Assert.False(ok);
+        Assert.Contains("实际等待", reason);
+        Assert.Contains("3.2", reason);
+        Assert.Contains("上界", reason);
+        // 旧形态把**配置上界**当**已等待时长**写进文案（「等待 00:00:20」），本轮实测已证伪。
+        Assert.DoesNotContain("进程仍在（等待", reason);
+    }
+
+    [Fact]
+    public void StopReason_ExitedButStillInScan_SaysWaitReturnedEarly_NotTimeoutWording()
+    {
+        var (ok, reason) = AcadProbe.DecideAfterQuit(
+            exited: true,
+            Scan(Info(4242, VendorInstanceOwnership.Own)),
+            ownPids: new[] { 4242 },
+            waited: TimeSpan.FromMilliseconds(250));
+
+        Assert.False(ok);
+        Assert.Contains("提前返回", reason);
+        Assert.Contains("仍在进程表中见到", reason);
+        // 该形态**没有**等满上界，不得复用「Quit 已发出但进程仍在」的等满措辞。
+        Assert.DoesNotContain("Quit 已发出但进程仍在", reason);
+    }
+
+    [Fact]
+    public void StopReason_NoMeasuredWait_NeverClaimsConfiguredBoundAsMeasured()
+    {
+        var (ok, reason) = AcadProbe.DecideAfterQuit(
+            exited: false,
+            Scan(Info(4242, VendorInstanceOwnership.Own)),
+            ownPids: new[] { 4242 });
+
+        Assert.False(ok);
+        Assert.Contains("不可测", reason);
+        Assert.DoesNotContain("进程仍在（等待", reason);
+    }
+
+    [Fact]
+    public void StopReason_RegistrationNotPersisted_DisclosesReadBackMiss()
+    {
+        var (ok, reason) = AcadProbe.DecideAfterQuit(
+            exited: false,
+            Scan(Info(4242, VendorInstanceOwnership.Own)),
+            ownPids: new[] { 4242 },
+            waited: TimeSpan.FromSeconds(20),
+            registrationPersisted: false);
+
+        Assert.False(ok);
+        Assert.Contains("读回校验未命中", reason);
+        Assert.Contains(VendorGuard.KillOptInVariable, reason);
+        Assert.Contains(VendorGuard.KillUnprovenOptInVariable, reason);
+        Assert.Contains("均不生效", reason);
+    }
 }
