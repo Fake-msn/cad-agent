@@ -186,6 +186,8 @@ public class AcadProbeActivationClassifyFixTests : IDisposable
         Assert.Contains("仍在进程表中见到", reason);
         // 该形态**没有**等满上界，不得复用「Quit 已发出但进程仍在」的等满措辞。
         Assert.DoesNotContain("Quit 已发出但进程仍在", reason);
+        // 未传 settledAfter（未进入沉降）⇒ 不得出现沉降措辞。
+        Assert.DoesNotContain("沉降", reason);
     }
 
     [Fact]

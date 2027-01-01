@@ -57,6 +57,13 @@ internal static class AcadProbe
     /// <summary>探针收尾等待本方实例退出的上界。</summary>
     internal static TimeSpan ExitWait = TimeSpan.FromSeconds(20);
 
+    /// <summary>
+    /// `WaitForPidsExit` 已判本方 PID 退出后，对枚举缝做**有界沉降等待**的上界。
+    /// <para>真机实测（2027-01-01）：`HasExited` 翻真后进程表项仍残留 ~0.5s（`GetProcessesByName` 仍枚举到），
+    /// 立即扫描会把「正在退出」误判成「未停止」；上界内等枚举消失即可正确判「已停止」。</para>
+    /// </summary>
+    internal static TimeSpan SettleWait = TimeSpan.FromSeconds(3);
+
     // ---- T10：进程数审计（只读；通道侧） ----
     // 真机通道跑**前后**各记录一次 acad 与 ZWCAD 的进程数（附 PID 列表）。
     // **发现非本方登记的进程 → 立即停下报告，不得关闭或杀死**——本探针只读、绝不关闭/杀死任何进程。
@@ -85,7 +92,7 @@ internal static class AcadProbe
     /// </summary>
     internal static (bool Ok, string Reason) DecideAfterQuit(
         bool exited, VendorInstanceScan remaining, IReadOnlyCollection<int>? ownPids = null,
-        TimeSpan? waited = null, bool registrationPersisted = true)
+        TimeSpan? waited = null, bool registrationPersisted = true, TimeSpan? settledAfter = null)
     {
         var all = remaining.Instances.Where(i => i.Pid > 0).ToArray();
 
@@ -95,7 +102,7 @@ internal static class AcadProbe
                 return (true, string.Empty);
 
             string pidText = all.Length > 0 ? string.Join(",", all.Select(i => i.Pid.ToString())) : "不可读";
-            return (false, NotStoppedReason(pidText, null, exited, waited, registrationPersisted));
+            return (false, NotStoppedReason(pidText, null, exited, waited, registrationPersisted, settledAfter));
         }
 
         var ownSet = new HashSet<int>(ownPids);
@@ -109,19 +116,29 @@ internal static class AcadProbe
         string foreignNote = foreign.Length > 0
             ? $"（另有非本方实例在场 PID={string.Join(",", foreign.Select(i => i.Pid.ToString()))}，不计入本方收尾）"
             : null;
-        return (false, NotStoppedReason(ownText, foreignNote, exited, waited, registrationPersisted));
+        return (false, NotStoppedReason(ownText, foreignNote, exited, waited, registrationPersisted, settledAfter));
     }
 
     private static string NotStoppedReason(
-        string pidText, string? foreignNote, bool exited, TimeSpan? waited, bool registrationPersisted)
+        string pidText, string? foreignNote, bool exited, TimeSpan? waited, bool registrationPersisted,
+        TimeSpan? settledAfter = null)
     {
         string waitedText = waited is TimeSpan w
             ? $"实际等待 {w.TotalSeconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}s（上界 {ExitWait}）"
             : $"实际等待时长不可测（未计时；上界 {ExitWait}）";
-        string cause = exited
-            ? $"等待**已提前返回**（本方 PID 被判已退出，{waitedText}），但随后的只读扫描**仍在进程表中见到该 PID**" +
-              "（存活缝判已退出、枚举缝仍可见；退出中/僵尸形态为推测）"
-            : $"Quit 已发出但进程仍在（{waitedText}）";
+        string cause;
+        if (exited)
+        {
+            string settleText = settledAfter is TimeSpan s
+                ? $"经有界沉降等待 {s.TotalSeconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}s（上界 {SettleWait}）后只读扫描"
+                : "但随后的只读扫描";
+            cause = $"等待**已提前返回**（本方 PID 被判已退出，{waitedText}），{settleText}**仍在进程表中见到该 PID**" +
+                    "（存活缝判已退出、枚举缝仍可见；退出中/僵尸形态为推测）";
+        }
+        else
+        {
+            cause = $"Quit 已发出但进程仍在（{waitedText}）";
+        }
         string registration = registrationPersisted
             ? string.Empty
             : $"；另：PID={pidText} **读回校验未命中**（登记文件无该 PID 记录，或登记文件不可读）⇒ 后续按 Unknown / 用户会话处置，" +
@@ -129,6 +146,33 @@ internal static class AcadProbe
         return $"本方实例未能停止（PID={pidText}）{foreignNote}：{cause}——" +
                "**不得**当作可用；本工具不代为杀死它，请人工确认后重跑（残留实例会被记为本工具残留，授权后可清除）" +
                registration + "。";
+    }
+
+    /// <summary>只读扫描结果里是否仍枚举到本方 PID 之一。</summary>
+    private static bool OwnPidListed(VendorInstanceScan scan, IReadOnlyCollection<int> ownPids)
+    {
+        var own = new HashSet<int>(ownPids);
+        return scan.Instances.Any(i => own.Contains(i.Pid));
+    }
+
+    /// <summary>
+    /// 退出竞态的**有界沉降等待**（只读）：<c>exited==true</c> 后进程表项仍残留（实测 ~0.5s）时，
+    /// 每 250ms 重扫一次，直到不再枚举到本方 PID 或到达 <see cref="SettleWait"/> 上界。
+    /// 返回最后一次扫描结果与沉降耗时（上界内仍见到 ⇒ 调用方按「未停止」如实报告）。
+    /// </summary>
+    private static (VendorInstanceScan Scan, TimeSpan Waited) WaitEnumerationToSettle(IReadOnlyCollection<int> ownPids)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            VendorInstanceScan scan = VendorGuard.ScanInstances(VendorProfiles.Acad);
+            if (!OwnPidListed(scan, ownPids) || sw.Elapsed >= SettleWait)
+            {
+                sw.Stop();
+                return (scan, sw.Elapsed);
+            }
+            Thread.Sleep(250);
+        }
     }
 
     /// <summary>
@@ -315,9 +359,19 @@ internal static class AcadProbe
             var waited = System.Diagnostics.Stopwatch.StartNew();
             bool exited = VendorGuard.WaitForPidsExit(ownPids, ExitWait);
             waited.Stop();
+            VendorInstanceScan remaining = VendorGuard.ScanInstances(VendorProfiles.Acad);
+            TimeSpan? settledAfter = null;
+            // 2027-01-01 真机实测竞态：HasExited 已翻真（exited=true）后进程表项仍残留 ~0.5s，
+            // 立即扫描仍会枚举到本方 PID → 误判「未停止」。对枚举缝做**有界沉降等待**后再判定；
+            // 只有上界内仍见到才落「未停止」。
+            if (exited && OwnPidListed(remaining, ownPids))
+            {
+                (remaining, TimeSpan settleWaited) = WaitEnumerationToSettle(ownPids);
+                settledAfter = settleWaited;
+            }
             (bool ok, string reason) = DecideAfterQuit(
-                exited, VendorGuard.ScanInstances(VendorProfiles.Acad), ownPids,
-                waited.Elapsed, HasRegistryRecordFor(ownPid));
+                exited, remaining, ownPids,
+                waited.Elapsed, HasRegistryRecordFor(ownPid), settledAfter);
             if (ok) UnregisterOwnInstances();
             RecordAuditAfter();
             return (ok, reason);

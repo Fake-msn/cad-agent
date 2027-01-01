@@ -27,6 +27,7 @@ public class AcadProbeQuitBusyRetryTests : IDisposable
     private readonly Func<object?, int> _origHwnd = AcadWindows.HwndReader;
     private readonly Func<IntPtr, int> _origWindowPid = AcadWindows.WindowProcessId;
     private readonly TimeSpan _origExit = VendorGuard.ExitWait;
+    private readonly TimeSpan _origSettle = AcadProbe.SettleWait;
     private readonly Func<bool> _origLaneAuthorized = LiveLaneGate.Authorized;
     private readonly int _origAttempts = AcadRuntime.StartupRetryAttempts;
     private readonly TimeSpan _origDelay = AcadRuntime.StartupRetryDelay;
@@ -52,6 +53,9 @@ public class AcadProbeQuitBusyRetryTests : IDisposable
         AcadWindows.HwndReader = _ => 1234;
         AcadWindows.WindowProcessId = _ => OwnPid;
         VendorGuard.ExitWait = TimeSpan.FromMilliseconds(50);
+        // 沉降等待上界：要装得下「至少睡 1 次 250ms」的重试路径（300ms < 2×250ms 会被上界截断成假绿），
+        // 生产默认 3s。
+        AcadProbe.SettleWait = TimeSpan.FromMilliseconds(900);
         LiveLaneGate.Authorized = () => true;
         // 忙重试参数收小（生产默认 60×500ms），用例保持毫秒级；两条调用点（主路径 + 异常收尾）共用同一组。
         AcadRuntime.StartupRetryAttempts = 5;
@@ -72,6 +76,7 @@ public class AcadProbeQuitBusyRetryTests : IDisposable
         AcadWindows.HwndReader = _origHwnd;
         AcadWindows.WindowProcessId = _origWindowPid;
         VendorGuard.ExitWait = _origExit;
+        AcadProbe.SettleWait = _origSettle;
         LiveLaneGate.Authorized = _origLaneAuthorized;
         AcadRuntime.StartupRetryAttempts = _origAttempts;
         AcadRuntime.StartupRetryDelay = _origDelay;
@@ -189,5 +194,38 @@ public class AcadProbeQuitBusyRetryTests : IDisposable
         Assert.Equal(1, app.QuitCalls);
         Assert.Contains("提前返回", reason);
         Assert.DoesNotContain("读回校验未命中", reason);
+        // 期货沉降排空：枚举恒见本方 PID ⇒ 沉降走到上界才放弃 ⇒ 文案必带「经有界沉降等待」与沉降上界。
+        Assert.Contains("经有界沉降等待", reason);
+        Assert.Contains($"（上界 {AcadProbe.SettleWait}）", reason);
+    }
+
+    // ---- 退出竞态（2027-01-01 真机实测）：HasExited 已翻真但进程表项残留 ~0.5s ----
+
+    [Fact]
+    public void ExitedButEnumerationLingers_WithinSettleWait_ProbeBecomesAvailable()
+    {
+        // 复现真机竞态：存活缝判已退出（ProcessAlive=false，本类 ctor 注入），
+        // 但枚举缝在 Quit 之后仍被枚举到两次（~0.5s 窗口）→ 有界沉降等待内消失 ⇒ 必须判「已停止」。
+        // **只统计 Quit 之后的枚举**：激活前的 AuditBefore/TryProve/Register 扫描不计入（否则断言无区分力）。
+        var app = new ScriptedQuitApp();   // Quit 立即成功（不抛忙拒绝）
+        bool quitDone = false;
+        app.OnSuccessfulQuit = () => quitDone = true;
+        int scansAfterQuit = 0;
+        // Quit 后第 1 次（等待后首扫）与第 2 次（沉降首轮）仍见本方 PID，第 3 次起消失
+        // ⇒ 沉降至少睡一次 250ms 后才能判「已停止」。
+        VendorGuard.InstanceEnumerator = _ =>
+        {
+            if (!quitDone) return new[] { new VendorProcessSnapshot(OwnPid, Start, false, null) };
+            return Interlocked.Increment(ref scansAfterQuit) <= 2
+                ? new[] { new VendorProcessSnapshot(OwnPid, Start, false, null) }
+                : Array.Empty<VendorProcessSnapshot>();
+        };
+        AcadProbe.CreateComInstance = _ => app;
+
+        bool available = AcadProbe.Available;
+
+        Assert.True(available);
+        Assert.Equal(1, app.QuitCalls);
+        Assert.True(scansAfterQuit >= 3, $"沉降须轮询直到枚举消失，Quit 后实测扫描次数 {scansAfterQuit}");
     }
 }
