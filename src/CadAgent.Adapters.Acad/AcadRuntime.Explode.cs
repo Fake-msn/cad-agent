@@ -126,8 +126,8 @@ public sealed partial class AcadRuntime
 
     /// <summary>
     /// 看门狗核心（可单测）：pid≤0 → 退化为直接调用 open 并经 <see cref="DialogWatchdogAudit"/> 留痕；
-    /// 未知弹框累计到上限（5 次扫描）后不再扫描——上限计的是**扫描次数**（同一未知框每秒重复累加），
-    /// Open 无返回面，未知框=等人工；达上限后其后新出现的白名单框也不再应答（复审 M1 防无界增长）；
+    /// 未知弹框按原因去重记录（同一弹框每秒重扫只记一条，不设停扫上限——2027-01-02 真机实证：
+    /// 置前台失败/文本未就绪等瞬时原因若触发上限会永久停扫）；单轮扫描异常不终止线程（记首条 watchError）；
     /// join 成功后经审计缝留痕：线程异常 / 未应答弹框 / 已应答弹框（首条）；join 超时只记一条降级、
     /// 不读共享列表（复审 I2 + 修复轮复审残留 Minor）。
     /// </summary>
@@ -145,16 +145,12 @@ public sealed partial class AcadRuntime
         Exception? watchError = null;
         var watcher = new Thread(() =>
         {
-            try
+            while (true)
             {
-                while (true)
-                {
-                    if (unknown.Count < 5)
-                        ExplodeDialogResponder.ScanAndAnswer(pid, answered, unknown);
-                    if (stop.IsSet || stop.Wait(TimeSpan.FromSeconds(1))) break;
-                }
+                try { ExplodeDialogResponder.ScanAndAnswer(pid, answered, unknown); }
+                catch (Exception ex) { watchError ??= ex; }
+                if (stop.IsSet || stop.Wait(TimeSpan.FromSeconds(1))) break;
             }
-            catch (Exception ex) { watchError = ex; }
         }) { IsBackground = true };
         watcher.Start();
         try { return open(); }
@@ -180,5 +176,41 @@ public sealed partial class AcadRuntime
     {
         try { DialogWatchdogAudit(message); }
         catch { /* 审计缝不得影响主流程 */ }
+    }
+
+    /// <summary>
+    /// <b>C 启动期看门狗（2027-01-02 真机）</b>：AutoCAD 2017 的非受信 profile 在**启动阶段**就可能弹
+    /// 「安全性 - 未签名的可执行文件」（ARX 启动加载），阻塞 COM 激活 / ROT 附着（早于 <see cref="Open"/>
+    /// 的 <see cref="WithDialogWatchdog"/>）。在 EnsureApp / EnsureAppTArch 的启动与附着等待期起本看门狗：
+    /// 每 1s 扫描（PID 已知按 PID；未知按进程名）→ 仅白名单弹框（路径在已配置天正 sys 目录）点「加载一次」。
+    /// 线程体兜底异常（不影响主流程）；<see cref="StopDialogWatchdog"/> 有界 join。
+    /// </summary>
+    internal static (Thread Thread, ManualResetEventSlim Stop) StartDialogWatchdog(
+        int processId, string? processNameIfPidUnknown)
+    {
+        var stop = new ManualResetEventSlim(false);
+        var answered = new List<string>();
+        var unknown = new List<string>();
+        var t = new Thread(() =>
+        {
+            while (true)
+            {
+                try { ExplodeDialogResponder.ScanAndAnswer(processId, answered, unknown, processNameIfPidUnknown); }
+                catch (Exception ex) { Audit("启动期看门狗异常: " + ex.Message); }
+                if (stop.IsSet || stop.Wait(TimeSpan.FromSeconds(1))) break;
+            }
+        }) { IsBackground = true };
+        t.Start();
+        return (t, stop);
+    }
+
+    internal static void StopDialogWatchdog((Thread Thread, ManualResetEventSlim Stop) watch)
+    {
+        try
+        {
+            watch.Stop.Set();
+            if (watch.Thread.Join(2000)) watch.Stop.Dispose();
+        }
+        catch { /* best-effort */ }
     }
 }

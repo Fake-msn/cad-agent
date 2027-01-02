@@ -68,4 +68,11 @@ public class DialogWatchdogAuditTests
 
         Assert.Equal("doc", result);
     }
+
+    [Fact]
+    public void UiaTextReader_ZeroHandle_ReturnsEmpty_NoThrow()
+    {
+        // C 真机补读的 fail-closed：无效句柄/UIA 不可用 → 空表，不抛、不影响原判定。
+        Assert.Empty(UiaTextReader.ReadTexts(IntPtr.Zero));
+    }
 }

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -14,7 +15,9 @@ public sealed record DialogDecision(bool IsWhitelisted, bool ShouldClickYes, str
 /// <para><b>C（2027-01-02）</b>：新增第三类「未签名的可执行文件」安全弹框——仅当弹框给出的文件路径
 /// 位于**已配置天正 sys 目录**（<c>C:\Tangent\&lt;产品&gt;\sys*</c>）内才应答，按钮选「加载一次」
 /// （最小授权：不持久化「始终加载」）；路径不可判定/不在允许目录 → 不点、留证降级。</para>
-/// 判定是纯函数（可单测）；Win32 扫描/点击在 ExplodeDialogResponder。
+/// <para><b>C 真机补读（2027-01-02）</b>：真实 AutoCAD 2017 安全弹框正文在 DirectUIHWND 内（无 Static 文本），
+/// 由 <c>ExplodeDialogResponder.DialogTextReader</c>（UI Automation）补读后再判（见其注）。</para>
+/// 判定是纯函数（可单测）；Win32/UIA 扫描与点击在 ExplodeDialogResponder。
 /// </summary>
 public static class ExplodeDialogPolicy
 {
@@ -195,16 +198,34 @@ public static class ExplodeDialogResponder
     }
 
     /// <summary>
+    /// <b>C 真机补读（2027-01-02）</b>：弹框正文读取缝（单测注入；默认走 UI Automation）。
+    /// 真机实证：AutoCAD 2017「安全性 - 未签名的可执行文件」的正文（名称/位置/发布者…）在
+    /// DirectUIHWND 内——EnumChildWindows + GetWindowTextW 只读得到按钮文本（无 Static 文本），
+    /// 策略因此拿不到「位置:」行而永远不可判定。默认实现经 UIAutomation 读 ControlType.Text 的名称。
+    /// 失败/异常 → 空表（fail-closed，不改变原判定）。
+    /// </summary>
+    internal static Func<IntPtr, IReadOnlyList<string>> DialogTextReader = DefaultReadDialogTexts;
+
+    private static IReadOnlyList<string> DefaultReadDialogTexts(IntPtr hwnd) => UiaTextReader.ReadTexts(hwnd);
+
+    /// <summary>
     /// 扫描目标进程的可见 #32770 弹框：白名单命中 → 按决策经 <see cref="ExplodeDialogPolicy.ButtonSelector"/>
     /// 选按钮并用鼠标点击（「是」或「加载一次」；侦察实证：BM_CLICK/UIA Invoke 均无效，鼠标点击有效）；
     /// 未命中 → 记 unknown，**绝不点击**。
+    /// <para><b>启动期模式（2027-01-02 真机）</b>：<paramref name="processId"/> ≤ 0 且给了
+    /// <paramref name="processNameIfPidUnknown"/> 时，按「弹框所属进程名」匹配（COM 激活/`/p` 启动期
+    /// PID 未知或未拿到时用）；仍只对白名单弹框点击。</para>
     /// </summary>
-    public static void ScanAndAnswer(int processId, List<string> answered, List<string> unknown)
+    public static void ScanAndAnswer(int processId, List<string> answered, List<string> unknown,
+        string? processNameIfPidUnknown = null)
     {
         EnumWindows((h, _) =>
         {
             GetWindowThreadProcessId(h, out var pid);
-            if (pid != (uint)processId || !IsWindowVisible(h)) return true;
+            bool matches = processId > 0
+                ? pid == (uint)processId
+                : processNameIfPidUnknown != null && IsProcessNamed((int)pid, processNameIfPidUnknown);
+            if (!matches || !IsWindowVisible(h)) return true;
             var cls = Text(h, GetClassNameW);
             if (cls != "#32770") return true;
 
@@ -224,7 +245,20 @@ public static class ExplodeDialogResponder
             try { allowedDirs = SecurityDialogAllowedDirs() ?? Array.Empty<string>(); }
             catch { allowedDirs = Array.Empty<string>(); }
             var decision = ExplodeDialogPolicy.Decide(title, statics, allowedDirs);
-            if (!decision.IsWhitelisted) { unknown.Add(decision.Reason); return true; }
+            if (!decision.IsWhitelisted)
+            {
+                // C 真机补读：DirectUI 弹框正文不在 Static 控件里（见 DialogTextReader 注）。
+                IReadOnlyList<string> extra;
+                try { extra = DialogTextReader(h) ?? Array.Empty<string>(); }
+                catch { extra = Array.Empty<string>(); }
+                if (extra.Count > 0)
+                {
+                    var merged = new List<string>(statics);
+                    merged.AddRange(extra);
+                    decision = ExplodeDialogPolicy.Decide(title, merged, allowedDirs);
+                }
+            }
+            if (!decision.IsWhitelisted) { AddUnknown(unknown, decision.Reason); return true; }
 
             IntPtr targetButton = IntPtr.Zero;
             var selector = ExplodeDialogPolicy.ButtonSelector(decision);
@@ -235,7 +269,7 @@ public static class ExplodeDialogResponder
             }
             if (targetButton == IntPtr.Zero)
             {
-                unknown.Add($"白名单弹框无可点按钮（{decision.ClickButtonText ?? "是"}）: {decision.Reason}");
+                AddUnknown(unknown, $"白名单弹框无可点按钮（{decision.ClickButtonText ?? "是"}）: {decision.Reason}");
                 return true;
             }
 
@@ -244,7 +278,7 @@ public static class ExplodeDialogResponder
             // 复审 I3：置前台失败（Windows 前台锁）不得盲点屏幕坐标——可能点到用户其它窗口；失败即留证降级（unknown）。
             if (!TryBringToForeground(h))
             {
-                unknown.Add("白名单弹框置前台失败，不点击: " + decision.Reason);
+                AddUnknown(unknown, "白名单弹框置前台失败，不点击: " + decision.Reason);
                 return true;
             }
             Thread.Sleep(60);
@@ -258,10 +292,27 @@ public static class ExplodeDialogResponder
         }, IntPtr.Zero);
     }
 
+    /// <summary>未应答原因按文本去重（同一弹框每秒重扫只记一条）——防无界增长且不达上限停扫。</summary>
+    private static void AddUnknown(List<string> unknown, string reason)
+    {
+        if (!unknown.Contains(reason)) unknown.Add(reason);
+    }
+
     private static string Text(IntPtr h, Func<IntPtr, StringBuilder, int, int> getter)
     {
         var sb = new StringBuilder(512);
         getter(h, sb, sb.Capacity);
         return sb.ToString();
+    }
+
+    /// <summary>弹框所属进程名匹配（启动期 PID 未知路径；进程已退出/不可读→false，fail-closed）。</summary>
+    private static bool IsProcessNamed(int pid, string name)
+    {
+        try
+        {
+            using Process p = Process.GetProcessById(pid);
+            return string.Equals(p.ProcessName, name, StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
     }
 }

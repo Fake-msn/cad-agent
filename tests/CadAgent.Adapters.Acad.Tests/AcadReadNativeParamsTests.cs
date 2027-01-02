@@ -346,4 +346,51 @@ public class AcadReadNativeParamsTests : IDisposable
             AcadRuntime.StartupRetryDelay = _origDelay;
         }
     }
+
+    // ---- 2027-01-02（B 真机发现）：实体成员读取改反射 InvokeMember，绕开 C# dynamic 绑定器
+    // 对 COM 实体 IDispatch 的全量成员扫描（TDb 重名成员 LINEWEIGHT 会令其抛 ArgumentException） ----
+
+    public sealed class PlainNamedEntity
+    {
+        public string Handle => "2A1F";
+        public string ObjectName => "TDbWall";
+        public string Layer => "WALL";
+    }
+
+    [Fact]
+    public void DefaultReaders_ReadEntityProperties_ByReflection()
+    {
+        var e = new PlainNamedEntity();
+
+        Assert.Equal("2A1F", AcadRuntime.HandleReader(e));
+        Assert.Equal("TDbWall", AcadRuntime.ObjectNameReader(e));
+        Assert.Equal("WALL", AcadRuntime.LayerReader(e));
+        Assert.Equal("TDbWall", AcadRuntime.ReadComStringProperty(e, "ObjectName"));
+    }
+
+    [Fact]
+    public void ReadComStringProperty_MissingPropertyComUnknownName_ReturnsNull()
+    {
+        // COM UNKNOWNNAME(0x80020006) 经反射包装后仍判缺省 → null（不吞忙拒绝/其他异常）。
+        Assert.Null(AcadRuntime.ReadComStringProperty(
+            new ThrowingPropertyEntity(unchecked((int)0x80020006)), "Height"));
+    }
+
+    [Fact]
+    public void ReadComStringProperty_BusyRejection_PropagatesWithChain()
+    {
+        AcadRuntime.StartupRetryAttempts = 2;
+        AcadRuntime.StartupRetryDelay = TimeSpan.FromMilliseconds(10);
+        try
+        {
+            var ex = Assert.ThrowsAny<Exception>(() => AcadRuntime.ReadComStringProperty(
+                new ThrowingPropertyEntity(unchecked((int)0x80010001)), "Height"));
+            AssertChainContainsHResult(ex, unchecked((int)0x80010001));
+        }
+        finally
+        {
+            AcadRuntime.StartupRetryAttempts = _origAttempts;
+            AcadRuntime.StartupRetryDelay = _origDelay;
+        }
+    }
 }

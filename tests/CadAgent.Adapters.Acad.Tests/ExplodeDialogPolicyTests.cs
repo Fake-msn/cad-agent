@@ -156,6 +156,23 @@ public class ExplodeDialogPolicyTests
     }
 
     [Fact]
+    public void Decide_UnsignedExe_RealAutoCad2017UiaText_PathWhitelisted()
+    {
+        // 2027-01-02 真机 uia-probe.txt 实际文本（DirectUIHWND，UIA ControlType.Text 的 Name）——
+        // 钉住真实弹框正文形态（「名称:/位置:」行）可被策略判定为白名单并仅点「加载一次」。
+        var texts = new[]
+        {
+            "无法验证该可执行文件的发布者，且该文件不在受信任文件夹内。您希望执行什么操作？",
+            "名称:             tch_kernal.arx\n发布者:           未知发布者\n位置:             c:\\tangent\\tarcht20v10\\sys21x64\n颁发者:           无\n日期:             09/07/2023  21:34\n\n确保该可执行文件来自受信任源且位于受信任文件夹内。",
+        };
+        var d = ExplodeDialogPolicy.Decide("安全性 - 未签名的可执行文件", texts, AllowedDirs);
+
+        Assert.True(d.IsWhitelisted);
+        Assert.Equal("加载一次", d.ClickButtonText);
+        Assert.False(d.ShouldClickYes);
+    }
+
+    [Fact]
     public void Decide_UnsignedExe_NullTitle_MatchesByBodyWithoutThrowing()
     {
         // 修复轮复审残留 Minor：title 为空也不得 NRE（标记可只出现在正文）。
