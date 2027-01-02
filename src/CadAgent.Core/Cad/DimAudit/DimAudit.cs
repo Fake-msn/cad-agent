@@ -1186,7 +1186,7 @@ public static class DimAuditEngine
         double baseParallelBand = Math.Max(
             scaleCtx.MmOrRelDiag(new PhysicalMm(1500.0), 0.12).Value,
             chainLineTol * 4.0);
-        // 作用：链内子尺寸被总尺寸包含的基础容差；量纲：单位已知走物理 15.0 mm，否则回退为图幅对角线×1e-3（无量纲比例）再与 gap 容差取大；来源：移植自上游 dim_audit.rs:1177（同字面值，含义由调用链推断，无上游文档说明）。
+        // 作用：链内子尺寸被总尺寸包含的基础容差；量纲：单位已知走物理 15.0 mm，否则回退为图幅对角线×1e-3（无量纲比例）；实现：再与 baseGapTol * 2.0（gap 容差的 2 倍）取大；来源：移植自上游 dim_audit.rs:1177（同字面值，15.0mm/1e-3 及含义由调用链推断，无上游文档说明）。
         double baseContainTol = Math.Max(
             scaleCtx.MmOrRelDiag(new PhysicalMm(15.0), 1e-3).Value,
             baseGapTol * 2.0);
