@@ -83,7 +83,7 @@
 - **Data** `TchEquipmentSpecimenTests`（4 例）：arch-s1 15/15（ver10 加密、点序重排、标签/句柄分布、overlay 1 点）、arch-s3 121/121（ver5 内联、d8/d208/d218/标签分布、样本 5C61/5C74、未初始化残留披露）、elec-tdbe-02 66/66（ver6 文本流、双句柄、字段常量、镜像位 0/1/2、残留值披露）、零分母 arch-s2/elec-tdbe-01 无载荷无记录。
 - **Data** `TchOverlayStoreTests`：`SaveThenLoad_RoundTripsEquipments`、`Load_OldSidecarWithoutEquipments_LoadsEmpty`、`Load_SidecarWithBadEquipmentElement_FailClosed`（空 dxfClass 与 null polylines 两形态）。
 - **Data** `TchSessionSupportMatrixTests`：计数 32→33，空 overlay 显式 `TCH_EQUIPMENT` false，`For_EquipmentOverlay_LightsOnlyEquipment`；未点亮类样本改用仍未点亮的 `TCH_PATH_ARRAY`。
-- **View** `TchRenderItemsTests.Build_EquipmentInsertPointsSkipped_BlockScopedSkipped`。
+- **View** `TchRenderItemsTests.Build_EquipmentInsertPoints_RenderAnchorCrossMarkers_BlockScopedSkipped`。
 - 计数依赖测试同步：`GateDetectorTests` / `UnparsedCensusTests` / `SupportMatrixNotesTests` 原用 `TCH_EQUIPMENT` 充当「未点亮类」，改用仍未点亮的 `TCH_PATH_ARRAY`（否则静态矩阵点亮后断言失真）。
 - 全量门禁见 §8 closure。
 

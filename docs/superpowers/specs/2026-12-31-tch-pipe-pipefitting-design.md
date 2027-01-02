@@ -95,7 +95,7 @@
 - **Data** `TchPipeFittingSpecimenTests`（2 例）：arch-s3 35/35（内联串、字段常量、d8 28/7 分布、接口 36 条、SysType 34/2、样本 17D2/182F/1732、overlay 35 条 1 点折线）；零分母 4 标本无载荷无记录。
 - **Data** `TchOverlayStoreTests`：`SaveThenLoad_RoundTripsPipesAndPipeFittings`、`Load_OldSidecarWithoutPipesAndPipeFittings_LoadsEmpty`、`Load_SidecarWithBadPipeElement_FailClosed`（bad dxfClass 与 null points 两形态）。
 - **Data** `TchSessionSupportMatrixTests`：计数 27→29，空 overlay 显式 `TCH_PIPE`/`TCH_PIPEFITTING` false，`For_PipeOverlay_LightsOnlyPipe`、`For_PipeFittingOverlay_LightsOnlyPipeFitting`。
-- **View** `TchRenderItemsTests.Build_PipeInjectedAsLockedOpenPolyline_PipeFittingPointSkipped_BlockScopedSkipped`。
+- **View** `TchRenderItemsTests.Build_PipeInjectedAsLockedOpenPolyline_PipeFittingRenderAnchorCrossMarkers_BlockScopedSkipped`。
 - 全量门禁见 §8 closure。
 
 ## 5. fail-closed 允许位 / 子集与拒绝分支
