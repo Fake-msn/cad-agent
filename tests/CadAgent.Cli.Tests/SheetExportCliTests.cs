@@ -291,6 +291,21 @@ public class SheetExportCliTests : IDisposable
         finally { CommandRouter.SheetExportRunnerForTests = null; }
     }
 
+    /// <summary>View 启动失败消息：单前缀（null 分支裸因由不再叠加前缀）；空白 Message 兜底类型名（不悬空 `: `）。</summary>
+    [Fact]
+    public void SheetExportStartFailureMessage_SinglePrefixAndTypeNameFallback()
+    {
+        Assert.Equal(
+            "View 进程启动失败: Process.Start 返回 null",
+            CommandRouter.FormatSheetStartFailure(new InvalidOperationException("Process.Start 返回 null")));
+        Assert.Equal(
+            "View 进程启动失败: InvalidOperationException",
+            CommandRouter.FormatSheetStartFailure(new InvalidOperationException("   ")));
+        Assert.Equal(
+            "View 进程启动失败: InvalidOperationException",
+            CommandRouter.FormatSheetStartFailure(new InvalidOperationException("")));
+    }
+
     /// <summary>View 非 0：透传退出码 + stderr 转发（不向 stdout 写半成品）。</summary>
     [Fact]
     public void SheetExport_PropagatesNonZeroFromView()

@@ -102,12 +102,12 @@ public static partial class CommandRouter
         try
         {
             proc = System.Diagnostics.Process.Start(psi)
-                ?? throw new InvalidOperationException("View 进程启动失败（Process.Start 返回 null）");
+                ?? throw new InvalidOperationException("Process.Start 返回 null");
         }
         catch (Exception ex)
         {
             // 中文异常语义（CommandRouter.cs VisionScanRelay 先例）：原因写 stderr 由调用方返回 1。
-            return (1, "", $"View 进程启动失败: {ex.Message}");
+            return (1, "", FormatSheetStartFailure(ex));
         }
         using (proc)
         {
@@ -116,5 +116,12 @@ public static partial class CommandRouter
             proc.WaitForExit();
             return (proc.ExitCode, o.GetAwaiter().GetResult(), e.GetAwaiter().GetResult());
         }
+    }
+
+    /// <summary>View 进程启动失败消息：单前缀（throw 只带裸因由）；Message 空白时兜底类型名，不悬空 `: `。</summary>
+    internal static string FormatSheetStartFailure(Exception ex)
+    {
+        string reason = string.IsNullOrWhiteSpace(ex.Message) ? ex.GetType().Name : ex.Message;
+        return $"View 进程启动失败: {reason}";
     }
 }

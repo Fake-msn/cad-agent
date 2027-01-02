@@ -82,7 +82,11 @@ public static class SheetExportPlanner
             sb.Append(ch is '<' or '>' or ':' or '"' or '/' or '\\' or '|' or '?' or '*' || char.IsControl(ch) ? '_' : ch);
         string r = sb.ToString().Trim('.', ' ');
         if (r.Length == 0) return "sheet";
-        // 保留设备名精确命中（大小写不敏感）→ 追加下划线（CON → CON_.png），近似的 CON1/COM0 不误改。
-        return ReservedDeviceNames.Contains(r) ? r + "_" : r;
+        // 保留设备名按 Windows 规则取首个 `.` 前段判定（大小写不敏感）→ 首段后追加下划线
+        // （CON → CON_.png；CON.01 → CON_.01.png），其余分段原样保留；近似的 CON1/COM0、非首段 ABC.CON 不误改。
+        int dot = r.IndexOf('.');
+        string head = dot >= 0 ? r[..dot] : r;
+        if (!ReservedDeviceNames.Contains(head)) return r;
+        return dot >= 0 ? head + "_" + r[dot..] : r + "_";
     }
 }

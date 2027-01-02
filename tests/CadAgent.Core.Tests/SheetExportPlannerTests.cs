@@ -217,10 +217,21 @@ public class SheetExportPlannerTests
     [InlineData("COM0")]
     [InlineData("LPT10")]
     [InlineData("CONSOLE")]
+    [InlineData("ABC.CON")]
     public void Plan_NonReservedSimilarName_IsNotAltered(string name)
     {
-        // 仅精确命中保留名才追加下划线，近似名不得误改。
+        // 仅精确命中保留名才追加下划线，近似名不得误改；保留名仅判首个 `.` 前段（ABC.CON 不误改）。
         SheetExportPlan plan = SheetExportPlanner.Plan(new[] { Sheet("S1", "近似", name, 10, 10) }, 100);
         Assert.Equal(name + ".png", Assert.Single(plan.Targets).FileName);
+    }
+
+    [Theory]
+    [InlineData("CON.01", "CON_.01.png")]
+    [InlineData("COM1.abc", "COM1_.abc.png")]
+    public void Plan_ReservedDeviceNameFirstSegment_AppendsUnderscoreBeforeRemainder(string number, string expected)
+    {
+        // Windows 设备名按首个 `.` 前段判定：仅首段命中保留名即在首段后追加 `_`，其余分段原样保留。
+        SheetExportPlan plan = SheetExportPlanner.Plan(new[] { Sheet("S1", "保留名分段", number, 10, 10) }, 100);
+        Assert.Equal(expected, Assert.Single(plan.Targets).FileName);
     }
 }
