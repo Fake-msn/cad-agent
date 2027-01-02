@@ -258,26 +258,27 @@ public sealed partial class AcadRuntime : ICadRuntime
     private static string? DefaultResolveAcadExecutable() =>
         ResolveAcadExecutable(DefaultAcadProfileLocations(), DefaultAcadRegistryLocations(), DefaultAcadInstallDirs());
 
-    // 档案宿主产品键的 AcadLocation（只读）：只看产品版本根 RegistryProductRoot（R19.1）下的
-    // ACAD-* 产品键——TArch 档案（TElec20V5）随天正装入该根；**不跨 R* 扫描**：profile 存在性
-    // 跨版本不可信（/p 启动会把同名档案复制进其他版本，2026-12-25 真机污染实证）。
+    // 档案宿主产品键的 AcadLocation（只读）：只看目标版本根（B：target.RegistryProductRoot，
+    // V5→R19.1 / V10→R21.0）下的 ACAD-* 产品键——天正档案随所选产品装入对应根；
+    // **不跨 R* 扫描**：profile 存在性跨版本不可信（/p 启动会把同名档案复制进其他版本，2026-12-25 真机污染实证）。
     // AcadLocation（HKLM）与 Profiles（HKCU）同名产品键跨根分居 → MergeProfileHostRows 合并。
     // 每根独立 try/catch（同 DefaultAcadRegistryLocations 纪律：某根不可读不连带跳过另一根）。
     private static IReadOnlyList<string> DefaultAcadProfileLocations()
     {
         var raw = new List<(string Product, bool HasProfile, string? AcadLocation)>();
+        TArchLaunchTarget target = ResolveTArchLaunchTarget();   // B：版本×专业 → 版本根 + profile 名
         foreach (var root in new[] { Microsoft.Win32.Registry.LocalMachine, Microsoft.Win32.Registry.CurrentUser })
         {
             try
             {
-                using var acadRoot = root.OpenSubKey(RegistryProductRoot);
+                using var acadRoot = root.OpenSubKey(target.RegistryProductRoot);
                 if (acadRoot == null) continue;
                 foreach (string product in acadRoot.GetSubKeyNames().OrderBy(n => n, StringComparer.Ordinal))
                 {
                     using var pk = acadRoot.OpenSubKey(product);
                     if (pk == null) continue;
                     bool hasProfile;
-                    using (var profiles = pk.OpenSubKey(@"Profiles\" + TArchProfileName))
+                    using (var profiles = pk.OpenSubKey(@"Profiles\" + target.ProfileName))
                         hasProfile = profiles != null;
                     raw.Add((product, hasProfile, pk.GetValue("AcadLocation") as string));
                 }
@@ -1644,7 +1645,9 @@ public sealed partial class AcadRuntime : ICadRuntime
         try
         {
             var app = EnsureApp();
-            _doc = RetryBusy<object?>(() => app.Documents.Open(drawingPath));
+            // C（2027-01-02）：打开期间的**白名单弹框应答看门狗**（2017 profile 打开含 TCH 对象图时可能弹
+            // 「安全性 - 未签名的可执行文件」并阻塞 Documents.Open）；未知框绝不点击、PID 不可得退化为直接 Open。
+            _doc = WithDialogWatchdog((object)app, () => RetryBusy<object?>(() => app.Documents.Open(drawingPath)));
             // 换文档即失效本方创建块名集合（重名碰撞守卫按文档会话口径，防跨文档误清）。
             _createdBlocks.Clear();
         }
@@ -1853,8 +1856,9 @@ public sealed partial class AcadRuntime : ICadRuntime
     }
 
     // ---- 切片A §4.1：COM 原生读参编排（Task 5）----
-    // 天正 profile 名（spike 实证值）：/p 启动仅此 profile 加载 TArch 自定义面。
-    // R17：守卫经注册表面读 TRUSTEDPATHS 时也用它（单一口径，不复制字面量）。
+    // 历史默认天正 profile 名（V5 电气，spike 实证值）。B（2027-01-02）起生产调用点一律用
+    // CurrentTArchProfileName()（按 CADAGENT_TARCH_VERSION/DISCIPLINE 解析，未设时解析值与此常量逐字相等）；
+    // 本常量保留作历史兼容/测试对照，不得再用于新调用点。
     internal const string TArchProfileName = "TElec20V5";
 
     // 逐实体读缝（spec 切片A §5）：默认走 dynamic COM + RetryBusy；测试注入 fake。
@@ -2049,13 +2053,14 @@ public sealed partial class AcadRuntime : ICadRuntime
             if (_doc != null)
                 throw new CadRuntimeException("已有打开的图纸；ReadNativeParams(path) 须在无打开文档时调用");
 
-            var app = EnsureAppTArch(TArchProfileName);  // /p 启动+ROT 附着+归属校验+Gate1（须在 Run 内）
+            var app = EnsureAppTArch(CurrentTArchProfileName());  // /p 启动+ROT 附着+归属校验+Gate1（须在 Run 内；B：版本×专业选择）
             bool opened = false;
             try
             {
                 // Documents.Open(FileName, ReadOnly, Password)：第二位置参=true 即只读打开。
                 // 读参是理解侧只读通道——原图必须只读打开（设计 §4.1 承诺；复审 finding 3）。
-                _doc = RetryBusy<object?>(() => app.Documents.Open(drawingPath, true));
+                // C（复审 I1）：/p profile 路径同样经白名单弹框看门狗（2017+安全框场景）。
+                _doc = WithDialogWatchdog((object)app, () => RetryBusy<object?>(() => app.Documents.Open(drawingPath, true)));
                 opened = true;
                 _createdBlocks.Clear();  // 换文档即失效本方创建块名集合（与 Open 同口径）
                 WaitTArchGate2();
@@ -2493,7 +2498,7 @@ public sealed partial class AcadRuntime : ICadRuntime
     /// <summary>TRUSTEDPATHS 只读现值（注册表优先、零实例零 COM；无值→null）。
     /// 用途：① <see cref="CheckBridgeAvailability"/> 的**硬门**判据（深读前拒绝面）；② CLI 深读会话的
     /// 信任位置快照（加性审计，I4）。两用途同源同值（M1 口径更正：不是"仅信息性"）。</summary>
-    public static string? CurrentTrustedPaths() => TrustedPathsSource(TArchProfileName);
+    public static string? CurrentTrustedPaths() => TrustedPathsSource(CurrentTArchProfileName());
 
     /// <summary>
     /// 信任目录判定（纯函数，仅路径/目录只读探测）：TRUSTEDPATHS 分号分隔、条目可带引号/环境变量；
@@ -2605,13 +2610,16 @@ public sealed partial class AcadRuntime : ICadRuntime
     // 真机根因（Fix round 4）：经 COM 读 TRUSTEDPATHS 必须先 EnsureAppTArch → /p 拉起**整实例**；
     // 启动初始化期 Quit 被忽略 → 孤儿 acad.exe；守卫随后只会自跳过"残留进程"（真因被残留掩盖）。
     // 注册表与「选项→文件→信任位置」是同源配置（只读 REG_SZ），读它即可，无需实例。
-    // 产品版本根 R19.1（AutoCAD 2014 + 天正 T20V5 实证）；产品子键形如 ACAD-D001:804。
+    // 产品版本根旧常量（R19.1 = AutoCAD 2014 + 天正 T20V5 实证）；产品子键形如 ACAD-D001:804。
+    // B（2027-01-02）起按 profile 名经 RegistryProductRootForProfile 推根（…20V10→R21.0）；
+    // 本常量仅作不可识别 profile 的兜底（历史兼容）。
     internal const string RegistryProductRoot = @"Software\Autodesk\AutoCAD\R19.1";
     internal const string TrustedPathsVariableName = "TRUSTEDPATHS";
 
     /// <summary>
     /// 注册表面读 TRUSTEDPATHS（**只读**，无 COM、不启动进程）：
-    /// <c>HKCU\Software\Autodesk\AutoCAD\R19.1\ACAD-*\Profiles\&lt;profileName&gt;\Variables</c>
+    /// <c>HKCU\Software\Autodesk\AutoCAD\R*\ACAD-*\Profiles\&lt;profileName&gt;\Variables</c>
+    /// （R* 按 profile 名推：…20V5→R19.1 / …20V10→R21.0）
     /// 的值 TRUSTEDPATHS（REG_SZ）；枚举 ACAD-* 子键，选择候选见
     /// <see cref="SelectTrustedPathsCandidate"/>（PROFILE 命中优先，其次首个非 null 值）；
     /// 全无/不可读→null。空串=「已配置但为空」，与「无此值」语义不同，交调用方如实披露。
@@ -2626,7 +2634,9 @@ public sealed partial class AcadRuntime : ICadRuntime
 #pragma warning disable CA1416
         try
         {
-            using RegistryKey? root = Registry.CurrentUser.OpenSubKey(RegistryProductRoot);
+            // B：按 profile 名选版本根（…20V10→R21.0 / …20V5→R19.1）；不可识别回退旧常量（兼容）。
+            using RegistryKey? root = Registry.CurrentUser.OpenSubKey(
+                RegistryProductRootForProfile(profileName) ?? RegistryProductRoot);
             if (root == null) return null;
             // 候选定序（Ordinal）：枚举顺序不承诺稳定，候选选择须确定（回退"首个"亦确定）。
             var products = root.GetSubKeyNames()
@@ -2687,7 +2697,7 @@ public sealed partial class AcadRuntime : ICadRuntime
     /// </summary>
     internal string GetTrustedPaths()
     {
-        string? fromRegistry = TrustedPathsSource(TArchProfileName);
+        string? fromRegistry = TrustedPathsSource(CurrentTArchProfileName());
         if (fromRegistry != null) return fromRegistry;
 
         return Run(() =>
@@ -2696,7 +2706,7 @@ public sealed partial class AcadRuntime : ICadRuntime
             // 错误 profile 的 TRUSTEDPATHS，且把默认 profile 的实例缓存进 _app，污染后续桥会话。
             try
             {
-                EnsureAppTArch(TArchProfileName);
+                EnsureAppTArch(CurrentTArchProfileName());
                 // 系统变量在文档面（见 DocumentVariableReader 注释）：会话已有文档优先，否则取活动文档。
                 // R18（Fix round 5）：活动文档取用也是 COM 调用——同样落在启动忙窗内会被拒，须忙重试。
                 dynamic? doc = _doc;
@@ -3054,10 +3064,11 @@ public sealed partial class AcadRuntime : ICadRuntime
             InvalidateBlockDefCache();
             // 实例级通道（与桥进程启动时快照的目录一致）；调用结束**不**清理（Dispose 才清）。
             string channel = EnsureChannelDir();
-            var app = EnsureAppTArch(TArchProfileName);   // /p 启动+ROT 附着+归属校验+Gate1
+            var app = EnsureAppTArch(CurrentTArchProfileName());   // /p 启动+ROT 附着+归属校验+Gate1（B：版本×专业选择）
             try
             {
-                _doc = RetryBusy<object?>(() => app.Documents.Open(drawingPath, true));
+                // C（复审 I1）：/p profile 路径同样经白名单弹框看门狗（2017+安全框场景）。
+                _doc = WithDialogWatchdog((object)app, () => RetryBusy<object?>(() => app.Documents.Open(drawingPath, true)));
                 _createdBlocks.Clear();                  // 换文档即失效本方创建块名集合
                 InstallBridgeSeams();
                 EnsureBridgeLoaded(channel);

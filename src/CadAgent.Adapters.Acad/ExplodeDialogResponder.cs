@@ -3,26 +3,112 @@ using System.Text;
 
 namespace CadAgent.Adapters.Acad;
 
-public sealed record DialogDecision(bool IsWhitelisted, bool ShouldClickYes, string Reason);
+public sealed record DialogDecision(bool IsWhitelisted, bool ShouldClickYes, string Reason)
+{
+    /// <summary>非「是」类白名单按钮：按钮文本包含该子串即点击（如安全弹框的「加载一次」）。</summary>
+    public string? ClickButtonText { get; init; }
+}
 
 /// <summary>
-/// 弹框白名单（spec 不变量 6）：仅两类自动应答，其余一律不点、留证降级。
+/// 弹框白名单（spec 不变量 6）：既有两类自动应答（绘图次序警告 / 保存确认）——其余一律不点、留证降级。
+/// <para><b>C（2027-01-02）</b>：新增第三类「未签名的可执行文件」安全弹框——仅当弹框给出的文件路径
+/// 位于**已配置天正 sys 目录**（<c>C:\Tangent\&lt;产品&gt;\sys*</c>）内才应答，按钮选「加载一次」
+/// （最小授权：不持久化「始终加载」）；路径不可判定/不在允许目录 → 不点、留证降级。</para>
 /// 判定是纯函数（可单测）；Win32 扫描/点击在 ExplodeDialogResponder。
 /// </summary>
 public static class ExplodeDialogPolicy
 {
     private const string DrawOrderMarker = "忽略绘图次序";
     private const string SaveMarker = "是否将改动保存到";
+    private const string UnsignedMarker = "未签名的可执行文件";
+    private const string ChooseOnceButton = "加载一次";   // 最小授权：仅本次加载，不持久化
 
-    public static DialogDecision Decide(string title, IReadOnlyList<string> staticTexts)
+    public static DialogDecision Decide(
+        string title, IReadOnlyList<string> staticTexts, IReadOnlyList<string>? allowedExeDirs = null)
     {
         var joined = string.Join(" ", staticTexts);
         if (joined.Contains(DrawOrderMarker, StringComparison.Ordinal))
             return new DialogDecision(true, true, "绘图次序警告 → 是（性能无损，侦察实证）");
         if (joined.Contains(SaveMarker, StringComparison.Ordinal))
             return new DialogDecision(true, true, "保存确认 → 是（存工作副本，原件不动）");
+        if (title?.Contains(UnsignedMarker, StringComparison.Ordinal) == true
+            || joined.Contains(UnsignedMarker, StringComparison.Ordinal))
+        {
+            string? path = ExtractExecutablePath(staticTexts);
+            if (path != null && allowedExeDirs is { Count: > 0 } && IsUnderAnyDir(path, allowedExeDirs))
+                return new DialogDecision(true, false,
+                    $"未签名可执行文件（已配置天正 sys 目录内）→ {ChooseOnceButton}: {path}")
+                { ClickButtonText = ChooseOnceButton };
+            return new DialogDecision(false, false,
+                $"未签名可执行文件但路径不在允许目录/不可判定，不点: path='{path ?? "<不可判定>"}' text='{joined}'");
+        }
         return new DialogDecision(false, false,
             $"未知弹框不点: title='{title}' text='{joined}'");
+    }
+
+    /// <summary>
+    /// 由决策选按钮文本谓词：<see cref="DialogDecision.ClickButtonText"/> 优先（Contains，如「加载一次」；
+    /// 「始终加载」不含该子串→不命中）；否则 <see cref="DialogDecision.ShouldClickYes"/> → 文本以「是」开头。
+    /// 未白名单 → null（绝不点击）。纯函数，钉住「加载一次 vs 始终加载」安全边界。
+    /// </summary>
+    public static Func<string, bool>? ButtonSelector(DialogDecision decision)
+    {
+        if (!decision.IsWhitelisted) return null;
+        if (decision.ClickButtonText != null)
+        {
+            string target = decision.ClickButtonText;
+            return text => text.Contains(target, StringComparison.Ordinal);
+        }
+        if (decision.ShouldClickYes)
+            return text => text.StartsWith("是", StringComparison.Ordinal);
+        return null;
+    }
+
+    /// <summary>从静态文本里提取被问及的可执行文件路径（「位置:」行优先，其次任何 .arx 令牌）；不可判定→null。</summary>
+    private static string? ExtractExecutablePath(IReadOnlyList<string> staticTexts)
+    {
+        foreach (var text in staticTexts)
+        {
+            foreach (var rawLine in (text ?? string.Empty).Split('\n'))
+            {
+                string line = rawLine.Trim();
+                int idx = line.IndexOf("位置:", StringComparison.Ordinal);
+                if (idx < 0) idx = line.IndexOf("位置：", StringComparison.Ordinal);
+                if (idx < 0) continue;
+                string p = line[(idx + 3)..].Trim();
+                if (p.Length > 0) return p;
+            }
+        }
+        foreach (var text in staticTexts)
+        {
+            foreach (var token in (text ?? string.Empty).Split(
+                         new[] { ' ', '\r', '\n', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string t = token.Trim();
+                if (t.Length > 4 && t.Contains(':') && t.EndsWith(".arx", StringComparison.OrdinalIgnoreCase))
+                    return t;
+            }
+        }
+        return null;
+    }
+
+    private static bool IsUnderAnyDir(string path, IReadOnlyList<string> dirs)
+    {
+        // 归一化（复审 M2）：.. 段与 / 分隔符按真实路径语义比较；不可解析→fail-closed(false)。
+        string norm;
+        try { norm = Path.GetFullPath(path.Trim()).TrimEnd('\\', '/'); }
+        catch { return false; }
+        foreach (var d in dirs)
+        {
+            if (string.IsNullOrWhiteSpace(d)) continue;
+            string dn;
+            try { dn = Path.GetFullPath(d.Trim()).TrimEnd('\\', '/'); }
+            catch { continue; }
+            if (norm.Equals(dn, StringComparison.OrdinalIgnoreCase) ||
+                norm.StartsWith(dn + "\\", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 }
 
@@ -75,7 +161,42 @@ public static class ExplodeDialogResponder
     private struct RECT { public int L, T, R, B; }
 
     /// <summary>
-    /// 扫描目标进程的可见 #32770 弹框：白名单命中 → 鼠标点「是」（侦察实证：BM_CLICK/UIA Invoke 均无效，鼠标点击有效）；
+    /// <b>C（2027-01-02）</b>：允许自动应答「未签名可执行文件」安全弹框的文件目录集合
+    /// （缝：单测注入；默认＝已安装天正产品的 <c>&lt;root&gt;\*\sys*</c> 目录，root 默认 <c>C:\Tangent</c>
+    /// 并叠加 <c>CADAGENT_TANGENT_ROOTS</c> 追加根）。目录外/不可判定 → 策略不白名单、不点击。
+    /// <c>CADAGENT_TANGENT_ROOTS</c> 等价于「信任位置」配置（由当前用户控制，与 TRUSTEDPATHS 同级）；
+    /// 根不存在/枚举失败 → 空集 fail-closed。
+    /// </summary>
+    internal static Func<IReadOnlyList<string>> SecurityDialogAllowedDirs = DefaultSecurityDialogAllowedDirs;
+
+    internal static IReadOnlyList<string> DefaultSecurityDialogAllowedDirs()
+    {
+        try
+        {
+            var roots = new List<string> { @"C:\Tangent" };
+            string? extra = Environment.GetEnvironmentVariable("CADAGENT_TANGENT_ROOTS");
+            if (!string.IsNullOrWhiteSpace(extra))
+                roots.AddRange(extra.Split(';', StringSplitOptions.RemoveEmptyEntries));
+            var dirs = new List<string>();
+            foreach (string r in roots)
+            {
+                try
+                {
+                    if (!Directory.Exists(r)) continue;
+                    foreach (string prod in Directory.EnumerateDirectories(r))
+                        foreach (string sys in Directory.EnumerateDirectories(prod, "sys*"))
+                            dirs.Add(sys);
+                }
+                catch { /* 单根不可枚举不影响其余根 */ }
+            }
+            return dirs;
+        }
+        catch { return Array.Empty<string>(); }
+    }
+
+    /// <summary>
+    /// 扫描目标进程的可见 #32770 弹框：白名单命中 → 按决策经 <see cref="ExplodeDialogPolicy.ButtonSelector"/>
+    /// 选按钮并用鼠标点击（「是」或「加载一次」；侦察实证：BM_CLICK/UIA Invoke 均无效，鼠标点击有效）；
     /// 未命中 → 记 unknown，**绝不点击**。
     /// </summary>
     public static void ScanAndAnswer(int processId, List<string> answered, List<string> unknown)
@@ -89,19 +210,34 @@ public static class ExplodeDialogResponder
 
             var title = Text(h, GetWindowTextW);
             var statics = new List<string>();
-            IntPtr yesButton = IntPtr.Zero;
+            var buttons = new List<(IntPtr H, string Text)>();
             EnumChildWindows(h, (h2, _) =>
             {
                 var c2 = Text(h2, GetClassNameW);
                 var t2 = Text(h2, GetWindowTextW);
                 if (c2 == "Static" && !string.IsNullOrWhiteSpace(t2)) statics.Add(t2);
-                if (c2 == "Button" && t2.StartsWith("是", StringComparison.Ordinal)) yesButton = h2;
+                if (c2 == "Button") buttons.Add((h2, t2));
                 return true;
             }, IntPtr.Zero);
 
-            var decision = ExplodeDialogPolicy.Decide(title, statics);
+            IReadOnlyList<string> allowedDirs;
+            try { allowedDirs = SecurityDialogAllowedDirs() ?? Array.Empty<string>(); }
+            catch { allowedDirs = Array.Empty<string>(); }
+            var decision = ExplodeDialogPolicy.Decide(title, statics, allowedDirs);
             if (!decision.IsWhitelisted) { unknown.Add(decision.Reason); return true; }
-            if (yesButton == IntPtr.Zero) { unknown.Add($"白名单弹框无「是」按钮: {decision.Reason}"); return true; }
+
+            IntPtr targetButton = IntPtr.Zero;
+            var selector = ExplodeDialogPolicy.ButtonSelector(decision);
+            if (selector != null)
+            {
+                foreach (var b in buttons)
+                    if (selector(b.Text)) { targetButton = b.H; break; }
+            }
+            if (targetButton == IntPtr.Zero)
+            {
+                unknown.Add($"白名单弹框无可点按钮（{decision.ClickButtonText ?? "是"}）: {decision.Reason}");
+                return true;
+            }
 
             // 2027-01-02 真机实测（AutoCAD 2017 绘图次序警告框）：弹框非前台时仅 SetCursorPos+mouse_event 点击不生效
             // （光标已到「是」中心但框不消失）；置前台后再点即关闭。
@@ -112,7 +248,7 @@ public static class ExplodeDialogResponder
                 return true;
             }
             Thread.Sleep(60);
-            GetWindowRect(yesButton, out var r);
+            GetWindowRect(targetButton, out var r);
             SetCursorPos((r.L + r.R) / 2, (r.T + r.B) / 2);
             Thread.Sleep(150);
             mouse_event(0x0002, 0, 0, 0, IntPtr.Zero);   // LEFTDOWN

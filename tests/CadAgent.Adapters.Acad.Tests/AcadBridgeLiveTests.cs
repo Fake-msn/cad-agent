@@ -585,7 +585,7 @@ public class AcadBridgeLiveTests : IClassFixture<AcadNativeLiveFixture>, IDispos
 /// <summary>
 /// 桥真机守卫（Lazy 一次求值，类内各测试共享）：
 /// 桥 DLL 定位 → **ProgID 注册前置检查（不触 COM/不启动进程）** → 注册表面读 TRUSTEDPATHS
-/// （<c>AcadRuntime.ReadTrustedPathsFromRegistry(TArchProfileName)</c>，R17：**不建实例、不发 COM**；
+/// （<c>AcadRuntime.ReadTrustedPathsFromRegistry(CurrentTArchProfileName())</c>，R17：**不建实例、不发 COM**；
 /// 旧写法 <c>GetTrustedPaths()</c> 会 /p 拉起整实例、启动期 Quit 被忽略而留孤儿，已改）
 /// → 桥目录是否落在信任位置（TRUSTEDPATHS 含子目录，故祖先目录亦算信任）。
 /// 任何失败 → Skip 原因（附**只读** leftover acad PID 诊断；绝不强杀，人工清理）；绝不上抛失败；
@@ -620,13 +620,25 @@ internal static class BridgeLiveGuard
         // 真机根因（Fix round 4）：经 COM 读 TRUSTEDPATHS 必须先 /p 拉起整实例，而启动初始化期
         // Quit 被忽略 → 孤儿 acad.exe；守卫随后只会自跳过"残留进程"，真因被残留掩盖。
         // 注册表值即「选项→文件→信任位置」的持久化镜像（只读 REG_SZ），读它无需实例。
-        string? trusted = AcadRuntime.ReadTrustedPathsFromRegistry(AcadRuntime.TArchProfileName);
+        // B（复审 M4）：守卫与运行时同一口径——按当前版本×专业 env 解析 profile 与版本根。
+        string profile, productRoot;
+        try
+        {
+            profile = AcadRuntime.CurrentTArchProfileName();
+            productRoot = AcadRuntime.RegistryProductRootForProfile(profile) ?? AcadRuntime.RegistryProductRoot;
+        }
+        catch (Exception ex)
+        {
+            return new BridgeGuard(false,
+                $"天正版本/专业选择配置非法（{ex.Message}）——守卫不尝试 NETLOAD。" + LeftoverNote("预检前"), dll, null);
+        }
+        string? trusted = AcadRuntime.ReadTrustedPathsFromRegistry(profile);
         if (trusted == null)
         {
             // 注册表也无值：**不以启动实例为代价回退**（正是本轮要消除的根因），如实 Skip。
             return new BridgeGuard(false,
-                $"注册表未找到 TRUSTEDPATHS（HKCU\\{AcadRuntime.RegistryProductRoot}"
-                + $"\\ACAD-*\\Profiles\\{AcadRuntime.TArchProfileName}\\Variables）——"
+                $"注册表未找到 TRUSTEDPATHS（HKCU\\{productRoot}"
+                + $"\\ACAD-*\\Profiles\\{profile}\\Variables）——"
                 + "守卫不启动 AutoCAD 实例（启动期 Quit 会被忽略、留孤儿），故不尝试 NETLOAD。"
                 + LeftoverNote("预检前") + Guidance(dll), dll, null);
         }

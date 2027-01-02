@@ -93,4 +93,92 @@ public sealed partial class AcadRuntime
 
         return new ExplodeResult(true, false, answered, unknown, sw.Elapsed.TotalSeconds, "deadline");
     }
+
+    /// <summary>弹框看门狗降级/异常/未应答留痕缝（测试注入断言；默认无操作）。</summary>
+    internal static Action<string> DialogWatchdogAudit = _ => { };
+
+    /// <summary>
+    /// <b>C（2027-01-02）</b>：打开图纸期间的**白名单弹框应答看门狗**（与 <see cref="ExplodeAll"/> 同款机制）——
+    /// 2017 profile 打开含 TCH 对象的图时可能弹「安全性 - 未签名的可执行文件」并阻塞
+    /// <c>Documents.Open</c>；看门狗周期调用 <see cref="ExplodeDialogResponder.ScanAndAnswer"/>
+    /// （未知框绝不点击；安全框仅当路径在已配置天正 sys 目录时点「加载一次」）。
+    /// 仅在 STA 线程内调用；PID 不可得时退化为直接 Open（审计缝留痕，不静默）。
+    /// 复审 I1：<see cref="Open"/> 与 /p 路径（ReadNativeParams / ReadExplodeEvidence）共用本方法。
+    /// </summary>
+    private object? WithDialogWatchdog(object appObject, Func<object?> open)
+    {
+        // 形参用 object 静态绑定：dynamic 实参会令含 lambda 的调用变成动态分派（CS1977）。
+        dynamic app = appObject;
+        int pid = 0;
+        try
+        {
+            // 复审 I2：与 ExplodeAll 同款——HWND 读数遇忙窗拒调经 RetryBusy 有界重试。
+            int hwnd = RetryBusy(() => (int)app.HWND);
+            if (hwnd != 0)
+            {
+                GetWindowThreadProcessId(new IntPtr(hwnd), out uint p);
+                pid = (int)p;
+            }
+        }
+        catch { pid = 0; }
+        return RunOpenDialogWatchdog(pid, open);
+    }
+
+    /// <summary>
+    /// 看门狗核心（可单测）：pid≤0 → 退化为直接调用 open 并经 <see cref="DialogWatchdogAudit"/> 留痕；
+    /// 未知弹框累计到上限（5 次扫描）后不再扫描——上限计的是**扫描次数**（同一未知框每秒重复累加），
+    /// Open 无返回面，未知框=等人工；达上限后其后新出现的白名单框也不再应答（复审 M1 防无界增长）；
+    /// join 成功后经审计缝留痕：线程异常 / 未应答弹框 / 已应答弹框（首条）；join 超时只记一条降级、
+    /// 不读共享列表（复审 I2 + 修复轮复审残留 Minor）。
+    /// </summary>
+    internal static object? RunOpenDialogWatchdog(int pid, Func<object?> open)
+    {
+        if (pid <= 0)
+        {
+            Audit("弹框看门狗未启用：PID 不可得，退化为直接 Open");
+            return open();
+        }
+
+        var answered = new List<string>();
+        var unknown = new List<string>();
+        var stop = new ManualResetEventSlim(false);
+        Exception? watchError = null;
+        var watcher = new Thread(() =>
+        {
+            try
+            {
+                while (true)
+                {
+                    if (unknown.Count < 5)
+                        ExplodeDialogResponder.ScanAndAnswer(pid, answered, unknown);
+                    if (stop.IsSet || stop.Wait(TimeSpan.FromSeconds(1))) break;
+                }
+            }
+            catch (Exception ex) { watchError = ex; }
+        }) { IsBackground = true };
+        watcher.Start();
+        try { return open(); }
+        finally
+        {
+            stop.Set();
+            bool joined = watcher.Join(2000);
+            if (joined)
+            {
+                stop.Dispose();
+                if (watchError != null) Audit("弹框看门狗异常: " + watchError.Message);
+                else if (unknown.Count > 0) Audit("弹框看门狗遇到未应答弹框: " + unknown[0]);
+                else if (answered.Count > 0) Audit("弹框看门狗已应答弹框: " + answered[0]);
+            }
+            else
+            {
+                Audit("弹框看门狗未在 2s 内退出（不读共享列表，降级返回）");
+            }
+        }
+    }
+
+    private static void Audit(string message)
+    {
+        try { DialogWatchdogAudit(message); }
+        catch { /* 审计缝不得影响主流程 */ }
+    }
 }
