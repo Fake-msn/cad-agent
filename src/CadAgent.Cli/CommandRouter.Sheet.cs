@@ -2,9 +2,9 @@ namespace CadAgent.Cli;
 
 public static partial class CommandRouter
 {
-    // 用法文案（缺参/未知子命令守卫与 Usage 行同口径；--width 合法性由 View 校验，CLI 只透传）。
+    // 用法文案（缺参/未知子命令守卫与 Usage 行同口径；--width/--max-pixels 合法性由 View 校验，CLI 只透传）。
     private const string SheetExportUsage =
-        "用法: cadagent sheet export --drawing <图纸> --out <输出目录> [--width <像素宽>] [--project <项目目录>]";
+        "用法: cadagent sheet export --drawing <图纸> --out <输出目录> [--width <像素宽>] [--max-pixels <像素数>] [--project <项目目录>]";
 
     /// <summary>
     /// 测试缝：G6-1① sheet export 出图版 relay（生产 null → 拉起 View dll 进程
@@ -13,13 +13,13 @@ public static partial class CommandRouter
     internal static Func<string[], (int Code, string Stdout, string Stderr)>? SheetExportRunnerForTests;
 
     /// <summary>
-    /// G6-1①：`sheet export --drawing <file> --out <dir> [--width <px>] [--project <dir>]`。
+    /// G6-1①：`sheet export --drawing <file> --out <dir> [--width <px>] [--max-pixels <px数>] [--project <dir>]`。
     /// 幅面规划/渲染/JSON 全在 View 进程（SheetExportMode.Run）；CLI 只做参数守卫 + relay：
     /// ① 缺子命令/非 export/缺 --drawing/--out → 用法 + exit 1（不拉起进程）；
     /// ② --drawing/--out 用 GetOption + 显式用法守卫（不用会抛 ArgumentException 的 RequireOption）；
     /// ③ --project 写死为 agentDir 的父目录全路径（C5；VisionScanRelay/RelateExtract 先例）；
-    /// ④ --width 只透传，合法性由 View 校验（M2）；
-    /// ⑤ View 退出码透传：非 0 → stderr 转发 + 原样返回 Code；0 → stdout 原样写回。
+    /// ④ --width/--max-pixels 只透传（有则原样传，不改写不校验），合法性由 View 校验（M2）；
+    /// ⑤ View 退出码透传（含 2=有跳过、部分成功）：非 0 → stderr 转发 + 原样返回 Code；0 → stdout 原样写回。
     /// </summary>
     private static int Sheet(string[] args, string[] positional, string agentDir, string session,
         TextWriter stdout, TextWriter stderr)
@@ -36,13 +36,14 @@ public static partial class CommandRouter
             stderr.WriteLine(SheetExportUsage);
             return 1;
         }
-        // C5：--project 传 agentDir 的父目录（= 项目根全路径），--width 缺省不传（View 取 DefaultWidthPx）。
+        // C5：--project 传 agentDir 的父目录（= 项目根全路径），--width/--max-pixels 缺省不传（View 取默认）。
         var gargs = new List<string>
         {
             "--sheet-export", "--drawing", drawing, "--out", outDir,
             "--project", Path.GetDirectoryName(Path.GetFullPath(agentDir))!,
         };
         if (GetOption(args, "--width") is { Length: > 0 } width) { gargs.Add("--width"); gargs.Add(width); }
+        if (GetOption(args, "--max-pixels") is { Length: > 0 } maxPixels) { gargs.Add("--max-pixels"); gargs.Add(maxPixels); }
         var (code, outText, errText) = RunSheetExport(gargs.ToArray());
         if (code != 0)
         {

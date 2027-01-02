@@ -18,7 +18,13 @@ namespace CadAgent.View;
 /// ③ 单幅面渲染失败（异常，含布局幅面缺视口）→ 整批中止：异常上抛至 Run 统一 catch → stderr + exit 1，
 ///   已写文件保留（不清理、不静默跳过续产半成品）；
 /// ④ stdout JSON：camelCase + 中文不转义（JavaScriptEncoder.UnsafeRelaxedJsonEscaping），消费方按字面读文件名；
-/// ⑤ 异常兜底：stderr + exit 1，不崩进程栈，也不静默返回 0。
+///   始终含 `skipped` 字段（`[{sheetId,name,reason}]`，无跳过则 `[]`）；
+/// ⑤ 跳过必须报出（不得静默）：退化/超预算幅面进 skipped（原因带数字依据）+ stderr 每幅面一行
+///   `跳过幅面 {sheetId}（{name}）：{reason}` + 汇总一行 `共跳过 N 个幅面（详见 skipped）`；退出码 2=有跳过
+///   （部分成功，已导出文件保留写出；全部跳过同样 2：sheets 空、skipped 非空）；
+/// ⑥ 像素预算：单张导出图 W×H ≤ max-pixels（默认 64,000,000 px ≈ RGBA 位图 256 MiB，编码/绘制期间可能同时
+///   存在 1–2 份、峰值约 512 MiB；`--max-pixels` 可覆盖）；不存在魔数高度上限；
+/// ⑦ 异常兜底：stderr + exit 1，不崩进程栈，也不静默返回 0。
 /// </summary>
 internal static class SheetExportMode
 {
@@ -32,8 +38,12 @@ internal static class SheetExportMode
     /// <summary>单幅面出图条目（camelCase 策略产出 sheetId/file/width/height 字段名）。</summary>
     private sealed record SheetExportItem(string SheetId, string File, int Width, int Height);
 
+    /// <summary>被跳过幅面条目（camelCase 策略产出 sheetId/name/reason 字段名）。</summary>
+    private sealed record SheetExportSkipItem(string SheetId, string Name, string Reason);
+
     /// <summary>
-    /// 入口：exit 0=全部幅面出图完成（stdout 输出结果 JSON）；exit 1=用法/--width 非法/渲染异常。
+    /// 入口：exit 0=全部幅面出图完成（stdout 输出结果 JSON）；exit 2=有跳过（部分成功，已导出文件已写出）；
+    /// exit 1=用法/--width/--max-pixels 非法/渲染异常。
     /// providerOverride/sessionOverride 仅测试注入（fake 不渲染、不触 Avalonia 平台）。
     /// renderOptions（I4，VisionScanMode/VisionGraphicMode 同口径）：生产入口传 env CADAGENT_RENDER_CONFIG
     /// 载入结果；null → RenderOptions.Default（默认零变化）。
@@ -46,7 +56,7 @@ internal static class SheetExportMode
         string? outDir = GetOption(args, "--out");
         if (drawing is null || outDir is null)
         {
-            stderr.WriteLine("用法: CadAgent.View --sheet-export --drawing <file> --out <dir> [--project <dir>] [--width <像素宽>]");
+            stderr.WriteLine("用法: CadAgent.View --sheet-export --drawing <file> --out <dir> [--project <dir>] [--width <像素宽>] [--max-pixels <像素数>]");
             return 1;
         }
         // M1：--width 合法性由本入口校验（CLI 只透传）；用法错误先于一切副作用（不建目录不加载会话）。
@@ -61,6 +71,18 @@ internal static class SheetExportMode
                 return 1;
             }
         }
+        // --max-pixels 同口径：正整数，不合法 → 用法 + 1（先于一切副作用）。
+        long maxPixels = SheetExportPlanner.DefaultMaxPixels;
+        string? maxPixelsRaw = GetOption(args, "--max-pixels");
+        if (maxPixelsRaw is not null)
+        {
+            if (!long.TryParse(maxPixelsRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out maxPixels)
+                || maxPixels < 1)
+            {
+                stderr.WriteLine($"用法: --max-pixels 须为正整数（收到: {maxPixelsRaw}）");
+                return 1;
+            }
+        }
         string project = GetOption(args, "--project") ?? Directory.GetCurrentDirectory();
         try
         {
@@ -70,7 +92,7 @@ internal static class SheetExportMode
                 persisted: null, trustEmptySource: false,
                 persistedTch: TchOverlayStore.Load(project, drawing));
             IRenderSnapshot provider = providerOverride ?? new RenderSnapshotProvider(session, renderOptions);
-            return RunWithSheets(session.Sheets, outDir, width, provider, stdout);
+            return RunWithSheets(session.Sheets, outDir, width, provider, stdout, stderr, maxPixels);
         }
         catch (Exception ex)
         {
@@ -82,26 +104,36 @@ internal static class SheetExportMode
 
     /// <summary>
     /// 出图主体（I8：测试直测本方法，不造 DXF 图框夹具——普通 DXF 只得默认幅面 S0）：
-    /// Plan → 逐幅面 RenderPng → 写 PNG → stdout JSON。
+    /// Plan → 逐幅面 RenderPng → 写 PNG → stdout JSON（含 skipped）。
     /// 异常（含单幅面渲染失败）不在此吞——上抛至调用方中止整批（已写文件保留），不静默跳过续跑。
-    /// 显式契约：无幅面（sheets 为空或全部被 Plan 跳过）时 ok=true、stdout 输出空 `sheets:[]`、返回 0（exit 0），
-    /// 不视为错误（与「退化/超高幅面静默跳过不产出」裁定一致）。
+    /// 退出码：0=全部导出；2=有跳过（部分成功，已导出文件写出；全部跳过亦为 2：sheets 空、skipped 非空）。
+    /// 跳过必须可观察：进 stdout skipped（带数字依据）+ stderr 每幅面一行 + 汇总一行，不静默丢弃。
     /// </summary>
     internal static int RunWithSheets(IReadOnlyList<SheetRecord> sheets, string outDir, int widthPx,
-        IRenderSnapshot provider, TextWriter stdout)
+        IRenderSnapshot provider, TextWriter stdout, TextWriter stderr,
+        long maxPixels = SheetExportPlanner.DefaultMaxPixels)
     {
-        IReadOnlyList<SheetExportTarget> targets = SheetExportPlanner.Plan(sheets, widthPx);
+        SheetExportPlan plan = SheetExportPlanner.Plan(sheets, widthPx, maxPixels);
+        // 跳过先报出（stderr）：即使后续渲染异常中止整批，跳过也已留痕。
+        var skippedItems = new List<SheetExportSkipItem>(plan.Skipped.Count);
+        foreach (SheetExportSkip s in plan.Skipped)
+        {
+            skippedItems.Add(new SheetExportSkipItem(s.SheetId, s.Name, s.Reason));
+            stderr.WriteLine($"跳过幅面 {s.SheetId}（{s.Name}）：{s.Reason}");
+        }
+        if (skippedItems.Count > 0)
+            stderr.WriteLine($"共跳过 {skippedItems.Count} 个幅面（详见 skipped）");
         Directory.CreateDirectory(outDir);
-        var items = new List<SheetExportItem>(targets.Count);
-        foreach (SheetExportTarget t in targets)
+        var items = new List<SheetExportItem>(plan.Targets.Count);
+        foreach (SheetExportTarget t in plan.Targets)
         {
             // I3：原样透传幅面 FrameBounds（不重算不舍入）——否则 CropToFrame 判等失败。
             byte[] png = provider.RenderPng(t.SheetId, (t.MinX, t.MinY, t.MaxX, t.MaxY), t.WidthPx, t.HeightPx);
             File.WriteAllBytes(Path.Combine(outDir, t.FileName), png);
             items.Add(new SheetExportItem(t.SheetId, t.FileName, t.WidthPx, t.HeightPx));
         }
-        stdout.WriteLine(JsonSerializer.Serialize(new { outDir, sheets = items }, JsonOpts));
-        return 0;
+        stdout.WriteLine(JsonSerializer.Serialize(new { outDir, sheets = items, skipped = skippedItems }, JsonOpts));
+        return skippedItems.Count > 0 ? 2 : 0;
     }
 
     private static string? GetOption(string[] args, string name)

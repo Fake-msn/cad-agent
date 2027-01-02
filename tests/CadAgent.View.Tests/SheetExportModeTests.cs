@@ -82,7 +82,7 @@ public class SheetExportModeTests : IDisposable
         string outDir = Path.Combine(_root, "out");
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        int code = SheetExportMode.RunWithSheets(sheets, outDir, 2400, provider, stdout);
+        int code = SheetExportMode.RunWithSheets(sheets, outDir, 2400, provider, stdout, stderr);
         Assert.Equal(0, code);
         Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, File.ReadAllBytes(Path.Combine(outDir, "建施-01.png")));
         var call = Assert.Single(provider.Calls);
@@ -95,6 +95,8 @@ public class SheetExportModeTests : IDisposable
         Assert.Contains("\"file\":\"建施-01.png\"", json);
         Assert.Contains("\"width\":2400", json);
         Assert.Contains("\"height\":1800", json);
+        // 无跳过：skipped 字段始终存在且为空数组；stderr 无跳过行。
+        Assert.Contains("\"skipped\":[]", json);
         Assert.Equal("", stderr.ToString());
     }
 
@@ -158,8 +160,9 @@ public class SheetExportModeTests : IDisposable
         string outDir = Path.Combine(_root, "abort");
         var provider = new ThrowingProvider(failAtCall: 2);
         var stdout = new StringWriter();
+        var stderr = new StringWriter();
         var ex = Assert.Throws<InvalidOperationException>(
-            () => SheetExportMode.RunWithSheets(sheets, outDir, 2400, provider, stdout));
+            () => SheetExportMode.RunWithSheets(sheets, outDir, 2400, provider, stdout, stderr));
         Assert.Contains("S2", ex.Message);
         // 整批中止（不续跑 S3），已写文件保留（不清理不静默跳过），不打印半成品 JSON。
         Assert.Equal(new[] { "S1", "S2" }, provider.Calls.ToArray());
@@ -204,6 +207,112 @@ public class SheetExportModeTests : IDisposable
         Assert.True(File.Exists(Path.Combine(outDir, "(单幅面).png")));
         Assert.Contains("\"sheetId\":\"S0\"", stdout.ToString());
         Assert.Contains("\"file\":\"(单幅面).png\"", stdout.ToString());
+        Assert.Contains("\"skipped\":[]", stdout.ToString());
         Assert.Equal("", stderr.ToString());
+    }
+
+    [Fact]
+    public void RunWithSheets_PartialSkip_Returns2_WithSkippedJsonAndStderrLines()
+    {
+        var sheets = new[]
+        {
+            Sheet("S1", "退化", null, 0, 100),
+            Sheet("S2", "正常", "建施-02", 400, 300),
+        };
+        string outDir = Path.Combine(_root, "partial");
+        var provider = new FakeProvider();
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        int code = SheetExportMode.RunWithSheets(sheets, outDir, 2400, provider, stdout, stderr);
+        // 部分成功：文件已写出但有跳过 → exit 2。
+        Assert.Equal(2, code);
+        Assert.Equal("S2", Assert.Single(provider.Calls).sheetId);
+        Assert.True(File.Exists(Path.Combine(outDir, "建施-02.png")));
+        string json = stdout.ToString();
+        Assert.Contains("\"file\":\"建施-02.png\"", json);
+        Assert.Contains("\"skipped\":[", json);
+        Assert.Contains("\"sheetId\":\"S1\"", json);
+        Assert.Contains("\"name\":\"退化\"", json);
+        Assert.Contains("幅面边界退化（宽 0 × 高 100 非正或非有限）", json);
+        string err = stderr.ToString();
+        Assert.Contains("跳过幅面 S1（退化）：幅面边界退化（宽 0 × 高 100 非正或非有限）", err);
+        Assert.Contains("共跳过 1 个幅面（详见 skipped）", err);
+    }
+
+    [Fact]
+    public void RunWithSheets_AllSkipped_Returns2_WithNonEmptySkippedAndEmptySheets()
+    {
+        var sheets = new[]
+        {
+            Sheet("S1", "退化1", null, 0, 100),
+            Sheet("S2", "退化2", null, 100, 0),
+        };
+        string outDir = Path.Combine(_root, "all-skip");
+        var provider = new FakeProvider();
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        int code = SheetExportMode.RunWithSheets(sheets, outDir, 100, provider, stdout, stderr);
+        Assert.Equal(2, code);
+        Assert.Empty(provider.Calls);
+        string json = stdout.ToString();
+        Assert.Contains("\"sheets\":[]", json);
+        Assert.Contains("\"skipped\":[", json);
+        Assert.Contains("\"sheetId\":\"S1\"", json);
+        Assert.Contains("\"sheetId\":\"S2\"", json);
+        Assert.Contains("共跳过 2 个幅面（详见 skipped）", stderr.ToString());
+        if (Directory.Exists(outDir)) Assert.Empty(Directory.GetFiles(outDir));
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("abc")]
+    [InlineData("1.5")]
+    public void Run_InvalidMaxPixels_ReturnsUsageError(string raw)
+    {
+        string outDir = Path.Combine(_root, "max-pixels-invalid");
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        int code = SheetExportMode.Run(
+            new[] { "--sheet-export", "--drawing", "x.dxf", "--out", outDir, "--max-pixels", raw }, stdout, stderr);
+        Assert.Equal(1, code);
+        Assert.Contains("--max-pixels", stderr.ToString());
+        Assert.Equal("", stdout.ToString());
+        Assert.False(Directory.Exists(outDir));
+    }
+
+    [Fact]
+    public void Run_MaxPixels_BoundaryAllowedReturns0_OneOverReturns2()
+    {
+        // 空实体 DXF → S0 退化回退 bounds (0,0,1,1)；--width 100 → heightPx=100、pixels=100*100=10000。
+        string drawing = WriteDxf(withLine: false);
+
+        // pixels == maxPixels：允许（exit 0，skipped 空）。
+        var p1 = new FakeProvider();
+        var o1 = new StringWriter();
+        var e1 = new StringWriter();
+        int c1 = SheetExportMode.Run(
+            new[] { "--sheet-export", "--drawing", drawing, "--out", Path.Combine(_root, "mp-ok"), "--project", _root,
+                    "--width", "100", "--max-pixels", "10000" },
+            o1, e1, p1);
+        Assert.Equal(0, c1);
+        Assert.Single(p1.Calls);
+        Assert.Contains("\"skipped\":[]", o1.ToString());
+        Assert.Equal("", e1.ToString());
+
+        // pixels == maxPixels + 1：跳过（exit 2），不渲染，stderr 报出原因与汇总。
+        var p2 = new FakeProvider();
+        var o2 = new StringWriter();
+        var e2 = new StringWriter();
+        int c2 = SheetExportMode.Run(
+            new[] { "--sheet-export", "--drawing", drawing, "--out", Path.Combine(_root, "mp-over"), "--project", _root,
+                    "--width", "100", "--max-pixels", "9999" },
+            o2, e2, p2);
+        Assert.Equal(2, c2);
+        Assert.Empty(p2.Calls);
+        Assert.Contains("\"skipped\":[", o2.ToString());
+        Assert.Contains("max-pixels 9999", o2.ToString());
+        Assert.Contains("跳过幅面 S0", e2.ToString());
+        Assert.Contains("共跳过 1 个幅面（详见 skipped）", e2.ToString());
     }
 }

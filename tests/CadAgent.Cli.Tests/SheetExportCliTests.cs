@@ -131,6 +131,67 @@ public class SheetExportCliTests : IDisposable
             Assert.Equal(0, rc);
             Assert.NotNull(seen);
             Assert.DoesNotContain("--width", seen!);
+            Assert.DoesNotContain("--max-pixels", seen!);
+        }
+        finally { CommandRouter.SheetExportRunnerForTests = null; }
+    }
+
+    /// <summary>--max-pixels 有则原样透传给 View（合法性由 View 校验；非法值也只透传）。</summary>
+    [Fact]
+    public void SheetExport_PassesThroughMaxPixels()
+    {
+        string[]? seen = null;
+        CommandRouter.SheetExportRunnerForTests = gargs =>
+        {
+            seen = gargs;
+            return (0, "{\"sheets\":[],\"skipped\":[]}", "");
+        };
+        try
+        {
+            foreach (string value in new[] { "10000", "abc" })
+            {
+                var sw = new StringWriter();
+                var ew = new StringWriter();
+                int rc = CommandRouter.Run(
+                    new[]
+                    {
+                        "sheet", "export",
+                        "--drawing", Path.Combine(_dir, "a.dwg"),
+                        "--out", Path.Combine(_dir, "out"),
+                        "--project", _dir,
+                        "--max-pixels", value,
+                    }, sw, ew);
+                Assert.Equal(0, rc);
+                Assert.NotNull(seen);
+                Assert.Equal(value, ValueAfter(seen!, "--max-pixels"));
+            }
+        }
+        finally { CommandRouter.SheetExportRunnerForTests = null; }
+    }
+
+    /// <summary>View 返回 2（有跳过，部分成功）：退出码原样透传（含 2）+ runner stderr 转发。</summary>
+    [Fact]
+    public void SheetExport_PropagatesExit2_WithSkippedStderr()
+    {
+        CommandRouter.SheetExportRunnerForTests = _ =>
+            (2,
+             "{\"sheets\":[],\"skipped\":[{\"sheetId\":\"S1\",\"name\":\"退化\",\"reason\":\"幅面边界退化（宽 0 × 高 100 非正或非有限）\"}]}",
+             "跳过幅面 S1（退化）：幅面边界退化（宽 0 × 高 100 非正或非有限）\n共跳过 1 个幅面（详见 skipped）");
+        try
+        {
+            var sw = new StringWriter();
+            var ew = new StringWriter();
+            int rc = CommandRouter.Run(
+                new[]
+                {
+                    "sheet", "export",
+                    "--drawing", Path.Combine(_dir, "a.dwg"),
+                    "--out", Path.Combine(_dir, "out"),
+                    "--project", _dir,
+                }, sw, ew);
+            Assert.Equal(2, rc);
+            Assert.Contains("跳过幅面 S1", ew.ToString());
+            Assert.Contains("共跳过 1 个幅面", ew.ToString());
         }
         finally { CommandRouter.SheetExportRunnerForTests = null; }
     }
