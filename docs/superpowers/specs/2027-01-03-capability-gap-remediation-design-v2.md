@@ -63,8 +63,8 @@
 
 | 编号 | 现状行为 | 触发条件 | 影响 | 静默 | 严重度 | 不做的后果 | 整改建议/前置 |
 |---|---|---|---|---|---|---|---|
-| **G6-1** | 无批量拆分导出命令；`SheetTiler` 只是读图瓦片；`export` 导出源为 working DXF（已丢 TCH 对象）→ 直接接线会放行静默丢失 | 用户要按图框批量导出单图 | 产品缺口：不能一键拆图；DWG 级拆分还会丢 TCH | 否（缺功能，不误报） | **高**（用户点名） | 拆图仍需手工 | ① 先做「出图版」拆分（PDF/图片单页，复用渲染管线，低风险）；② DWG 级拆分待写回 P4（布局视口/实体重归属）后基于源 DWG 读+写回做。验收：拆出 N 页与图框一一对应；② TCH 守恒过门禁①②③ |
-| **G1-2** | View 渲染对 `<2` 点折线跳过（`TchRenderItems` `poly.Points.Count < 2`）→ 1 点锚点类（PIPEFITTING/valve/flange/EQUIPMENT/BLOCK_INSERT）不显示符号 | 打开含这些类的图 | 视觉缺符号（锚点/文本已入场景，不误报） | 否 | **中** | 图纸显示不全，用户可能误以为未解析 | 中期与 G6-3（符号模板/块几何）合并做符号化渲染；前置：符号几何来源确认 |
+| **G6-1** | **部分闭合（2027-01-03 第一批）**：①「出图版」拆分已落地（PNG 单页：Core `SheetExportPlanner` → View `SheetExportMode --sheet-export` → CLI `sheet export`，带测试）；② DWG 级拆分仍开放（依赖写回 P4）。整改前现状：无批量拆分导出命令；`SheetTiler` 只是读图瓦片；`export` 导出源为 working DXF（已丢 TCH 对象）→ 直接接线会放行静默丢失 | 用户要按图框批量导出单图 | 产品缺口：不能一键拆图；DWG 级拆分还会丢 TCH | 否（缺功能，不误报） | **高**（用户点名） | 拆图仍需手工 | ① 已于 2027-01-03 落地「出图版」拆分（PNG 单页，复用渲染管线）；② DWG 级拆分待写回 P4（布局视口/实体重归属）后基于源 DWG 读+写回做。验收：拆出 N 页与图框一一对应；② TCH 守恒过门禁①②③ |
+| **G1-2** | **部分闭合（2027-01-03 第一批）**：1 点锚点类改为渲染**定位标记**（×，半幅 `AnchorMarkerHalfSize = 100.0` 模型单位；非真实符号几何；不同单位/缩放图纸视觉大小不同——披露）；与 G6-3 的符号化仍开放。整改前现状：View 渲染对 `<2` 点折线跳过（`TchRenderItems` `poly.Points.Count < 2`）→ 1 点锚点类（PIPEFITTING/valve/flange/EQUIPMENT/BLOCK_INSERT）不显示符号 | 打开含这些类的图 | 视觉缺符号（锚点/文本已入场景，不误报） | 否 | **中** | 图纸显示不全，用户可能误以为未解析 | 定位标记已落地（非真实符号几何）；与 G6-3（符号模板/块几何）合并做符号化渲染仍开放；前置：符号几何来源确认 |
 | **G1-6** | 等长写回仅覆盖 `TCH_DIMENSION2`（首期字段） | 用户要改其它类的字段 | 可改写范围有限 | 否（写前闸/计划校验会拒绝非 Dim2） | **中**（按需） | 只能改尺寸明文 | 写回 P2 起按类扩展（各自独立 spec） |
 | **G2-2** | Cli/Vision 模块未做缩放依赖评估 | 非 1 图纸单位图纸走这些模块 | 未证明有风险 | 未知 | **低** | 可能有未发现的绝对容差误判 | grep 清单化 + 逐项标注判定（小切片） |
 | **G3-3** | 对象层字段指纹仅 `DimensionAssociation` | 其它写侧对象类字段有损 | 其它类字段级保真未验证（存在性仍对账） | 部分（门禁只按名称/句柄） | **低** | 字段级损失只能靠人工发现 | 每次启用新对象类时复用 `fieldFingerprint` 扩展点 |
@@ -105,8 +105,8 @@ G1-1（PR#74 → main 37 类）、G2-1（`2026-12-31-tolerance-audit-design.md` 
 
 | 批次 | 条目 | 理由 | 前置 / 风险 |
 |---|---|---|---|
-| **第一批（建议现在做）** | G6-1 ①「出图版」拆分导出（PDF/图片单页） | 用户点名的高缺口；只复用现有渲染/瓦片，不碰 DWG 写回 | 低风险；验收=拆出 N 页与图框一一对应；需 CLI/入口设计 |
-| **第一批** | G1-2 1 点锚点类符号渲染（与 G6-3 模板/块几何结合） | 视觉缺符号（中），且已有符号指纹/块几何基础 | 需确认符号几何来源（块定义 / 图例模板）；渲染计数同步测试 |
+| **第一批（建议现在做）** — 已落地（2027-01-03，部分闭合：见 §3.1） | G6-1 ①「出图版」拆分导出（PDF/图片单页） | 用户点名的高缺口；只复用现有渲染/瓦片，不碰 DWG 写回 | 低风险；验收=拆出 N 页与图框一一对应；需 CLI/入口设计 |
+| **第一批** — 已落地（2027-01-03，部分闭合：见 §3.1） | G1-2 1 点锚点类符号渲染（与 G6-3 模板/块几何结合） | 视觉缺符号（中），且已有符号指纹/块几何基础 | 需确认符号几何来源（块定义 / 图例模板）；渲染计数同步测试 |
 | **第二批（按需）** | G2-2 容差盘点；G3-3 指纹扩展；G3-4 抽样上限；G3-9 枚举兜底 | 低成本/低风险；触发条件明确时再做 | 小切片，各自加测试 |
 | **第三批（依赖 / 授权）** | G6-1 ② DWG 级拆分导出（依赖写回 P4）；G1-6 + G3-12 写回扩展；G5-1 SHX | 大/高风险或需新的真机验证 | 各自独立 spec；SHX 取码红线=v11.7.0 |
 | **不做 / 停止** | G3-7、G6-4、G1-4、G2-1 | 已定案不做或已审结不改 | 不得后续悄悄翻案；需要翻案则先改本表 |
@@ -128,4 +128,5 @@ G1-1（PR#74 → main 37 类）、G2-1（`2026-12-31-tolerance-audit-design.md` 
 - dim_audit：`docs/superpowers/specs/2026-12-24-dim-audit-design.md`
 - 字体：`src/CadAgent.Cli/DeepReadPreflight.cs`、`outputs/maiyulao-cad-v1170-MIT-取码清单.md`
 - 图框/图签/符号/OCR：`src/CadAgent.Data/Vision/SheetTiler.cs`、`src/CadAgent.Data/Sheets/SheetRegistryBuilder.cs`、`src/CadAgent.Data/ArchInfo/LegendAccountingExtractor.cs`、`src/CadAgent.Data/Semantic/BlockSymbolMatcher.cs`、`src/CadAgent.Data/Semantic/SymbolTakeoff.cs`、`src/CadAgent.Data/ArchInfo/TitleBlockExtractor.cs`
+- 出图版拆分（G6-1①，2027-01-03 第一批）：`src/CadAgent.Core/SheetExportPlanner.cs`、`src/CadAgent.View/SheetExportMode.cs`、`src/CadAgent.Cli/CommandRouter.Sheet.cs`
 - 门禁/PR：#74 `befbf91`、#75 `9825cfd`、#76 `8925196`、#77 `ec2bca4`、#78 `4300288`、#79 `ac8fc2e`（origin/main）
