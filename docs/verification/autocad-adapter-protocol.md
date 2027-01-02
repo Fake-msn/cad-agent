@@ -109,3 +109,34 @@
     否则 EXPLODE 前弹「安全性 - 未签名的可执行文件」）；EXPLODE 期间白名单「绘图次序」警告框由
     `AcadRuntime.ExplodeAll` 的后台看门狗应答（`SetForegroundWindow` 后点击）。
 - 未实测版本（含 2024-2026）不在此条目，export gating 照旧警示。
+
+## 更正注记（2027-01-02，追加式）：B/C 真机验证（/p TArch20V10 + 安全弹框自动应答）
+
+- B 真机（AutoCAD 2017，`CADAGENT_TARCH_VERSION=V10`、`CADAGENT_TARCH_DISCIPLINE=arch` → `/p TArch20V10`）：
+  - `semantic scan --drawing <s3 副本> --native`：`nativeRead=2750 / nativeClassified=1655 / nativeReadFailed=0`，exit 0，前后 acad=0。
+  - s1 标本首跑失败：`Item has already been added. Key in dictionary: 'LINEWEIGHT'`（栈：
+    `Microsoft.CSharp.RuntimeBinder.ComInterop.IDispatchComObject.EnsureScanDefinedMethods` ←
+    `AcadRuntime.ReadModelSpaceEntities` 的 `(string)entity.Handle` dynamic 访问）——该 TDb 实体 IDispatch 类型信息含
+    重名成员，dynamic 绑定器全量成员扫描抛 ArgumentException。修复：读参路径实体成员统一按名 `InvokeMember`
+    （`ReadComStringProperty` / HandleReader / ObjectNameReader / LayerReader / ParamReader / BboxReader），绕开 dynamic 绑定器；
+    s1 修复后 `nativeRead=2177 / nativeClassified=1372 / nativeReadFailed=0`，exit 0，前后 acad=0。
+- C 真机（安全弹框主机实测）：
+  - 弹框形态：标题「安全性 - 未签名的可执行文件」，按钮「始终加载 / 加载一次 / 不加载」；正文（名称 tch_kernal.arx /
+    位置 c:\tangent\TArchT20V10\sys21x64 / 发布者 / 日期）在 **DirectUIHWND** 内——`EnumChildWindows+GetWindowTextW`
+    读不到 Static 文本；MSAA `AccessibleObjectFromWindow` 实测 childCount=1 读不到；**UI Automation** 可读
+    （`UiaTextReader` 最小 COM 互操作：`CUIAutomation` ElementFromHandle/FindAll/CurrentName）。
+  - 出现时机：非受信 profile 在 AutoCAD **启动阶段**（ARX 启动加载）即弹框，阻塞 COM 激活 / `/p` ROT 附着——
+    早于 `Documents.Open`。看门狗覆盖三段：`EnsureApp` 激活/就绪等待（PID 未知按 acad 进程名匹配）、
+    `EnsureAppTArch` 启动/附着/Gate1（按已启动 PID）、`Open`/`/p` 的 `Documents.Open`。
+  - 证据（2027-01-02 11:12Z，默认 profile TRUSTEDPATHS 临时置 `;` 后还原）：`archinfo extract` s1 rc=0；
+    采样器：安全弹框 11:12:42.948 出现 → 11:12:43.959 GONE（第二个 11:12:44.160 → 45.167 GONE），
+    绘图次序警告 11:12:48.991 → 11:12:50.808 GONE；前后 acad=0；注册表逐字还原。
+  - `/p TArch20V10` 去信任场景：启动期安全弹框 0.4s 被点掉（11:15:14.685 → 15.090），随后出现「图形修复」未知弹框
+    （按钮仅「关闭」）不在白名单 → 看门狗不点、ROT 附着超时 105s 后 `--native` 降级为 0（fail-closed）。
+  - 首次 C4 长跑（11:03）出现看门狗停扫：启动期看门狗曾在瞬时失败（置前台失败/文本未就绪）下累计 unknown 到
+    上限后停止；已改为按原因去重、不停扫、单轮异常不杀线程。
+  - 第四类白名单（2027-01-02，用户标注）：AutoCAD「图形修复」弹框（标题含「图形修复」，仅「关闭(&C)」按钮）——
+    为上次异常/强制结束遗留的只读恢复列表（测试/自启实例不需要保存恢复态）→ 自动点「关闭」。
+    真机复跑去信任 `/p TArch20V10`：此前被「图形修复」阻塞（11:15:16.699 出现、至 ROT 超时）本轮未再现该框；
+    改为连续应答约 30 个「安全性」弹框后出现 1 个**无正文文本**的安全弹框（UIA 树仅按钮/SysLink，无 Text——`c7-diag.txt`），
+    策略因路径不可判定不点击（fail-closed），105s ROT 超时后 `--native` 降级 0，acad 已清、注册表已还原。
