@@ -126,9 +126,9 @@ public class AcadReadNativeParamsTests : IDisposable
     /// default 缝之外的注入缝读取，故这里仅承载 Handle 与测试侧标识。</summary>
     public sealed class FakeNativeEntity
     {
-        public FakeNativeEntity(string handle, string objectName)
+        public FakeNativeEntity(string? handle, string objectName)
         { Handle = handle; ObjectNameForTest = objectName; }
-        public string Handle { get; }
+        public string? Handle { get; }
         public string ObjectNameForTest { get; }
     }
 
@@ -392,5 +392,43 @@ public class AcadReadNativeParamsTests : IDisposable
             AcadRuntime.StartupRetryAttempts = _origAttempts;
             AcadRuntime.StartupRetryDelay = _origDelay;
         }
+    }
+
+    public sealed class NullPropertyEntity
+    {
+        public string? Height => null;
+    }
+
+    [Fact]
+    public void ReadComStringProperty_NullPropertyValue_ReturnsNull()
+    {
+        Assert.Null(AcadRuntime.ReadComStringProperty(new NullPropertyEntity(), "Height"));
+    }
+
+    [Fact]
+    public void ReadComStringProperty_OtherComError_PropagatesWithChain()
+    {
+        // 复审 M-2：非 UNKNOWNNAME 的 COM 错误（0x80020005 类型不匹配）不得被吞成 null。
+        var ex = Assert.ThrowsAny<Exception>(() => AcadRuntime.ReadComStringProperty(
+            new ThrowingPropertyEntity(unchecked((int)0x80020005)), "Height"));
+        AssertChainContainsHResult(ex, unchecked((int)0x80020005));
+    }
+
+    [Fact]
+    public void ReadNativeParams_NullHandle_ThrowsCadRuntimeException()
+    {
+        // 复审 I-2：Handle 缺失/为空 → 响亮拒绝（不得静默成空串登记失真）。
+        var calls = new List<string>();
+        var ms = new FakeNativeModelSpace(new FakeNativeEntity(null, "TDbWall"));
+        var doc = new FakeNativeDoc(ms, calls);
+        var app = new FakeNativeApp(doc, calls);
+        AcadRuntime.ProcessLauncher = p => new Process();
+        AcadAttach.ActiveObjectResolver = _ => app;
+
+        using var rt = new AcadRuntime();
+        var ex = Assert.Throws<CadRuntimeException>(() => rt.ReadNativeParams("x.dwg"));
+
+        Assert.Contains("实体句柄不可读", ex.Message);
+        Assert.True(doc.Closed);   // 失败路径自开自关（既有口径保持）
     }
 }

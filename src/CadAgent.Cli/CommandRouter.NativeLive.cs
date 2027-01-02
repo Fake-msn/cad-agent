@@ -100,6 +100,15 @@ namespace CadAgent.Cli;
 /// </summary>
 public static partial class CommandRouter
 {
+    /// <summary>
+    /// native-live 失败审计 `liveOutExists` / 阶段文案的判据（复审 I-3 抽为可单测纯函数）：
+    /// 文件存在 ∧ LastWriteTimeUtc ≥ 会话起点 − 2s 容差（Windows 文件时间戳落盘刷新可能滞后于写入时刻，
+    /// 全量门禁下实测偶发早于会话起点；容差窗口内「上一轮残留」可能被误判为本轮交付——仅影响失败文案与
+    /// 审计字段，不影响准入/交付决策；M4 的 -1h 残留仍被排除）。
+    /// </summary>
+    internal static bool IsLiveOutWrittenInSession(bool exists, DateTime lastWriteUtc, DateTime sessionStartUtc)
+        => exists && lastWriteUtc >= sessionStartUtc.AddSeconds(-2);
+
     // move 读回 bbox 分量容差（R6：after bbox 可得则必验平移）。
     private const double BboxTolerance = 1e-6;
 
@@ -296,9 +305,7 @@ public static partial class CommandRouter
             try
             {
                 var info = new FileInfo(outPath);
-                // Windows 文件 LastWriteTime 的落盘刷新可能滞后于写入时刻（全量门禁下偶发早于会话起点 ~tick）：
-                // 留 2s 容差吸收该抖动；上一轮残留（M4 用例：mtime -1h）仍被排除。
-                return info.Exists && info.LastWriteTimeUtc >= sessionStartUtc.AddSeconds(-2);
+                return IsLiveOutWrittenInSession(info.Exists, info.LastWriteTimeUtc, sessionStartUtc);
             }
             catch { return false; }
         }

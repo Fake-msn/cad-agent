@@ -173,6 +173,63 @@ public class ExplodeDialogPolicyTests
     }
 
     [Fact]
+    public void Decide_UnsignedExe_QuotedPath_Whitelisted()
+    {
+        // 复审 M-5：真实文案路径可能带引号——提取时剥离引号后再归一化判定。
+        var texts = new[]
+        {
+            "未签名的可执行文件",
+            "文件名: x.arx\n位置: \"C:\\Tangent\\TArchT20V10\\sys21x64\\x.arx\"\n",
+        };
+        var d = ExplodeDialogPolicy.Decide("安全性 - 未签名的可执行文件", texts, AllowedDirs);
+
+        Assert.True(d.IsWhitelisted);
+        Assert.Equal("加载一次", d.ClickButtonText);
+    }
+
+    // ---- 复审 I-4：策略 + UIA 正文补读兜底（ScanAndAnswer 实际使用的入口，可单测） ----
+
+    [Fact]
+    public void DecideWithTextFallback_AlreadyWhitelisted_DoesNotCallReader()
+    {
+        int calls = 0;
+        var d = ExplodeDialogResponder.DecideWithTextFallback(
+            "AutoCAD 警告", new[] { "是否对该操作忽略绘图次序？" }, AllowedDirs,
+            () => { calls++; return Array.Empty<string>(); });
+
+        Assert.True(d.IsWhitelisted);
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public void DecideWithTextFallback_StaticNotWhitelisted_UsesUiaTexts()
+    {
+        var d = ExplodeDialogResponder.DecideWithTextFallback(
+            "安全性 - 未签名的可执行文件", Array.Empty<string>(), AllowedDirs,
+            () => new[] { "名称: tch_kernal.arx\n位置: c:\\tangent\\tarcht20v10\\sys21x64" });
+
+        Assert.True(d.IsWhitelisted);
+        Assert.Equal("加载一次", d.ClickButtonText);
+    }
+
+    [Fact]
+    public void DecideWithTextFallback_ReaderEmptyOrThrows_KeepsNotWhitelisted()
+    {
+        var d1 = ExplodeDialogResponder.DecideWithTextFallback(
+            "安全性 - 未签名的可执行文件", Array.Empty<string>(), AllowedDirs, () => Array.Empty<string>());
+        var d2 = ExplodeDialogResponder.DecideWithTextFallback(
+            "安全性 - 未签名的可执行文件", Array.Empty<string>(), AllowedDirs,
+            () => throw new InvalidOperationException("uia-fail"));
+        var d3 = ExplodeDialogResponder.DecideWithTextFallback(
+            "安全性 - 未签名的可执行文件", Array.Empty<string>(), AllowedDirs, readMore: null);
+
+        Assert.False(d1.IsWhitelisted);
+        Assert.False(d2.IsWhitelisted);
+        Assert.False(d3.IsWhitelisted);
+        Assert.Null(d1.ClickButtonText);
+    }
+
+    [Fact]
     public void Decide_UnsignedExe_NullTitle_MatchesByBodyWithoutThrowing()
     {
         // 修复轮复审残留 Minor：title 为空也不得 NRE（标记可只出现在正文）。

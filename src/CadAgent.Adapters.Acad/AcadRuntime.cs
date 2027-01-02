@@ -468,7 +468,8 @@ public sealed partial class AcadRuntime : ICadRuntime
             Type type = ResolveLaunchType(out string progId);
             // C 启动期看门狗（2027-01-02 真机）：非受信 profile 启动加载 ARX 时弹「安全性 - 未签名的
             // 可执行文件」会阻塞 COM 激活（PID 未知 → 按进程名匹配）；白名单弹框自动点「加载一次」。
-            var dialogWatch = StartDialogWatchdog(0, Profile.ProcessName);
+            // 复审 I-1：名称匹配仅限激活前快照之外的新 PID；快照失败 → 不按名称匹配（fail-closed）。
+            var dialogWatch = StartDialogWatchdog(0, beforePids == null ? null : Profile.ProcessName, beforePids);
             try
             {
                 // 2027-01-01 授权门禁回归：上一实例刚退出后（~0.06s）立即 CoCreateInstance 可能被
@@ -1262,7 +1263,7 @@ public sealed partial class AcadRuntime : ICadRuntime
             dismissal = StartInformationalDialogDismissal(processId);
             // C 启动期看门狗（2027-01-02 真机）：/p profile 非受信时启动加载 ARX 弹安全框会阻塞
             // ROT 附着（早于 Documents.Open）；PID 已知按 PID、未知退回按进程名。白名单才点「加载一次」。
-            dialogWatch = StartDialogWatchdog(processId, processId > 0 ? null : Profile.ProcessName);
+            dialogWatch = StartDialogWatchdog(processId, processId > 0 ? null : Profile.ProcessName, beforePids);
             // B8：附着总时限从这里开始计时（PID 过滤、单次回退、归属重试共用同一 Stopwatch）。
             TimeSpan attachTotal = AttachTotalDeadlineOverride ?? AttachTotalDeadline;
             // C-I1（技术债批次C）相位预算：相位1（PID 过滤）只受"进程退出"中止，其轮询上界由
@@ -2054,7 +2055,10 @@ public sealed partial class AcadRuntime : ICadRuntime
             dynamic entity = RetryBusy<object?>(() => ms.Item(index))!;
             // 实体成员读取一律经 InvokeMember（见 ReadComStringProperty 注：dynamic 访问在
             // TDb 重名成员 LINEWEIGHT 上触发绑定器 EnsureScanDefinedMethods 异常）。
-            string handle = ReadComStringProperty((object)entity, "Handle") ?? string.Empty;
+            // 复审 I-2：Handle 缺失/为空 → 响亮拒绝（不得静默成空串登记失真）。
+            string? handle = ReadComStringProperty((object)entity, "Handle");
+            if (string.IsNullOrWhiteSpace(handle))
+                throw new CadRuntimeException($"实体句柄不可读（ModelSpace 第 {i} 项）：Handle 缺失或为空");
             var p = ReadOneEntity((object)entity, handle, DateTimeOffset.UtcNow);
             if (p != null) result.Add(p);
         }

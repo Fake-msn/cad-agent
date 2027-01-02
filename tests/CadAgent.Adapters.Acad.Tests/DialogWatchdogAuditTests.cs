@@ -75,4 +75,50 @@ public class DialogWatchdogAuditTests
         // C 真机补读的 fail-closed：无效句柄/UIA 不可用 → 空表，不抛、不影响原判定。
         Assert.Empty(UiaTextReader.ReadTexts(IntPtr.Zero));
     }
+
+    // ---- 复审 I-1 / I-4：启动期看门狗进程匹配判定 与 线程启停 ----
+
+    [Fact]
+    public void ShouldInspectDialogProcess_ExactPid_MatchesOnlySamePid()
+    {
+        Assert.True(ExplodeDialogResponder.ShouldInspectDialogProcess(100, 100, null, null));
+        Assert.False(ExplodeDialogResponder.ShouldInspectDialogProcess(101, 100, null, null));
+        // 精确 PID 路径不受 excludedPids 影响。
+        Assert.True(ExplodeDialogResponder.ShouldInspectDialogProcess(100, 100, null, new[] { 100 }));
+    }
+
+    [Fact]
+    public void ShouldInspectDialogProcess_ByName_ExcludesPreexistingPids()
+    {
+        Func<int, string, bool> nameMatcher = (_, n) => n == "acad";
+
+        Assert.True(ExplodeDialogResponder.ShouldInspectDialogProcess(200, 0, "acad", new[] { 100 }, nameMatcher));
+        // 激活前已存在的 acad（pid 100）弹框不得应答（复审 I-1：防误点他方实例）。
+        Assert.False(ExplodeDialogResponder.ShouldInspectDialogProcess(100, 0, "acad", new[] { 100 }, nameMatcher));
+        // 进程名不符不匹配。
+        Assert.False(ExplodeDialogResponder.ShouldInspectDialogProcess(200, 0, "acad", new[] { 100 },
+            (_, n) => n == "other"));
+    }
+
+    [Fact]
+    public void ShouldInspectDialogProcess_NoPidAndNoName_MatchesNothing()
+    {
+        Assert.False(ExplodeDialogResponder.ShouldInspectDialogProcess(100, 0, null, null, (_, _) => true));
+    }
+
+    [Fact]
+    public void StartStopDialogWatchdog_NoMatch_StopsCleanly_TwiceSafe()
+    {
+        var audits = new List<string>();
+        WithAudit(m => audits.Add(m), () =>
+        {
+            var w1 = AcadRuntime.StartDialogWatchdog(0, null);
+            var w2 = AcadRuntime.StartDialogWatchdog(0, null, new[] { 999999 });
+            AcadRuntime.StopDialogWatchdog(w1);
+            AcadRuntime.StopDialogWatchdog(w1);   // 重复 Stop 不抛（内部 try/catch）
+            AcadRuntime.StopDialogWatchdog(w2);
+            return 0;
+        });
+        Assert.Empty(audits);
+    }
 }

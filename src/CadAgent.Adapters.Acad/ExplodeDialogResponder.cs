@@ -11,7 +11,8 @@ public sealed record DialogDecision(bool IsWhitelisted, bool ShouldClickYes, str
 }
 
 /// <summary>
-/// 弹框白名单（spec 不变量 6）：既有两类自动应答（绘图次序警告 / 保存确认）——其余一律不点、留证降级。
+/// 弹框白名单（spec 不变量 6）：四类自动应答（绘图次序警告 / 保存确认 / 未签名可执行文件 / 图形修复）——
+/// 其余一律不点、留证降级。
 /// <para><b>C（2027-01-02）</b>：新增第三类「未签名的可执行文件」安全弹框——仅当弹框给出的文件路径
 /// 位于**已配置天正 sys 目录**（<c>C:\Tangent\&lt;产品&gt;\sys*</c>）内才应答，按钮选「加载一次」
 /// （最小授权：不持久化「始终加载」）；路径不可判定/不在允许目录 → 不点、留证降级。</para>
@@ -85,7 +86,7 @@ public static class ExplodeDialogPolicy
                 int idx = line.IndexOf("位置:", StringComparison.Ordinal);
                 if (idx < 0) idx = line.IndexOf("位置：", StringComparison.Ordinal);
                 if (idx < 0) continue;
-                string p = line[(idx + 3)..].Trim();
+                string p = line[(idx + 3)..].Trim().Trim('"');
                 if (p.Length > 0) return p;
             }
         }
@@ -94,7 +95,7 @@ public static class ExplodeDialogPolicy
             foreach (var token in (text ?? string.Empty).Split(
                          new[] { ' ', '\r', '\n', '\t' }, StringSplitOptions.RemoveEmptyEntries))
             {
-                string t = token.Trim();
+                string t = token.Trim().Trim('"');
                 if (t.Length > 4 && t.Contains(':') && t.EndsWith(".arx", StringComparison.OrdinalIgnoreCase))
                     return t;
             }
@@ -179,6 +180,11 @@ public static class ExplodeDialogResponder
     /// </summary>
     internal static Func<IReadOnlyList<string>> SecurityDialogAllowedDirs = DefaultSecurityDialogAllowedDirs;
 
+    // 允许目录枚举带 5s TTL 缓存（复审 I-5：看门狗每秒每弹框都枚举 C:\Tangent 磁盘开销）；
+    // 缓存键含根列表（CADAGENT_TANGENT_ROOTS 变化即失效）。
+    private static readonly object AllowedDirsCacheLock = new();
+    private static (string Key, DateTime AtUtc, IReadOnlyList<string> Dirs)? _allowedDirsCache;
+
     internal static IReadOnlyList<string> DefaultSecurityDialogAllowedDirs()
     {
         try
@@ -187,6 +193,13 @@ public static class ExplodeDialogResponder
             string? extra = Environment.GetEnvironmentVariable("CADAGENT_TANGENT_ROOTS");
             if (!string.IsNullOrWhiteSpace(extra))
                 roots.AddRange(extra.Split(';', StringSplitOptions.RemoveEmptyEntries));
+            string cacheKey = string.Join("|", roots);
+            lock (AllowedDirsCacheLock)
+            {
+                if (_allowedDirsCache is { } cached && cached.Key == cacheKey
+                    && (DateTime.UtcNow - cached.AtUtc).TotalSeconds < 5)
+                    return cached.Dirs;
+            }
             var dirs = new List<string>();
             foreach (string r in roots)
             {
@@ -199,6 +212,8 @@ public static class ExplodeDialogResponder
                 }
                 catch { /* 单根不可枚举不影响其余根 */ }
             }
+            lock (AllowedDirsCacheLock)
+                _allowedDirsCache = (cacheKey, DateTime.UtcNow, dirs);
             return dirs;
         }
         catch { return Array.Empty<string>(); }
@@ -216,25 +231,74 @@ public static class ExplodeDialogResponder
     private static IReadOnlyList<string> DefaultReadDialogTexts(IntPtr hwnd) => UiaTextReader.ReadTexts(hwnd);
 
     /// <summary>
+    /// 策略判定 + UIA 正文补读兜底（复审 I-4：可单测入口）：静态文本已白名单 → **不再调用** reader；
+    /// 否则调用 <paramref name="readMore"/> 补读并合并后二次判定；reader 为 null/空/抛异常 → 保持原判定（fail-closed）。
+    /// </summary>
+    internal static DialogDecision DecideWithTextFallback(
+        string title, IReadOnlyList<string> statics, IReadOnlyList<string> allowedDirs,
+        Func<IReadOnlyList<string>>? readMore)
+    {
+        var decision = ExplodeDialogPolicy.Decide(title, statics, allowedDirs);
+        if (decision.IsWhitelisted || readMore == null) return decision;
+        IReadOnlyList<string> extra;
+        try { extra = readMore() ?? Array.Empty<string>(); }
+        catch { extra = Array.Empty<string>(); }
+        if (extra.Count == 0) return decision;
+        var merged = new List<string>(statics);
+        merged.AddRange(extra);
+        return ExplodeDialogPolicy.Decide(title, merged, allowedDirs);
+    }
+
+    /// <summary>
+    /// 弹框是否属于本看门狗目标进程（纯判定、可单测）：<paramref name="processId"/> &gt; 0 → 精确匹配；
+    /// 否则按进程名匹配（仅当 dialogPid ∉ excludedPids——激活前快照，防误答他方既有 acad 实例的弹框，
+    /// 复审 I-1）；两者皆无 → 不匹配任何窗口（安全）。
+    /// </summary>
+    internal static bool ShouldInspectDialogProcess(int dialogPid, int processId,
+        string? processNameIfPidUnknown, IReadOnlyCollection<int>? excludedPids,
+        Func<int, string, bool>? nameMatcher = null)
+    {
+        if (processId > 0) return dialogPid == processId;
+        if (processNameIfPidUnknown == null) return false;
+        if (excludedPids != null)
+        {
+            foreach (int p in excludedPids)
+                if (p == dialogPid) return false;
+        }
+        return (nameMatcher ?? IsProcessNamed)(dialogPid, processNameIfPidUnknown);
+    }
+
+    /// <summary>
     /// 扫描目标进程的可见 #32770 弹框：白名单命中 → 按决策经 <see cref="ExplodeDialogPolicy.ButtonSelector"/>
     /// 选按钮并用鼠标点击（「是」或「加载一次」；侦察实证：BM_CLICK/UIA Invoke 均无效，鼠标点击有效）；
     /// 未命中 → 记 unknown，**绝不点击**。
     /// <para><b>启动期模式（2027-01-02 真机）</b>：<paramref name="processId"/> ≤ 0 且给了
     /// <paramref name="processNameIfPidUnknown"/> 时，按「弹框所属进程名」匹配（COM 激活/`/p` 启动期
-    /// PID 未知或未拿到时用）；仍只对白名单弹框点击。</para>
+    /// PID 未知或未拿到时用），且仅匹配 pid ∉ <paramref name="excludedPids"/>（激活前已有实例快照，
+    /// 防误答他方既有 acad 实例的弹框）；仍只对白名单弹框点击。</para>
     /// </summary>
     public static void ScanAndAnswer(int processId, List<string> answered, List<string> unknown,
-        string? processNameIfPidUnknown = null)
+        string? processNameIfPidUnknown = null, IReadOnlyCollection<int>? excludedPids = null)
     {
+        // 复审 I-5：先可见性/类名过滤再做进程判定；单轮内缓存 pid→name 结果（EnumWindows 顶层窗数百个）。
+        var nameCache = new Dictionary<int, bool>();
         EnumWindows((h, _) =>
         {
-            GetWindowThreadProcessId(h, out var pid);
-            bool matches = processId > 0
-                ? pid == (uint)processId
-                : processNameIfPidUnknown != null && IsProcessNamed((int)pid, processNameIfPidUnknown);
-            if (!matches || !IsWindowVisible(h)) return true;
+            if (!IsWindowVisible(h)) return true;
             var cls = Text(h, GetClassNameW);
             if (cls != "#32770") return true;
+            GetWindowThreadProcessId(h, out var pid);
+            if (!ShouldInspectDialogProcess((int)pid, processId, processNameIfPidUnknown, excludedPids,
+                    (p, n) =>
+                    {
+                        if (!nameCache.TryGetValue(p, out bool cached))
+                        {
+                            cached = IsProcessNamed(p, n);
+                            nameCache[p] = cached;
+                        }
+                        return cached;
+                    }))
+                return true;
 
             var title = Text(h, GetWindowTextW);
             var statics = new List<string>();
@@ -251,20 +315,8 @@ public static class ExplodeDialogResponder
             IReadOnlyList<string> allowedDirs;
             try { allowedDirs = SecurityDialogAllowedDirs() ?? Array.Empty<string>(); }
             catch { allowedDirs = Array.Empty<string>(); }
-            var decision = ExplodeDialogPolicy.Decide(title, statics, allowedDirs);
-            if (!decision.IsWhitelisted)
-            {
-                // C 真机补读：DirectUI 弹框正文不在 Static 控件里（见 DialogTextReader 注）。
-                IReadOnlyList<string> extra;
-                try { extra = DialogTextReader(h) ?? Array.Empty<string>(); }
-                catch { extra = Array.Empty<string>(); }
-                if (extra.Count > 0)
-                {
-                    var merged = new List<string>(statics);
-                    merged.AddRange(extra);
-                    decision = ExplodeDialogPolicy.Decide(title, merged, allowedDirs);
-                }
-            }
+            // 复审 I-4：策略判定 + UIA 正文补读兜底抽为可单测入口（DecideWithTextFallback）。
+            var decision = DecideWithTextFallback(title, statics, allowedDirs, () => DialogTextReader(h));
             if (!decision.IsWhitelisted) { AddUnknown(unknown, decision.Reason); return true; }
 
             IntPtr targetButton = IntPtr.Zero;

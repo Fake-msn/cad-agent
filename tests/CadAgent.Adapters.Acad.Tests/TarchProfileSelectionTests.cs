@@ -130,4 +130,37 @@ public class TarchProfileSelectionTests : IDisposable
     {
         Assert.Null(AcadRuntime.RegistryProductRootForProfile(profile));
     }
+
+    [Fact]
+    public void RegistryProductRootForProfile_NullOrWhitespace_ReturnsNull()
+    {
+        // 复审 M-3：null / 空白边界（既有 Theory 只覆盖 ""）。
+        Assert.Null(AcadRuntime.RegistryProductRootForProfile(null!));
+        Assert.Null(AcadRuntime.RegistryProductRootForProfile("   "));
+    }
+
+    [Fact]
+    public void Env_WhitespaceOnly_UsesDefaults()
+    {
+        Environment.SetEnvironmentVariable(AcadRuntime.TArchVersionVariable, "   ");
+        Environment.SetEnvironmentVariable(AcadRuntime.TArchDisciplineVariable, "   ");
+
+        AcadRuntime.TArchLaunchTarget t = AcadRuntime.ResolveTArchLaunchTarget();
+
+        Assert.Equal("TElec20V5", t.ProfileName);
+        Assert.Equal(@"Software\Autodesk\AutoCAD\R19.1", t.RegistryProductRoot);
+    }
+
+    [Fact]
+    public void SingleOverride_MixesWithEnvForOtherAxis()
+    {
+        // 复审 M-3：只覆写 discipline 时 version 取 env（反之亦然）。
+        Environment.SetEnvironmentVariable(AcadRuntime.TArchVersionVariable, "V10");
+        Environment.SetEnvironmentVariable(AcadRuntime.TArchDisciplineVariable, "elec");
+
+        AcadRuntime.TArchLaunchTarget t = AcadRuntime.ResolveTArchLaunchTarget(disciplineOverride: "arch");
+
+        Assert.Equal("V10", t.Version);
+        Assert.Equal("TArch20V10", t.ProfileName);
+    }
 }

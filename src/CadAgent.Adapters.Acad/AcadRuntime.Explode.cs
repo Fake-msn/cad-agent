@@ -126,8 +126,9 @@ public sealed partial class AcadRuntime
 
     /// <summary>
     /// 看门狗核心（可单测）：pid≤0 → 退化为直接调用 open 并经 <see cref="DialogWatchdogAudit"/> 留痕；
-    /// 未知弹框按原因去重记录（同一弹框每秒重扫只记一条，不设停扫上限——2027-01-02 真机实证：
-    /// 置前台失败/文本未就绪等瞬时原因若触发上限会永久停扫）；单轮扫描异常不终止线程（记首条 watchError）；
+    /// 未知弹框由 ExplodeDialogResponder.AddUnknown 按原因去重记录（同一弹框每秒重扫只记一条，
+    /// 不设停扫上限——2027-01-02 真机实证：置前台失败/文本未就绪等瞬时原因若触发上限会永久停扫）；
+    /// 单轮扫描异常不终止线程（记首条 watchError）；
     /// join 成功后经审计缝留痕：线程异常 / 未应答弹框 / 已应答弹框（首条）；join 超时只记一条降级、
     /// 不读共享列表（复审 I2 + 修复轮复审残留 Minor）。
     /// </summary>
@@ -186,7 +187,7 @@ public sealed partial class AcadRuntime
     /// 线程体兜底异常（不影响主流程）；<see cref="StopDialogWatchdog"/> 有界 join。
     /// </summary>
     internal static (Thread Thread, ManualResetEventSlim Stop) StartDialogWatchdog(
-        int processId, string? processNameIfPidUnknown)
+        int processId, string? processNameIfPidUnknown, IReadOnlyCollection<int>? excludedPids = null)
     {
         var stop = new ManualResetEventSlim(false);
         var answered = new List<string>();
@@ -195,7 +196,7 @@ public sealed partial class AcadRuntime
         {
             while (true)
             {
-                try { ExplodeDialogResponder.ScanAndAnswer(processId, answered, unknown, processNameIfPidUnknown); }
+                try { ExplodeDialogResponder.ScanAndAnswer(processId, answered, unknown, processNameIfPidUnknown, excludedPids); }
                 catch (Exception ex) { Audit("启动期看门狗异常: " + ex.Message); }
                 if (stop.IsSet || stop.Wait(TimeSpan.FromSeconds(1))) break;
             }
@@ -209,6 +210,8 @@ public sealed partial class AcadRuntime
         try
         {
             watch.Stop.Set();
+            // Join 成功才 Dispose 事件；超时（线程可能仍等 1s）不 Dispose 防 ObjectDisposedException，
+            // 留给 GC 回收（复审 M-7）。
             if (watch.Thread.Join(2000)) watch.Stop.Dispose();
         }
         catch { /* best-effort */ }
