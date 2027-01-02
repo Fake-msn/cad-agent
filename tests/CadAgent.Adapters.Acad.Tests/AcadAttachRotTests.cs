@@ -310,6 +310,8 @@ public class EnsureAppTArchPidFilterTests : IDisposable
     private readonly Func<string, object?> _origActive = AcadAttach.ActiveObjectResolver;
     private readonly Func<string, int, object?> _origRot = AcadAttach.RotAttachByPid;
     private readonly Func<string[]> _origNames = VendorGuard.ProcessNames;
+    // T9：钉版本校验缝（注入「通过」保持确定性）。
+    private readonly Func<string, ProgIdValidation> _origValidator = AcadRuntime.ProgIdValidator;
     private readonly Func<int, AcadWindows.TopLevelWindow[]> _origWindows = AcadWindows.WindowsOfProcess;
     private readonly Action<IntPtr> _origClose = AcadWindows.CloseWindow;
     private readonly Func<dynamic, Process, bool> _origOwnership = AcadRuntime.OwnershipMatches;
@@ -328,11 +330,25 @@ public class EnsureAppTArchPidFilterTests : IDisposable
     {
         // 守卫缝：本机 acad 进程存在与否不影响单测；关窗缝全 fake（绝不枚举/投递真实窗口）。
         VendorGuard.ProcessNames = () => Array.Empty<string>();
+        AcadRuntime.ProgIdValidator = AcadProgIdSeam.Ok;
         AcadWindows.WindowsOfProcess = _ => Array.Empty<AcadWindows.TopLevelWindow>();
         AcadWindows.CloseWindow = _ => { };
         AcadRuntime.StartupRetryAttempts = 2;
         AcadRuntime.StartupRetryDelay = TimeSpan.FromMilliseconds(10);
+        // T9 复审第二轮 N-4：登记目录与存活缝必须注入——否则本类会写用户真实
+        // %LOCALAPPDATA%\CadAgent\instances\acad.json，且 ProcessIdReader 注入的 4242 若恰好存在
+        // 会让 Dispose 等满 ExitWait（15s）。
+        VendorInstanceRegistry.PathProvider = () => _registryDir;
+        VendorGuard.ProcessAlive = _ => false;
+        // T9 复审第二轮 N-1：DefaultOwnershipMatches 已改 fail-closed；fake app 无 HWND →
+        // 本类测的是「按 PID 过滤的 ROT 附着」而非归属判定，显式注入相符（各用例可再覆盖为 false）。
+        AcadRuntime.OwnershipMatches = (_, __) => true;
     }
+
+    private readonly Func<string> _origRegistryPath = VendorInstanceRegistry.PathProvider;
+    private readonly Func<int, bool> _origAlive = VendorGuard.ProcessAlive;
+    private readonly string _registryDir =
+        Path.Combine(Path.GetTempPath(), $"cadagent-t9-rotpid-{Guid.NewGuid():N}");
 
     public void Dispose()
     {
@@ -341,6 +357,7 @@ public class EnsureAppTArchPidFilterTests : IDisposable
         AcadAttach.ActiveObjectResolver = _origActive;
         AcadAttach.RotAttachByPid = _origRot;
         VendorGuard.ProcessNames = _origNames;
+        AcadRuntime.ProgIdValidator = _origValidator;
         AcadWindows.WindowsOfProcess = _origWindows;
         AcadWindows.CloseWindow = _origClose;
         AcadRuntime.OwnershipMatches = _origOwnership;
@@ -353,6 +370,9 @@ public class EnsureAppTArchPidFilterTests : IDisposable
         AcadRuntime.OwnershipRetryWindowOverride = _origOwnershipWindow;
         AcadRuntime.AttachTotalDeadlineOverride = _origAttachDeadline;
         AcadRuntime.AttachFallbackReserveOverride = _origFallbackReserve;
+        VendorInstanceRegistry.PathProvider = _origRegistryPath;
+        VendorGuard.ProcessAlive = _origAlive;
+        try { if (Directory.Exists(_registryDir)) Directory.Delete(_registryDir, recursive: true); } catch { /* 清理失败不影响用例 */ }
     }
 
     private const int LaunchedPid = 4242;
@@ -369,7 +389,9 @@ public class EnsureAppTArchPidFilterTests : IDisposable
         AcadAttach.ActiveObjectResolver = _ => throw new InvalidOperationException("PID 路径不得触 GetActiveObject");
         AcadAttach.RotAttachByPid = (progId, pid) =>
         {
-            Assert.Equal("AutoCAD.Application", progId);   // 与 VendorProfiles.Acad 同源
+            // T9：ProgID 已钉版本（AutoCAD.Application.21）；断言仍钉住「ROT 附着用的就是
+            // VendorProfiles.Acad.ProgId 本身」，避免与 profile 漂移（判据未弱化：仍断言精确来源）。
+            Assert.Equal(VendorProfiles.Acad.ProgId, progId);
             askedPids.Add(pid);
             return pid == LaunchedPid ? fake : null;
         };

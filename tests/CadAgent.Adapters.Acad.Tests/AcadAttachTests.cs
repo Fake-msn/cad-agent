@@ -76,6 +76,8 @@ public class EnsureAppTArchTests : IDisposable
     private readonly Func<string, Process?> _origLauncher = AcadRuntime.ProcessLauncher;
     private readonly Func<string, object?> _origActive = AcadAttach.ActiveObjectResolver;
     private readonly Func<string[]> _origNames = VendorGuard.ProcessNames;
+    // T9：钉版本校验缝（注入「通过」保持确定性）。
+    private readonly Func<string, ProgIdValidation> _origValidator = AcadRuntime.ProgIdValidator;
     private readonly Func<Process, bool> _origCleanup = AcadRuntime.TarchProcessCleanup;
     private readonly Func<dynamic, Process, bool> _origOwnership = AcadRuntime.OwnershipMatches;
     private readonly int _origAttempts = AcadRuntime.StartupRetryAttempts;
@@ -86,7 +88,19 @@ public class EnsureAppTArchTests : IDisposable
     {
         // 守卫缝：本机 acad 进程存在与否不影响单测（真机守卫语义由 VendorGuard 自测覆盖）。
         VendorGuard.ProcessNames = () => Array.Empty<string>();
+        AcadRuntime.ProgIdValidator = AcadProgIdSeam.Ok;
+        // T9 复审第二轮 N-4：登记目录与存活缝必须注入（绝不写用户真实目录、不等满 ExitWait）。
+        VendorInstanceRegistry.PathProvider = () => _registryDir;
+        VendorGuard.ProcessAlive = _ => false;
+        // T9 复审第二轮 N-1：DefaultOwnershipMatches 已改 fail-closed；本类 fake app 无 HWND，
+        // 显式注入「归属相符」（各归属用例再覆盖为 false / 计数 lambda）。**断言一字未改**。
+        AcadRuntime.OwnershipMatches = (_, __) => true;
     }
+
+    private readonly Func<string> _origRegistryPath = VendorInstanceRegistry.PathProvider;
+    private readonly Func<int, bool> _origAlive = VendorGuard.ProcessAlive;
+    private readonly string _registryDir =
+        Path.Combine(Path.GetTempPath(), $"cadagent-t9-tarch-{Guid.NewGuid():N}");
 
     public void Dispose()
     {
@@ -95,11 +109,15 @@ public class EnsureAppTArchTests : IDisposable
         AcadRuntime.ProcessLauncher = _origLauncher;
         AcadAttach.ActiveObjectResolver = _origActive;
         VendorGuard.ProcessNames = _origNames;
+        AcadRuntime.ProgIdValidator = _origValidator;
         AcadRuntime.TarchProcessCleanup = _origCleanup;
         AcadRuntime.OwnershipMatches = _origOwnership;
         AcadRuntime.StartupRetryAttempts = _origAttempts;
         AcadRuntime.StartupRetryDelay = _origDelay;
         AcadRuntime.OwnershipRetryWindowOverride = _origOwnershipWindow;
+        VendorInstanceRegistry.PathProvider = _origRegistryPath;
+        VendorGuard.ProcessAlive = _origAlive;
+        try { if (Directory.Exists(_registryDir)) Directory.Delete(_registryDir, recursive: true); } catch { /* 清理失败不影响用例 */ }
     }
 
     /// <summary>假 app：Gate1 读 Version + Documents.Count（两者可配）；Visible 供复用用例走 GetInfo；
@@ -257,21 +275,31 @@ public class EnsureAppTArchTests : IDisposable
     }
 
     // 复审修复波：已附着（_app 由 ROT 赋值）→ 优雅 Quit 优先；Quit 成功不再动进程句柄。
+    //
+    // **T10 修轮1 N1（Tier A）改写**（逐条理由见 task-10-report.md「被改断言清单」）：
+    // 本用例的 fake `new Process()` **未启动** ⇒ 本方启动进程句柄的 PID 不可读（`SafeProcessId`→0），
+    // 且 fake app 无 HWND ⇒ 手上实例 PID 也不可判定 ⇒ **候选 PID 判不出**。
+    // 旧实现（PID 不可判定分支直接 `return true`）会**绕过**统一免确认判定 / 审计 / 条件⑤ 直接
+    // 对一个**身份无法核验**的 COM 实例发 `Quit()`；T10 修轮1 N1 要求该情形**必须拒绝并落审计**
+    // （简报断言③）。故本用例的期望值由「优雅 Quit 1 次、不升级 Kill」改为
+    // 「**拒绝**免确认 Quit（0 次）+ 降级为**只碰本方启动进程句柄**的清理」——
+    // 方向**只收紧**（绝不对无法核验身份的实例发 Quit），本方进程仍被清理（不残留）。
     [Fact]
-    public void EnsureAppTArch_Gate1Timeout_AttachedApp_QuitsGracefullyWithoutProcessKill()
+    public void EnsureAppTArch_Gate1Timeout_AttachedApp_PidIndeterminate_RefusesQuitAndCleansOwnProcessOnly()
     {
         AcadRuntime.StartupRetryAttempts = 2;
         AcadRuntime.StartupRetryDelay = TimeSpan.FromMilliseconds(10);
-        AcadRuntime.ProcessLauncher = _ => new Process();
-        bool cleanupCalled = false;
-        AcadRuntime.TarchProcessCleanup = _ => { cleanupCalled = true; return true; };
+        Process? launched = null;
+        AcadRuntime.ProcessLauncher = _ => launched = new Process();
+        Process? cleaned = null;
+        AcadRuntime.TarchProcessCleanup = p => { cleaned = p; return true; };
         var fake = new GateApp("19.1s (LMS Tech)", 0); // 附着成功但未就绪
         AcadAttach.ActiveObjectResolver = _ => fake;
         using var rt = new AcadRuntime();
 
         Assert.Throws<CadRuntimeException>(() => { rt.EnsureAppTArch("TElec20V5"); });
-        Assert.Equal(1, fake.QuitCalls);   // 优雅优先
-        Assert.False(cleanupCalled);       // Quit 成功→不升级为 Kill
+        Assert.Equal(0, fake.QuitCalls);   // 候选 PID 判不出 ⇒ **不得**对身份无法核验的实例发 Quit
+        Assert.Same(launched, cleaned);    // 降级为只碰**本方启动进程句柄**的清理（绝不碰他方实例）
     }
 
     // 复审修复波（finding 2）：launcher 异常不得被吞——包装消息须含 Win32 真因，inner 保留。

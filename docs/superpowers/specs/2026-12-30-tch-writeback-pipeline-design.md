@@ -255,7 +255,7 @@ Gate 0 全部通过才进实现；任一项不过按 §9 停损/翻转。
 2. 修复弹框标题针（`TchLiveVerifier.RepairDialogTitleNeedles`）为启发式词针，未用真机损坏样本校准。
 3. N7/N10 属 PR#73 复审后续 ticket，不在本切片。
 4. `Ver18Set=18` 的 sys21 端特判未复核（依据为 V10 标本实测 + sys22 内核特判 + 写侧 `g & 0xff` 逻辑）；`g_nSaveTArchVer` 运行时置值未追。
-5. elec01/elec02 写侧对象队列重复句柄 `Material`（handle 358 / 135591）根因未定位；现状由写中闸 fail-closed 挡住（2/4 标本不可写）。
+5. elec01/elec02 写侧对象队列重复句柄 `Material`（handle 358 / 135591）**根因已定位（2026-12-31，P1 Task 1，零行为变更）**：两标本均归 **(b) 写侧多路径入队**——读侧零条 `Repeated handle found` 告警（文件本身无重复句柄定义），同一 `Material` 实例被两个不同字典同时作为条目引用（elec01 `0x166` ← `writeDictionary(owner=0x15D)` + `writeDictionary(owner=0x118C5)`；elec02 `0x211A7` ← `writeDictionary(owner=0xD)` + `writeDictionary(owner=0x70F56)`），写侧 `enqueueValidObject` 按条目入队、5 处入队路径互不去重，`registerObject` 的 `Map.Add` 抛重复键。诊断通道 `TchWritebackService.diagnoseDuplicateHandle` 已落地（`outcome.Notes` 区分「根因(a) 文件本身重复」/「根因(b) 写侧多路径入队」，各带十六进制句柄、类型全名与入队来源；两侧无证据时显式「根因未判定」）。**复审修正（2026-12-31）**：(a) 判据收紧为「写崩句柄是读侧为被降级重复句柄对象重新分配的句柄」（读侧 `CadDocumentBuilder` 补丁 notify `TCH-READ-DEGRADED duplicate=… new=… type=…`）——被降级对象句柄必被清零重分配，「写崩句柄 == 告警句柄」不可达；证据不足保留「根因未判定」第三态；同句柄读/写两侧证据必须同时进 Notes；写崩仍 fail-closed、Reason 逐字不变、不产出文件。**最小去重已落地（2026-12-31，P1 Task 2）**：写侧 `enqueueValidObject` 按句柄去重（**同一实例**多路径可达只入队一次 + notify `TCH-DUP-ENQUEUE-SKIP`，成功路径也进 `outcome.Notes`；同句柄不同实例不去重、继续 fail-closed），并新增读侧重复句柄闸 `RejectOnReadSideDuplicates`（读侧出现 `Repeated handle found` / `TCH-READ-DEGRADED` 即 fail-closed、不产出文件）；两标本 identity 往返已可写回（elec01 205/205、elec02 342/342，门禁①②通过），该残差就此闭合。证据：`outputs/tch-writeback-acceptance/gate0/dup-handle-diagnosis-elec01.txt`、`dup-handle-diagnosis-elec02.txt`（gitignored）。
 6. AC1018 文本保真未判定（s3 模型空间无文字；既有实证 `DwgWriter` AC1018 写中文有损、AC1027 保真）；门禁对 AC1018 文本差异只记 `Notes` 不判失败。
 7. 保守验证的边界：V1 正向改名、V3 非零 fieldCnt 真实标本、V4 天正自身写侧顺序/own 恒写 1/标志字不对称、V5 重序列化写侧均未做（§7 允许；首期不改名、不重写文本表、不重序列化引用）。
 8. 门禁② 口径：对象集合/句柄/类型直方图/文本值/类表不覆盖头变量与 CRC（CRC/页校验和由真机门③承担）；spec §6.1 的「CRC」措辞是计划侧笔误，实现不含。
@@ -292,7 +292,7 @@ s1 1634/2302（71.0%）、s3 1990/2004（99.3%）、elec-01 49/55（89.1%）；�
 
 1. **写侧丢弃判定同源化**：新增 `ACadSharp.IO.DwgWriteDropPolicy`（vendored 补丁），把 `DwgObjectWriter` 的三条丢弃分支（`isEntitySupported` / `skipEntry` / `writeEntries`）提取为纯函数，写侧与写前闸共用；`CadDocument` 增 internal `AllCadObjects`。重构前后 9 个标本的丢弃集合、计数与失败原因逐项一致。
 2. **写前闸（写侧丢弃闸）**：`TchWritebackService.findWriteSideDrops` 枚举实体 / 非图形对象 / 表条目，按 `TchWritebackLossPolicy` 分类；硬拒项 fail-closed，登记项进 `outcome.Dropped`。
-3. **门禁② 补对象层对账**：`TchDocumentSnapshot.Objects`（非实体对象 `类型全名|句柄|名称`）强等；登记放行类型与**归属连带句柄**（被丢对象的扩展字典及其条目，递归）豁免，无法归属的缺失一律判 `doc-object-set-differs`。
+3. **门禁② 补对象层对账**：`TchDocumentSnapshot.Objects`（非实体对象 `类型全名|句柄|名称`）强等；登记放行项按**句柄级**豁免（G3-2 后：drop 自身句柄 + 归属连带句柄，被丢对象的扩展字典及其条目、递归；不再按类型豁免），无法归属的缺失一律判 `doc-object-set-differs`。
 4. **门禁观察项可见**：`TchWritebackOutcome.Notes` 回传门禁①② 的非判定观察项（成功路径亦回传），消除「只记录 = 只丢弃」。
 5. **源文件只读护栏改内容级**：`isSameContent`（源与输出 SHA256 相同即判同一文件）在最早点拦截，覆盖符号链接 / 目录 junction / 8.3 短名 / 副本等路径字符串比较挡不住的别名。
 6. **门禁③ 不得静默降级**：新增 `TchLiveGateState`（`NotInjected` / `Verified` / `Rejected`）随结果回传；新增交付入口 `WriteForDelivery`，未注入 `liveVerify` 即 fail-closed。
@@ -341,7 +341,7 @@ s1 1634/2302（71.0%）、s3 1990/2004（99.3%）、elec-01 49/55（89.1%）；�
 ### 14.4 本波后仍存在的残差
 
 1. 类号保留只校验「唯一且 ≥500」；源类号 <500 或重复 → 写前闸 fail-closed（不写崩，但该类文件仍不可写回）。
-2. VisualStyle 直通依赖读侧捕获：读取后由调用方新增的 VisualStyle 无捕获 → 仍按 Unsupported → 登记放行（进 `outcome.Dropped`，门禁② 按类型豁免）；此类混合场景下豁免按类型生效，可能同时掩盖其他 VisualStyle 的意外丢失。
+2. VisualStyle 直通依赖读侧捕获：读取后由调用方新增的 VisualStyle 无捕获 → 仍按 Unsupported → 登记放行（进 `outcome.Dropped`）。**门禁② 豁免已改为句柄级（G3-2，2026-12-31）**：仅豁免登记 drop 的 `Handle` 与 `CollateralHandles`，类型豁免恒空——有捕获+无捕获混合场景下，已捕获的同类 VisualStyle 若丢失仍会被门禁② 判 `doc-object-set-differs`（不再被类型级豁免掩盖）。
 3. 直通对象只补扩展字典入队；其 reactor 引用对象仍由各自 owner 写出（与本波前相同）。
 4. 字段指纹只覆盖 DimensionAssociation；其余对象仍为「类型+句柄+名称」存在性对账。
 5. 门禁③ 句柄抽样上限 64（UnknownEntity 32 + 其他 32），非全量逐句柄；`HandleToObject` 未命中即阻断。
@@ -376,10 +376,110 @@ s1 1634/2302（71.0%）、s3 1990/2004（99.3%）、elec-01 49/55（89.1%）；�
 |---|---|---|---|
 | Important | I-1 | 同句柄仅字段指纹变化时同时报 `doc-object-fields-differ` 与 `doc-object-set-differs`（同根因双码，会误导为「对象集合变化」） | 修：集合比较剔除已判字段差异的句柄；测试补 `DoesNotContain doc-object-set-differs` 断言 |
 | Important | I-2 | 判据 3（句柄抽样对账）在 `SampledHandles` 为空时静默跳过（违反「未验证即阻断」原则） | 修：基线实体数 >0 且抽样为空 → 阻断；补两例（有实体空抽样阻断 / 0 实体空抽样通过）；既有 9 例假基线补抽样句柄 |
-| Minor | M-1 | §14.4-2 把「未捕获 VisualStyle」写成 HardReject（实为 Unsupported → 登记放行 + 门禁② 按类型豁免） | 修：措辞改正并披露混合场景豁免可能掩盖其它意外丢失 |
+| Minor | M-1 | §14.4-2 把「未捕获 VisualStyle」写成 HardReject（实为 Unsupported → 登记放行 + 门禁② 按类型豁免） | 修：措辞改正并披露混合场景豁免可能掩盖其它意外丢失（历史记录；该披露项已由 G3-2 句柄级豁免闭合，见 §14.4-2） |
 | Minor | M-2 | 报告 §9.6 同上 | 修 |
 | Minor | M-3 | 字段指纹仅覆盖 DimensionAssociation；其余对象仍为存在性对账 | 披露（§14.4-4） |
 | Minor | M-4 | `CadWriterBase` 类号冲突抛异常、`RawObjectWriteback` 类名不一致抛异常无单测 | 披露（vendor fail-closed 路径，未单测） |
 | Minor | M-5 | 测试对 `WriteForDelivery` 登记放行确认只做判定函数层验证（标本已无登记放行项） | 接受（分支逻辑由 `describeUnacknowledgedRegisteredLoss` 三例覆盖） |
 
 修复后定向测试：`TchRoundTripGateObjectLayerTests` 7/7、`TchLiveVerifierTests` 19/19；全量门禁复跑 `dotnet test CadAgent.sln`：**5461 通过 / 0 失败 / 49 跳过**（`final-gate4.log`，`FINAL_GATE_EXIT=0`；较 §14.5 +2 通过 = 新增两例抽样 fail-closed 用例，Adapters.Acad 226→228）。
+
+## 16 G3-7 AC1018 `TableEntity` 写侧口径定案（2026-12-31，P1 Task 3；只追加，不改写 §0–§15）
+
+### 16.1 定案：选项 b——明确不支持 + fail-closed（不做选项 a）
+
+`DwgWriteDropPolicy.GetEntityDrop`（`src/third-party/ACadSharp/ACadSharp/IO/DwgWriteDropPolicy.cs:86-88`）对 `TableEntity when version < ACadVersion.AC1024` 判 `EntityDropKind.Unsupported`，reason 含「{version} 不支持 TableEntity，需 AC1024+」；写侧 `isEntitySupported` 与写前闸共用同一判定（零漂移），写前闸按内容级丢失 fail-closed 且不产出目标文件。**本次不改判定语义**，只补判别力测试与写前闸文案的 reason 透传。
+
+**定案理由（写侧真根因）**：写侧 pre-R2010 分支直接 `throw new NotImplementedException()`（`DwgObjectWriter.Entities.cs:2841`，分支范围 `:2753-2842`）；现有 `writeTableCell`（`:2535-2602`）是 R2010+ 单元格式，与读侧 AC1018 单元布局**不同构**；`HasLinkedData` 亦直接 throw（`:2553-2565`）；读侧 overrides 仍有 TODO（`DwgObjectReader.Entities.cs:1079`）；且 AC1018 文本保真本就未判定（本 spec §12.3-6 / §13.1）。
+
+**不做选项 a 的成本论证**：补写侧＝新增三段（表头/逐格/overrides）写实现 + 真实 AC1018 TableEntity 往返 + 门禁②直方图 + 真机门③，成本与保真风险远高于收益。**不需要 `KeepUnknownEntities`**（TableEntity 已物化为已知实体）。
+
+### 16.2 写前闸文案（最小改动，判定不变）
+
+写侧丢弃闸的 Reason 原先每项只点名「层级 + 类型 + 句柄」，不点名丢弃原因，调用方无从判断该图能否写回；现每项附带写侧丢弃判定的 reason（与写侧同源），形如
+`entity ACadSharp.Entities.TableEntity#1395：Entity type not implemented ACadSharp.Entities.TableEntity with handle 5013（AC1018 不支持 TableEntity，需 AC1024+）`。
+硬拒项计数、闸口顺序、fail-closed 与「不产出目标文件」行为均不变。
+
+### 16.3 判别力测试
+
+- 纯函数版本边界（正负成对）：`GetEntityDrop(tableEntity, AC1018 / AC1021)` → `Unsupported` 且 reason 点名类型、句柄与「需 AC1024+」；`GetEntityDrop(tableEntity, AC1024 / AC1027)` → `None`（证明是版本门槛而非无条件拒）。
+- 标本负向（`outputs/specimens/tch-extra/elec-notext.dwg`，缺席则 Skip）：`Ok=false`、Reason 点名 TableEntity + 句柄 + 版本门槛、**不产出文件**；隔离分支——Reason 必须来自写侧丢弃闸（`写前闸失败：写侧会丢弃`），且不含读侧重复句柄闸 / 双向载荷闸 / 类号闸的标记；另钉住该标本的硬拒项**只有** TableEntity（8 项）且类号闸通过。
+- 正向对照：不含 TableEntity 的 AC1018 仍可写回（s3 identity 既有覆盖，断言未改）。
+
+### 16.4 残差（未闭合，不得写成已修）
+
+1. **含 `TableEntity` 的 AC1018 图仍不可写回**（写前闸 fail-closed、不产出目标文件）。§13.1「extra-notext（AC1018）含 `TableEntity=8` 被丢」是修复前历史实测行，本节不改写它。
+2. AC1018 文本保真仍未判定（§12.3-6）：即使将来补 `TableEntity` 写侧，AC1018 文本差异仍只记 `Notes` 不判失败。
+
+## 17 G3-11 s1（AC1027）真机取证 harness（2027-01-01，P1 Task 6；只追加，不改写 §0–§16）
+
+### 17.1 现状与边界
+
+- 母表 G3-11 的缺口（§12.3-1「门禁③ 真机 Verified 证据缺失」/ §14.1「门禁③ 无 Verified 证据」）**未闭合**：s1 的真机 Verified 证据与产物**尚未取得**。本节只记录 harness 就绪，**不把未验证写成通过**（§9 红线 / `:206`）。
+- 本节不改门禁③ 的判定逻辑、不改 `TchWritebackService.cs:309-314`、不接线 CLI、不改既有 golden 与既有断言。
+
+### 17.2 harness
+
+`tests/CadAgent.Adapters.Acad.Tests/TchLiveVerifierTests.cs`：
+
+- `TchLiveVerifierRealAutoCadTests.Deliver_ArchS1_WriteForDelivery_LiveGate_ArchivesEvidence`：交付入口 `WriteForDelivery(source, output, plans: null, liveVerify: TchLiveVerifier.Gate(deadline), allowRegisteredLoss: false)`（既有 s3 真机用例只跑 `WriteIdentity`，不覆盖交付入口）；deadline 沿用既有 s3 真机用例口径（3 分钟，不另设魔法超时）；产物落 `outputs/tch-writeback-acceptance/live-s1/live-delivered-s1.dwg`、报告落同目录 `report.md`（`outputs/` 已 gitignore）。
+- **默认 Skip**：须同时满足 `CADAGENT_RUNTIME=acad`（既有真机授权门）与本 harness 的显式开关 `CADAGENT_LIVE_S1_DELIVERY=1`；缺一即 Skip，且两门都在任何 CAD 触碰（`AcadProbe` / `AcadRuntime`）之前判定。
+- 授权已给但前置条件不满足（标本缺席 / `AcadProbe` 四态不可用）→ 先落「未取证」诊断（原文）再如实 Skip，并清掉上一轮遗留产物（避免残留 dwg 被误读成本轮产物）。
+- 证据**先落盘再断言**：断言只决定红绿，不得反过来改写证据。`TchLiveS1DeliveryEvidence` 报告逐条照抄 `Reason` / `Notes` / 门禁③ 判定原文；结论只由实际信号推出——`Ok` + `LiveGate=Verified` + 判定 `Verified && !Blocked` 三者同时成立才写「通过」，其余（未验证 / 阻断 / 门禁③ 未执行 / 未取证）一律写未通过或未取证。
+
+### 17.3 非真机可达性（实测，零 COM）
+
+- s1 经 `WriteForDelivery` **可达门禁③**：未被读侧重复句柄闸 / 写前闸（双向载荷、写侧丢弃、类号）/ 交付闸（登记放行未确认）任一先拒。注入假会话（我方读侧 `DefaultBaselineReader` 取**待验证 DWG 自身**的真实文件基线，零 COM）后：`Ok=true`、`LiveGate=Verified`、`written 2287 / expected 2287`、`Dropped` 空，门禁③ 三判据各留观测证据（修复框探针有效观测 / 真机计数 / 句柄抽样对账）。
+- 未注入 `liveVerify` → `LiveGate=Rejected`、不产出目标文件。
+- 负向（假会话计数不符）→ 由门禁③ 阻断、不产出文件，且 Reason 不含写前闸 / 读侧重复句柄闸 / 门禁①② 标记（隔离分支成立）。
+
+### 17.4 真机执行前置条件（未满足即不得执行）
+
+1. 用户关闭正在运行的 AutoCAD 2017（既有实例守卫 `VendorGuard.EnsureNoForeignInstance` 在存在任何 `acad` 进程时 10s 后抛；本机当前有 `acad.exe` 在跑）。
+2. 显式授权后设置 `CADAGENT_RUNTIME=acad` **与** `CADAGENT_LIVE_S1_DELIVERY=1`（缺一即 Skip）。
+3. 2017 授权提示框若干扰自动化存盘，按 Blocked 原文归档，不得改写。
+
+### 17.5 残差（未闭合，不得写成已修）
+
+1. **s1 的门禁③ Verified 证据与产物仍缺失**（与 §12.3-1 同源；本节未闭合它）。
+2. harness 本身未经真机实跑验证：真机授权执行待用户关闭 AutoCAD 后进行；本机验证只覆盖「编译通过 + 非真机路径单测通过 + 默认/仅授权门时确实 Skip 且未触碰 CAD 进程」。
+
+### 17.6 复审修复波（2027-01-01；只追加，不改写 §0–§17.5）
+
+1. **异常路径必须仍落如实证据**（原 harness 只 `finally` 删临时副本、无 catch）：`File.Copy` 与交付调用现全部包在 `TchLiveS1DeliveryEvidence.DeliverAndArchive` 内——抛任何异常都落 `report.md`（异常原文 + 「未通过」结论），并处置半截产物（能清则清；清不掉则在报告里点名并声明**不是已验证交付物**）。`WriteNotTaken` 在「清不掉」时不再裸读 `FileInfo.Length`（原实现会抛 `FileNotFoundException` → **没有报告**）；`ClearStaleArtifact` 另把「产物路径被同名目录占用」判为清不掉（fail-closed，原实现因 `File.Exists` 对目录恒 false 会误报已清除）。
+2. **默认 Skip / 绝不触碰 CAD 已由测试钉住**：授权判定抽出为 `TchLiveS1DeliveryEvidence.IsAuthorized()`，harness 本体 `TchLiveS1DeliveryHarness.Run()` 的**第一条语句**即授权门；`TchLiveS1DeliveryEvidenceTests` 覆盖双 env / 仅授权门 / 仅专用开关 / 都无四种组合，断言未授权时不创建证据目录、不产出/改写报告、不求值 `AcadProbe`（=不 COM 激活）。该类与真机用例同属 `AcadLive` 集合（进程级环境变量改写不得与真机用例并行）。
+3. **§17.3 的 `written 2287 / expected 2287` 已由测试钉住**：`WriteForDelivery_ArchS1_FakeLiveSession_PinsDocumentedTchCounts` 断 `TchExpected == 2287 && TchWritten == 2287`（标本缺席按既有 Skip 口径），不再只断两者相等（0/0 回归会漏检）。
+4. **对既有 AutoCAD 实例的行为（读码结论，未在本机验证真机路径）**：真机路径 = `TchLiveVerifier.AcadLiveSession.Open` → `AcadRuntime.Open` → `EnsureApp()`（`AcadRuntime.cs:860/412`；**不走** `EnsureAppTArch`，故 `ProcessLauncher` / `CleanupTArchFailure` / `DefaultTarchProcessCleanup`（CloseMainWindow→Kill，`AcadRuntime.cs:736-808`）在本路径**不可达**）。`EnsureApp` 第一步 `VendorGuard.EnsureNoForeignInstance`（`AcadRuntime.cs:419` → `VendorGuard.cs:18-29`）在存在任何 `acad` 进程时 10s 后抛 → **对既有实例既不附着、也不启动、也不退出、也不杀死**，异常由 `TchLiveVerifier.Verify` 收成 Blocked。守卫通过（干净窗口）时 `Activator.CreateInstance`（`AcadRuntime.cs:424`）**启动新实例**，收尾 `AcadRuntime.Dispose`（`:2361-2393`）对本方实例 `Quit` 并 `WaitForProcessExit`（只等不杀）。**残留风险（须披露）**：守卫检查与 `CreateInstance` 之间存在竞态窗口（`AcadRuntime.cs:419→424`；`AcadProbe.cs:31→41`），窗口内若出现他方 acad 进程，COM 激活可能返回**既有实例**，随后 `AcadProbe` 的 `app.Quit()`（`AcadProbe.cs:56/71`）或 `Dispose` 的 `_app?.Quit()`（`AcadRuntime.cs:2380`）会**退出既有实例**，与本机「只附着、不退出既有实例」纪律冲突。故 harness 新增**既有实例前置拒绝**（只读进程枚举）：检出即落「未取证」并 Skip，不进入 `AcadProbe`。**需用户确认项**：执行前必须先关闭 AutoCAD 2017（PID 25656）。只读面：`AcadLiveSession.ProcessId`（`TchLiveVerifier.cs:429-469`）与修复框探针（EnumWindows + GetWindowTextW）不发任何消息；发 WM_CLOSE 的 `AcadWindows.DismissDialogs` 在本路径不可达（`_launchedProc` 为 null → PID 0 早退）。
+5. **§17.5 的残差不变**：s1 的门禁③ Verified 证据与产物**仍缺失**，G3-11 **未闭合**；本节不改门禁③ 判定、不改 `TchWritebackService.cs:309-314`、不接线 CLI。
+
+## 18 T8 收口（2027-01-01；只追加，不改写 §0–§17.6）
+
+> 本节为 P1 批次 T8（docs-only）收口；不改任何代码/测试/golden。
+
+### 18.1 G3-11（s1 真机取证）——已闭合
+
+- 2027-01-01 12:58Z 在 HEAD `dd7142f` 通过：`取证结论：通过（门禁③ 三判据全过）`；`Ok=True`、`LiveGate=Verified`、`TchWritten/TchExpected=2287/2287`、`Dropped=0`；门禁③ `Verified=True`、`Blocked=False`、`EntityCount=6628`（文件基线 6628 / 未知图元 TCH 2177；修复框探针 有效观测 61/61 轮；真机计数 6628；句柄抽样对账 64/64）；产物 `outputs/tch-writeback-acceptance/live-s1/live-delivered-s1.dwg`（2,886,999 字节）；证据 `live-evidence/s1-fix4-20270101T125825Z-report.md`、`outputs/gate-p1-t10-s1-fix4.log`；跑前/跑后 `acad=0 ZWCAD=0`，kill 门全程未设。
+- 执行形态：三门 env `CADAGENT_LIVE_LANE=1` + `CADAGENT_RUNTIME=acad` + `CADAGENT_LIVE_S1_DELIVERY=1`；COM 激活钉版本 `AutoCAD.Application.21`（`ExpectedLocalServerMarker="AutoCAD 2017"`）→ **AutoCAD 2017**；未走 `ProcessLauncher /p "TElec20V5"`（那条是 **AutoCAD 2014**、带可见窗口）。
+- 阻塞链（本轮已解）：① 文案把配置上界当已等待时长（`8d21c63` 改实测时长并拆分两形态）；② 探针 `app.Quit()` 忙拒绝（`0x8001010A`）无重试（`8d21c63` 补有界重试）；③ 等待返回后立即扫描的 ~0.5s 退出竞态（`dd7142f` 加有界枚举沉降 `SettleWait=3s/250ms`）。另 `71fe90d` 收口 N-i/N-h/N-j。
+- §17.4 的「需先关闭 AutoCAD 2017 / 授权提示框」前提**已不再需要**：现行由授权闸 + 归属判定 + 按需启停；2017 许可提示本机已不再出现。
+
+### 18.2 §12.3 残差逐条处置（2027-01-01）
+
+| # | 状态 | 说明 / 触发条件 |
+|---|---|---|
+| 1 门禁③ 真机 Verified 证据缺失 | **已闭合** | s1 已取证（§18.1）；s3 既有证据在。 |
+| 2 修复弹框标题针未用真机损坏样本校准 | 继续 defer | 触发条件：有真实损坏样本时校准；本轮无样本。 |
+| 3 N7/N10 → PR#73 后续 ticket | 继续 defer（范围外） | — |
+| 4 `Ver18Set=18` 特判未复核 / `g_nSaveTArchVer` 未追 | 继续 defer | 需真机/内核级证据；触发：出现相关缺陷时。 |
+| 5 elec01/02 重复句柄 `Material` | **已闭合** | P1 Task 1/2（写侧去重 + 读侧闸；205/205、342/342）。 |
+| 6 AC1018 文本保真未判定 | 继续 defer（披露） | 门禁对 AC1018 文本差异只记 `Notes` 不判失败。 |
+| 7 保守验证边界（V1/V3/V4/V5） | 继续 defer（披露） | §7 允许。 |
+| 8 门禁② 口径（不含头变量/CRC） | 保持披露 | CRC/页校验和由真机门③ 承担。 |
+| 9 门禁③ 是 opt-in | 保持设计 | 交付入口 `WriteForDelivery` 强制注入。 |
+| 10 `TchKernelParams` 未被写回消费 | 继续 defer | P2+ 重序列化写回时接入。 |
+| 11 字节透传不重序列化参考/句柄流 | 保持设计 | — |
+
+### 18.3 数字（T8 时点，可溯源）
+
+- 默认全量门禁（closeout2 态，未设 `CADAGENT_LIVE_LANE`）：**6687/0/58**（11 项目；`outputs/gate-p1-t10-closeout2.log`）。
+- 授权门禁最后一次实测：**6692/0/39**（`1a721f4`，`outputs/gate-p1-task10-live.log`）；其后 fix3/fix4/closeout 新增 14 条用例，**授权门禁未重跑**（待补）。

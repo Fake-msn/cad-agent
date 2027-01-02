@@ -20,6 +20,8 @@ public class AcadReadNativeParamsTests : IDisposable
     private readonly Func<string, Process?> _origLauncher = AcadRuntime.ProcessLauncher;
     private readonly Func<string, object?> _origActive = AcadAttach.ActiveObjectResolver;
     private readonly Func<string[]> _origNames = VendorGuard.ProcessNames;
+    // T9：钉版本校验缝（注入「通过」保持确定性）。
+    private readonly Func<string, ProgIdValidation> _origValidator = AcadRuntime.ProgIdValidator;
     private readonly Func<string, Type?> _origProgId = AcadRuntime.ProgIdResolver;
     private readonly Func<Type, object?> _origCreate = AcadRuntime.CreateComInstance;
     private readonly int _origAttempts = AcadRuntime.StartupRetryAttempts;
@@ -27,9 +29,21 @@ public class AcadReadNativeParamsTests : IDisposable
 
     public AcadReadNativeParamsTests()
     {
+        AcadRuntime.ProgIdValidator = AcadProgIdSeam.Ok;
         // 守卫缝：本机 acad 进程存在与否不影响单测（真机守卫语义由 VendorGuard 自测覆盖）。
         VendorGuard.ProcessNames = () => Array.Empty<string>();
+        // T9 复审第二轮 N-1：DefaultOwnershipMatches 已改 fail-closed；fake app 无 HWND → 显式注入相符。
+        AcadRuntime.OwnershipMatches = (_, __) => true;
+        // T9 复审第二轮 N-4：登记目录与存活缝必须注入（绝不写用户真实目录、不等满 ExitWait）。
+        VendorInstanceRegistry.PathProvider = () => _registryDir;
+        VendorGuard.ProcessAlive = _ => false;
     }
+
+    private readonly Func<dynamic, Process, bool> _origOwnership = AcadRuntime.OwnershipMatches;
+    private readonly Func<string> _origRegistryPath = VendorInstanceRegistry.PathProvider;
+    private readonly Func<int, bool> _origAlive = VendorGuard.ProcessAlive;
+    private readonly string _registryDir =
+        Path.Combine(Path.GetTempPath(), $"cadagent-t9-native-{Guid.NewGuid():N}");
 
     public void Dispose()
     {
@@ -40,10 +54,15 @@ public class AcadReadNativeParamsTests : IDisposable
         AcadRuntime.ProcessLauncher = _origLauncher;
         AcadAttach.ActiveObjectResolver = _origActive;
         VendorGuard.ProcessNames = _origNames;
+        AcadRuntime.ProgIdValidator = _origValidator;
         AcadRuntime.ProgIdResolver = _origProgId;
         AcadRuntime.CreateComInstance = _origCreate;
         AcadRuntime.StartupRetryAttempts = _origAttempts;
         AcadRuntime.StartupRetryDelay = _origDelay;
+        AcadRuntime.OwnershipMatches = _origOwnership;
+        VendorInstanceRegistry.PathProvider = _origRegistryPath;
+        VendorGuard.ProcessAlive = _origAlive;
+        try { if (Directory.Exists(_registryDir)) Directory.Delete(_registryDir, recursive: true); } catch { /* 清理失败不影响用例 */ }
     }
 
     private static Dictionary<string, string?> _params = new();

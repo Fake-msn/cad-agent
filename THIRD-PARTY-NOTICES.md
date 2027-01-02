@@ -33,6 +33,14 @@
   - `rust/crates/cad-kernel/src/curves/bulge.rs`、`curves/shallow.rs`（`bulge_arc`/`use_chord`）→ `src/CadAgent.Data/DimAudit/SceneBuilder.cs`
   - `rust/crates/cad-plugin-api/src/rule_pack.rs`（`insertion_unit` INSUNITS→mm 表）→ `src/CadAgent.Data/DimAudit/ScaleContextBuilder.cs`
   - `rust/cadpeek_rs/src/text_decode.rs`（`DrawingScaleContext` 口径参考）→ `src/CadAgent.Data/DimAudit/ScaleContextBuilder.cs`
+- 引入文件（G6-2 图签结构化字段提取器，**仅借标签词典与排除口径、未整移植**，同基线 v11.7.0 @ `e0c34b0`）：
+  - `rust/cadpeek_rs/src/domains/titleblock.rs` L8-14（`LABEL_ZH`）→ `src/CadAgent.Data/ArchInfo/TitleBlockExtractor.cs` 的 `LabelTokens`（值排除集）
+  - `rust/cadpeek_rs/src/domains/titleblock.rs` L16-24（`LABEL_EN`）→ 同上 `LabelTokens`
+  - `rust/cadpeek_rs/src/domains/titleblock.rs` L41-68（`PLACEHOLDER_EXACT_EN`，整格精确）→ 同上 `PlaceholderTokens`
+  - `rust/cadpeek_rs/src/domains/titleblock.rs` L104-109（`compact_zh` 压缩口径）→ 同上 `Compact`（扩到中英混排）
+  - `rust/cadpeek_rs/src/domains/titleblock.rs` L916-947（`lookup_canonical_tb_field` 槽位键表，含 Author 键序）→ 同上 `FieldLabels`
+  - `rust/cadpeek_rs/src/domains/titleblock.rs` L1020-1080（`extract_frame_tb_csv_roles` 的 `get_field_exact` 列表）→ 同上 `FieldLabels`（`图纸名称/图纸编号/出图日期/制图日期`）
+  - **未取**：该文件的定位/打分/表格结构算法（区域启发式、邻接判据、歧义处置均为本仓自研）
 - 后续（如按取码清单继续引入 tarch_binary / dim_audit / shx_font 等，须在本文件追加对应条目）
 
 ```

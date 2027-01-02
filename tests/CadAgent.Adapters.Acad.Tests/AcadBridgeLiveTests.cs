@@ -66,6 +66,11 @@ public class AcadBridgeLiveTests : IClassFixture<AcadNativeLiveFixture>, IDispos
         // 测试侧硬上限（生产默认 3600s 不动）：若信任检查通过但 SECURELOAD 仍弹框，
         // 本测试最多等 10 分钟即 fail-closed，不让 CI/本机挂死一小时。
         AcadRuntime.NetLoadTimeout = TimeSpan.FromMinutes(10);
+        // T9 复审第二轮结构性守卫：真机类**显式**声明需要真实 COM 激活（Dispose 还原 fail-loud）。
+        AcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
+        // T9 复审第三轮 Important-2：真机类同时显式声明「真实进程启动」与「真实探针求值」。
+        AcadRuntime.ProcessLauncher = TestComActivationGuard.AllowRealProcessLaunch();
+        TestComActivationGuard.AllowRealProbeActivation();
     }
 
     public void Dispose()
@@ -73,6 +78,10 @@ public class AcadBridgeLiveTests : IClassFixture<AcadNativeLiveFixture>, IDispos
         // 静态缝还原（本测试类只做真机；thread-safe 由 xunit.runner.json parallelizeTestCollections=false 保证）。
         AcadRuntime.BridgeDllOverride = _origBridgeDll;
         AcadRuntime.NetLoadTimeout = _origNetLoadTimeout;
+        // T9 复审第二轮结构性守卫：还原 fail-loud 默认（不得把真实激活泄漏给后续单测）。
+        TestComActivationGuard.RestoreFailLoudDefault();
+        TestComActivationGuard.RestoreProcessLaunchFailLoudDefault();
+        TestComActivationGuard.RestoreProbeFailLoudDefault();
     }
 
     /// <summary>
@@ -82,7 +91,7 @@ public class AcadBridgeLiveTests : IClassFixture<AcadNativeLiveFixture>, IDispos
     /// TDbSymbArrow 已拆到 <see cref="A4_Read_SymbArrowFailDisclosure"/>（A4）——
     /// 其标本缺样本时的 Skip 不会连带作废本测试已证部分。
     /// </summary>
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void T1_Read_BaselineCountBboxXData()
     {
         RequireLiveEnvironment();
@@ -145,7 +154,7 @@ public class AcadBridgeLiveTests : IClassFixture<AcadNativeLiveFixture>, IDispos
     /// 只由桥内"递归超深/非实体产物"失败产生）。标本无此类行 → Skip("标本无嵌套 TDb 样本")，
     /// 诊断日志披露 TDbSpace 等嵌套类型行的实际形态（不伪造残留）。
     /// </summary>
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void T2_Read_Recursion_NestedTdbResidual()
     {
         RequireLiveEnvironment();
@@ -184,7 +193,7 @@ public class AcadBridgeLiveTests : IClassFixture<AcadNativeLiveFixture>, IDispos
     /// 标本无 arrow 行 → Skip("标本无 TDbSymbArrow 样本")——独立成事实，
     /// 其样本缺失不再连带作废 T1 已证的计数/bbox/XData 部分。
     /// </summary>
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void A4_Read_SymbArrowFailDisclosure()
     {
         RequireLiveEnvironment();
@@ -225,7 +234,7 @@ public class AcadBridgeLiveTests : IClassFixture<AcadNativeLiveFixture>, IDispos
     /// 读回无 21E00、.live.dwg 落盘；
     /// 金丝雀：源件 SHA / 副本 SHA（Open RW 但无 Save ⇒ 字节不变）/ CUIX 指纹 / acad 零残留。
     /// </summary>
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void T3_ExplodeReplace_OnCopy_NewCountBboxMatch_LiveDwg_SourceCuixUnchanged()
     {
         RequireLiveEnvironment();
@@ -294,7 +303,7 @@ public class AcadBridgeLiveTests : IClassFixture<AcadNativeLiveFixture>, IDispos
     /// <c>TDbECabletry</c> 与 <c>TDbEFitting</c> 各至少一行（缺失即 Skip + 直方图，绝不伪造绿）；
     /// 逐类记录 extents 可得性与炸开状态；源副本 SHA 不变 + CUIX/acad 零残留金丝雀。
     /// </summary>
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void T5_ElecTdbeClasses_Read()
     {
         // M-6：电类标本自证存在性（CreateElecCopy 内 Skip），不依赖 16#1116 夹具。
@@ -343,7 +352,7 @@ public class AcadBridgeLiveTests : IClassFixture<AcadNativeLiveFixture>, IDispos
     ///（不改标注/原生表、只入独立表）与 Cli <c>ScanExplode_BlockDefTdb_SeparateSection_AdditiveKeys</c>
     ///（stdout 与本轮输入逐字一致、explode 四计数不变）。
     /// </summary>
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void T6_BlockDefTdb_SeparateSection()
     {
         // M-6：电类标本自证存在性（CreateElecCopy 内 Skip），不依赖 16#1116 夹具。
@@ -389,7 +398,7 @@ public class AcadBridgeLiveTests : IClassFixture<AcadNativeLiveFixture>, IDispos
     ///（spike 实证 47 只记日志；标本本地确定性下界，留 2 行噪声余量），且每行 Bbox==null（ENTITY 行 bbox 字段留空）；
     /// 反向不变量：任何非空 bbox 行不得六分量全近零（退化判据漏网）。
     /// </summary>
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void T7_DegenerateExtents_NullBbox()
     {
         RequireLiveEnvironment();

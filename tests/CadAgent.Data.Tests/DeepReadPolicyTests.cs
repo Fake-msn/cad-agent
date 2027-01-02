@@ -115,4 +115,39 @@ public class DeepReadPolicyTests
         Assert.Equal("font-missing",
             DeepReadPolicy.Decide(Ok(fonts: false, bridge: false)).SkipReason);
     }
+
+    /// <summary>
+    /// T9 复审 I-2：深读前置不再「有 acad 进程即降级」，而是按**归属**分流——
+    /// 停手时必须把归属明细原文带进 Guidance（不得只给一句「有实例」）。
+    /// </summary>
+    [Fact]
+    public void Decide_ForeignInstance_CarriesOwnershipDetailIntoGuidance()
+    {
+        var inputs = new DeepReadInputs(
+            RuntimeIsAcad: true, BridgeAvailable: true, BridgeProblem: null,
+            FontPreflightOk: true, MissingFontHint: null,
+            ForeignInstanceRunning: true, TchClassCount: 3257, UserOptedOut: false,
+            ForeignInstanceDetail: "检测到用户 AutoCAD 会话在场（PID=555）：本工具**不代为关闭**用户会话，也不静默跳过。");
+
+        var d = DeepReadPolicy.Decide(inputs);
+
+        Assert.False(d.RunNative);
+        Assert.False(d.RunExplode);
+        Assert.Equal("foreign-instance", d.SkipReason);
+        Assert.Contains("不代为关闭", d.Guidance);
+        Assert.Contains("PID=555", d.Guidance);
+        // 既有判据仍成立：提示里必须有「关闭」，且绝不许出现 taskkill。
+        Assert.Contains("关闭", d.Guidance);
+        Assert.DoesNotContain("taskkill", d.Guidance, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Decide_ForeignInstance_WithoutDetail_KeepsLegacyGuidance()
+    {
+        var d = DeepReadPolicy.Decide(Ok(foreign: true));
+
+        Assert.Equal("foreign-instance", d.SkipReason);
+        Assert.Contains("关闭", d.Guidance);
+        Assert.DoesNotContain("taskkill", d.Guidance, StringComparison.OrdinalIgnoreCase);
+    }
 }

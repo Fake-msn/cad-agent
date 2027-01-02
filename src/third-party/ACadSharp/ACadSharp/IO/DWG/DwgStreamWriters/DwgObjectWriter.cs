@@ -13,6 +13,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace ACadSharp.IO.DWG;
@@ -59,6 +60,19 @@ internal partial class DwgObjectWriter : DwgSectionIO
 
 	private Queue<NonGraphicalObject> _objects = new();
 
+	/// <summary>
+	/// CadAgent 补丁（G3-6 诊断，非上游代码）：写侧入队来源记录（句柄 → 入队来源标签序列）。
+	/// 用于重复入队/重复注册时 notify 诊断证据。
+	/// </summary>
+	private readonly Dictionary<ulong, List<string>> _enqueueSources = new Dictionary<ulong, List<string>>();
+
+	/// <summary>
+	/// CadAgent 补丁（G3-6 去重，非上游代码）：已入队的对象实例（句柄 → 实例），用于按句柄去重。
+	/// 只有**同一实例**的重复入队才跳过（写一次即可，引用按句柄解析，不丢对象）；
+	/// 同句柄的**不同实例**不去重——那是「文件本身重复句柄」在写侧的表现，必须继续 fail-closed。
+	/// </summary>
+	private readonly Dictionary<ulong, NonGraphicalObject> _enqueuedObjects = new Dictionary<ulong, NonGraphicalObject>();
+
 	private Entity _prev;
 
 	private Stream _stream;
@@ -92,7 +106,7 @@ internal partial class DwgObjectWriter : DwgSectionIO
 			this._stream.Write(arr, 0, arr.Length);
 		}
 
-		this.enqueueValidObject(this._document.RootDictionary);
+		this.enqueueValidObject(this._document.RootDictionary, "root-dictionary");
 
 		this.writeBlockControl();
 		this.writeTable(this._document.Layers);
@@ -114,9 +128,57 @@ internal partial class DwgObjectWriter : DwgSectionIO
 		this.writeObjects();
 	}
 
-	private void enqueueValidObject(NonGraphicalObject obj)
+	private void enqueueValidObject(NonGraphicalObject obj, [CallerMemberName] string source = null)
 	{
+		string label = source ?? "<unknown>";
+
+		// CadAgent 补丁（G3-6 诊断，非上游代码）：记录入队来源标签；同一句柄被入队 ≥2 次必 notify。
+		this.recordEnqueueSource(obj, label);
+
+		// CadAgent 补丁（G3-6 去重，非上游代码）：同一实例经多条路径可达时只入队一次。
+		// 去重事件 notify（可观察），不静默丢对象：对象已写出/已入队，其余引用按句柄解析即可。
+		if (obj is not null
+			&& this._enqueuedObjects.TryGetValue(obj.Handle, out NonGraphicalObject enqueued)
+			&& ReferenceEquals(enqueued, obj))
+		{
+			this._enqueueSources.TryGetValue(obj.Handle, out List<string> sources);
+			this.notify(
+				$"TCH-DUP-ENQUEUE-SKIP handle=0x{obj.Handle:X} type={obj.GetType().FullName ?? "<unknown>"} first={(sources is { Count: > 0 } ? sources[0] : "<unknown>")} again={label} count={sources?.Count ?? 0}",
+				NotificationType.Warning);
+			return;
+		}
+
+		if (obj is not null && !this._enqueuedObjects.ContainsKey(obj.Handle))
+		{
+			this._enqueuedObjects[obj.Handle] = obj;
+		}
+
 		this._objects.Enqueue(obj);
+	}
+
+	/// <summary>
+	/// CadAgent 补丁（G3-6 诊断，非上游代码）：登记入队来源并在重复时 notify。
+	/// 通知格式（消费方 CadAgent.Data.Writeback.TchWritebackService 解析）：
+	/// <c>TCH-DUP-ENQUEUE handle=0x{hex} type={fullName} first={src} again={src} count={n}</c>
+	/// </summary>
+	private void recordEnqueueSource(NonGraphicalObject obj, string source)
+	{
+		if (obj == null)
+		{
+			return;
+		}
+
+		if (this._enqueueSources.TryGetValue(obj.Handle, out List<string> sources))
+		{
+			sources.Add(source);
+			this.notify(
+				$"TCH-DUP-ENQUEUE handle=0x{obj.Handle:X} type={obj.GetType().FullName ?? "<unknown>"} first={sources[0]} again={source} count={sources.Count}",
+				NotificationType.Warning);
+		}
+		else
+		{
+			this._enqueueSources[obj.Handle] = new List<string> { source };
+		}
 	}
 
 	private Entity[] getCompatibleEntities(IEnumerable<Entity> entities)
@@ -287,6 +349,18 @@ internal partial class DwgObjectWriter : DwgSectionIO
 		//Write the object in the stream
 		crc.Write(this._msmain.GetBuffer(), 0, (int)this._msmain.Length);
 		this._stream.Write(LittleEndianConverter.Instance.GetBytes(crc.Seed), 0, 2);
+
+		// CadAgent 补丁（G3-6 诊断，非上游代码）：句柄已在 Map 中 → 先 notify 诊断证据
+		//（十六进制句柄 + 类型全名 + 首次入队来源），随后仍由下面的 Map.Add 抛重复键：
+		// 行为不变、写崩仍 fail-closed。
+		if (this.Map.ContainsKey(cadObject.Handle))
+		{
+			this._enqueueSources.TryGetValue(cadObject.Handle, out List<string> sources);
+			string first = sources is { Count: > 0 } ? sources[0] : "<unknown>";
+			this.notify(
+				$"TCH-DUP-REGISTER handle=0x{cadObject.Handle:X} type={cadObject.GetType().FullName ?? "<unknown>"} first={first} count={sources?.Count ?? 0}",
+				NotificationType.Warning);
+		}
 
 		this.Map.Add(cadObject.Handle, position);
 	}
@@ -1597,7 +1671,7 @@ internal partial class DwgObjectWriter : DwgSectionIO
 
 		if (!noDictionary)
 		{
-			this.enqueueValidObject(cadObject.XDictionary);
+			this.enqueueValidObject(cadObject.XDictionary, $"xdictionary(owner=0x{cadObject.Handle:X})");
 		}
 	}
 

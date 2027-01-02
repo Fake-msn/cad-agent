@@ -333,6 +333,41 @@ public class TchRoundTripGateTests
         Assert.Contains(result.Failures, f => f.Contains("doc-handle-set-differs", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// G3-2 混合场景（句柄级豁免）：登记 drop 的 VisualStyle|1A| 仅豁免其句柄；
+    /// 同类但已捕获的 VisualStyle|1C| 若丢失必须仍被对象层判失败（不得被类型级豁免掩盖）。
+    /// </summary>
+    [Fact]
+    public void EvaluateDocuments_HandleExemption_ExemptsOnlyDroppedHandle_NotWholeType()
+    {
+        TchDocumentSnapshot before = Snap(ACadVersion.AC1027,
+            new (string, int)[] { ("Line", 1) }, new ulong[] { 0x20 }, Array.Empty<string>()) with
+        {
+            Objects = new[] { "ACadSharp.Objects.VisualStyle|1A|", "ACadSharp.Objects.VisualStyle|1C|" },
+        };
+        TchDocumentSnapshot after = Snap(ACadVersion.AC1027,
+            new (string, int)[] { ("Line", 1) }, new ulong[] { 0x20 }, Array.Empty<string>());
+
+        // 仅豁免 drop 句柄 1A → 未登记的同类 1C 丢失必须判失败
+        TchGateResult handleLevel = TchRoundTripGate.EvaluateDocuments(
+            before, after, null, new ulong[] { 0x1A });
+        Assert.False(handleLevel.Passed);
+        Assert.Contains(handleLevel.Failures, f =>
+            f.Contains("doc-object-set-differs", StringComparison.Ordinal)
+            && f.Contains("VisualStyle|1C|", StringComparison.Ordinal));
+        Assert.DoesNotContain(handleLevel.Failures, f => f.Contains("VisualStyle|1A|", StringComparison.Ordinal));
+
+        // 对照：只丢登记句柄 1A（1C 保留）→ 句柄豁免放行
+        TchDocumentSnapshot afterDropOnly = Snap(ACadVersion.AC1027,
+            new (string, int)[] { ("Line", 1) }, new ulong[] { 0x20 }, Array.Empty<string>()) with
+        {
+            Objects = new[] { "ACadSharp.Objects.VisualStyle|1C|" },
+        };
+        TchGateResult dropped = TchRoundTripGate.EvaluateDocuments(
+            before, afterDropOnly, null, new ulong[] { 0x1A });
+        Assert.True(dropped.Passed, string.Join("; ", dropped.Failures));
+    }
+
     [Fact]
     public void EvaluateDocuments_VersionChanged_Fails()
     {

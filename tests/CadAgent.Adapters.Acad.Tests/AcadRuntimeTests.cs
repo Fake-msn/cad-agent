@@ -14,10 +14,33 @@ public class AcadRuntimeTests : IDisposable
     private readonly Func<string, Type?> _originalResolver = AcadRuntime.ProgIdResolver;
     private readonly Func<Type, object?> _originalCreate = AcadRuntime.CreateComInstance;
     private readonly Func<string[]> _originalNames = VendorGuard.ProcessNames;
+    // T9：钉版本校验缝（注入「通过」保持确定性——本类不测注册表事实，见 AcadProgIdPinTests）。
+    private readonly Func<string, ProgIdValidation> _originalValidator = AcadRuntime.ProgIdValidator;
+    // T9 复审 I-1/M④：Quit 归属守卫与按本方 PID 的收尾等待所需的缝（注入固定 PID 与存活结论，
+    // 使本类的 Quit/Restart/Dispose 顺序用例走「可证明归属」的正向路径；**断言一字未改**）。
+    private readonly Func<object?, int> _originalHwnd = AcadWindows.HwndReader;
+    private readonly Func<IntPtr, int> _originalWindowPid = AcadWindows.WindowProcessId;
+    private readonly Func<int, bool> _originalAlive = VendorGuard.ProcessAlive;
+    private readonly Func<string> _originalRegistryPath = VendorInstanceRegistry.PathProvider;
+    private readonly Func<string, VendorProcessSnapshot[]> _originalEnumerator = VendorGuard.InstanceEnumerator;
+    private readonly string _registryDir =
+        Path.Combine(Path.GetTempPath(), $"cadagent-t9-acadruntime-{Guid.NewGuid():N}");
 
     public AcadRuntimeTests()
     {
         VendorGuard.ProcessNames = () => Array.Empty<string>();
+        AcadRuntime.ProgIdValidator = AcadProgIdSeam.Ok;
+        AcadWindows.HwndReader = _ => 1234;
+        AcadWindows.WindowProcessId = _ => 4242;
+        VendorGuard.ProcessAlive = _ => false;   // 本方 PID 视为已退出（收尾立即确认）
+        VendorInstanceRegistry.PathProvider = () => _registryDir;   // 登记文件绝不落用户真实目录
+        // T9 复审第二轮 I-1：归属证明要求「复核只读扫描可见该 PID 且 StartTimeUtc ≥ 快照取样时刻」。
+        // 本类 fake app 的 PID=4242 不在真实进程表里 → 注入只读枚举缝（**不触碰真实进程表**），
+        // 启动时间取枚举时刻（必然晚于快照）。**既有断言一字未改**。
+        VendorGuard.InstanceEnumerator = _ => new[]
+        {
+            new VendorProcessSnapshot(4242, DateTime.UtcNow, false, null),
+        };
     }
 
     public void Dispose()
@@ -25,6 +48,13 @@ public class AcadRuntimeTests : IDisposable
         AcadRuntime.ProgIdResolver = _originalResolver;
         AcadRuntime.CreateComInstance = _originalCreate;
         VendorGuard.ProcessNames = _originalNames;
+        AcadRuntime.ProgIdValidator = _originalValidator;
+        AcadWindows.HwndReader = _originalHwnd;
+        AcadWindows.WindowProcessId = _originalWindowPid;
+        VendorGuard.ProcessAlive = _originalAlive;
+        VendorInstanceRegistry.PathProvider = _originalRegistryPath;
+        VendorGuard.InstanceEnumerator = _originalEnumerator;
+        try { if (Directory.Exists(_registryDir)) Directory.Delete(_registryDir, recursive: true); } catch { /* 清理失败不影响用例 */ }
     }
 
     [Fact]
@@ -74,16 +104,64 @@ public class AcadRuntimeTests : IDisposable
     [Fact]
     public void Dispose_WaitsForAcadProcessExit()
     {
-        int calls = 0;
-        VendorGuard.ProcessNames = () => ++calls <= 2 ? new[] { "acad" } : Array.Empty<string>();
+        // T9 复审 M④：收尾按**本方 PID** 判定（VendorGuard.WaitForPidsExit），
+        // 不再按「任意 acad 进程名」——否则他方实例在场会被误报成「本方实例未能停止」。
+        // 本用例的判据（Dispose 确实轮询等待直到本方 PID 退出）逐字保留，只换判定维度。
+        int aliveChecks = 0;
+        var originalAlive = VendorGuard.ProcessAlive;
         var originalExit = VendorGuard.ExitWait;
+        var originalResolver = AcadRuntime.ProgIdResolver;
+        var originalCreate = AcadRuntime.CreateComInstance;
+        VendorGuard.ProcessAlive = _ => ++aliveChecks <= 2;   // 前两轮仍在，第三轮已退出
         VendorGuard.ExitWait = TimeSpan.FromSeconds(5);
+        // 零 COM：激活缝注入假 app（**绝不得**用默认 Activator.CreateInstance 去拉起真机 AutoCAD）。
+        AcadRuntime.ProgIdResolver = _ => typeof(object);
+        AcadRuntime.CreateComInstance = _ => new StartupRejectApp(0);
         try
         {
-            using (var rt = new AcadRuntime()) { }
-            Assert.True(calls >= 3);
+            var rt = new AcadRuntime();
+            rt.GetInfo();
+            rt.Dispose();
+            Assert.True(aliveChecks >= 3, $"Dispose 必须轮询等待本方 PID 退出，实测 {aliveChecks} 次");
+            Assert.True(rt.OwnInstanceStopped);
         }
-        finally { VendorGuard.ExitWait = originalExit; }
+        finally
+        {
+            VendorGuard.ProcessAlive = originalAlive;
+            VendorGuard.ExitWait = originalExit;
+            AcadRuntime.ProgIdResolver = originalResolver;
+            AcadRuntime.CreateComInstance = originalCreate;
+        }
+    }
+
+    [Fact]
+    public void Dispose_OwnInstanceNeverExits_ReportsNotStopped()
+    {
+        // 本方 PID 始终存活 → 收尾必须如实反映「未能停止」，且**保留启动登记**（不得静默）。
+        var originalAlive = VendorGuard.ProcessAlive;
+        var originalExit = VendorGuard.ExitWait;
+        var originalResolver = AcadRuntime.ProgIdResolver;
+        var originalCreate = AcadRuntime.CreateComInstance;
+        VendorGuard.ProcessAlive = _ => true;
+        VendorGuard.ExitWait = TimeSpan.FromMilliseconds(120);
+        // 零 COM：激活缝注入假 app（**绝不得**用默认 Activator.CreateInstance 去拉起真机 AutoCAD）。
+        AcadRuntime.ProgIdResolver = _ => typeof(object);
+        AcadRuntime.CreateComInstance = _ => new StartupRejectApp(0);
+        try
+        {
+            var rt = new AcadRuntime();
+            rt.GetInfo();
+            rt.Dispose();
+            Assert.False(rt.OwnInstanceStopped);
+            Assert.Single(VendorInstanceRegistry.Read("acad"));
+        }
+        finally
+        {
+            VendorGuard.ProcessAlive = originalAlive;
+            VendorGuard.ExitWait = originalExit;
+            AcadRuntime.ProgIdResolver = originalResolver;
+            AcadRuntime.CreateComInstance = originalCreate;
+        }
     }
 
     // ---- PR#18 合并前修复波 Important#1：Close COM 失败包装回归钉住 ----

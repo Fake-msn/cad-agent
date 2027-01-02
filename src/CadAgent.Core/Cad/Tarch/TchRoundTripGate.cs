@@ -530,7 +530,9 @@ public static class TchRoundTripGate
     /// <summary>
     /// 文档级门禁（R-G0-d）：版本不变、类型直方图强等、句柄集合强等、非实体对象集合强等（所有版本）；
     /// 文本值 AC1024+ 强等，AC1018 及更早仅记录到 <see cref="TchGateResult.Notes"/> 不判失败。
-    /// <paramref name="exemptObjectTypes"/> 为登记放行的有损类型（写前闸判定），从对象层两侧一并剔除后比对。
+    /// 对象层豁免应优先按句柄（<paramref name="exemptObjectHandles"/> = 登记 drop 的 Handle + 归属连带句柄），
+    /// 写回服务走句柄级、不按类型豁免（混合场景保护：同类未登记对象丢失仍判失败）；
+    /// <paramref name="exemptObjectTypes"/> 为显式调用方保留的类型级豁免，从对象层两侧一并剔除后比对。
     /// </summary>
     public static TchGateResult EvaluateDocuments(
         TchDocumentSnapshot before,
@@ -640,8 +642,9 @@ public static class TchRoundTripGate
         }
 
         // 对象层（非实体对象：表条目 / 字典 / XRecord / 视觉样式 / 动态块对象等）强等；
-        // 仅登记放行的有损类型（exemptObjectTypes）与其归属连带句柄（exemptObjectHandles）
-        // 从两侧一并剔除后比对——无法归属的缺失一律判失败。
+        // 仅登记放行的句柄（exemptObjectHandles = drop 自身句柄 + 归属连带句柄）——以及显式给定的
+        // exemptObjectTypes——从两侧一并剔除后比对；无法归属的缺失一律判失败。
+        // 句柄级豁免为默认口径（G3-2）：同类未登记对象的丢失不得被同类豁免掩盖。
         List<string> bo = filterObjects(before.Objects, exemptObjectTypes, exemptObjectHandles);
         List<string> ao = filterObjects(after.Objects, exemptObjectTypes, exemptObjectHandles);
         HashSet<ulong> fieldDiffHandles = addObjectFieldFailures(bo, ao, failures);
@@ -672,7 +675,8 @@ public static class TchRoundTripGate
 
     /// <summary>
     /// 剔除豁免项后按序数排序；null 视为空集。
-    /// 条目形如 <c>类型全名|句柄(十六进制)|名称</c>：类型按第一段匹配豁免类型，句柄按第二段匹配豁免句柄。
+    /// 条目形如 <c>类型全名|句柄(十六进制)|名称</c>：句柄按第二段匹配豁免句柄（默认口径，句柄级），
+    /// 类型按第一段匹配显式给定的豁免类型（类型级，写回服务不传，避免掩盖同类未登记对象丢失）。
     /// </summary>
     private static List<string> filterObjects(
         IReadOnlyList<string>? objects,

@@ -22,6 +22,8 @@ public class FidelityE2ETests : IDisposable
     private readonly string _dwg;
     public FidelityE2ETests()
     {
+        // T9 复审第四轮 New-4：真机类**显式**声明需要真实 COM 激活（装配级默认是 fail-loud 桩）。
+        ZwcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
         Directory.CreateDirectory(_project);
         _dxf = DxfFixture.CreateTempDxf(doc =>
         {
@@ -36,6 +38,8 @@ public class FidelityE2ETests : IDisposable
     }
     public void Dispose()
     {
+        // T9 复审第四轮 New-4：还原 fail-loud 默认（不得把真实激活泄漏给后续单测）。
+        TestComActivationGuard.RestoreFailLoudDefault();
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         CommandRouter.RuntimeFactory = null;
         Directory.Delete(_project, true);
@@ -49,7 +53,7 @@ public class FidelityE2ETests : IDisposable
         return (code, outW.ToString(), errW.ToString());
     }
 
-    [Fact]
+    [LiveLaneFact]
     public void LiveFidelity_Export_RoundTrip_AuditPackage_Anchor()
     {
         CommandRouter.RuntimeFactory = () => new ZwcadRuntime();

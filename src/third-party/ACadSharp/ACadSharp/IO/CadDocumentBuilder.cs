@@ -62,6 +62,13 @@ internal abstract class CadDocumentBuilder
 
 	protected List<ICadObjectTemplate> unassignedObjects = new();
 
+	/// <summary>
+	/// CadAgent 补丁（G3-6 诊断，非上游代码）：读侧因重复句柄被降级（<c>Handle</c> 归零）的模板 → 原句柄。
+	/// 仅用于 <see cref="createMissingHandles"/> 重新分配句柄时 notify 关联证据，
+	/// **不改变任何构建行为**（不改句柄分配、不改集合顺序、不改降级/重分配语义）。
+	/// </summary>
+	private readonly Dictionary<ICadObjectTemplate, ulong> _degradedDuplicateHandles = new();
+
 	public CadDocumentBuilder(ACadVersion version, CadDocument document)
 	{
 		this.Version = version;
@@ -343,6 +350,17 @@ internal abstract class CadDocumentBuilder
 		foreach (var template in this.unassignedObjects)
 		{
 			template.CadObject.Handle = this.InitialHandSeed + 1;
+
+			// CadAgent 补丁（G3-6 诊断，非上游代码）：被降级的重复句柄对象在重新分配句柄后 notify 关联证据，
+			// 让消费侧能把「写崩句柄」对应回「读侧告警句柄」（真实管线里两者必然不同）。
+			// 只 notify，不改句柄分配与构建行为。
+			if (this._degradedDuplicateHandles.TryGetValue(template, out ulong duplicated))
+			{
+				this.Notify(
+					$"TCH-READ-DEGRADED duplicate=0x{duplicated:X} new=0x{template.CadObject.Handle:X} type={template.CadObject.GetType().FullName ?? "<unknown>"}",
+					NotificationType.Warning);
+			}
+
 			this.AddTemplate(template);
 		}
 
@@ -374,6 +392,9 @@ internal abstract class CadDocumentBuilder
 		if (this.templatesMap.ContainsKey(template.CadObject.Handle))
 		{
 			this.Notify($"Repeated handle found {template.CadObject.Handle}.", NotificationType.Warning);
+			// CadAgent 补丁（G3-6 诊断，非上游代码）：记下被降级对象的原句柄，供 createMissingHandles 关联通知；
+			// 只记账，不改降级行为（句柄仍归零、仍进 unassignedObjects）。
+			this._degradedDuplicateHandles[template] = template.CadObject.Handle;
 			template.CadObject.Handle = 0;
 			this.unassignedObjects.Add(template);
 			return false;

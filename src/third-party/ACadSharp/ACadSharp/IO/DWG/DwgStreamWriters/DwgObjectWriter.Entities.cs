@@ -80,7 +80,7 @@ internal partial class DwgObjectWriter : DwgSectionIO
 
 		if (image.DefinitionReactor != null)
 		{
-			this.enqueueValidObject(image.DefinitionReactor);
+			this.enqueueValidObject(image.DefinitionReactor, "image-definition-reactor");
 		}
 	}
 

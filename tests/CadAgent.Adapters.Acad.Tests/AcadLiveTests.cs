@@ -23,6 +23,11 @@ public class AcadLiveTests : IDisposable
         Directory.CreateDirectory(_project);
         _dxf = CreateMinimalR12Dxf();
         _dwg = Path.Combine(_project, "ops.dwg");
+        // T9 复审第二轮结构性守卫：真机类**显式**声明需要真实 COM 激活（Dispose 还原 fail-loud）。
+        AcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
+        // T9 复审第三轮 Important-2：真机类同时显式声明「真实进程启动」与「真实探针求值」。
+        AcadRuntime.ProcessLauncher = TestComActivationGuard.AllowRealProcessLaunch();
+        TestComActivationGuard.AllowRealProbeActivation();
     }
 
     /// <summary>
@@ -56,6 +61,10 @@ public class AcadLiveTests : IDisposable
 
     public void Dispose()
     {
+        // T9 复审第二轮结构性守卫：还原 fail-loud 默认（不得把真实激活泄漏给后续单测）。
+        TestComActivationGuard.RestoreFailLoudDefault();
+        TestComActivationGuard.RestoreProcessLaunchFailLoudDefault();
+        TestComActivationGuard.RestoreProbeFailLoudDefault();
         for (int i = 0; i < 10; i++)
         {
             try
@@ -68,7 +77,7 @@ public class AcadLiveTests : IDisposable
         }
     }
 
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void GetInfo_LiveVendorSession_Available()
     {
         Skip.If(!AcadProbe.Available, AcadProbe.SkipReason);
@@ -79,7 +88,7 @@ public class AcadLiveTests : IDisposable
         Assert.False(string.IsNullOrEmpty(info.Version));
     }
 
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void DrawingOps_LiveVendorSession_ReadBack()
     {
         Skip.If(!AcadProbe.Available, AcadProbe.SkipReason);
@@ -112,7 +121,7 @@ public class AcadLiveTests : IDisposable
         Assert.Contains(doc.Entities.OfType<Circle>(), c => Math.Abs(c.Radius - 7.5) < 1e-6);
     }
 
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void OpenSaveAs_RoundTrip_EntityCountPreserved()
     {
         Skip.If(!AcadProbe.Available, AcadProbe.SkipReason);
@@ -125,7 +134,7 @@ public class AcadLiveTests : IDisposable
         Assert.Equal(1, doc.Entities.Count());
     }
 
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void UserProfileCuix_ZipIntact()
     {
         var files = CuixLocator.FindCuix(VendorProfiles.Acad);

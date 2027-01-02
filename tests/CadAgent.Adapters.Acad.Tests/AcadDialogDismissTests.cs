@@ -21,18 +21,32 @@ public class AcadDialogDismissTests : IDisposable
     private readonly Func<string, object?> _origActive = AcadAttach.ActiveObjectResolver;
     private readonly Func<string, int, object?> _origRot = AcadAttach.RotAttachByPid;
     private readonly Func<string[]> _origNames = VendorGuard.ProcessNames;
+    // T9：钉版本校验缝（注入「通过」保持确定性）。
+    private readonly Func<string, ProgIdValidation> _origValidator = AcadRuntime.ProgIdValidator;
     private readonly int _origAttempts = AcadRuntime.StartupRetryAttempts;
     private readonly TimeSpan _origDelay = AcadRuntime.StartupRetryDelay;
     private readonly TimeSpan _origDismissInterval = AcadRuntime.DialogDismissInterval;
 
     public AcadDialogDismissTests()
     {
+        AcadRuntime.ProgIdValidator = AcadProgIdSeam.Ok;
         // 守卫缝：本机 acad 进程存在与否不影响单测。
         VendorGuard.ProcessNames = () => Array.Empty<string>();
         // 默认关窗缝全部换成记录器：单测绝不投递真实 WM_CLOSE、绝不枚举真实窗口。
         AcadWindows.WindowsOfProcess = _ => Array.Empty<AcadWindows.TopLevelWindow>();
         AcadWindows.CloseWindow = _ => { };
+        // T9 复审第二轮 N-4：登记目录与存活缝必须注入（绝不写用户真实目录、不等满 ExitWait）。
+        VendorInstanceRegistry.PathProvider = () => _registryDir;
+        VendorGuard.ProcessAlive = _ => false;
+        // T9 复审第二轮 N-1：DefaultOwnershipMatches 已改 fail-closed；fake app 无 HWND → 显式注入相符。
+        AcadRuntime.OwnershipMatches = (_, __) => true;
     }
+
+    private readonly Func<string> _origRegistryPath = VendorInstanceRegistry.PathProvider;
+    private readonly Func<int, bool> _origAlive = VendorGuard.ProcessAlive;
+    private readonly Func<dynamic, Process, bool> _origOwnership = AcadRuntime.OwnershipMatches;
+    private readonly string _registryDir =
+        Path.Combine(Path.GetTempPath(), $"cadagent-t9-dismiss-{Guid.NewGuid():N}");
 
     public void Dispose()
     {
@@ -43,9 +57,14 @@ public class AcadDialogDismissTests : IDisposable
         AcadAttach.ActiveObjectResolver = _origActive;
         AcadAttach.RotAttachByPid = _origRot;
         VendorGuard.ProcessNames = _origNames;
+        AcadRuntime.ProgIdValidator = _origValidator;
         AcadRuntime.StartupRetryAttempts = _origAttempts;
         AcadRuntime.StartupRetryDelay = _origDelay;
         AcadRuntime.DialogDismissInterval = _origDismissInterval;
+        VendorInstanceRegistry.PathProvider = _origRegistryPath;
+        VendorGuard.ProcessAlive = _origAlive;
+        AcadRuntime.OwnershipMatches = _origOwnership;
+        try { if (Directory.Exists(_registryDir)) Directory.Delete(_registryDir, recursive: true); } catch { /* 清理失败不影响用例 */ }
     }
 
     // 注入窗口快照：标题与句柄同源同序（默认标题缝由 WindowsOfProcess 派生）。
