@@ -1263,7 +1263,10 @@ public sealed partial class AcadRuntime : ICadRuntime
             dismissal = StartInformationalDialogDismissal(processId);
             // C 启动期看门狗（2027-01-02 真机）：/p profile 非受信时启动加载 ARX 弹安全框会阻塞
             // ROT 附着（早于 Documents.Open）；PID 已知按 PID、未知退回按进程名。白名单才点「加载一次」。
-            dialogWatch = StartDialogWatchdog(processId, processId > 0 ? null : Profile.ProcessName, beforePids);
+            // PID 已知按 PID；PID 未知才按名匹配，且仅当激活前快照成功（beforePids!=null）——
+            // 与 EnsureApp 同口径 fail-closed（复审定向 M-1：快照失败+PID 不可判双异常不得退化为不限 PID）。
+            dialogWatch = StartDialogWatchdog(processId,
+                processId > 0 ? null : beforePids == null ? null : Profile.ProcessName, beforePids);
             // B8：附着总时限从这里开始计时（PID 过滤、单次回退、归属重试共用同一 Stopwatch）。
             TimeSpan attachTotal = AttachTotalDeadlineOverride ?? AttachTotalDeadline;
             // C-I1（技术债批次C）相位预算：相位1（PID 过滤）只受"进程退出"中止，其轮询上界由
