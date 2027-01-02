@@ -28,12 +28,22 @@ public sealed record ArchInfoContext(
     public IReadOnlyList<TarchDecodedRecord> TarchDecoded { get; init; } = Array.Empty<TarchDecodedRecord>();
 
     /// <summary>
+    /// 天正 TCH overlay 文本记录（G6-2 图签提取器消费）。<see cref="ArchText"/> 只认 MText/Attribute/Text，
+    /// ArchInfo 侧看不到 TCH 文本，故在此透传（照 <see cref="TarchDecoded"/> 先例）。
+    /// 缺省取 <c>exploded.TchOverlay.Texts</c>（DXF/无 TCH 源恒空 → 既有调用点行为不变）。
+    /// </summary>
+    public IReadOnlyList<TchTextRecord> TchOverlayTexts { get; init; } = Array.Empty<TchTextRecord>();
+
+    /// <summary>
     /// censusOverride 仅供测试注入计数（生产从两个 session 的 Unparsed 读）。
     /// tarchDecoded（R1）：可选天正解码记录，仅透传进 <see cref="TarchDecoded"/>；
     /// 省略/ null → 行为与既有调用点完全一致（空）。
+    /// tchOverlayTexts（G6-2）：可选 TCH overlay 文本；省略/ null → 取 <c>exploded.TchOverlay.Texts</c>
+    /// （DXF/无 TCH 源恒空），显式传 <see cref="Array.Empty{T}"/> 可强制置空。
     /// </summary>
     public static ArchInfoContext Build(DrawingSession exploded, DrawingSession? original, ArchRuleSet rules,
-        ArchResiduals? censusOverride = null, IReadOnlyList<TarchDecodedRecord>? tarchDecoded = null)
+        ArchResiduals? censusOverride = null, IReadOnlyList<TarchDecodedRecord>? tarchDecoded = null,
+        IReadOnlyList<TchTextRecord>? tchOverlayTexts = null)
     {
         var walked = BlockWalker.Walk(exploded.Doc, exploded.Sheets).ToList();
         var residuals = censusOverride ?? ReadResiduals(exploded, original);
@@ -62,6 +72,7 @@ public sealed record ArchInfoContext(
         return new ArchInfoContext(exploded, walked, exploded.Sheets, rules, residuals, coverage, warnings)
         {
             TarchDecoded = tarchDecoded ?? Array.Empty<TarchDecodedRecord>(),
+            TchOverlayTexts = tchOverlayTexts ?? exploded.TchOverlay.Texts,
         };
     }
 

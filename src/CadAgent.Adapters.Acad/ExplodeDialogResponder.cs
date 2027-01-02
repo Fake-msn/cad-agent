@@ -36,6 +36,38 @@ public static class ExplodeDialogResponder
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("user32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr h);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr h, int nCmdShow);
+
+    /// <summary>
+    /// 把弹框置前台（复核实测：Windows 前台锁下后台进程 SetForegroundWindow 可静默失败）：
+    /// 先直试；失败则 AttachThreadInput 附到当前前台线程再试（附后还原）。
+    /// </summary>
+    private static bool TryBringToForeground(IntPtr h)
+    {
+        if (SetForegroundWindow(h) && GetForegroundWindow() == h) return true;
+        IntPtr fg = GetForegroundWindow();
+        uint fgThread = fg == IntPtr.Zero ? 0 : GetWindowThreadProcessId(fg, out _);
+        uint cur = GetCurrentThreadId();
+        bool attached = false;
+        try
+        {
+            if (fgThread != 0 && fgThread != cur) attached = AttachThreadInput(cur, fgThread, true);
+            ShowWindow(h, 5);   // SW_SHOW
+            BringWindowToTop(h);
+            SetForegroundWindow(h);
+            Thread.Sleep(80);
+            return GetForegroundWindow() == h;
+        }
+        finally
+        {
+            if (attached) AttachThreadInput(cur, fgThread, false);
+        }
+    }
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] private static extern void mouse_event(uint f, uint dx, uint dy, uint d, IntPtr e);
 
@@ -71,6 +103,15 @@ public static class ExplodeDialogResponder
             if (!decision.IsWhitelisted) { unknown.Add(decision.Reason); return true; }
             if (yesButton == IntPtr.Zero) { unknown.Add($"白名单弹框无「是」按钮: {decision.Reason}"); return true; }
 
+            // 2027-01-02 真机实测（AutoCAD 2017 绘图次序警告框）：弹框非前台时仅 SetCursorPos+mouse_event 点击不生效
+            // （光标已到「是」中心但框不消失）；置前台后再点即关闭。
+            // 复审 I3：置前台失败（Windows 前台锁）不得盲点屏幕坐标——可能点到用户其它窗口；失败即留证降级（unknown）。
+            if (!TryBringToForeground(h))
+            {
+                unknown.Add("白名单弹框置前台失败，不点击: " + decision.Reason);
+                return true;
+            }
+            Thread.Sleep(60);
             GetWindowRect(yesButton, out var r);
             SetCursorPos((r.L + r.R) / 2, (r.T + r.B) / 2);
             Thread.Sleep(150);

@@ -24,6 +24,8 @@ public class GenerativeLiveBenchmarkTests : IDisposable
 
     public GenerativeLiveBenchmarkTests()
     {
+        // T9 复审第四轮 New-4：真机类**显式**声明需要真实 COM 激活（装配级默认是 fail-loud 桩）。
+        ZwcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
         Directory.CreateDirectory(_project);
         _drawing = DxfFixture.CreateTempDxf(doc =>
         {
@@ -38,6 +40,8 @@ public class GenerativeLiveBenchmarkTests : IDisposable
 
     public void Dispose()
     {
+        // T9 复审第四轮 New-4：还原 fail-loud 默认（不得把真实激活泄漏给后续单测）。
+        TestComActivationGuard.RestoreFailLoudDefault();
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         CommandRouter.LlmClientFactory = null;
         for (int i = 0; i < 10; i++)
@@ -75,7 +79,7 @@ public class GenerativeLiveBenchmarkTests : IDisposable
             Task.FromResult<IReadOnlyList<string>>(new[] { "m" });
     }
 
-    [Fact]
+    [LiveLaneFact]
     public void GenerativePlan_LiveVendorExecution_ReadBack()
     {
         Assert.Equal(0, Run("llm", "add", "--name", "p", "--endpoint", "https://api.test/v1",

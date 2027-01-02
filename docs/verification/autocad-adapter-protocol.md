@@ -92,3 +92,20 @@
   这是安全侧选择：忙≠不可用，但降级不丢数据；如需区分，后续切片细化 RuntimeInfo。
 - accoreconsole（真无头）暴露面更小（无 CUIX 加载），本切片 deferred；
   COM 路径与 ZWCAD 同构，守卫机制已参数化可直接复用。
+
+## 更正注记（2027-01-02，追加式）：矩阵新增 AutoCAD 21.0（2017）Verified 条目
+
+- `src/CadAgent.Cli/vendor-support.json` 新增 `{"vendor":"AutoCAD","versionRange":"21.0","status":"Verified","verifiedAt":"2027-01-01"}`
+  （19.1/2014 条目原样保留）。运行时 ProgID 已钉 `AutoCAD.Application.21`（`ExpectedLocalServerMarker="AutoCAD 2017"`）。
+- 真机证据（2027-01-01，COM 宿主=AutoCAD 2017）：
+  - G3-11 s1 门禁③：`Ok=True / LiveGate=Verified / TchWritten=2287/2287 / Dropped=0`；门禁③ `Verified=True / EntityCount=6628`，
+    修复框探针 61/61、句柄抽样对账（`Document.HandleToObject`）64/64（`outputs/tch-writeback-acceptance/live-s1/report.md`）。
+  - 授权门禁 `CADAGENT_LIVE_LANE=1`：`outputs/gate-p1-task10-live.log` = 6692 通过 / 0 失败 / 39 跳过
+    （默认门禁 58 跳过 ⇒ live 19 条实际执行；其中 Acad 12 条未 skip，含 `AcadLiveTests.DrawingOps`：
+    AddLine/AddText/AddCircle/EnsureBlock(Blocks.Add)/AddInsert→SaveAs→Close→DwgReader 读回、GetInfo、OpenSaveAs、CUIX 金丝雀）。
+  - EXPLODE/SendCommand@2017：`outputs/gate-p1-t10-explode-2017d.log`
+    （`ExplodePreprocessorLiveTests.ExplodeAll_OnT8Specimen…` 通过 1 / 失败 0 / 跳过 0）。前置（本机注册表，非 repo）：
+    2017 两个默认 profile 的 `TRUSTEDPATHS` 含 `C:\Tangent\TArchT20V10\SYS21x64`（放行未签名 `tch_kernal.arx`，
+    否则 EXPLODE 前弹「安全性 - 未签名的可执行文件」）；EXPLODE 期间白名单「绘图次序」警告框由
+    `AcadRuntime.ExplodeAll` 的后台看门狗应答（`SetForegroundWindow` 后点击）。
+- 未实测版本（含 2024-2026）不在此条目，export gating 照旧警示。

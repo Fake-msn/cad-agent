@@ -66,14 +66,20 @@ public class VendorCommandTests : IDisposable
         Assert.Contains("AutoCAD", stdout);
         Assert.Contains("Unsupported", stdout);
         Assert.DoesNotContain("CompatibleUnverified", stdout);
-        // M2（PR#24 修复波）行级收紧：全局 Contains 会被他厂商行掩盖——逐行钉住
-        // AutoCAD 条目自身 status=Verified + versionRange=19.1 + verifiedAt 非空。
+        // M2（PR#24 修复波）行级收紧：全局 Contains 会被他厂商行掩盖——逐行钉住。
+        // 2027-01-02：矩阵新增 AutoCAD 21.0（AutoCAD 2017）Verified 条目（真机证据 2027-01-01）⇒
+        // 改按 versionRange 选行：19.1（2014）与 21.0（2017）各自 status=Verified + verifiedAt 非空。
         using var doc = System.Text.Json.JsonDocument.Parse(stdout);
-        var acad = doc.RootElement.GetProperty("entries").EnumerateArray()
-            .Single(e => e.GetProperty("vendor").GetString() == "AutoCAD");
+        var acadEntries = doc.RootElement.GetProperty("entries").EnumerateArray()
+            .Where(e => e.GetProperty("vendor").GetString() == "AutoCAD").ToArray();
+        Assert.Equal(2, acadEntries.Length);
+        var acad = acadEntries.Single(e => e.GetProperty("versionRange").GetString() == "19.1");
         Assert.Equal("Verified", acad.GetProperty("status").GetString());
-        Assert.Equal("19.1", acad.GetProperty("versionRange").GetString());
         Assert.Equal("2026-11-24", acad.GetProperty("verifiedAt").GetString());
+        var acad2017 = acadEntries.Single(e => e.GetProperty("versionRange").GetString() == "21.0");
+        Assert.Equal("Verified", acad2017.GetProperty("status").GetString());
+        Assert.Equal("2027-01-01", acad2017.GetProperty("verifiedAt").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(acad2017.GetProperty("testCoverage").GetString()));
     }
 
     [Fact]

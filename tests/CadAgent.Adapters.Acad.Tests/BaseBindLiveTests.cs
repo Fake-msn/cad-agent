@@ -12,9 +12,26 @@ namespace CadAgent.Adapters.Acad.Tests;
 /// 守卫照同目录 live 测试惯例（AcadProbe 四态；AcadLive Collection 串行；不伪造绿）。</summary>
 [Trait("Category", "RequiresAutoCAD")]
 [Collection("AcadLive")]
-public class BaseBindLiveTests
+public class BaseBindLiveTests : IDisposable
 {
-    [SkippableFact]
+    public BaseBindLiveTests()
+    {
+        // T9 复审第二轮结构性守卫：真机类**显式**声明需要真实 COM 激活（Dispose 还原 fail-loud）。
+        AcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
+        // T9 复审第三轮 Important-2：真机类同时显式声明「真实进程启动」与「真实探针求值」。
+        AcadRuntime.ProcessLauncher = TestComActivationGuard.AllowRealProcessLaunch();
+        TestComActivationGuard.AllowRealProbeActivation();
+    }
+
+    public void Dispose()
+    {
+        // T9 复审第二轮结构性守卫：还原 fail-loud 默认（不得把真实激活泄漏给后续单测）。
+        TestComActivationGuard.RestoreFailLoudDefault();
+        TestComActivationGuard.RestoreProcessLaunchFailLoudDefault();
+        TestComActivationGuard.RestoreProbeFailLoudDefault();
+    }
+
+    [LiveLaneSkippableFact]
     public void Bind_RealAutoCad_EditsLayers_SavesCopy_LeavesArchUntouched()
     {
         Skip.IfNot(AcadProbe.Available, AcadProbe.SkipReason);
@@ -54,7 +71,7 @@ public class BaseBindLiveTests
 
     // R8：drop=删对象+删层——drop 层上的 1 个 Line 被真删（对象不存在）且该层不存在；
     // 另一 hide 层照常隐藏；原图 SHA 不变。四道守卫照既有（Trait+AcadLive Collection+SkippableFact+AcadProbe）。
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void Bind_DropLayerWithLine_DeletesObjectsAndLayer_LeavesArchUntouched()
     {
         Skip.IfNot(AcadProbe.Available, AcadProbe.SkipReason);
@@ -105,7 +122,7 @@ public class BaseBindLiveTests
     // A-DETAIL2（块外对照），A-WALL 1 条 Line（非 drop 对照）→ bind 后：块内 Line 消失（块定义清空）、
     // 块外 drop Line 消失、两 drop 层均不存在（真删成功）、Warnings 空、INSERT 与非 drop 层对象保留、
     // 原图 SHA 不变。四道守卫照既有（Trait+AcadLive Collection+SkippableFact+AcadProbe）。
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void Bind_SingleRefBlockDef_DeletesInBlockObjectsAndLayers_LeavesArchUntouched()
     {
         Skip.IfNot(AcadProbe.Available, AcadProbe.SkipReason);
@@ -159,7 +176,7 @@ public class BaseBindLiveTests
     // 合成图：命名块 "SHDBLK" 被 2 个 INSERT 引用，块内 1 条 Line 在 A-DETAIL；A-WALL 1 条 Line（其余
     // 层照常对照）→ bind 后：块内容保留、A-DETAIL 降级 hide（层在：8+关+冻结+不打印）、Warnings 含
     // `drop degraded to hide: A-DETAIL` 与 `shared blocks kept: SHDBLK×2`、A-WALL 照常灰、原图 SHA 不变。
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void Bind_SharedBlockDef_KeepsContent_DegradesLayerToHide_LeavesArchUntouched()
     {
         Skip.IfNot(AcadProbe.Available, AcadProbe.SkipReason);

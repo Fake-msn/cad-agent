@@ -24,7 +24,13 @@
       守卫/CLI 不自动改注册表；配置步骤见 §2。
 - [ ] 字体预检（**缺 SHX 时的人工决定项**）：图纸 TextStyle 的 Filename/BigFontFilename 在
       图纸目录 / Windows Fonts / 已装 AutoCAD 的 `<INSTALLDIR>\Fonts`（注册表 INSTALLDIR，
-      R19.1 实测 `HKCU\…\ACAD-<id>\Install`）/ `CADAGENT_FONT_PATHS`（分号分隔）可得；
+      R19.1 实测 `HKCU\…\ACAD-<id>\Install`）/ AutoCAD `<INSTALLDIR>\UserDataCache\Support` 与
+      漫游 `%APPDATA%\Autodesk\AutoCAD <ver>\<release>[\<lang>]\Support`（G5-2 新增；**只收已存在
+      目录**，R19.1 实测 `R19.1\chs\Support`）/ 天正 `<root>\<产品>\sys*`（G5-2 新增；默认根
+      `C:\Tangent`，`CADAGENT_TANGENT_ROOTS`（分号分隔）**只追加**根、默认根不因该变量被移除）/
+      `CADAGENT_FONT_PATHS`（分号分隔，恒在搜索顺序末尾）可得；
+      搜索顺序（`DeepReadPreflight.FontSearchDirectories`）：图纸目录 → Windows Fonts →
+      `<INSTALLDIR>\Fonts` → UserDataCache/漫游 Support → 天正 SYS → `CADAGENT_FONT_PATHS`；
       AutoCAD 样式字体名**不带扩展名**，探测按 `.shx/.SHX/.ttf` 变体补齐。
       缺失 → `deepRead.reason=font-missing`，**深读整体关停**——由人工决定
       「忽略缺失 SHX」或指定替换字体后重扫，**不代点**模态框。

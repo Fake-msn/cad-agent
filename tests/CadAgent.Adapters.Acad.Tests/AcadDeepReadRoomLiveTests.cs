@@ -29,7 +29,7 @@ namespace CadAgent.Adapters.Acad.Tests;
 /// </summary>
 [Collection("AcadLive")]
 [Trait("Category", "RequiresAutoCAD")]
-public class AcadDeepReadRoomLiveTests
+public class AcadDeepReadRoomLiveTests : IDisposable
 {
     /// <summary>深读真机授权环境变量。生产口径 = <c>CadAgent.Cli</c> DeepReadPreflight.RuntimeVariable
     /// （internal 于 Cli 程序集且其 InternalsVisibleTo 不含本测试程序集，故逐字镜像并注明来源）。</summary>
@@ -43,7 +43,23 @@ public class AcadDeepReadRoomLiveTests
 
     private readonly ITestOutputHelper _out;
 
-    public AcadDeepReadRoomLiveTests(ITestOutputHelper output) => _out = output;
+    public AcadDeepReadRoomLiveTests(ITestOutputHelper output)
+    {
+        _out = output;
+        // T9 复审第二轮结构性守卫：真机类**显式**声明需要真实 COM 激活（Dispose 还原 fail-loud）。
+        AcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
+        // T9 复审第三轮 Important-2：真机类同时显式声明「真实进程启动」与「真实探针求值」。
+        AcadRuntime.ProcessLauncher = TestComActivationGuard.AllowRealProcessLaunch();
+        TestComActivationGuard.AllowRealProbeActivation();
+    }
+
+    public void Dispose()
+    {
+        // T9 复审第二轮结构性守卫：还原 fail-loud 默认（不得把真实激活泄漏给后续单测）。
+        TestComActivationGuard.RestoreFailLoudDefault();
+        TestComActivationGuard.RestoreProcessLaunchFailLoudDefault();
+        TestComActivationGuard.RestoreProbeFailLoudDefault();
+    }
 
     /// <summary>
     /// 原生天正标本（Yellow 件）自动深读全链路真机验收：semantic scan 默认 --auto-deep →
@@ -54,7 +70,7 @@ public class AcadDeepReadRoomLiveTests
     /// 非空（COM 读参真的读到了）且与 stdout deepRead.native 一致；stdout obstacles 与 overlay 一致。
     /// 收尾把逐图事实追加到证据目录（验收报告引用；结论只对本标本成立）。
     /// </summary>
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void AutoDeepRead_OnNativeTarchSpecimen_YieldsWallsRoomsObstacles()
     {
         // 守卫⓪（先于探针）：授权门 + 标本目录实际路径状态披露（R6：skip 原因必须带实际路径）。
@@ -137,7 +153,7 @@ public class AcadDeepReadRoomLiveTests
     /// <c>DeepReadAutoScanTests.Scan_CensusPresent_PreflightProbeThrows_FailClosedCensusFailed</c>
     /// 以 fake 探针钉住，本用例只证真实标本的正向事实。
     /// </summary>
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void AutoDeepRead_OnT3Export_IsSkippedAsCensusZero()
     {
         // T3 对照件实际路径（R6：按实际仓库相对路径解析，Skip 原因写明路径）。

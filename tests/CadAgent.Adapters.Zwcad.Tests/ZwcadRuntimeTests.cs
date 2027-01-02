@@ -14,14 +14,22 @@ public class ZwcadRuntimeTests : IDisposable
 {
     private readonly string _dxf;
     private readonly string _dwg = Path.Combine(Path.GetTempPath(), $"zwcad-{Guid.NewGuid():N}.dwg");
-    public ZwcadRuntimeTests() => _dxf = DxfFixture.CreateTempDxf(DxfFixture.AddSampleLine);
+    public ZwcadRuntimeTests()
+    {
+        // T9 复审第四轮 New-4：真机类**显式**声明需要真实 COM 激活（装配级默认是 fail-loud 桩）。
+        ZwcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
+        _dxf = DxfFixture.CreateTempDxf(DxfFixture.AddSampleLine);
+    }
+
     public void Dispose()
     {
+        // T9 复审第四轮 New-4：还原 fail-loud 默认（不得把真实激活泄漏给后续单测）。
+        TestComActivationGuard.RestoreFailLoudDefault();
         File.Delete(_dxf);
         if (File.Exists(_dwg)) File.Delete(_dwg);
     }
 
-    [Fact]
+    [LiveLaneFact]
     public void GetInfo_Available_Version()
     {
         using var rt = new ZwcadRuntime();
@@ -31,7 +39,7 @@ public class ZwcadRuntimeTests : IDisposable
         Assert.False(string.IsNullOrEmpty(info.Version));
     }
 
-    [Fact]
+    [LiveLaneFact]
     public void OpenSaveAs_RoundTrip_EntityCountPreserved()
     {
         using var rt = new ZwcadRuntime();

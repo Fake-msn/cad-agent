@@ -249,4 +249,90 @@ internal static class BlockSymbolMatcher
         }
         return new BlockMatchResult(autoSeeds, suggestions, ambiguous, symbols.Count, skipped, scanned, excluded, nonFiniteDropped);
     }
+
+    /// <summary>G6-3 算量桥接（加性）：无指纹块的无变体原因（几何退化 / 关键点超限）。</summary>
+    internal const string InvariantUnavailableReason = "不变指纹不可计算（几何退化或关键点超限）";
+
+    /// <summary>
+    /// G6-3 算量接线（**加性**，不改 <see cref="MatchAndSeed"/> 的三级判定语义）：
+    /// 把遍历到的 Insert 实例扫成算量实例（身份键 + 旋转/镜像/缩放不变指纹）。
+    /// <para>指纹取**块定义几何**（恒等变换）：插入变换（旋转/镜像/缩放）**被刻意忽略**，
+    /// 不进实例几何——与 <see cref="BlockFingerprint"/>「插入 Scale/Rotation 不进块定义」口径一致。
+    /// **后果（如实披露）**：不变性只对**模板侧几何**声明；插入上的**非均匀缩放**（如 2×-x / 1×-y
+    /// 畸变）同样算作该模板，本层不区分。</para>
+    /// <para>实例身份键＝<see cref="SymbolInstance.IdentityKey"/>（句柄路径 + 块名 + 插入点世界坐标），
+    /// **不得只用裸句柄**：ACadSharp 读侧重复句柄会降级为 <c>Handle=0</c> 再重分配（本仓已取证），
+    /// 两个不同实例可能拿到相同句柄路径，只用句柄会把它们并成一个（Count/Delta 静默少计）。</para>
+    /// <para>排除块沿用 <see cref="IsExcluded"/>（图框/系统块不进算量，与扫描口径一致，不告警）；
+    /// 无指纹/预算 fail-closed 的块按块名聚合**披露进 Warnings**（不静默丢弃实例）。</para>
+    /// <para>**已知边界（MINSERT 欠计，已披露不静默）**：<c>BlockWalker</c> 只把每个 <c>Insert</c>
+    /// yield 一次、全文件无 <c>MInsert</c>/<c>RowCount</c>/<c>ColumnCount</c> 展开，故 rows×cols 阵列
+    /// 按 **1 个实例**计入算量（欠计）；每个阵列插入的行列数与副本总数一律进 Warnings。</para>
+    /// </summary>
+    internal static SymbolInstanceScan CollectSymbolInstances(IReadOnlyList<WalkedEntity> walked,
+        IDictionary<BlockRecord, BlockFingerprint.RawGeometry?>? memo = null)
+    {
+        memo ??= new Dictionary<BlockRecord, BlockFingerprint.RawGeometry?>();
+        var cache = new Dictionary<BlockRecord, (InvariantFingerprint? Fp, string? Reason)>();
+        var instances = new List<SymbolInstance>();
+        var skipped = new Dictionary<string, (string Reason, int Count)>(StringComparer.Ordinal);
+        var minsert = new Dictionary<string, List<(int Rows, int Cols)>>(StringComparer.Ordinal);
+
+        foreach (var w in walked)
+        {
+            if (w.Entity is not Insert ins || ins.Block is null) continue;
+            var br = ins.Block;
+            if (IsExcluded(br)) continue;
+            if (!cache.TryGetValue(br, out var entry))
+            {
+                var raw = BlockFingerprint.CollectGeometry(br.Entities, out _, out var failure,
+                    BlockFingerprint.MaxSegments, BlockFingerprint.MaxNodes, memo);
+                var fp = InvariantSymbolFingerprint.FromRaw(raw);
+                string? reason = null;
+                if (fp is null)
+                {
+                    reason = raw is null
+                        ? NullFingerprintReason(failure, br.Entities)
+                        : raw.Lines.Count + raw.Circles.Count + raw.Arcs.Count == 0
+                            ? NullFingerprintReason(BlockFingerprintFailure.NoGeometry, br.Entities)
+                            : InvariantUnavailableReason;
+                }
+                entry = (fp, reason);
+                cache[br] = entry;
+            }
+            if (entry.Fp is null)
+            {
+                if (skipped.TryGetValue(br.Name, out var s))
+                    skipped[br.Name] = (s.Reason, s.Count + 1);
+                else
+                    skipped[br.Name] = (entry.Reason ?? InvariantUnavailableReason, 1);
+                continue;
+            }
+            instances.Add(new SymbolInstance(w.HandlePath, entry.Fp, br.Name, w.WorldX, w.WorldY));
+            // MINSERT 欠计披露（不得静默）：阵列按 1 个实例计，行列数与副本总数进 Warnings。
+            if (ins.IsMultiple)
+            {
+                int rows = Math.Max(1, (int)ins.RowCount), cols = Math.Max(1, (int)ins.ColumnCount);
+                if (!minsert.TryGetValue(br.Name, out var list))
+                    minsert[br.Name] = list = new List<(int, int)>();
+                list.Add((rows, cols));
+            }
+        }
+
+        var warnings = skipped
+            .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+            .Select(kv => $"块 {kv.Key} 的 {kv.Value.Count} 个实例未计入算量：{kv.Value.Reason}")
+            .ToList();
+        warnings.AddRange(minsert
+            .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+            .Select(kv =>
+            {
+                int copies = kv.Value.Sum(v => v.Rows * v.Cols);
+                string shape = string.Join(",", kv.Value.Select(v => $"{v.Rows}x{v.Cols}"));
+                return $"块 {kv.Key} 的 MINSERT 阵列（{kv.Value.Count} 个插入，行×列={shape}，"
+                    + $"共 {copies} 个副本）按 {kv.Value.Count} 个实例计入算量，"
+                    + "阵列副本数不进算量（欠计已披露）";
+            }));
+        return new SymbolInstanceScan(instances, warnings);
+    }
 }

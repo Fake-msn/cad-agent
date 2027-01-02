@@ -18,7 +18,7 @@ namespace CadAgent.Adapters.Acad.Tests;
 /// </summary>
 [Trait("Category", "RequiresAutoCAD")]
 [Collection("AcadLive")]
-public class AcadNativeLiveTests : IClassFixture<AcadNativeLiveFixture>
+public class AcadNativeLiveTests : IClassFixture<AcadNativeLiveFixture>, IDisposable
 {
     private const string WallHandle = "21E00";
     // 读回 bbox 位移容差：镜像生产 CommandRouter.NativeLive.CheckReadback 的 BboxTolerance=1e-6。
@@ -31,6 +31,19 @@ public class AcadNativeLiveTests : IClassFixture<AcadNativeLiveFixture>
     {
         _fx = fx;
         _out = output;
+        // T9 复审第二轮结构性守卫：真机类**显式**声明需要真实 COM 激活（Dispose 还原 fail-loud）。
+        AcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
+        // T9 复审第三轮 Important-2：真机类同时显式声明「真实进程启动」与「真实探针求值」。
+        AcadRuntime.ProcessLauncher = TestComActivationGuard.AllowRealProcessLaunch();
+        TestComActivationGuard.AllowRealProbeActivation();
+    }
+
+    public void Dispose()
+    {
+        // T9 复审第二轮结构性守卫：还原 fail-loud 默认（不得把真实激活泄漏给后续单测）。
+        TestComActivationGuard.RestoreFailLoudDefault();
+        TestComActivationGuard.RestoreProcessLaunchFailLoudDefault();
+        TestComActivationGuard.RestoreProbeFailLoudDefault();
     }
 
     /// <summary>
@@ -53,7 +66,7 @@ public class AcadNativeLiveTests : IClassFixture<AcadNativeLiveFixture>
     /// TDbWall 21E00 的 LeftWidth/Height/Volume 逐字相等，Class=Wall、ReadOk=true、Layer 非空。
     /// census 计数只记日志（不硬断言 census 数字——标本/版本可变）。
     /// </summary>
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void ReadNativeParams_LiveSpecimen_TDbWallParamsVerbatim()
     {
         RequireLiveEnvironment();
@@ -82,7 +95,7 @@ public class AcadNativeLiveTests : IClassFixture<AcadNativeLiveFixture>
     /// ② 忙窗 A 注入：运行时**创建后第一个** COM 数据调用即 ReadNativeParams(copyPath)——
     /// 不额外 sleep，启动窗口拒绝由生产 RetryBusy/Gate1 吸收；结果须全量可用（21E00 在列）。
     /// </summary>
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void BusyWindow_FirstReadRightAfterCreation_AbsorbedByProductionRetries()
     {
         RequireLiveEnvironment();
@@ -112,7 +125,7 @@ public class AcadNativeLiveTests : IClassFixture<AcadNativeLiveFixture>
     /// c. DeleteByHandle(21E00) 最后 → 重读缺该句柄。
     /// 全程不 SaveAs：关闭丢弃内存修改，副本字节不变（金丝雀断言）。
     /// </summary>
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void HandleOps_OnCopy_ChangeLayerMoveStaleDelete_ReadBack()
     {
         RequireLiveEnvironment();

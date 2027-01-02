@@ -17,8 +17,25 @@ namespace CadAgent.Adapters.Acad.Tests;
 /// </summary>
 [Trait("Category", "RequiresAutoCAD")]
 [Collection("AcadLive")]
-public class BaseBindLayoutScopeTests
+public class BaseBindLayoutScopeTests : IDisposable
 {
+    public BaseBindLayoutScopeTests()
+    {
+        // T9 复审第二轮结构性守卫：真机类**显式**声明需要真实 COM 激活（Dispose 还原 fail-loud）。
+        AcadRuntime.CreateComInstance = TestComActivationGuard.AllowRealComActivation();
+        // T9 复审第三轮 Important-2：真机类同时显式声明「真实进程启动」与「真实探针求值」。
+        AcadRuntime.ProcessLauncher = TestComActivationGuard.AllowRealProcessLaunch();
+        TestComActivationGuard.AllowRealProbeActivation();
+    }
+
+    public void Dispose()
+    {
+        // T9 复审第二轮结构性守卫：还原 fail-loud 默认（不得把真实激活泄漏给后续单测）。
+        TestComActivationGuard.RestoreFailLoudDefault();
+        TestComActivationGuard.RestoreProcessLaunchFailLoudDefault();
+        TestComActivationGuard.RestoreProbeFailLoudDefault();
+    }
+
     private const string DropLayer = "A-DETAIL";
     private const string KeepLayer = "A-WALL";
     private const string BlockName = "BLK-X";
@@ -82,7 +99,7 @@ public class BaseBindLayoutScopeTests
         }
     }
 
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void Bind_BlockInsertedInEveryPaperLayout_CountsOnlyActiveOnce_DeletesBlockDefEntities()
     {
         Skip.IfNot(AcadProbe.Available, AcadProbe.SkipReason);
@@ -178,7 +195,7 @@ public class BaseBindLayoutScopeTests
         }
     }
 
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void Bind_BlockReferencedOnlyFromInactiveLayout_IsCountedZeroAndKept_WhileActiveOneIsDeleted()
     {
         Skip.IfNot(AcadProbe.Available, AcadProbe.SkipReason);
@@ -272,7 +289,7 @@ public class BaseBindLayoutScopeTests
         }
     }
 
-    [SkippableFact]
+    [LiveLaneSkippableFact]
     public void Bind_NestedInsert_CountsDirectlyWithoutTransitiveExpansion()
     {
         Skip.IfNot(AcadProbe.Available, AcadProbe.SkipReason);

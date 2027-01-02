@@ -12,8 +12,13 @@
 
 - **运行环境**：.NET 8 SDK（构建/CLI）。楼层解析、事实组装、描述渲染全部确定性，不触 COM。
   `semantic scan` 默认**自动深读**（房间/障碍清单的来源）会做字体前置检查——检索图纸目录、
-  Windows Fonts、已安装 AutoCAD 的 `<INSTALLDIR>\Fonts`（注册表只读扫描）与
-  `CADAGENT_FONT_PATHS`（分号分隔）；因此：
+  Windows Fonts、已安装 AutoCAD 的 `<INSTALLDIR>\Fonts`（注册表只读扫描）、AutoCAD
+  `<INSTALLDIR>\UserDataCache\Support` 与漫游 `%APPDATA%\Autodesk\AutoCAD <ver>\<release>[\<lang>]\Support`、
+  天正 `<root>\<产品>\sys*`（默认根 `C:\Tangent`，`CADAGENT_TANGENT_ROOTS` 只追加根）与
+  `CADAGENT_FONT_PATHS`（分号分隔，恒在末尾）。搜索顺序（与
+  `docs/verification/tarch-deepread-protocol.md` 同口径，`DeepReadPreflight.FontSearchDirectories`）：
+  图纸目录 → Windows Fonts → `<INSTALLDIR>\Fonts` → UserDataCache/漫游 Support → 天正 SYS →
+  `CADAGENT_FONT_PATHS`；因此：
   - 有 AutoCAD 环境：深读前置检查可过（外来实例/字体判定见深读 skip reason），房间清单才有新数据；
   - 无 AutoCAD 环境或本步只验楼层/描述：`--no-deep` 关闭深读（房间清单沿用 overlay 既有数据，
     可能为空），楼层归属与描述链路照常验收；
