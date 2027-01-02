@@ -254,38 +254,92 @@ internal static class AcadProbe
     // 身份判定见 <see cref="IsSameActivationSeam"/>（ReferenceEquals 或同一 Method+Target）。
     private static readonly object _cacheLock = new();
 
-    private static readonly List<(Func<Type, object?> Seam, Lazy<(bool Ok, string Reason)> Lazy)> _caches = new();
-
     /// <summary>
-    /// 激活缝身份判定：**同一委托实例**，或**同一 Method + 同一 Target**（<see cref="Delegate.Equals"/>）。
-    /// <para>只用 <c>ReferenceEquals</c> 不够：每个真机类在构造函数里重新执行
-    /// <c>AcadProbe.CreateComInstance = AcadProbe.DefaultCreateComInstance</c>（方法组转换**每次都新建
-    /// 委托实例**），严格 ReferenceEquals 会把「第二个真机类」判成新身份 ⇒ 每个真机类各求值一次 ⇒
-    /// **全量门禁多次拉起 AutoCAD**（正是硬约束禁止的）。<c>Delegate.Equals</c> 覆盖 ReferenceEquals，
-    /// 且对「同一方法的两个委托实例」为真、对「fail-loud 桩 vs 真实缝 / 任意注入缝」为假。</para>
+    /// 探针缓存槽键：**激活缝身份** + **授权判定结果** + **求值读到的只读环境缝身份与配置值**。
+    /// <para>**2027-01-02 立项（槽键硬化）**：旧键只有激活缝身份——同一激活缝下若授权态或环境缝
+    /// （ProgID 解析、注册表读取、进程枚举、注册表目录、HWND→PID 等）变了仍复用旧结论：
+    /// CI 无 AutoCAD 时默认解析缝早退「无 AutoCAD ProgID 注册」的不抛异常结论被写进 fail-loud 槽，
+    /// 后续注入了解析缝的用例读同槽拿到非异常结论而级联红。现任一项变化都另起槽位重新求值。</para>
+    /// <para>委托字段按 <see cref="Delegate.Equals"/> 比较（同一 Method+Target 即同身份，覆盖方法组转换
+    /// 每次新建委托实例的形态——见 <c>AcadProbeSeamScopedCacheTests.ReOptIn_WithNewDelegateInstanceOfSameSeam_DoesNotReEvaluate</c>；
+    /// 否则每个真机类各求值一次=全量门禁多次拉起 AutoCAD）。</para>
+    /// <para>**维护约束**：<c>CreateLazy</c> 新读到的任何可注入缝/可变配置都必须同步加进本键，否则会重新打开跨上下文复用。</para>
     /// </summary>
-    private static bool IsSameActivationSeam(Func<Type, object?> a, Func<Type, object?> b)
-        => ReferenceEquals(a, b) || a.Equals(b);
+    private readonly record struct ProbeSlotKey(
+        Func<Type, object?> Seam,
+        bool Authorized,
+        Func<string, Type?> ProgIdResolver,
+        Func<string, ProgIdRegistration> RegistrationReader,
+        Func<string[]> ProcessNames,
+        Func<string, VendorProcessSnapshot[]> InstanceEnumerator,
+        Func<int, bool> ProcessAlive,
+        Func<int> CurrentProcessId,
+        Func<string, IReadOnlyList<VendorLaunchRecord>> OwnershipRecordsReader,
+        Func<DateTime?> OwnershipCurrentProcessStartUtc,
+        Func<string> RegistryPathProvider,
+        Func<object?, int> HwndReader,
+        Func<IntPtr, int> WindowProcessId,
+        Func<string, VendorProcessSnapshot[]> AuditSnapshotReader,
+        Action<int> KillOwnInstance,
+        Func<int, bool> UnprovenKillAuthorized,
+        bool KillOwnInstancesEnabled,
+        TimeSpan GuardWait,
+        TimeSpan GuardExitWait,
+        TimeSpan PollInterval,
+        TimeSpan ClearSettleWait,
+        TimeSpan ProbeExitWait,
+        TimeSpan ProbeSettleWait,
+        int StartupRetryAttempts,
+        TimeSpan StartupRetryDelay);
 
-    /// <summary>当前激活缝对应的缓存槽位（不存在即新建一个**未求值**的 Lazy）。</summary>
-    private static Lazy<(bool Ok, string Reason)> LazyForCurrentSeam()
+    private static readonly List<(ProbeSlotKey Key, Lazy<(bool Ok, string Reason)> Lazy)> _caches = new();
+
+    private static ProbeSlotKey CurrentSlotKey() => new(
+        CreateComInstance,
+        LiveLaneGate.IsAuthorized,
+        ProgIdTypeResolver,
+        VendorProgIdRegistry.RegistrationReader,
+        VendorGuard.ProcessNames,
+        VendorGuard.InstanceEnumerator,
+        VendorGuard.ProcessAlive,
+        VendorGuard.CurrentProcessId,
+        VendorInstanceOwnershipClassifier.RecordsReader,
+        VendorInstanceOwnershipClassifier.CurrentProcessStartUtc,
+        VendorInstanceRegistry.PathProvider,
+        AcadWindows.HwndReader,
+        AcadWindows.WindowProcessId,
+        VendorProcessAudit.SnapshotReader,
+        VendorGuard.KillOwnInstance,
+        VendorGuard.UnprovenKillAuthorized,
+        VendorGuard.KillOwnInstancesEnabled,
+        VendorGuard.GuardWait,
+        VendorGuard.ExitWait,
+        VendorGuard.PollInterval,
+        VendorGuard.ClearSettleWait,
+        ExitWait,
+        SettleWait,
+        AcadRuntime.StartupRetryAttempts,
+        AcadRuntime.StartupRetryDelay);
+
+    /// <summary>当前上下文（激活缝 + 授权态 + 环境事实）对应的缓存槽位（不存在即新建一个**未求值**的 Lazy）。</summary>
+    private static Lazy<(bool Ok, string Reason)> LazyForCurrentContext()
     {
-        Func<Type, object?> seam = CreateComInstance;
+        ProbeSlotKey key = CurrentSlotKey();
         lock (_cacheLock)
         {
-            foreach ((Func<Type, object?> cachedSeam, Lazy<(bool Ok, string Reason)> cachedLazy) in _caches)
-                if (IsSameActivationSeam(cachedSeam, seam))
+            foreach ((ProbeSlotKey cachedKey, Lazy<(bool Ok, string Reason)> cachedLazy) in _caches)
+                if (cachedKey.Equals(key))
                     return cachedLazy;
 
-            var created = CreateLazy();
-            _caches.Add((seam, created));
+            var created = CreateLazy(key.Authorized);
+            _caches.Add((key, created));
             return created;
         }
     }
 
-    private static (bool Ok, string Reason) CurrentConclusion() => LazyForCurrentSeam().Value;
+    private static (bool Ok, string Reason) CurrentConclusion() => LazyForCurrentContext().Value;
 
-    private static Lazy<(bool Ok, string Reason)> CreateLazy() => new(() =>
+    private static Lazy<(bool Ok, string Reason)> CreateLazy(bool authorized) => new(() =>
     {
         Interlocked.Increment(ref _evaluations);
 
@@ -293,7 +347,8 @@ internal static class AcadProbe
         //    探针**在任何 ProgID 解析 / 归属守卫 / COM 激活之前**即返回显式「未取证」。
         //    这使**全量门禁不得自行拉起 AutoCAD**（R37）；真机用例据此落「未取证」Skip
         //    （**不是通过、不是静默**）。判定缝抛异常一律 fail-closed 当作未授权。
-        if (!LiveLaneGate.IsAuthorized)
+        //    授权判定结果已进槽键（CurrentSlotKey），此处用建槽时捕获的同一判定，避免键与求值不一致。
+        if (!authorized)
         {
             // 未授权：仍如实记录跑前/跑后进程数（**只读**），作为「本轮未触碰任何 CAD 进程」的可复核证据。
             try { _auditBefore = VendorProcessAudit.AuditCadAndZwcad(); } catch { _auditBefore = null; }
