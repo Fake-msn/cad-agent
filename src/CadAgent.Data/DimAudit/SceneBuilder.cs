@@ -30,7 +30,9 @@ public static class SceneBuilder
     public const string ModelSpace = "Model";
 
     private const double TwoPi = 2.0 * Math.PI;
+    // 作用：bulge 圆弧的弦长平方退化地板；量纲：CAD 长度²；来源：移植自上游 curves/bulge.rs:51/53（`d.hypot2() < 1e-18`、placed 同值）。
     private const double BulgeMinDeltaSq = 1e-18;
+    // 作用：浅弧走弦/泰勒近似的扫角阈值；量纲：弧度（|sweep| < 此值）；来源：移植自上游 curves/shallow.rs:11-12 `use_chord`（避免三角函数相消，见其 :8 注释）。
     private const double ShallowChordSweepAbs = 1e-3;
 
     private enum MapKind

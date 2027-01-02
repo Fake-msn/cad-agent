@@ -20,6 +20,7 @@ public static class TchWallGeomDecoder
     private const string XDataEnd = "TDBXDATAMAP_BLOCK_END_";
     private const int V5BlobLen = 0x55;
     private const int ArcSegments = 8;
+    // 作用：bulge 非零判定门槛（|bulge| ≤ 此值按直线段，否则触发圆弧采样）；量纲：无量纲（bulge = tan(sweep/4)）；说明：仅作门槛、不声称数值稳定——BuildArcPoints 的 offset 含 1/bulge，|bulge| 刚过 1e-12 时 1/bulge 仍可达 1e9~1e12 放大区——来源：工程估计（本仓切片口径，无上游地址/实测校准）。
     private const double BulgeEpsilon = 1e-12;
 
     /// <summary>

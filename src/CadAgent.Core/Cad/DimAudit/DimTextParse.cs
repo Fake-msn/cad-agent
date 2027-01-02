@@ -176,6 +176,7 @@ public static class DimTextParse
                 if (totalOrNull is { } total)
                 {
                     double expected = product.N * product.P;
+                    // 等距乘积校验：2% 相对容差（上游 doc 口径 |N*P − L|/L ≤ 0.02）+ 1e-6 绝对地板（CAD 长度单位，防 total 极小时零容差）；来源：移植自上游 cad_protocol.rs:591/611（同字面值）。
                     if (total > 0.0 && Math.Abs(expected - total) <= total * 0.02 + 1e-6)
                         return total;
                 }

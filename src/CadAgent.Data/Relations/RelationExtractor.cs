@@ -209,6 +209,7 @@ public static class RelationExtractor
 
     private static bool OnSegment(double x1, double y1, double x2, double y2, double px, double py)
     {
+        // 作用：点在多边形边上判定容差（cross 绝对比较 + 端点包围盒外扩）；量纲混合（cross 为坐标单位²、包围盒为 CAD 长度单位），仅在毫米级图纸≈近零判别；来源：工程估计（本仓局部约定，无上游地址/实测校准，未走 ScaleContext 派生量）。
         const double eps = 1e-9;
         double cross = (x2 - x1) * (py - y1) - (y2 - y1) * (px - x1);
         if (Math.Abs(cross) > eps) return false;
