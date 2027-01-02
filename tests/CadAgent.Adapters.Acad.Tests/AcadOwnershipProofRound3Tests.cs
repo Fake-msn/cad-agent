@@ -291,17 +291,44 @@ public class AcadOwnershipProofRound3Tests : IDisposable
             TestComActivationGuard.RealProbeActivationDelegate().Method,
             AcadProbe.CreateComInstance.Method);
 
-        VendorGuard.ProcessNames = () => Array.Empty<string>();   // 归属守卫快路径放行（只读，不启动）
+        // 归属守卫快路径放行（只读，不启动）
+        VendorGuard.ProcessNames = () => Array.Empty<string>();
 
-        // **T9 门禁修复**：本用例**不再**依赖「断言前/后调用 ResetProbeForTests() 把缓存清空」这条
-        // 其它类的纪律——探针缓存已按**激活缝身份**分槽：此刻当前缝是 fail-loud 桩，
-        // 任何真机类留下的结论都**只**属于真实缝那一槽，本用例读不到它 ⇒ 必然重新求值并 fail-loud。
-        // （证明见 `AcadProbeSeamScopedCacheTests`：「已存在缓存结论 + 缝还原为 fail-loud ⇒ 必抛」。）
-        // 旧的 `finally { ResetProbeForTests(); }` 同时被移除：它会**清掉真机缝的结论**，
-        // 使其后的真机类再求值一次（=全量门禁多拉起一次 AutoCAD），而结构性修之后它已无必要。
-        var ex = Assert.Throws<InvalidOperationException>(() => { _ = AcadProbe.Available; });
-        Assert.Contains("结构性守卫", ex.Message);
-        Assert.Contains("AcadProbe", ex.Message);
+        // **2027-01-02 CI 顺序依赖修复**：此前本用例未注入只读解析缝——本机装有 AutoCAD 时
+        // ProgID 解析返回非 null 才能走到激活缝；CI runner 无 AutoCAD，解析返回 null 即早退
+        // （Available=false、不抛），把「不抛」结论缓存进 fail-loud 槽并连带 3 条同类用例。
+        // 现注入与 AcadLiveLaneTests / AcadProbeSeamScopedCacheTests 同款的只读缝（注册表事实 +
+        // 解析缝 + 空进程名），使求值必然走到 fail-loud 激活缝；全程零 COM、零进程启动。
+        Func<string, Type?> origResolver = AcadProbe.ProgIdTypeResolver;
+        Func<string, ProgIdRegistration> origRegReader = VendorProgIdRegistry.RegistrationReader;
+        Func<string[]> origNames = VendorGuard.ProcessNames;
+        Func<string, VendorProcessSnapshot[]> origEnumerator = VendorGuard.InstanceEnumerator;
+        try
+        {
+            VendorProgIdRegistry.RegistrationReader = progId => new ProgIdRegistration(
+                progId, true, "{0D327DA6-B4DF-4842-B833-2CFF84F0948F}",
+                @"C:\Program Files\Autodesk\AutoCAD 2017\acad.exe /Automation", null);
+            AcadProbe.ProgIdTypeResolver = _ => typeof(object);
+            VendorGuard.ProcessNames = () => Array.Empty<string>();
+            VendorGuard.InstanceEnumerator = _ => Array.Empty<VendorProcessSnapshot>();
+
+            // **T9 门禁修复**：本用例**不再**依赖「断言前/后调用 ResetProbeForTests() 把缓存清空」这条
+            // 其它类的纪律——探针缓存已按**激活缝身份**分槽：此刻当前缝是 fail-loud 桩，
+            // 任何真机类留下的结论都**只**属于真实缝那一槽，本用例读不到它 ⇒ 必然重新求值并 fail-loud。
+            // （证明见 `AcadProbeSeamScopedCacheTests`：「已存在缓存结论 + 缝还原为 fail-loud ⇒ 必抛」。）
+            // 旧的 `finally { ResetProbeForTests(); }` 同时被移除：它会**清掉真机缝的结论**，
+            // 使其后的真机类再求值一次（=全量门禁多拉起一次 AutoCAD），而结构性修之后它已无必要。
+            var ex = Assert.Throws<InvalidOperationException>(() => { _ = AcadProbe.Available; });
+            Assert.Contains("结构性守卫", ex.Message);
+            Assert.Contains("AcadProbe", ex.Message);
+        }
+        finally
+        {
+            AcadProbe.ProgIdTypeResolver = origResolver;
+            VendorProgIdRegistry.RegistrationReader = origRegReader;
+            VendorGuard.ProcessNames = origNames;
+            VendorGuard.InstanceEnumerator = origEnumerator;
+        }
     }
 
     [Fact]
