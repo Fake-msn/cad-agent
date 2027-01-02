@@ -468,8 +468,10 @@ public sealed partial class AcadRuntime : ICadRuntime
             Type type = ResolveLaunchType(out string progId);
             // C 启动期看门狗（2027-01-02 真机）：非受信 profile 启动加载 ARX 时弹「安全性 - 未签名的
             // 可执行文件」会阻塞 COM 激活（PID 未知 → 按进程名匹配）；白名单弹框自动点「加载一次」。
-            // 复审 I-1：名称匹配仅限激活前快照之外的新 PID；快照失败 → 不按名称匹配（fail-closed）。
-            var dialogWatch = StartDialogWatchdog(0, beforePids == null ? null : Profile.ProcessName, beforePids);
+            // 进程选择走 PickDialogWatchdogName（复审 I-1/Minor-3）；测试装配默认关闭（Minor-1）。
+            (Thread Thread, ManualResetEventSlim Stop)? dialogWatch = StartupDialogWatchdogEnabled
+                ? StartDialogWatchdog(0, PickDialogWatchdogName(0, beforePids, Profile.ProcessName), beforePids)
+                : null;
             try
             {
                 // 2027-01-01 授权门禁回归：上一实例刚退出后（~0.06s）立即 CoCreateInstance 可能被
@@ -506,7 +508,7 @@ public sealed partial class AcadRuntime : ICadRuntime
                 }
                 SetVisibleStartupReady();
             }
-            finally { StopDialogWatchdog(dialogWatch); }
+            finally { if (dialogWatch is { } dw) StopDialogWatchdog(dw); }
             RegisterOwnInstance(beforePids, "acad-com");
         }
         return _app;
@@ -1262,11 +1264,11 @@ public sealed partial class AcadRuntime : ICadRuntime
             RegisterLaunchedInstance(beforePids, processId, proc, "acad-tarch:" + profileName);
             dismissal = StartInformationalDialogDismissal(processId);
             // C 启动期看门狗（2027-01-02 真机）：/p profile 非受信时启动加载 ARX 弹安全框会阻塞
-            // ROT 附着（早于 Documents.Open）；PID 已知按 PID、未知退回按进程名。白名单才点「加载一次」。
-            // PID 已知按 PID；PID 未知才按名匹配，且仅当激活前快照成功（beforePids!=null）——
-            // 与 EnsureApp 同口径 fail-closed（复审定向 M-1：快照失败+PID 不可判双异常不得退化为不限 PID）。
-            dialogWatch = StartDialogWatchdog(processId,
-                processId > 0 ? null : beforePids == null ? null : Profile.ProcessName, beforePids);
+            // ROT 附着（早于 Documents.Open）；进程选择走 PickDialogWatchdogName（复审 I-1/Minor-3，同 EnsureApp
+            // fail-closed）；测试装配默认关闭（Minor-1）。
+            dialogWatch = StartupDialogWatchdogEnabled
+                ? StartDialogWatchdog(processId, PickDialogWatchdogName(processId, beforePids, Profile.ProcessName), beforePids)
+                : null;
             // B8：附着总时限从这里开始计时（PID 过滤、单次回退、归属重试共用同一 Stopwatch）。
             TimeSpan attachTotal = AttachTotalDeadlineOverride ?? AttachTotalDeadline;
             // C-I1（技术债批次C）相位预算：相位1（PID 过滤）只受"进程退出"中止，其轮询上界由

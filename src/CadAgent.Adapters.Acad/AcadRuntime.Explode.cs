@@ -180,6 +180,22 @@ public sealed partial class AcadRuntime
     }
 
     /// <summary>
+    /// 启动期看门狗启用开关（生产恒 true）。测试装配的模块初始化器（<c>TestComActivationGuard</c>）
+    /// 默认置 false——单元测试用假 app/假进程驱动 EnsureApp/EnsureAppTArch 时 PID 不可得，若启用则按
+    /// acad 进程名匹配可能命中开发者机上真实 acad 的白名单弹框（ISTQB 复审 Minor-1）；测试需验证
+    /// 启动期接线时显式置 true 并还原。
+    /// </summary>
+    internal static bool StartupDialogWatchdogEnabled = true;
+
+    /// <summary>
+    /// 启动期看门狗进程选择（复审 Minor-3 可单测纯函数）：PID 已知 → 走精确 PID（name=null）；
+    /// PID 未知 → 仅当激活前快照成功（<paramref name="beforePids"/>≠null）才按名匹配（返回
+    /// <paramref name="profileName"/>）；否则 null（不匹配任何窗，fail-closed；EnsureApp/EnsureAppTArch 同口径）。
+    /// </summary>
+    internal static string? PickDialogWatchdogName(int processId, IReadOnlyCollection<int>? beforePids, string profileName)
+        => processId > 0 || beforePids == null ? null : profileName;
+
+    /// <summary>
     /// <b>C 启动期看门狗（2027-01-02 真机）</b>：AutoCAD 2017 的非受信 profile 在**启动阶段**就可能弹
     /// 「安全性 - 未签名的可执行文件」（ARX 启动加载），阻塞 COM 激活 / ROT 附着（早于 <see cref="Open"/>
     /// 的 <see cref="WithDialogWatchdog"/>）。在 EnsureApp / EnsureAppTArch 的启动与附着等待期起本看门狗：

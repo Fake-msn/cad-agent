@@ -40,6 +40,9 @@ public class BridgeChannelTests : IDisposable
     private readonly Func<string, Type?> _origProgId = AcadRuntime.ProgIdResolver;
     private readonly Func<Type, object?> _origCreate = AcadRuntime.CreateComInstance;
     private readonly string? _origChannelEnv = Environment.GetEnvironmentVariable(AcadRuntime.BridgeChannelEnvVar);
+    // ISTQB 复审 Minor-2：与宿主环境的 CADAGENT_TARCH_* 解耦（/p profile 断言确定性走默认 V5/elec）。
+    private readonly string? _origTarchVersion = Environment.GetEnvironmentVariable(AcadRuntime.TArchVersionVariable);
+    private readonly string? _origTarchDiscipline = Environment.GetEnvironmentVariable(AcadRuntime.TArchDisciplineVariable);
     // T9 复审第二轮 N-1/N-4：归属判定缝 + 登记目录缝 + 存活缝（绝不写用户真实目录、不等满 ExitWait）。
     private readonly Func<dynamic, Process, bool> _origOwnership = AcadRuntime.OwnershipMatches;
     private readonly Func<string> _origRegistryPath = VendorInstanceRegistry.PathProvider;
@@ -49,6 +52,8 @@ public class BridgeChannelTests : IDisposable
 
     public BridgeChannelTests()
     {
+        Environment.SetEnvironmentVariable(AcadRuntime.TArchVersionVariable, null);
+        Environment.SetEnvironmentVariable(AcadRuntime.TArchDisciplineVariable, null);
         AcadRuntime.ProgIdValidator = AcadProgIdSeam.Ok;
         // 确定性钉住：探针/轮询预算压到毫秒级；窗口/进程守卫缝不触真机。
         BridgeChannel.ProbeTimeout = TimeSpan.FromMilliseconds(150);
@@ -89,6 +94,8 @@ public class BridgeChannelTests : IDisposable
         VendorInstanceRegistry.PathProvider = _origRegistryPath;
         VendorGuard.ProcessAlive = _origAlive;
         Environment.SetEnvironmentVariable(AcadRuntime.BridgeChannelEnvVar, _origChannelEnv);
+        Environment.SetEnvironmentVariable(AcadRuntime.TArchVersionVariable, _origTarchVersion);
+        Environment.SetEnvironmentVariable(AcadRuntime.TArchDisciplineVariable, _origTarchDiscipline);
         try { if (Directory.Exists(_dir)) Directory.Delete(_dir, true); } catch { /* best-effort */ }
         try { if (Directory.Exists(_registryDir)) Directory.Delete(_registryDir, recursive: true); } catch { /* best-effort */ }
     }
