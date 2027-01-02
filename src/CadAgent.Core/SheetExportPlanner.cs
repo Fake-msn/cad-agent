@@ -66,6 +66,14 @@ public static class SheetExportPlanner
         return new SheetExportPlan(targets, skipped);
     }
 
+    /// <summary>Windows 保留设备名（大小写不敏感；落盘为同名文件会失败/异常重定向）。</summary>
+    private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
     private static string Sanitize(string raw, string sheetId)
     {
         string s = string.IsNullOrWhiteSpace(raw) ? sheetId : raw.Trim();
@@ -73,6 +81,8 @@ public static class SheetExportPlanner
         foreach (char ch in s)
             sb.Append(ch is '<' or '>' or ':' or '"' or '/' or '\\' or '|' or '?' or '*' || char.IsControl(ch) ? '_' : ch);
         string r = sb.ToString().Trim('.', ' ');
-        return r.Length == 0 ? "sheet" : r;
+        if (r.Length == 0) return "sheet";
+        // 保留设备名精确命中（大小写不敏感）→ 追加下划线（CON → CON_.png），近似的 CON1/COM0 不误改。
+        return ReservedDeviceNames.Contains(r) ? r + "_" : r;
     }
 }

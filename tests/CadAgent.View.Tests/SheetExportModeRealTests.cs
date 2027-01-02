@@ -21,7 +21,8 @@ namespace CadAgent.View.Tests;
 /// （编译期 xUnit1002: Test methods cannot have multiple Fact or Theory attributes）；且
 /// Avalonia.Headless.XUnit 11.3.2 的 AvaloniaFactAttribute 为 sealed 无法派生。故循本仓库
 /// CorpusAvaloniaFactAttribute 先例：绑定同一 AvaloniaUIFactDiscoverer（Avalonia 平台/UI 线程语义一致），
-/// 缺标本时置 Skip（保留真实 Skipped 状态，不退化为「缺席即静默通过」）。
+/// 缺标本时置 Skip（保留真实 Skipped 状态，不退化为「缺席即静默通过」；用例内不再叠加 Skip.If 双保险——
+/// 仅凭 attribute Skip，命中时不会误报「失败」）。
 /// </summary>
 [AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
 [XunitTestCaseDiscoverer("Avalonia.Headless.XUnit.AvaloniaUIFactDiscoverer", "Avalonia.Headless.XUnit")]
@@ -46,7 +47,7 @@ public class SheetExportModeRealTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, true); } catch { }
+        try { Directory.Delete(_root, true); } catch { /* best-effort */ }
     }
 
     /// <summary>双图框幅面（复刻 RenderSnapshotProviderTests.TwoSheetDxf）：框 0 (0,0)-(1000,700)、
@@ -113,8 +114,9 @@ public class SheetExportModeRealTests : IDisposable
                 string file = item.GetProperty("file").GetString()!;
                 var src = Assert.Single(session.Sheets, s => s.SheetId == sheetId);
                 var (minX, minY, maxX, maxY) = src.FrameBounds;
+                // 与 Planner 同式：widthPx × (h / w) 后 AwayFromZero 取整（顺序不同会差 1 px）。
                 int expectedHeight = (int)Math.Round(
-                    300.0 * (maxY - minY) / (maxX - minX), MidpointRounding.AwayFromZero);
+                    300 * ((maxY - minY) / (maxX - minX)), MidpointRounding.AwayFromZero);
                 AssertPng(Path.Combine(outDir, file), 300, expectedHeight);
             }
         }
@@ -124,8 +126,8 @@ public class SheetExportModeRealTests : IDisposable
     [ArchS1AvaloniaFact]
     public void ArchS1_RealRender_ExportsEverySourceSheet()
     {
+        // 标本缺席由 ArchS1AvaloniaFactAttribute 置 Skip（此前叠加 Skip.If 双保险，命中时会误导报「失败」）。
         string? specimen = TarchSpecimens.ArchS1();
-        Skip.If(specimen is null, "arch-s1 标本不在场（outputs/spike-xindu/drawings/arch）");
 
         // 复制到临时工作目录：Load .dwg 会在源旁物化 .working.dxf，不得污染标本目录。
         string workDir = Path.Combine(_root, "arch-s1");

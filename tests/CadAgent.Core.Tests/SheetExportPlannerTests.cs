@@ -139,4 +139,88 @@ public class SheetExportPlannerTests
         Assert.Throws<ArgumentOutOfRangeException>(() => SheetExportPlanner.Plan(null, 100, 0));
         Assert.Throws<ArgumentOutOfRangeException>(() => SheetExportPlanner.Plan(null, 100, -1));
     }
+
+    [Theory]
+    [InlineData(double.NaN, 100)]
+    [InlineData(double.PositiveInfinity, 100)]
+    [InlineData(double.NegativeInfinity, 100)]
+    [InlineData(-50, 100)]
+    [InlineData(0, 0)]
+    [InlineData(100, 0)]
+    [InlineData(100, -1)]
+    [InlineData(100, double.NaN)]
+    [InlineData(100, double.PositiveInfinity)]
+    [InlineData(100, double.NegativeInfinity)]
+    public void Plan_DegenerateBounds_AllForms_AreSkipped_WithReason(double w, double h)
+    {
+        // 退化幅面：NaN / ±Inf / 负宽 / h<=0 全部进 skipped，不得静默丢弃或抛异常。
+        SheetExportPlan plan = SheetExportPlanner.Plan(new[] { Sheet("S1", "退化", null, w, h) }, 100);
+        Assert.Empty(plan.Targets);
+        var skip = Assert.Single(plan.Skipped);
+        Assert.Equal("S1", skip.SheetId);
+        Assert.Equal("退化", skip.Name);
+        Assert.Contains("幅面边界退化", skip.Reason);
+        Assert.Contains("非正或非有限", skip.Reason);
+    }
+
+    [Fact]
+    public void Plan_NullNumber_FallsBackToSanitizedName()
+    {
+        // Number=null → 回退 Name 并做非法字符净化（`:` → `_`）。
+        SheetExportPlan plan = SheetExportPlanner.Plan(new[] { Sheet("S1", "平面:图", null, 10, 10) }, 100);
+        var t = Assert.Single(plan.Targets);
+        Assert.Equal("平面_图.png", t.FileName);
+        Assert.Empty(plan.Skipped);
+    }
+
+    [Fact]
+    public void Plan_HeightRounding_HalfAwayFromZero()
+    {
+        // w=2,h=1,widthPx=5 → 5×(1/2)=2.5 → AwayFromZero → 3（Banker's 取整会得 2）。
+        SheetExportPlan plan = SheetExportPlanner.Plan(new[] { Sheet("S1", "半值", null, 2, 1) }, 5);
+        var t = Assert.Single(plan.Targets);
+        Assert.Equal(5, t.WidthPx);
+        Assert.Equal(3, t.HeightPx);
+    }
+
+    [Fact]
+    public void Plan_HeightRoundsBelowOne_IsClampedToOne()
+    {
+        // w=100,h=1,widthPx=1 → 1×0.01=0.01 → 取整 0 → 抬为 1（不得出现 0 像素高）。
+        SheetExportPlan plan = SheetExportPlanner.Plan(new[] { Sheet("S1", "极扁", null, 100, 1) }, 1);
+        var t = Assert.Single(plan.Targets);
+        Assert.Equal(1, t.WidthPx);
+        Assert.Equal(1, t.HeightPx);
+        Assert.Empty(plan.Skipped);
+    }
+
+    [Theory]
+    [InlineData("CON")]
+    [InlineData("con")]
+    [InlineData("Prn")]
+    [InlineData("AUX")]
+    [InlineData("NUL")]
+    [InlineData("COM1")]
+    [InlineData("COM9")]
+    [InlineData("LPT1")]
+    [InlineData("LPT9")]
+    public void Plan_ReservedDeviceName_AppendsUnderscore(string reserved)
+    {
+        // Windows 保留设备名（大小写不敏感）→ stem + "_"（如 CON → CON_.png）。
+        SheetExportPlan plan = SheetExportPlanner.Plan(new[] { Sheet("S1", "保留名", reserved, 10, 10) }, 100);
+        var t = Assert.Single(plan.Targets);
+        Assert.Equal(reserved + "_.png", t.FileName);
+    }
+
+    [Theory]
+    [InlineData("CON1")]
+    [InlineData("COM0")]
+    [InlineData("LPT10")]
+    [InlineData("CONSOLE")]
+    public void Plan_NonReservedSimilarName_IsNotAltered(string name)
+    {
+        // 仅精确命中保留名才追加下划线，近似名不得误改。
+        SheetExportPlan plan = SheetExportPlanner.Plan(new[] { Sheet("S1", "近似", name, 10, 10) }, 100);
+        Assert.Equal(name + ".png", Assert.Single(plan.Targets).FileName);
+    }
 }

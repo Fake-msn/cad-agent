@@ -51,6 +51,19 @@ public class SheetExportModeTests : IDisposable
         }
     }
 
+    /// <summary>Message 为空的异常：验证 catch 兜底用类型名，不向 stderr 写空串。</summary>
+    private sealed class EmptyMessageException : Exception
+    {
+        public override string Message => "";
+    }
+
+    /// <summary>渲染即抛 Message 为空的异常（不触发真实渲染）。</summary>
+    private sealed class EmptyMessageProvider : IRenderSnapshot
+    {
+        public byte[] RenderPng(string sheetId, (double MinX, double MinY, double MaxX, double MaxY) rect, int w, int h) =>
+            throw new EmptyMessageException();
+    }
+
     private static SheetRecord Sheet(string id, string name, string? number, double w, double h) =>
         new(id, name, number, null, null, null, (0, 0, w, h), null, new Dictionary<string, string>());
 
@@ -118,8 +131,10 @@ public class SheetExportModeTests : IDisposable
     [Theory]
     [InlineData("0")]
     [InlineData("-5")]
+    [InlineData("+100")]
     [InlineData("8001")]
     [InlineData("abc")]
+    [InlineData("")]
     public void Run_InvalidWidth_ReturnsUsageError(string raw)
     {
         string outDir = Path.Combine(_root, "width-out");
@@ -127,6 +142,20 @@ public class SheetExportModeTests : IDisposable
         var stderr = new StringWriter();
         int code = SheetExportMode.Run(
             new[] { "--sheet-export", "--drawing", "x.dxf", "--out", outDir, "--width", raw }, stdout, stderr);
+        Assert.Equal(1, code);
+        Assert.Contains("--width", stderr.ToString());
+        Assert.False(Directory.Exists(outDir));
+    }
+
+    [Fact]
+    public void Run_WidthFlagWithoutValue_ReturnsUsageError()
+    {
+        // 旗标在末尾无值：不得静默回落默认宽 2400，须用法错误 + 1（先于一切副作用）。
+        string outDir = Path.Combine(_root, "width-missing");
+        var stderr = new StringWriter();
+        int code = SheetExportMode.Run(
+            new[] { "--sheet-export", "--drawing", "x.dxf", "--out", outDir, "--width" },
+            new StringWriter(), stderr);
         Assert.Equal(1, code);
         Assert.Contains("--width", stderr.ToString());
         Assert.False(Directory.Exists(outDir));
@@ -173,6 +202,23 @@ public class SheetExportModeTests : IDisposable
     }
 
     [Fact]
+    public void Run_ExceptionWithEmptyMessage_FallsBackToTypeName()
+    {
+        string drawing = WriteDxf();
+        string outDir = Path.Combine(_root, "empty-message");
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        int code = SheetExportMode.Run(
+            new[] { "--sheet-export", "--drawing", drawing, "--out", outDir, "--project", _root },
+            stdout, stderr, new EmptyMessageProvider());
+        Assert.Equal(1, code);
+        Assert.Equal("", stdout.ToString());
+        // ex.Message 为空 → stderr 用异常类型名兜底，不得空串。
+        Assert.Contains(nameof(EmptyMessageException), stderr.ToString());
+        Assert.False(string.IsNullOrWhiteSpace(stderr.ToString()));
+    }
+
+    [Fact]
     public void Run_RenderException_ReportsStderr_AndReturns1()
     {
         string drawing = WriteDxf();
@@ -208,6 +254,24 @@ public class SheetExportModeTests : IDisposable
         Assert.Contains("\"sheetId\":\"S0\"", stdout.ToString());
         Assert.Contains("\"file\":\"(单幅面).png\"", stdout.ToString());
         Assert.Contains("\"skipped\":[]", stdout.ToString());
+        Assert.Equal("", stderr.ToString());
+    }
+
+    [Fact]
+    public void RunWithSheets_ZeroSheets_Returns0_WithEmptySkipped()
+    {
+        // 零幅面（无可导出幅面）不是失败：exit 0、skipped 为空数组、stderr 无跳过行。
+        string outDir = Path.Combine(_root, "zero-sheets");
+        var provider = new FakeProvider();
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        int code = SheetExportMode.RunWithSheets(
+            Array.Empty<SheetRecord>(), outDir, 2400, provider, stdout, stderr);
+        Assert.Equal(0, code);
+        Assert.Empty(provider.Calls);
+        string json = stdout.ToString();
+        Assert.Contains("\"sheets\":[]", json);
+        Assert.Contains("\"skipped\":[]", json);
         Assert.Equal("", stderr.ToString());
     }
 
@@ -259,15 +323,21 @@ public class SheetExportModeTests : IDisposable
         Assert.Contains("\"skipped\":[", json);
         Assert.Contains("\"sheetId\":\"S1\"", json);
         Assert.Contains("\"sheetId\":\"S2\"", json);
-        Assert.Contains("共跳过 2 个幅面（详见 skipped）", stderr.ToString());
+        string err = stderr.ToString();
+        Assert.Contains("共跳过 2 个幅面（详见 skipped）", err);
+        // 每幅面跳过行都带 reason 关键字（非恒真断言）。
+        Assert.Contains("跳过幅面 S1（退化1）：幅面边界退化（宽 0 × 高 100 非正或非有限）", err);
+        Assert.Contains("跳过幅面 S2（退化2）：幅面边界退化（宽 100 × 高 0 非正或非有限）", err);
         if (Directory.Exists(outDir)) Assert.Empty(Directory.GetFiles(outDir));
     }
 
     [Theory]
     [InlineData("0")]
     [InlineData("-1")]
+    [InlineData("+100")]
     [InlineData("abc")]
     [InlineData("1.5")]
+    [InlineData("")]
     public void Run_InvalidMaxPixels_ReturnsUsageError(string raw)
     {
         string outDir = Path.Combine(_root, "max-pixels-invalid");
@@ -278,6 +348,20 @@ public class SheetExportModeTests : IDisposable
         Assert.Equal(1, code);
         Assert.Contains("--max-pixels", stderr.ToString());
         Assert.Equal("", stdout.ToString());
+        Assert.False(Directory.Exists(outDir));
+    }
+
+    [Fact]
+    public void Run_MaxPixelsFlagWithoutValue_ReturnsUsageError()
+    {
+        // 旗标在末尾无值：不得静默使用默认预算，须用法错误 + 1（先于一切副作用）。
+        string outDir = Path.Combine(_root, "max-pixels-missing");
+        var stderr = new StringWriter();
+        int code = SheetExportMode.Run(
+            new[] { "--sheet-export", "--drawing", "x.dxf", "--out", outDir, "--max-pixels" },
+            new StringWriter(), stderr);
+        Assert.Equal(1, code);
+        Assert.Contains("--max-pixels", stderr.ToString());
         Assert.False(Directory.Exists(outDir));
     }
 
@@ -312,7 +396,11 @@ public class SheetExportModeTests : IDisposable
         Assert.Empty(p2.Calls);
         Assert.Contains("\"skipped\":[", o2.ToString());
         Assert.Contains("max-pixels 9999", o2.ToString());
-        Assert.Contains("跳过幅面 S0", e2.ToString());
-        Assert.Contains("共跳过 1 个幅面（详见 skipped）", e2.ToString());
+        string err2 = e2.ToString();
+        Assert.Contains("跳过幅面 S0", err2);
+        // 真实断言：stderr 含超预算 reason 关键字与数字依据，而非只匹配前缀。
+        Assert.Contains("像素数超预算", err2);
+        Assert.Contains("max-pixels 9999", err2);
+        Assert.Contains("共跳过 1 个幅面（详见 skipped）", err2);
     }
 }

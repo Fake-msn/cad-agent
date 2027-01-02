@@ -22,9 +22,12 @@ namespace CadAgent.View;
 /// ⑤ 跳过必须报出（不得静默）：退化/超预算幅面进 skipped（原因带数字依据）+ stderr 每幅面一行
 ///   `跳过幅面 {sheetId}（{name}）：{reason}` + 汇总一行 `共跳过 N 个幅面（详见 skipped）`；退出码 2=有跳过
 ///   （部分成功，已导出文件保留写出；全部跳过同样 2：sheets 空、skipped 非空）；
+///   零幅面（sheets 为空列表，无幅面可导出）→ 退出码 0 且 skipped 为 `[]`（无跳过 ≠ 失败，与「全部跳过=2」区分）；
 /// ⑥ 像素预算：单张导出图 W×H ≤ max-pixels（默认 64,000,000 px ≈ RGBA 位图 256 MiB，编码/绘制期间可能同时
 ///   存在 1–2 份、峰值约 512 MiB；`--max-pixels` 可覆盖）；不存在魔数高度上限；
-/// ⑦ 异常兜底：stderr + exit 1，不崩进程栈，也不静默返回 0。
+/// ⑦ 异常兜底：stderr + exit 1，不崩进程栈，也不静默返回 0；`ex.Message` 为空时以 `ex.GetType().Name` 兜底；
+/// ⑧ 用法校验：`--width` / `--max-pixels` 旗标存在但缺值（在末尾无后继）、空串、或 `NumberStyles.None`
+///   解析失败（拒绝 `+100` / 负数 / 小数）→ 用法错误 + exit 1（先于一切副作用）。
 /// </summary>
 internal static class SheetExportMode
 {
@@ -42,8 +45,10 @@ internal static class SheetExportMode
     private sealed record SheetExportSkipItem(string SheetId, string Name, string Reason);
 
     /// <summary>
-    /// 入口：exit 0=全部幅面出图完成（stdout 输出结果 JSON）；exit 2=有跳过（部分成功，已导出文件已写出）；
-    /// exit 1=用法/--width/--max-pixels 非法/渲染异常。
+    /// 入口：exit 0=全部幅面出图完成（stdout 输出结果 JSON；零幅面亦 0 且 skipped 为 []）；
+    /// exit 2=有跳过（部分成功，已导出文件已写出）；exit 1=用法/--width/--max-pixels 非法或缺值/渲染异常。
+    /// `--width` / `--max-pixels` 旗标存在但无值（在末尾）或空串 → 用法错误 + 1（不得静默回落默认值）；
+    /// 两者用 <see cref="NumberStyles.None"/> 解析（拒绝 `+100` / 负数 / 小数）。
     /// providerOverride/sessionOverride 仅测试注入（fake 不渲染、不触 Avalonia 平台）。
     /// renderOptions（I4，VisionScanMode/VisionGraphicMode 同口径）：生产入口传 env CADAGENT_RENDER_CONFIG
     /// 载入结果；null → RenderOptions.Default（默认零变化）。
@@ -61,22 +66,31 @@ internal static class SheetExportMode
         }
         // M1：--width 合法性由本入口校验（CLI 只透传）；用法错误先于一切副作用（不建目录不加载会话）。
         int width = SheetExportPlanner.DefaultWidthPx;
-        string? widthRaw = GetOption(args, "--width");
-        if (widthRaw is not null)
+        if (TryGetOption(args, "--width", out string? widthRaw))
         {
-            if (!int.TryParse(widthRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out width)
+            if (widthRaw is null)
+            {
+                // 旗标在末尾无值：不得静默回落默认宽，报缺值用法错误。
+                stderr.WriteLine("用法: --width 缺少取值（须为 1.." + SheetExportPlanner.MaxWidthPx + " 的整数）");
+                return 1;
+            }
+            if (!int.TryParse(widthRaw, NumberStyles.None, CultureInfo.InvariantCulture, out width)
                 || width < 1 || width > SheetExportPlanner.MaxWidthPx)
             {
                 stderr.WriteLine($"用法: --width 须为 1..{SheetExportPlanner.MaxWidthPx} 的整数（收到: {widthRaw}）");
                 return 1;
             }
         }
-        // --max-pixels 同口径：正整数，不合法 → 用法 + 1（先于一切副作用）。
+        // --max-pixels 同口径：正整数（NumberStyles.None 拒绝符号/小数/空串），不合法 → 用法 + 1（先于一切副作用）。
         long maxPixels = SheetExportPlanner.DefaultMaxPixels;
-        string? maxPixelsRaw = GetOption(args, "--max-pixels");
-        if (maxPixelsRaw is not null)
+        if (TryGetOption(args, "--max-pixels", out string? maxPixelsRaw))
         {
-            if (!long.TryParse(maxPixelsRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out maxPixels)
+            if (maxPixelsRaw is null)
+            {
+                stderr.WriteLine("用法: --max-pixels 缺少取值（须为正整数）");
+                return 1;
+            }
+            if (!long.TryParse(maxPixelsRaw, NumberStyles.None, CultureInfo.InvariantCulture, out maxPixels)
                 || maxPixels < 1)
             {
                 stderr.WriteLine($"用法: --max-pixels 须为正整数（收到: {maxPixelsRaw}）");
@@ -96,8 +110,9 @@ internal static class SheetExportMode
         }
         catch (Exception ex)
         {
-            // 异常兜底（I3）：单幅面失败整批中止——已写文件保留，stderr 报错不吞。
-            stderr.WriteLine(ex.Message);
+            // 异常兜底（I3）：单幅面失败整批中止——已写文件保留，stderr 报错不吞；
+            // Message 为空（自定义异常）时以类型名兜底，不写空行误导。
+            stderr.WriteLine(string.IsNullOrWhiteSpace(ex.Message) ? ex.GetType().Name : ex.Message);
             return 1;
         }
     }
@@ -106,7 +121,9 @@ internal static class SheetExportMode
     /// 出图主体（I8：测试直测本方法，不造 DXF 图框夹具——普通 DXF 只得默认幅面 S0）：
     /// Plan → 逐幅面 RenderPng → 写 PNG → stdout JSON（含 skipped）。
     /// 异常（含单幅面渲染失败）不在此吞——上抛至调用方中止整批（已写文件保留），不静默跳过续跑。
-    /// 退出码：0=全部导出；2=有跳过（部分成功，已导出文件写出；全部跳过亦为 2：sheets 空、skipped 非空）。
+    /// 退出码：0=全部导出（含零幅面：sheets 空、skipped 空数组 `[]`，无跳过不是失败）；
+    /// 2=有跳过（部分成功，已导出文件写出；全部跳过亦为 2：sheets 空、skipped 非空）。
+    /// maxPixels（--max-pixels 透传；默认 64,000,000 px）决定像素预算，超预算幅面进 skipped（带数字依据）。
     /// 跳过必须可观察：进 stdout skipped（带数字依据）+ stderr 每幅面一行 + 汇总一行，不静默丢弃。
     /// </summary>
     internal static int RunWithSheets(IReadOnlyList<SheetRecord> sheets, string outDir, int widthPx,
@@ -140,5 +157,16 @@ internal static class SheetExportMode
     {
         int i = Array.IndexOf(args, name);
         return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+    }
+
+    /// <summary>
+    /// 带存在性区分的选项读取：返回 false=旗标不存在；true 时 value 为后继值或 null（旗标在末尾无值）。
+    /// 用于 --width/--max-pixels：缺值须报用法错误，不得与「未给出」混淆而静默回落默认值。
+    /// </summary>
+    private static bool TryGetOption(string[] args, string name, out string? value)
+    {
+        int i = Array.IndexOf(args, name);
+        value = i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+        return i >= 0;
     }
 }

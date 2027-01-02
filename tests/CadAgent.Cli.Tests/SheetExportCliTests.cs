@@ -49,7 +49,7 @@ public class SheetExportCliTests : IDisposable
         finally { CommandRouter.SheetExportRunnerForTests = null; }
     }
 
-    /// <summary>未知子命令（含缺子命令）：用法 + 非零，且不得拉起 runner。</summary>
+    /// <summary>未知子命令（含缺子命令）：用法 + 非零，且不得拉起 runner；未知子命令额外给出具体提示。</summary>
     [Fact]
     public void SheetExport_UnknownSubcommand_ShowsUsage()
     {
@@ -57,18 +57,21 @@ public class SheetExportCliTests : IDisposable
         CommandRouter.SheetExportRunnerForTests = _ => { called = true; return (0, "", ""); };
         try
         {
-            foreach (var argv in new[]
-            {
-                new[] { "sheet", "--project", _dir },
-                new[] { "sheet", "foo", "--project", _dir },
-            })
-            {
-                var sw = new StringWriter();
-                var ew = new StringWriter();
-                int rc = CommandRouter.Run(argv, sw, ew);
-                Assert.NotEqual(0, rc);
-                Assert.Contains("用法", ew.ToString());
-            }
+            // 缺子命令（sheet --project ...）：仅用法，不误报未知子命令。
+            var sw0 = new StringWriter();
+            var ew0 = new StringWriter();
+            int rc0 = CommandRouter.Run(new[] { "sheet", "--project", _dir }, sw0, ew0);
+            Assert.NotEqual(0, rc0);
+            Assert.Contains("用法", ew0.ToString());
+            Assert.DoesNotContain("未知子命令", ew0.ToString());
+
+            // 未知子命令：先报 `未知子命令: foo` 再给用法。
+            var sw1 = new StringWriter();
+            var ew1 = new StringWriter();
+            int rc1 = CommandRouter.Run(new[] { "sheet", "foo", "--project", _dir }, sw1, ew1);
+            Assert.NotEqual(0, rc1);
+            Assert.Contains("未知子命令: foo", ew1.ToString());
+            Assert.Contains("用法", ew1.ToString());
             Assert.False(called);
         }
         finally { CommandRouter.SheetExportRunnerForTests = null; }
@@ -169,7 +172,7 @@ public class SheetExportCliTests : IDisposable
         finally { CommandRouter.SheetExportRunnerForTests = null; }
     }
 
-    /// <summary>View 返回 2（有跳过，部分成功）：退出码原样透传（含 2）+ runner stderr 转发。</summary>
+    /// <summary>View 返回 2（有跳过，部分成功）：退出码原样透传（含 2）+ View stdout JSON 写回 CLI stdout（结构化 skipped 可见）+ runner stderr 转发。</summary>
     [Fact]
     public void SheetExport_PropagatesExit2_WithSkippedStderr()
     {
@@ -190,8 +193,100 @@ public class SheetExportCliTests : IDisposable
                     "--project", _dir,
                 }, sw, ew);
             Assert.Equal(2, rc);
+            // structured skipped 在 CLI 边界可见：View stdout JSON 原样写回 CLI stdout。
+            string cliOut = sw.ToString();
+            Assert.Contains("\"skipped\":[", cliOut);
+            Assert.Contains("\"sheetId\":\"S1\"", cliOut);
+            Assert.Contains("幅面边界退化（宽 0 × 高 100 非正或非有限）", cliOut);
             Assert.Contains("跳过幅面 S1", ew.ToString());
             Assert.Contains("共跳过 1 个幅面", ew.ToString());
+        }
+        finally { CommandRouter.SheetExportRunnerForTests = null; }
+    }
+
+    /// <summary>成功路径（exit 0）：View stderr 非空须转发到 CLI stderr（不得静默吞掉）。</summary>
+    [Fact]
+    public void SheetExport_ForwardsViewStderrOnSuccess()
+    {
+        CommandRouter.SheetExportRunnerForTests = _ =>
+            (0, "{\"sheets\":[],\"skipped\":[]}", "视图提示：无幅面\n");
+        try
+        {
+            var sw = new StringWriter();
+            var ew = new StringWriter();
+            int rc = CommandRouter.Run(
+                new[]
+                {
+                    "sheet", "export",
+                    "--drawing", Path.Combine(_dir, "a.dwg"),
+                    "--out", Path.Combine(_dir, "out"),
+                    "--project", _dir,
+                }, sw, ew);
+            Assert.Equal(0, rc);
+            Assert.Contains("\"sheets\"", sw.ToString());
+            Assert.Contains("视图提示：无幅面", ew.ToString());
+        }
+        finally { CommandRouter.SheetExportRunnerForTests = null; }
+    }
+
+    /// <summary>--width/--max-pixels 旗标存在但无值 → 向 View 传空串（由 View 报用法错误），不得静默忽略。</summary>
+    [Fact]
+    public void SheetExport_FlagWithoutValue_PassesEmptyStringToView()
+    {
+        string[]? seen = null;
+        CommandRouter.SheetExportRunnerForTests = gargs =>
+        {
+            seen = gargs;
+            return (0, "{\"sheets\":[]}", "");
+        };
+        try
+        {
+            // --width 末尾无值。
+            int rc1 = CommandRouter.Run(
+                new[]
+                {
+                    "sheet", "export",
+                    "--drawing", Path.Combine(_dir, "a.dwg"),
+                    "--out", Path.Combine(_dir, "out"),
+                    "--project", _dir,
+                    "--width",
+                }, new StringWriter(), new StringWriter());
+            Assert.Equal(0, rc1);
+            Assert.NotNull(seen);
+            Assert.Contains("--width", seen!);
+            Assert.Equal("", ValueAfter(seen!, "--width"));
+
+            // --max-pixels 显式空串。
+            seen = null;
+            int rc2 = CommandRouter.Run(
+                new[]
+                {
+                    "sheet", "export",
+                    "--drawing", Path.Combine(_dir, "a.dwg"),
+                    "--out", Path.Combine(_dir, "out"),
+                    "--project", _dir,
+                    "--max-pixels", "",
+                }, new StringWriter(), new StringWriter());
+            Assert.Equal(0, rc2);
+            Assert.NotNull(seen);
+            Assert.Contains("--max-pixels", seen!);
+            Assert.Equal("", ValueAfter(seen!, "--max-pixels"));
+
+            // --max-pixels 末尾无值。
+            seen = null;
+            int rc3 = CommandRouter.Run(
+                new[]
+                {
+                    "sheet", "export",
+                    "--drawing", Path.Combine(_dir, "a.dwg"),
+                    "--out", Path.Combine(_dir, "out"),
+                    "--project", _dir,
+                    "--max-pixels",
+                }, new StringWriter(), new StringWriter());
+            Assert.Equal(0, rc3);
+            Assert.NotNull(seen);
+            Assert.Contains("--max-pixels", seen!);
+            Assert.Equal("", ValueAfter(seen!, "--max-pixels"));
         }
         finally { CommandRouter.SheetExportRunnerForTests = null; }
     }
