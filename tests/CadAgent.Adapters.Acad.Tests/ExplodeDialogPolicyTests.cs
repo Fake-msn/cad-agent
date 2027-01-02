@@ -187,6 +187,32 @@ public class ExplodeDialogPolicyTests
         Assert.Equal("加载一次", d.ClickButtonText);
     }
 
+    [Fact]
+    public void Decide_DrawingRecoveryDialog_ClickCloseOnly()
+    {
+        // 2027-01-02 真机：AutoCAD「图形修复」弹框（仅 Button:关闭(&C)）——只读恢复列表，自动关闭。
+        var d = ExplodeDialogPolicy.Decide("图形修复", new[] { "上次异常退出时未保存的图纸" }, AllowedDirs);
+
+        Assert.True(d.IsWhitelisted);
+        Assert.False(d.ShouldClickYes);
+        Assert.Equal("关闭", d.ClickButtonText);
+        var selector = ExplodeDialogPolicy.ButtonSelector(d);
+        Assert.NotNull(selector);
+        Assert.True(selector!("关闭(&C)"));
+        Assert.False(selector!("是(&Y)"));
+        Assert.False(selector!("加载一次"));
+    }
+
+    [Fact]
+    public void Decide_RecoveryMarkerInBodyOnly_NotWhitelisted()
+    {
+        // 仅标题含「图形修复」才关闭；正文提及不触发（防无关弹框误点）。
+        var d = ExplodeDialogPolicy.Decide("AutoCAD", new[] { "提示：图形修复可能会覆盖设置" }, AllowedDirs);
+
+        Assert.False(d.IsWhitelisted);
+        Assert.Null(d.ClickButtonText);
+    }
+
     // ---- 复审 M5：决策→按钮文本选择纯函数（钉住「加载一次 vs 始终加载」安全边界） ----
 
     [Fact]

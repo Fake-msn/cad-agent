@@ -15,6 +15,8 @@ public sealed record DialogDecision(bool IsWhitelisted, bool ShouldClickYes, str
 /// <para><b>C（2027-01-02）</b>：新增第三类「未签名的可执行文件」安全弹框——仅当弹框给出的文件路径
 /// 位于**已配置天正 sys 目录**（<c>C:\Tangent\&lt;产品&gt;\sys*</c>）内才应答，按钮选「加载一次」
 /// （最小授权：不持久化「始终加载」）；路径不可判定/不在允许目录 → 不点、留证降级。</para>
+/// <para><b>第四类（2027-01-02 真机）</b>：AutoCAD「图形修复」弹框（标题含「图形修复」，仅「关闭」按钮）——
+/// 上次异常/强制结束遗留的恢复列表，只读展示不写图纸；自动点「关闭」（测试/自启实例不需要保存恢复态）。</para>
 /// <para><b>C 真机补读（2027-01-02）</b>：真实 AutoCAD 2017 安全弹框正文在 DirectUIHWND 内（无 Static 文本），
 /// 由 <c>ExplodeDialogResponder.DialogTextReader</c>（UI Automation）补读后再判（见其注）。</para>
 /// 判定是纯函数（可单测）；Win32/UIA 扫描与点击在 ExplodeDialogResponder。
@@ -24,6 +26,8 @@ public static class ExplodeDialogPolicy
     private const string DrawOrderMarker = "忽略绘图次序";
     private const string SaveMarker = "是否将改动保存到";
     private const string UnsignedMarker = "未签名的可执行文件";
+    private const string RecoveryMarker = "图形修复";
+    private const string CloseButton = "关闭";
     private const string ChooseOnceButton = "加载一次";   // 最小授权：仅本次加载，不持久化
 
     public static DialogDecision Decide(
@@ -34,6 +38,9 @@ public static class ExplodeDialogPolicy
             return new DialogDecision(true, true, "绘图次序警告 → 是（性能无损，侦察实证）");
         if (joined.Contains(SaveMarker, StringComparison.Ordinal))
             return new DialogDecision(true, true, "保存确认 → 是（存工作副本，原件不动）");
+        if (title?.Contains(RecoveryMarker, StringComparison.Ordinal) == true)
+            return new DialogDecision(true, false, "图形修复弹框（只读恢复列表，不写图纸）→ 关闭")
+                { ClickButtonText = CloseButton };
         if (title?.Contains(UnsignedMarker, StringComparison.Ordinal) == true
             || joined.Contains(UnsignedMarker, StringComparison.Ordinal))
         {

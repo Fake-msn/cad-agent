@@ -296,7 +296,9 @@ public static partial class CommandRouter
             try
             {
                 var info = new FileInfo(outPath);
-                return info.Exists && info.LastWriteTimeUtc >= sessionStartUtc;
+                // Windows 文件 LastWriteTime 的落盘刷新可能滞后于写入时刻（全量门禁下偶发早于会话起点 ~tick）：
+                // 留 2s 容差吸收该抖动；上一轮残留（M4 用例：mtime -1h）仍被排除。
+                return info.Exists && info.LastWriteTimeUtc >= sessionStartUtc.AddSeconds(-2);
             }
             catch { return false; }
         }
