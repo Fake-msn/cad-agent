@@ -34,7 +34,7 @@ public class TchSupportMatrixLightUpTests
             Assert.Equal(0, split.UnsupportedCount);
 
             IReadOnlyList<string> notes = SupportMatrixNotes.Build(census, vm.Session.TchSupport);
-            Assert.Equal("另 205 个已支持天正对象已解析显示（1 点锚点类仅记录定位点、不渲染；TCH_TEXT 48、TCH_WALL 40、TCH_DRAWINGNAME 33、TCH_MULTILEADER 28、TCH_OPENING 20、TCH_COLUMN 18、TCH_CABLETRY 7、TCH_DIMENSION2 6、TCH_EFITTING 3、TCH_RECT 1、TCH_MTEXT 1）", Assert.Single(notes));
+            Assert.Equal("另 205 个已支持天正对象已解析显示（1 点锚点类仅渲染定位标记（×，非真实符号几何）；TCH_TEXT 48、TCH_WALL 40、TCH_DRAWINGNAME 33、TCH_MULTILEADER 28、TCH_OPENING 20、TCH_COLUMN 18、TCH_CABLETRY 7、TCH_DIMENSION2 6、TCH_EFITTING 3、TCH_RECT 1、TCH_MTEXT 1）", Assert.Single(notes));
 
             // 渲染注入：40 墙折线 + 20 门窗轮廓折线 + 18 柱截面折线 + 7×4 桥架轮廓边折线 + 25 尺寸段线（#65 golden tarchDimension2=25）
             // + 3×7 电气附件（弯头）轮廓边折线 + 1 矩形轮廓折线（TCH_RECT）
