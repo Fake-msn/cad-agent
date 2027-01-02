@@ -28,6 +28,8 @@ public class AcadAssemblyGuardRound4Tests
     private static readonly Func<string, Process?> CapturedLauncher = AcadRuntime.ProcessLauncher;
     private static readonly Func<Type, object?> CapturedComCreate = AcadRuntime.CreateComInstance;
     private static readonly Func<Type, object?> CapturedProbeCreate = AcadProbe.CreateComInstance;
+    // ISTQB 复审 Minor-1：模块初始化器必须把启动期弹框看门狗默认关闭（否则假进程单测可命中宿主真实 acad 弹框）。
+    private static readonly bool CapturedStartupWatchdogEnabled = AcadRuntime.StartupDialogWatchdogEnabled;
 
     [Fact]
     public void ModuleInitializer_InstallsFailLoudDefaults_WithoutAnyExplicitInstall()
@@ -53,6 +55,9 @@ public class AcadAssemblyGuardRound4Tests
         var probeEx = Assert.Throws<InvalidOperationException>(() => CapturedProbeCreate(typeof(object)));
         Assert.Contains("结构性守卫", probeEx.Message);
         Assert.Contains("AcadProbe", probeEx.Message);
+
+        // ③ ISTQB 复审 Minor-1：装配级默认必须关闭启动期弹框看门狗（删掉初始化器该行即红）。
+        Assert.False(CapturedStartupWatchdogEnabled);
     }
 
     [Fact]

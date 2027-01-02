@@ -93,4 +93,150 @@ public sealed partial class AcadRuntime
 
         return new ExplodeResult(true, false, answered, unknown, sw.Elapsed.TotalSeconds, "deadline");
     }
+
+    /// <summary>弹框看门狗降级/异常/未应答留痕缝（测试注入断言；默认无操作）。</summary>
+    internal static Action<string> DialogWatchdogAudit = _ => { };
+
+    /// <summary>
+    /// <b>C（2027-01-02）</b>：打开图纸期间的**白名单弹框应答看门狗**（与 <see cref="ExplodeAll"/> 同款机制）——
+    /// 2017 profile 打开含 TCH 对象的图时可能弹「安全性 - 未签名的可执行文件」并阻塞
+    /// <c>Documents.Open</c>；看门狗周期调用 <see cref="ExplodeDialogResponder.ScanAndAnswer"/>
+    /// （未知框绝不点击；安全框仅当路径在已配置天正 sys 目录时点「加载一次」）。
+    /// 仅在 STA 线程内调用；PID 不可得时退化为直接 Open（审计缝留痕，不静默）。
+    /// 复审 I1：<see cref="Open"/> 与 /p 路径（ReadNativeParams / ReadExplodeEvidence）共用本方法。
+    /// </summary>
+    private object? WithDialogWatchdog(object appObject, Func<object?> open)
+    {
+        // 形参用 object 静态绑定：dynamic 实参会令含 lambda 的调用变成动态分派（CS1977）。
+        dynamic app = appObject;
+        int pid = 0;
+        try
+        {
+            // 复审 I2：与 ExplodeAll 同款——HWND 读数遇忙窗拒调经 RetryBusy 有界重试。
+            int hwnd = RetryBusy(() => (int)app.HWND);
+            if (hwnd != 0)
+            {
+                GetWindowThreadProcessId(new IntPtr(hwnd), out uint p);
+                pid = (int)p;
+            }
+        }
+        catch { pid = 0; }
+        return RunOpenDialogWatchdog(pid, open);
+    }
+
+    /// <summary>
+    /// 看门狗核心（可单测）：pid≤0 → 退化为直接调用 open 并经 <see cref="DialogWatchdogAudit"/> 留痕；
+    /// 未知弹框由 ExplodeDialogResponder.AddUnknown 按原因去重记录（同一弹框每秒重扫只记一条，
+    /// 不设停扫上限——2027-01-02 真机实证：置前台失败/文本未就绪等瞬时原因若触发上限会永久停扫）；
+    /// 单轮扫描异常不终止线程（记首条 watchError）；
+    /// join 成功后经审计缝留痕：线程异常 / 未应答弹框 / 已应答弹框（首条）；join 超时只记一条降级、
+    /// 不读共享列表（复审 I2 + 修复轮复审残留 Minor）。
+    /// </summary>
+    internal static object? RunOpenDialogWatchdog(int pid, Func<object?> open)
+    {
+        if (pid <= 0)
+        {
+            Audit("弹框看门狗未启用：PID 不可得，退化为直接 Open");
+            return open();
+        }
+
+        var answered = new List<string>();
+        var unknown = new List<string>();
+        var stop = new ManualResetEventSlim(false);
+        Exception? watchError = null;
+        var watcher = new Thread(() =>
+        {
+            while (true)
+            {
+                try { ExplodeDialogResponder.ScanAndAnswer(pid, answered, unknown); }
+                catch (Exception ex) { watchError ??= ex; }
+                if (stop.IsSet || stop.Wait(TimeSpan.FromSeconds(1))) break;
+            }
+        }) { IsBackground = true };
+        watcher.Start();
+        try { return open(); }
+        finally
+        {
+            stop.Set();
+            bool joined = watcher.Join(2000);
+            if (joined)
+            {
+                stop.Dispose();
+                if (watchError != null) Audit("弹框看门狗异常: " + watchError.Message);
+                else if (unknown.Count > 0) Audit("弹框看门狗遇到未应答弹框: " + unknown[0]);
+                else if (answered.Count > 0) Audit("弹框看门狗已应答弹框: " + answered[0]);
+            }
+            else
+            {
+                Audit("弹框看门狗未在 2s 内退出（不读共享列表，降级返回）");
+            }
+        }
+    }
+
+    private static void Audit(string message)
+    {
+        try { DialogWatchdogAudit(message); }
+        catch { /* 审计缝不得影响主流程 */ }
+    }
+
+    /// <summary>
+    /// 启动期看门狗**生产默认值**（常量 true）：测试装配的模块初始化器在测试开始前会把
+    /// <see cref="StartupDialogWatchdogEnabled"/> 置 false，字段初值不再可见——本常量供断言直接钉住
+    /// 生产初值（复审 Minor-1：误改 false 时用例必红）。
+    /// </summary>
+    internal const bool StartupDialogWatchdogDefault = true;
+
+    /// <summary>
+    /// 启动期看门狗启用开关（生产恒 true / 字段初值取 <see cref="StartupDialogWatchdogDefault"/>）。
+    /// 测试装配的模块初始化器（<c>TestComActivationGuard</c>）默认置 false——单元测试用假 app/假进程
+    /// 驱动 EnsureApp/EnsureAppTArch 时 PID 不可得，若启用则按 acad 进程名匹配可能命中开发者机上真实
+    /// acad 的白名单弹框（ISTQB 复审 Minor-1）；测试需验证启动期接线时显式置 true 并还原。
+    /// </summary>
+    internal static bool StartupDialogWatchdogEnabled = StartupDialogWatchdogDefault;
+
+    /// <summary>
+    /// 启动期看门狗进程选择（复审 Minor-3 可单测纯函数）：PID 已知 → 走精确 PID（name=null）；
+    /// PID 未知 → 仅当激活前快照成功（<paramref name="beforePids"/>≠null）才按名匹配（返回
+    /// <paramref name="profileName"/>）；否则 null（不匹配任何窗，fail-closed；EnsureApp/EnsureAppTArch 同口径）。
+    /// </summary>
+    internal static string? PickDialogWatchdogName(int processId, IReadOnlyCollection<int>? beforePids, string profileName)
+        => processId > 0 || beforePids == null ? null : profileName;
+
+    /// <summary>
+    /// <b>C 启动期看门狗（2027-01-02 真机）</b>：AutoCAD 2017 的非受信 profile 在**启动阶段**就可能弹
+    /// 「安全性 - 未签名的可执行文件」（ARX 启动加载），阻塞 COM 激活 / ROT 附着（早于 <see cref="Open"/>
+    /// 的 <see cref="WithDialogWatchdog"/>）。在 EnsureApp / EnsureAppTArch 的启动与附着等待期起本看门狗：
+    /// 每 1s 扫描（PID 已知按 PID；未知按进程名）→ 仅白名单弹框（路径在已配置天正 sys 目录）点「加载一次」。
+    /// 线程体兜底异常（不影响主流程）；<see cref="StopDialogWatchdog"/> 有界 join。
+    /// </summary>
+    internal static (Thread Thread, ManualResetEventSlim Stop) StartDialogWatchdog(
+        int processId, string? processNameIfPidUnknown, IReadOnlyCollection<int>? excludedPids = null)
+    {
+        var stop = new ManualResetEventSlim(false);
+        var answered = new List<string>();
+        var unknown = new List<string>();
+        var t = new Thread(() =>
+        {
+            while (true)
+            {
+                try { ExplodeDialogResponder.ScanAndAnswer(processId, answered, unknown, processNameIfPidUnknown, excludedPids); }
+                catch (Exception ex) { Audit("启动期看门狗异常: " + ex.Message); }
+                if (stop.IsSet || stop.Wait(TimeSpan.FromSeconds(1))) break;
+            }
+        }) { IsBackground = true };
+        t.Start();
+        return (t, stop);
+    }
+
+    internal static void StopDialogWatchdog((Thread Thread, ManualResetEventSlim Stop) watch)
+    {
+        try
+        {
+            watch.Stop.Set();
+            // Join 成功才 Dispose 事件；超时（线程可能仍等 1s）不 Dispose 防 ObjectDisposedException，
+            // 留给 GC 回收（复审 M-7）。
+            if (watch.Thread.Join(2000)) watch.Stop.Dispose();
+        }
+        catch { /* best-effort */ }
+    }
 }

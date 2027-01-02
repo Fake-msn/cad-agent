@@ -258,26 +258,27 @@ public sealed partial class AcadRuntime : ICadRuntime
     private static string? DefaultResolveAcadExecutable() =>
         ResolveAcadExecutable(DefaultAcadProfileLocations(), DefaultAcadRegistryLocations(), DefaultAcadInstallDirs());
 
-    // 档案宿主产品键的 AcadLocation（只读）：只看产品版本根 RegistryProductRoot（R19.1）下的
-    // ACAD-* 产品键——TArch 档案（TElec20V5）随天正装入该根；**不跨 R* 扫描**：profile 存在性
-    // 跨版本不可信（/p 启动会把同名档案复制进其他版本，2026-12-25 真机污染实证）。
+    // 档案宿主产品键的 AcadLocation（只读）：只看目标版本根（B：target.RegistryProductRoot，
+    // V5→R19.1 / V10→R21.0）下的 ACAD-* 产品键——天正档案随所选产品装入对应根；
+    // **不跨 R* 扫描**：profile 存在性跨版本不可信（/p 启动会把同名档案复制进其他版本，2026-12-25 真机污染实证）。
     // AcadLocation（HKLM）与 Profiles（HKCU）同名产品键跨根分居 → MergeProfileHostRows 合并。
     // 每根独立 try/catch（同 DefaultAcadRegistryLocations 纪律：某根不可读不连带跳过另一根）。
     private static IReadOnlyList<string> DefaultAcadProfileLocations()
     {
         var raw = new List<(string Product, bool HasProfile, string? AcadLocation)>();
+        TArchLaunchTarget target = ResolveTArchLaunchTarget();   // B：版本×专业 → 版本根 + profile 名
         foreach (var root in new[] { Microsoft.Win32.Registry.LocalMachine, Microsoft.Win32.Registry.CurrentUser })
         {
             try
             {
-                using var acadRoot = root.OpenSubKey(RegistryProductRoot);
+                using var acadRoot = root.OpenSubKey(target.RegistryProductRoot);
                 if (acadRoot == null) continue;
                 foreach (string product in acadRoot.GetSubKeyNames().OrderBy(n => n, StringComparer.Ordinal))
                 {
                     using var pk = acadRoot.OpenSubKey(product);
                     if (pk == null) continue;
                     bool hasProfile;
-                    using (var profiles = pk.OpenSubKey(@"Profiles\" + TArchProfileName))
+                    using (var profiles = pk.OpenSubKey(@"Profiles\" + target.ProfileName))
                         hasProfile = profiles != null;
                     raw.Add((product, hasProfile, pk.GetValue("AcadLocation") as string));
                 }
@@ -465,39 +466,49 @@ public sealed partial class AcadRuntime : ICadRuntime
             _createdByComActivation = false;   // T10：创建证明随实例放手一并失效
             HashSet<int>? beforePids = SnapshotInstancePids();
             Type type = ResolveLaunchType(out string progId);
-            // 2027-01-01 授权门禁回归：上一实例刚退出后（~0.06s）立即 CoCreateInstance 可能被
-            // 0x80010001 RPC_E_CALL_REJECTED（被呼叫方拒绝接收呼叫）拒绝——新服务器启动期忙。
-            // 「忙拒绝＝该单个 COM 基元未被执行」⇒ 单调用有界重试安全；沿用 StartupRetryAttempts/Delay。
-            for (int i = 0; ; i++)
+            // C 启动期看门狗（2027-01-02 真机）：非受信 profile 启动加载 ARX 时弹「安全性 - 未签名的
+            // 可执行文件」会阻塞 COM 激活（PID 未知 → 按进程名匹配）；白名单弹框自动点「加载一次」。
+            // 进程选择走 PickDialogWatchdogName（复审 I-1/Minor-3）；测试装配默认关闭（Minor-1）。
+            (Thread Thread, ManualResetEventSlim Stop)? dialogWatch = StartupDialogWatchdogEnabled
+                ? StartDialogWatchdog(0, PickDialogWatchdogName(0, beforePids, Profile.ProcessName), beforePids)
+                : null;
+            try
             {
-                try
+                // 2027-01-01 授权门禁回归：上一实例刚退出后（~0.06s）立即 CoCreateInstance 可能被
+                // 0x80010001 RPC_E_CALL_REJECTED（被呼叫方拒绝接收呼叫）拒绝——新服务器启动期忙。
+                // 「忙拒绝＝该单个 COM 基元未被执行」⇒ 单调用有界重试安全；沿用 StartupRetryAttempts/Delay。
+                for (int i = 0; ; i++)
                 {
-                    _app = CreateComInstance(type)
-                        ?? throw new CadRuntimeException("AutoCAD COM 实例创建失败");
-                    break;
-                }
-                catch (Exception ex) when (ex is not CadRuntimeException && IsBusyRejection(ex) && i < StartupRetryAttempts - 1)
-                {
-                    Thread.Sleep(StartupRetryDelay);
-                }
-                catch (Exception ex) when (ex is not CadRuntimeException)
-                {
-                    // 激活失败善后：这次 CoCreateInstance 可能已把新的 acad 进程拉起（未登记、无窗口）→
-                    // 登记为「本方未证实」残留并把 PID 写进消息；绝不自动 kill。
-                    var orphans = RegisterActivationOrphans(beforePids);
-                    CadRuntimeException classified = ClassifyActivationFailure(progId, ex);
-                    if (orphans.Count > 0)
+                    try
                     {
-                        classified = new CadRuntimeException(
-                            classified.Message +
-                            $"；另：本次激活失败已拉起新 acad 进程但未取得 COM 对象，已把 PID={string.Join(",", orphans)} " +
-                            $"记为「本方未证实」残留（可用 {VendorGuard.KillUnprovenOptInVariable}=<精确 PID> 在下次启动前精确点名清除，或人工关闭）",
-                            classified);
+                        _app = CreateComInstance(type)
+                            ?? throw new CadRuntimeException("AutoCAD COM 实例创建失败");
+                        break;
                     }
-                    throw classified;
+                    catch (Exception ex) when (ex is not CadRuntimeException && IsBusyRejection(ex) && i < StartupRetryAttempts - 1)
+                    {
+                        Thread.Sleep(StartupRetryDelay);
+                    }
+                    catch (Exception ex) when (ex is not CadRuntimeException)
+                    {
+                        // 激活失败善后：这次 CoCreateInstance 可能已把新的 acad 进程拉起（未登记、无窗口）→
+                        // 登记为「本方未证实」残留并把 PID 写进消息；绝不自动 kill。
+                        var orphans = RegisterActivationOrphans(beforePids);
+                        CadRuntimeException classified = ClassifyActivationFailure(progId, ex);
+                        if (orphans.Count > 0)
+                        {
+                            classified = new CadRuntimeException(
+                                classified.Message +
+                                $"；另：本次激活失败已拉起新 acad 进程但未取得 COM 对象，已把 PID={string.Join(",", orphans)} " +
+                                $"记为「本方未证实」残留（可用 {VendorGuard.KillUnprovenOptInVariable}=<精确 PID> 在下次启动前精确点名清除，或人工关闭）",
+                                classified);
+                        }
+                        throw classified;
+                    }
                 }
+                SetVisibleStartupReady();
             }
-            SetVisibleStartupReady();
+            finally { if (dialogWatch is { } dw) StopDialogWatchdog(dw); }
             RegisterOwnInstance(beforePids, "acad-com");
         }
         return _app;
@@ -1234,6 +1245,7 @@ public sealed partial class AcadRuntime : ICadRuntime
         _beforePids = beforePids;
         Process? proc = null;
         Timer? dismissal = null;   // 关窗节拍句柄：finally 必 dispose（不遗留线程/回调）
+        (Thread Thread, ManualResetEventSlim Stop)? dialogWatch = null;   // C 启动期看门狗（finally 必停）
         int processId = 0;
         try
         {
@@ -1251,6 +1263,12 @@ public sealed partial class AcadRuntime : ICadRuntime
             // 启动时间取本方 Process 句柄的 StartTime（不重扫进程表）。
             RegisterLaunchedInstance(beforePids, processId, proc, "acad-tarch:" + profileName);
             dismissal = StartInformationalDialogDismissal(processId);
+            // C 启动期看门狗（2027-01-02 真机）：/p profile 非受信时启动加载 ARX 弹安全框会阻塞
+            // ROT 附着（早于 Documents.Open）；进程选择走 PickDialogWatchdogName（复审 I-1/Minor-3，同 EnsureApp
+            // fail-closed）；测试装配默认关闭（Minor-1）。
+            dialogWatch = StartupDialogWatchdogEnabled
+                ? StartDialogWatchdog(processId, PickDialogWatchdogName(processId, beforePids, Profile.ProcessName), beforePids)
+                : null;
             // B8：附着总时限从这里开始计时（PID 过滤、单次回退、归属重试共用同一 Stopwatch）。
             TimeSpan attachTotal = AttachTotalDeadlineOverride ?? AttachTotalDeadline;
             // C-I1（技术债批次C）相位预算：相位1（PID 过滤）只受"进程退出"中止，其轮询上界由
@@ -1295,6 +1313,7 @@ public sealed partial class AcadRuntime : ICadRuntime
         {
             // Gate1 成功或放弃即停节拍（Timer.Dispose 不阻塞、不 Join 在途回调）。
             dismissal?.Dispose();
+            if (dialogWatch is { } dw) StopDialogWatchdog(dw);
         }
     }
 
@@ -1644,7 +1663,9 @@ public sealed partial class AcadRuntime : ICadRuntime
         try
         {
             var app = EnsureApp();
-            _doc = RetryBusy<object?>(() => app.Documents.Open(drawingPath));
+            // C（2027-01-02）：打开期间的**白名单弹框应答看门狗**（2017 profile 打开含 TCH 对象图时可能弹
+            // 「安全性 - 未签名的可执行文件」并阻塞 Documents.Open）；未知框绝不点击、PID 不可得退化为直接 Open。
+            _doc = WithDialogWatchdog((object)app, () => RetryBusy<object?>(() => app.Documents.Open(drawingPath)));
             // 换文档即失效本方创建块名集合（重名碰撞守卫按文档会话口径，防跨文档误清）。
             _createdBlocks.Clear();
         }
@@ -1853,24 +1874,31 @@ public sealed partial class AcadRuntime : ICadRuntime
     }
 
     // ---- 切片A §4.1：COM 原生读参编排（Task 5）----
-    // 天正 profile 名（spike 实证值）：/p 启动仅此 profile 加载 TArch 自定义面。
-    // R17：守卫经注册表面读 TRUSTEDPATHS 时也用它（单一口径，不复制字面量）。
+    // 历史默认天正 profile 名（V5 电气，spike 实证值）。B（2027-01-02）起生产调用点一律用
+    // CurrentTArchProfileName()（按 CADAGENT_TARCH_VERSION/DISCIPLINE 解析，未设时解析值与此常量逐字相等）；
+    // 本常量保留作历史兼容/测试对照，不得再用于新调用点。
     internal const string TArchProfileName = "TElec20V5";
 
-    // 逐实体读缝（spec 切片A §5）：默认走 dynamic COM + RetryBusy；测试注入 fake。
+    // 逐实体读缝（spec 切片A §5）：默认走 COM 反射 + RetryBusy；测试注入 fake。
     // UNKNOWNNAME(0x80020006)=属性不存在→记缺省不重试；忙窗拒绝经 RetryBusy 内层处理。
     // 用 InvokeMember 拿真实 COMException.HResult 以区分 UNKNOWNNAME 与忙窗（dynamic 属性访问
-    // 对未知成员抛 RuntimeBinderException 不含 HRESULT）——与既有 AddLine 纯 dynamic 不同，此处需 hr 判定。
+    // 对未知成员抛 RuntimeBinderException 不含 HRESULT）。
+    // 2027-01-02 真机（B：/p TArch20V10 + s1）：C# dynamic 绑定器对实体 COM 对象首次成员访问会
+    // 走 IDispatchComObject.EnsureScanDefinedMethods 全量扫描 IDispatch 成员；某类 TDb 类型信息
+    // 含重名成员 LINEWEIGHT → 抛 ArgumentException「Item has already been added」，ReadNativeParams
+    // 整体失败（s3 不触发、s1 必现）。故读参路径**一律不 dynamic 访问实体成员**，统一按名
+    // InvokeMember 读取（绕开全量成员扫描；与既有 ParamReader/ReadBbox 同口径）。
     internal static Func<dynamic, string?> ObjectNameReader = e =>
-        RetryBusy(() => (string?)e.ObjectName);
+        ReadComStringProperty((object)e, "ObjectName");
     internal static Func<dynamic, string?> LayerReader = e =>
-        RetryBusy(() => (string?)e.Layer);
+        ReadComStringProperty((object)e, "Layer");
     internal static Func<dynamic, string, string?> ParamReader = (e, n) =>
     {
+        object target = (object)e;
         try
         {
-            object? v = RetryBusy(() => e.GetType().InvokeMember(
-                n, System.Reflection.BindingFlags.GetProperty, null, (object)e, null));
+            object? v = RetryBusy<object?>(() => target.GetType().InvokeMember(
+                n, System.Reflection.BindingFlags.GetProperty, null, target, null));
             return v == null ? null : Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture);
         }
         catch (Exception ex)
@@ -1885,9 +1913,10 @@ public sealed partial class AcadRuntime : ICadRuntime
     };
     internal static Func<dynamic, double[]?> BboxReader = e =>
     {
+        object target = (object)e;
         try
         {
-            return RetryBusy(() => ReadBbox(e));
+            return RetryBusy(() => ReadBbox(target));
         }
         catch (Exception ex)
         {
@@ -1902,6 +1931,27 @@ public sealed partial class AcadRuntime : ICadRuntime
 
     // UNKNOWNNAME（IDispatch 属性不存在）HRESULT：逐属性缺省口径（spec §4.1 不重试）。
     private const int UnknownNameHResult = unchecked((int)0x80020006);
+
+    /// <summary>
+    /// 按名反射读取 COM（或普通对象）字符串属性：全程不经 C# dynamic 绑定器
+    /// （规避 TDb IDispatch 重名成员 LINEWEIGHT 触发 EnsureScanDefinedMethods 抛
+    /// ArgumentException）；忙拒绝经 <see cref="RetryBusy{T}(Func{T})"/> 有界重试；
+    /// UNKNOWNNAME→null（属性缺省），其余异常上抛不吞。
+    /// </summary>
+    internal static string? ReadComStringProperty(object target, string name)
+    {
+        try
+        {
+            object? v = RetryBusy<object?>(() => target.GetType().InvokeMember(
+                name, System.Reflection.BindingFlags.GetProperty, null, target, null));
+            return v == null ? null : Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture);
+        }
+        catch (Exception ex)
+        {
+            if (ContainsHResult(ex, UnknownNameHResult)) return null;
+            throw;
+        }
+    }
 
     // COMException 链判定（复审 ISTQB I4/13）：反射/包装异常须沿 InnerException 链找真实
     // HRESULT；命中即返回 true（镜像 IsBusyRejection 的链式先例）。
@@ -1948,7 +1998,7 @@ public sealed partial class AcadRuntime : ICadRuntime
     // ObjectName 不可读（忙窗耗尽）→ ReadOk=false 占位（不静默当"无此实体"）；单属性缺不降 ReadOk。
     internal static NativeEntityParam? ReadOneEntity(dynamic entity, string handle, DateTimeOffset readAt)
     {
-        string? objName = ObjectNameReader(entity);
+        string? objName = ObjectNameReader((object)entity);
         if (objName == null)
             return new NativeEntityParam(handle, "", SemanticClass.Unknown,
                 new Dictionary<string, string>(), null, readAt, ReadOk: false);
@@ -1958,11 +2008,11 @@ public sealed partial class AcadRuntime : ICadRuntime
         var parms = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var name in ParamNamesFor(objName))
         {
-            string? v = ParamReader(entity, name);
+            string? v = ParamReader((object)entity, name);
             if (v != null) parms[name] = v;
         }
-        return new NativeEntityParam(handle, objName, cls, parms, BboxReader(entity), readAt, ReadOk: true,
-            Layer: LayerReader(entity));
+        return new NativeEntityParam(handle, objName, cls, parms, BboxReader((object)entity), readAt, ReadOk: true,
+            Layer: LayerReader((object)entity));
     }
 
     // 自定义名读参清单（初版=probe 实证面；新类增量补，未知 TDb 类仍记实参为空表不分类）。
@@ -2008,8 +2058,13 @@ public sealed partial class AcadRuntime : ICadRuntime
         {
             int index = i;  // 闭包快照（RetryBusy 同步调用，取局部副本防捕获变异）
             dynamic entity = RetryBusy<object?>(() => ms.Item(index))!;
-            string handle = RetryBusy(() => (string)entity.Handle);
-            var p = ReadOneEntity(entity, handle, DateTimeOffset.UtcNow);
+            // 实体成员读取一律经 InvokeMember（见 ReadComStringProperty 注：dynamic 访问在
+            // TDb 重名成员 LINEWEIGHT 上触发绑定器 EnsureScanDefinedMethods 异常）。
+            // 复审 I-2：Handle 缺失/为空 → 响亮拒绝（不得静默成空串登记失真）。
+            string? handle = ReadComStringProperty((object)entity, "Handle");
+            if (string.IsNullOrWhiteSpace(handle))
+                throw new CadRuntimeException($"实体句柄不可读（ModelSpace 第 {i} 项）：Handle 缺失或为空");
+            var p = ReadOneEntity((object)entity, handle, DateTimeOffset.UtcNow);
             if (p != null) result.Add(p);
         }
         return result;
@@ -2049,13 +2104,14 @@ public sealed partial class AcadRuntime : ICadRuntime
             if (_doc != null)
                 throw new CadRuntimeException("已有打开的图纸；ReadNativeParams(path) 须在无打开文档时调用");
 
-            var app = EnsureAppTArch(TArchProfileName);  // /p 启动+ROT 附着+归属校验+Gate1（须在 Run 内）
+            var app = EnsureAppTArch(CurrentTArchProfileName());  // /p 启动+ROT 附着+归属校验+Gate1（须在 Run 内；B：版本×专业选择）
             bool opened = false;
             try
             {
                 // Documents.Open(FileName, ReadOnly, Password)：第二位置参=true 即只读打开。
                 // 读参是理解侧只读通道——原图必须只读打开（设计 §4.1 承诺；复审 finding 3）。
-                _doc = RetryBusy<object?>(() => app.Documents.Open(drawingPath, true));
+                // C（复审 I1）：/p profile 路径同样经白名单弹框看门狗（2017+安全框场景）。
+                _doc = WithDialogWatchdog((object)app, () => RetryBusy<object?>(() => app.Documents.Open(drawingPath, true)));
                 opened = true;
                 _createdBlocks.Clear();  // 换文档即失效本方创建块名集合（与 Open 同口径）
                 WaitTArchGate2();
@@ -2079,7 +2135,7 @@ public sealed partial class AcadRuntime : ICadRuntime
     // 执行口径：每个 COM 基元各自独立忙重试（I2 单调用口径）——定位是只读组合无副作用，
     // 写入基元被拒（=未执行）仅重试该基元，不重复副作用。
     internal static Func<dynamic, string?> HandleReader = e =>
-        RetryBusy(() => (string?)e.Handle);
+        ReadComStringProperty((object)e, "Handle");
 
     private dynamic FindByHandle(string hexHandle)
     {
@@ -2090,7 +2146,7 @@ public sealed partial class AcadRuntime : ICadRuntime
         {
             int index = i;  // 闭包快照（RetryBusy 同步调用，取局部副本防捕获变异）
             dynamic item = RetryBusy<object?>(() => ms.Item(index))!;
-            string? h = HandleReader(item);
+            string? h = HandleReader((object)item);
             if (string.Equals(h, hexHandle, StringComparison.OrdinalIgnoreCase)) return item;
         }
         throw new CadRuntimeException($"句柄不存在于模型空间: {hexHandle}");
@@ -2493,7 +2549,7 @@ public sealed partial class AcadRuntime : ICadRuntime
     /// <summary>TRUSTEDPATHS 只读现值（注册表优先、零实例零 COM；无值→null）。
     /// 用途：① <see cref="CheckBridgeAvailability"/> 的**硬门**判据（深读前拒绝面）；② CLI 深读会话的
     /// 信任位置快照（加性审计，I4）。两用途同源同值（M1 口径更正：不是"仅信息性"）。</summary>
-    public static string? CurrentTrustedPaths() => TrustedPathsSource(TArchProfileName);
+    public static string? CurrentTrustedPaths() => TrustedPathsSource(CurrentTArchProfileName());
 
     /// <summary>
     /// 信任目录判定（纯函数，仅路径/目录只读探测）：TRUSTEDPATHS 分号分隔、条目可带引号/环境变量；
@@ -2605,13 +2661,16 @@ public sealed partial class AcadRuntime : ICadRuntime
     // 真机根因（Fix round 4）：经 COM 读 TRUSTEDPATHS 必须先 EnsureAppTArch → /p 拉起**整实例**；
     // 启动初始化期 Quit 被忽略 → 孤儿 acad.exe；守卫随后只会自跳过"残留进程"（真因被残留掩盖）。
     // 注册表与「选项→文件→信任位置」是同源配置（只读 REG_SZ），读它即可，无需实例。
-    // 产品版本根 R19.1（AutoCAD 2014 + 天正 T20V5 实证）；产品子键形如 ACAD-D001:804。
+    // 产品版本根旧常量（R19.1 = AutoCAD 2014 + 天正 T20V5 实证）；产品子键形如 ACAD-D001:804。
+    // B（2027-01-02）起按 profile 名经 RegistryProductRootForProfile 推根（…20V10→R21.0）；
+    // 本常量仅作不可识别 profile 的兜底（历史兼容）。
     internal const string RegistryProductRoot = @"Software\Autodesk\AutoCAD\R19.1";
     internal const string TrustedPathsVariableName = "TRUSTEDPATHS";
 
     /// <summary>
     /// 注册表面读 TRUSTEDPATHS（**只读**，无 COM、不启动进程）：
-    /// <c>HKCU\Software\Autodesk\AutoCAD\R19.1\ACAD-*\Profiles\&lt;profileName&gt;\Variables</c>
+    /// <c>HKCU\Software\Autodesk\AutoCAD\R*\ACAD-*\Profiles\&lt;profileName&gt;\Variables</c>
+    /// （R* 按 profile 名推：…20V5→R19.1 / …20V10→R21.0）
     /// 的值 TRUSTEDPATHS（REG_SZ）；枚举 ACAD-* 子键，选择候选见
     /// <see cref="SelectTrustedPathsCandidate"/>（PROFILE 命中优先，其次首个非 null 值）；
     /// 全无/不可读→null。空串=「已配置但为空」，与「无此值」语义不同，交调用方如实披露。
@@ -2626,7 +2685,9 @@ public sealed partial class AcadRuntime : ICadRuntime
 #pragma warning disable CA1416
         try
         {
-            using RegistryKey? root = Registry.CurrentUser.OpenSubKey(RegistryProductRoot);
+            // B：按 profile 名选版本根（…20V10→R21.0 / …20V5→R19.1）；不可识别回退旧常量（兼容）。
+            using RegistryKey? root = Registry.CurrentUser.OpenSubKey(
+                RegistryProductRootForProfile(profileName) ?? RegistryProductRoot);
             if (root == null) return null;
             // 候选定序（Ordinal）：枚举顺序不承诺稳定，候选选择须确定（回退"首个"亦确定）。
             var products = root.GetSubKeyNames()
@@ -2687,7 +2748,7 @@ public sealed partial class AcadRuntime : ICadRuntime
     /// </summary>
     internal string GetTrustedPaths()
     {
-        string? fromRegistry = TrustedPathsSource(TArchProfileName);
+        string? fromRegistry = TrustedPathsSource(CurrentTArchProfileName());
         if (fromRegistry != null) return fromRegistry;
 
         return Run(() =>
@@ -2696,7 +2757,7 @@ public sealed partial class AcadRuntime : ICadRuntime
             // 错误 profile 的 TRUSTEDPATHS，且把默认 profile 的实例缓存进 _app，污染后续桥会话。
             try
             {
-                EnsureAppTArch(TArchProfileName);
+                EnsureAppTArch(CurrentTArchProfileName());
                 // 系统变量在文档面（见 DocumentVariableReader 注释）：会话已有文档优先，否则取活动文档。
                 // R18（Fix round 5）：活动文档取用也是 COM 调用——同样落在启动忙窗内会被拒，须忙重试。
                 dynamic? doc = _doc;
@@ -3054,10 +3115,11 @@ public sealed partial class AcadRuntime : ICadRuntime
             InvalidateBlockDefCache();
             // 实例级通道（与桥进程启动时快照的目录一致）；调用结束**不**清理（Dispose 才清）。
             string channel = EnsureChannelDir();
-            var app = EnsureAppTArch(TArchProfileName);   // /p 启动+ROT 附着+归属校验+Gate1
+            var app = EnsureAppTArch(CurrentTArchProfileName());   // /p 启动+ROT 附着+归属校验+Gate1（B：版本×专业选择）
             try
             {
-                _doc = RetryBusy<object?>(() => app.Documents.Open(drawingPath, true));
+                // C（复审 I1）：/p profile 路径同样经白名单弹框看门狗（2017+安全框场景）。
+                _doc = WithDialogWatchdog((object)app, () => RetryBusy<object?>(() => app.Documents.Open(drawingPath, true)));
                 _createdBlocks.Clear();                  // 换文档即失效本方创建块名集合
                 InstallBridgeSeams();
                 EnsureBridgeLoaded(channel);

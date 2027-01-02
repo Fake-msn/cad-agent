@@ -59,14 +59,24 @@ internal static class TestComActivationGuard
         "若这确实需要真机探针，该类必须带 [Trait(\"Category\",\"RequiresAutoCAD\")] " +
         "并在构造函数里显式调用 TestComActivationGuard.AllowRealProbeActivation()。");
 
-    /// <summary>装配级模块初始化器：任何测试代码执行前先安装三条 fail-loud 默认。</summary>
+    /// <summary>装配级模块初始化器：任何测试代码执行前先安装三条 fail-loud 默认 + 关闭启动期弹框看门狗。</summary>
     [ModuleInitializer]
     internal static void InstallFailLoudDefault()
     {
         AcadRuntime.CreateComInstance = FailLoud;
         AcadRuntime.ProcessLauncher = LaunchFailLoud;
         AcadProbe.CreateComInstance = ProbeFailLoud;
+        // ISTQB 复审 Minor-1：启动期弹框看门狗默认关闭——单测假 app/假进程下 PID 常不可得，
+        // 若开启则按 acad 进程名匹配，可能命中开发者机上真实 acad 的白名单弹框（如保存确认）。
+        // 测试需验证启动期接线时显式 AllowStartupDialogWatchdog() 并在 Dispose 还原。
+        AcadRuntime.StartupDialogWatchdogEnabled = false;
     }
+
+    /// <summary>测试显式启用启动期弹框看门狗（用毕 RestoreStartupDialogWatchdogDefault 还原）。</summary>
+    internal static void AllowStartupDialogWatchdog() => AcadRuntime.StartupDialogWatchdogEnabled = true;
+
+    /// <summary>还原启动期弹框看门狗默认（关闭）。</summary>
+    internal static void RestoreStartupDialogWatchdogDefault() => AcadRuntime.StartupDialogWatchdogEnabled = false;
 
     /// <summary>
     /// 真机类**显式**声明「本类需要真实 COM 激活」。返回的委托可直接赋给

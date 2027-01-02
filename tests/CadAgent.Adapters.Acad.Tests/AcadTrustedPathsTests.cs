@@ -17,6 +17,9 @@ namespace CadAgent.Adapters.Acad.Tests;
 /// </summary>
 public class AcadTrustedPathsTests : IDisposable
 {
+    // ISTQB 复审 Minor-2：与宿主环境的 CADAGENT_TARCH_* 解耦（默认组合断言确定性走 V5/elec）。
+    private readonly string? _origTarchVersion = Environment.GetEnvironmentVariable(AcadRuntime.TArchVersionVariable);
+    private readonly string? _origTarchDiscipline = Environment.GetEnvironmentVariable(AcadRuntime.TArchDisciplineVariable);
     private readonly Func<dynamic, string, string> _origReader = AcadRuntime.DocumentVariableReader;
     private readonly Func<string, string?> _origTrustedSource = AcadRuntime.TrustedPathsSource;
     private readonly Func<string, Process?> _origLauncher = AcadRuntime.ProcessLauncher;
@@ -29,6 +32,8 @@ public class AcadTrustedPathsTests : IDisposable
 
     public AcadTrustedPathsTests()
     {
+        Environment.SetEnvironmentVariable(AcadRuntime.TArchVersionVariable, null);
+        Environment.SetEnvironmentVariable(AcadRuntime.TArchDisciplineVariable, null);
         AcadRuntime.ProgIdValidator = AcadProgIdSeam.Ok;
         // 守卫缝：本机 acad 进程存在与否不影响单测（真机守卫语义由 VendorGuard 自测覆盖）。
         VendorGuard.ProcessNames = () => Array.Empty<string>();
@@ -58,6 +63,8 @@ public class AcadTrustedPathsTests : IDisposable
         VendorInstanceRegistry.PathProvider = _origRegistryPath;
         VendorGuard.ProcessAlive = _origAlive;
         AcadRuntime.OwnershipMatches = _origOwnership;
+        Environment.SetEnvironmentVariable(AcadRuntime.TArchVersionVariable, _origTarchVersion);
+        Environment.SetEnvironmentVariable(AcadRuntime.TArchDisciplineVariable, _origTarchDiscipline);
         try { if (Directory.Exists(_registryDir)) Directory.Delete(_registryDir, recursive: true); } catch { /* 清理失败不影响用例 */ }
     }
 

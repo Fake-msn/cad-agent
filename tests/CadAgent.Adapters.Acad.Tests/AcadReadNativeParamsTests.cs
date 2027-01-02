@@ -13,6 +13,9 @@ namespace CadAgent.Adapters.Acad.Tests;
 /// </summary>
 public class AcadReadNativeParamsTests : IDisposable
 {
+    // ISTQB 复审 Minor-2：与宿主环境的 CADAGENT_TARCH_* 解耦（默认组合断言确定性走 V5/elec）。
+    private readonly string? _origTarchVersion = Environment.GetEnvironmentVariable(AcadRuntime.TArchVersionVariable);
+    private readonly string? _origTarchDiscipline = Environment.GetEnvironmentVariable(AcadRuntime.TArchDisciplineVariable);
     private readonly Func<dynamic, string?> _origObj = AcadRuntime.ObjectNameReader;
     private readonly Func<dynamic, string, string?> _origParam = AcadRuntime.ParamReader;
     private readonly Func<dynamic, double[]?> _origBbox = AcadRuntime.BboxReader;
@@ -29,6 +32,8 @@ public class AcadReadNativeParamsTests : IDisposable
 
     public AcadReadNativeParamsTests()
     {
+        Environment.SetEnvironmentVariable(AcadRuntime.TArchVersionVariable, null);
+        Environment.SetEnvironmentVariable(AcadRuntime.TArchDisciplineVariable, null);
         AcadRuntime.ProgIdValidator = AcadProgIdSeam.Ok;
         // 守卫缝：本机 acad 进程存在与否不影响单测（真机守卫语义由 VendorGuard 自测覆盖）。
         VendorGuard.ProcessNames = () => Array.Empty<string>();
@@ -62,6 +67,8 @@ public class AcadReadNativeParamsTests : IDisposable
         AcadRuntime.OwnershipMatches = _origOwnership;
         VendorInstanceRegistry.PathProvider = _origRegistryPath;
         VendorGuard.ProcessAlive = _origAlive;
+        Environment.SetEnvironmentVariable(AcadRuntime.TArchVersionVariable, _origTarchVersion);
+        Environment.SetEnvironmentVariable(AcadRuntime.TArchDisciplineVariable, _origTarchDiscipline);
         try { if (Directory.Exists(_registryDir)) Directory.Delete(_registryDir, recursive: true); } catch { /* 清理失败不影响用例 */ }
     }
 
@@ -126,9 +133,9 @@ public class AcadReadNativeParamsTests : IDisposable
     /// default 缝之外的注入缝读取，故这里仅承载 Handle 与测试侧标识。</summary>
     public sealed class FakeNativeEntity
     {
-        public FakeNativeEntity(string handle, string objectName)
+        public FakeNativeEntity(string? handle, string objectName)
         { Handle = handle; ObjectNameForTest = objectName; }
-        public string Handle { get; }
+        public string? Handle { get; }
         public string ObjectNameForTest { get; }
     }
 
@@ -345,5 +352,90 @@ public class AcadReadNativeParamsTests : IDisposable
             AcadRuntime.StartupRetryAttempts = _origAttempts;
             AcadRuntime.StartupRetryDelay = _origDelay;
         }
+    }
+
+    // ---- 2027-01-02（B 真机发现）：实体成员读取改反射 InvokeMember，绕开 C# dynamic 绑定器
+    // 对 COM 实体 IDispatch 的全量成员扫描（TDb 重名成员 LINEWEIGHT 会令其抛 ArgumentException） ----
+
+    public sealed class PlainNamedEntity
+    {
+        public string Handle => "2A1F";
+        public string ObjectName => "TDbWall";
+        public string Layer => "WALL";
+    }
+
+    [Fact]
+    public void DefaultReaders_ReadEntityProperties_ByReflection()
+    {
+        var e = new PlainNamedEntity();
+
+        Assert.Equal("2A1F", AcadRuntime.HandleReader(e));
+        Assert.Equal("TDbWall", AcadRuntime.ObjectNameReader(e));
+        Assert.Equal("WALL", AcadRuntime.LayerReader(e));
+        Assert.Equal("TDbWall", AcadRuntime.ReadComStringProperty(e, "ObjectName"));
+    }
+
+    [Fact]
+    public void ReadComStringProperty_MissingPropertyComUnknownName_ReturnsNull()
+    {
+        // COM UNKNOWNNAME(0x80020006) 经反射包装后仍判缺省 → null（不吞忙拒绝/其他异常）。
+        Assert.Null(AcadRuntime.ReadComStringProperty(
+            new ThrowingPropertyEntity(unchecked((int)0x80020006)), "Height"));
+    }
+
+    [Fact]
+    public void ReadComStringProperty_BusyRejection_PropagatesWithChain()
+    {
+        AcadRuntime.StartupRetryAttempts = 2;
+        AcadRuntime.StartupRetryDelay = TimeSpan.FromMilliseconds(10);
+        try
+        {
+            var ex = Assert.ThrowsAny<Exception>(() => AcadRuntime.ReadComStringProperty(
+                new ThrowingPropertyEntity(unchecked((int)0x80010001)), "Height"));
+            AssertChainContainsHResult(ex, unchecked((int)0x80010001));
+        }
+        finally
+        {
+            AcadRuntime.StartupRetryAttempts = _origAttempts;
+            AcadRuntime.StartupRetryDelay = _origDelay;
+        }
+    }
+
+    public sealed class NullPropertyEntity
+    {
+        public string? Height => null;
+    }
+
+    [Fact]
+    public void ReadComStringProperty_NullPropertyValue_ReturnsNull()
+    {
+        Assert.Null(AcadRuntime.ReadComStringProperty(new NullPropertyEntity(), "Height"));
+    }
+
+    [Fact]
+    public void ReadComStringProperty_OtherComError_PropagatesWithChain()
+    {
+        // 复审 M-2：非 UNKNOWNNAME 的 COM 错误（0x80020005 类型不匹配）不得被吞成 null。
+        var ex = Assert.ThrowsAny<Exception>(() => AcadRuntime.ReadComStringProperty(
+            new ThrowingPropertyEntity(unchecked((int)0x80020005)), "Height"));
+        AssertChainContainsHResult(ex, unchecked((int)0x80020005));
+    }
+
+    [Fact]
+    public void ReadNativeParams_NullHandle_ThrowsCadRuntimeException()
+    {
+        // 复审 I-2：Handle 缺失/为空 → 响亮拒绝（不得静默成空串登记失真）。
+        var calls = new List<string>();
+        var ms = new FakeNativeModelSpace(new FakeNativeEntity(null, "TDbWall"));
+        var doc = new FakeNativeDoc(ms, calls);
+        var app = new FakeNativeApp(doc, calls);
+        AcadRuntime.ProcessLauncher = p => new Process();
+        AcadAttach.ActiveObjectResolver = _ => app;
+
+        using var rt = new AcadRuntime();
+        var ex = Assert.Throws<CadRuntimeException>(() => rt.ReadNativeParams("x.dwg"));
+
+        Assert.Contains("实体句柄不可读", ex.Message);
+        Assert.True(doc.Closed);   // 失败路径自开自关（既有口径保持）
     }
 }
