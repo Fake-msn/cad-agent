@@ -107,6 +107,41 @@ public class DialogWatchdogAuditTests
     }
 
     [Fact]
+    public void PickDialogWatchdogName_PidKnown_ReturnsNull()
+    {
+        // 复审 Minor-3：PID 已知走精确 PID 路径（不按名匹配）。
+        Assert.Null(AcadRuntime.PickDialogWatchdogName(123, new[] { 1 }, "acad"));
+        Assert.Null(AcadRuntime.PickDialogWatchdogName(123, null, "acad"));
+    }
+
+    [Fact]
+    public void PickDialogWatchdogName_PidUnknown_UsesNameOnlyWhenSnapshotSucceeded()
+    {
+        // PID 未知：快照失败（null）→ fail-closed 不按名匹配；快照成功（含空集）→ 按 profile 进程名匹配。
+        Assert.Null(AcadRuntime.PickDialogWatchdogName(0, null, "acad"));
+        Assert.Equal("acad", AcadRuntime.PickDialogWatchdogName(0, Array.Empty<int>(), "acad"));
+        Assert.Equal("acad", AcadRuntime.PickDialogWatchdogName(0, new[] { 5 }, "acad"));
+    }
+
+    [Fact]
+    public void StartupDialogWatchdogDefault_ProductionValue_IsTrue()
+    {
+        // 复审 Minor-1：模块初始化器在测试开始前已把字段置 false，本断言直接钉生产初值常量（误改 false 即红）。
+        Assert.True(AcadRuntime.StartupDialogWatchdogDefault);
+    }
+
+    [Fact]
+    public void StartupDialogWatchdogEnabled_TestAssemblyDefault_IsFalse_AndRestorable()
+    {
+        // 复审 Minor-1：装配级默认关闭；显式 Allow/Restore 可切换并还原。
+        Assert.False(AcadRuntime.StartupDialogWatchdogEnabled);
+        TestComActivationGuard.AllowStartupDialogWatchdog();
+        try { Assert.True(AcadRuntime.StartupDialogWatchdogEnabled); }
+        finally { TestComActivationGuard.RestoreStartupDialogWatchdogDefault(); }
+        Assert.False(AcadRuntime.StartupDialogWatchdogEnabled);
+    }
+
+    [Fact]
     public void StartStopDialogWatchdog_NoMatch_StopsCleanly_TwiceSafe()
     {
         var audits = new List<string>();

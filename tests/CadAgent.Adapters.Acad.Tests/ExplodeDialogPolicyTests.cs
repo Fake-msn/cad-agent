@@ -65,7 +65,7 @@ public class ExplodeDialogPolicyTests
         var texts = new[]
         {
             "未签名的可执行文件",
-            "文件名: evil.arx\n位置: C:\\Users\\aaa12\\Temp\\evil\\sys21x64\n",
+            "文件名: evil.arx\n位置: C:\\Users\\Example\\Temp\\evil\\sys21x64\n",
         };
         var d = ExplodeDialogPolicy.Decide("安全性 - 未签名的可执行文件", texts, AllowedDirs);
 
