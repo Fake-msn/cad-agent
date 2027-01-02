@@ -1,0 +1,209 @@
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.Tables;
+using CadAgent.Core;
+using CadAgent.Data.Vision;
+using CadAgent.View;
+using CSMath;
+using Xunit;
+
+namespace CadAgent.View.Tests;
+
+/// <summary>
+/// G6-1①：--sheet-export headless 逐幅面出图（IRenderSnapshot fake 注入，不触 Avalonia 平台/不真渲染）。
+/// I8：直接用 RunWithSheets 直测（不造 DXF 图框夹具——普通 DXF 只得默认幅面 S0）。
+/// 覆盖：一图一 PNG + stdout JSON（camelCase + 中文不转义，C4）；用法/--width 校验（M1/M2）；
+/// 单幅面渲染失败整批中止且保留已写文件（I3）；Run 加载会话薄壳（默认宽 2400 + 异常兜底）。
+/// </summary>
+public class SheetExportModeTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), $"sheet-export-{Guid.NewGuid():N}");
+
+    public SheetExportModeTests() => Directory.CreateDirectory(_root);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, true); } catch { }
+    }
+
+    /// <summary>fake provider：记录调用并回固定 PNG 字节（不触发真实渲染）。</summary>
+    private sealed class FakeProvider : IRenderSnapshot
+    {
+        public List<(string sheetId, (double MinX, double MinY, double MaxX, double MaxY) rect, int w, int h)> Calls = new();
+        public byte[] RenderPng(string sheetId, (double MinX, double MinY, double MaxX, double MaxY) rect, int w, int h)
+        {
+            Calls.Add((sheetId, rect, w, h));
+            return new byte[] { 0x89, 0x50, 0x4E, 0x47 };
+        }
+    }
+
+    /// <summary>第 N 次调用开始抛错（I3：单幅面失败须整批中止，不静默跳过）。</summary>
+    private sealed class ThrowingProvider : IRenderSnapshot
+    {
+        private readonly int _failAtCall;
+        public List<string> Calls = new();
+        public ThrowingProvider(int failAtCall) => _failAtCall = failAtCall;
+        public byte[] RenderPng(string sheetId, (double MinX, double MinY, double MaxX, double MaxY) rect, int w, int h)
+        {
+            Calls.Add(sheetId);
+            if (Calls.Count >= _failAtCall) throw new InvalidOperationException($"渲染失败: {sheetId}");
+            return new byte[] { 0x89, 0x50, 0x4E, 0x47 };
+        }
+    }
+
+    private static SheetRecord Sheet(string id, string name, string? number, double w, double h) =>
+        new(id, name, number, null, null, null, (0, 0, w, h), null, new Dictionary<string, string>());
+
+    /// <summary>
+    /// 最小 DXF（默认层 + 单直线）：普通 DXF 无图框 → 仅默认幅面 S0（bounds=直线外接矩形）。
+    /// withLine=false → 空实体 DXF，S0 bounds 走退化回退 (0,0,1,1)（正方形幅面）。
+    /// </summary>
+    private string WriteDxf(bool withLine = true)
+    {
+        var doc = new CadDocument();
+        var layer = doc.Layers.First(l => l.Name == "0");
+        if (withLine) doc.Entities.Add(new Line(new XYZ(0, 0, 0), new XYZ(400, 300, 0)) { Layer = layer });
+        string path = Path.Combine(_root, withLine ? "plain.dxf" : "empty.dxf");
+        using var fs = File.Create(path);
+        ACadSharp.IO.DxfWriter.Write(fs, doc);
+        return path;
+    }
+
+    [Fact]
+    public void Run_WritesOnePngPerSheet_AndPrintsJson()
+    {
+        var provider = new FakeProvider();
+        // 非整边界（I3）：RenderPng 须原样透传 FrameBounds（不得重算/舍入，否则 CropToFrame 失效）。
+        var sheets = new[]
+        {
+            new SheetRecord("S1", "图框1", "建施-01", null, null, null, (12.5, -3.25, 412.5, 296.75), null,
+                new Dictionary<string, string>()),
+        };
+        string outDir = Path.Combine(_root, "out");
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        int code = SheetExportMode.RunWithSheets(sheets, outDir, 2400, provider, stdout);
+        Assert.Equal(0, code);
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, File.ReadAllBytes(Path.Combine(outDir, "建施-01.png")));
+        var call = Assert.Single(provider.Calls);
+        Assert.Equal("S1", call.sheetId);
+        Assert.Equal((12.5, -3.25, 412.5, 296.75), call.rect);
+        Assert.Equal((2400, 1800), (call.w, call.h));
+        string json = stdout.ToString();
+        Assert.Contains("\"outDir\":", json);
+        Assert.Contains("\"sheetId\":\"S1\"", json);
+        Assert.Contains("\"file\":\"建施-01.png\"", json);
+        Assert.Contains("\"width\":2400", json);
+        Assert.Contains("\"height\":1800", json);
+        Assert.Equal("", stderr.ToString());
+    }
+
+    [Fact]
+    public void Run_MissingArgs_ReturnsUsageError()
+    {
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        Assert.Equal(1, SheetExportMode.Run(new[] { "--sheet-export" }, stdout, stderr));
+        Assert.Contains("用法", stderr.ToString());
+
+        // 缺 --out 同口径拒绝（用法错误先于一切副作用：不加载会话不渲染）。
+        var stderr2 = new StringWriter();
+        Assert.Equal(1, SheetExportMode.Run(new[] { "--sheet-export", "--drawing", "x.dxf" }, new StringWriter(), stderr2));
+        Assert.Contains("用法", stderr2.ToString());
+        Assert.Equal("", stdout.ToString());
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-5")]
+    [InlineData("8001")]
+    [InlineData("abc")]
+    public void Run_InvalidWidth_ReturnsUsageError(string raw)
+    {
+        string outDir = Path.Combine(_root, "width-out");
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        int code = SheetExportMode.Run(
+            new[] { "--sheet-export", "--drawing", "x.dxf", "--out", outDir, "--width", raw }, stdout, stderr);
+        Assert.Equal(1, code);
+        Assert.Contains("--width", stderr.ToString());
+        Assert.False(Directory.Exists(outDir));
+    }
+
+    [Fact]
+    public void Run_MaxWidth_IsAccepted()
+    {
+        // M1：MaxWidthPx 是 View --width 校验的上界（合法值须放行到规划层，不得成死代码）。
+        string drawing = WriteDxf(withLine: false); // 空实体 DXF → S0 退化回退 bounds (0,0,1,1)
+        string outDir = Path.Combine(_root, "max-width");
+        var provider = new FakeProvider();
+        int code = SheetExportMode.Run(
+            new[] { "--sheet-export", "--drawing", drawing, "--out", outDir, "--project", _root,
+                    "--width", SheetExportPlanner.MaxWidthPx.ToString() },
+            new StringWriter(), new StringWriter(), provider);
+        Assert.Equal(0, code);
+        var call = Assert.Single(provider.Calls);
+        Assert.Equal((SheetExportPlanner.MaxWidthPx, SheetExportPlanner.MaxWidthPx), (call.w, call.h));
+    }
+
+    [Fact]
+    public void RunWithSheets_RenderFailure_AbortsBatch_AndKeepsWrittenFiles()
+    {
+        var sheets = new[]
+        {
+            Sheet("S1", "图框1", "建施-01", 400, 300),
+            Sheet("S2", "图框2", "建施-02", 400, 300),
+            Sheet("S3", "图框3", "建施-03", 400, 300),
+        };
+        string outDir = Path.Combine(_root, "abort");
+        var provider = new ThrowingProvider(failAtCall: 2);
+        var stdout = new StringWriter();
+        var ex = Assert.Throws<InvalidOperationException>(
+            () => SheetExportMode.RunWithSheets(sheets, outDir, 2400, provider, stdout));
+        Assert.Contains("S2", ex.Message);
+        // 整批中止（不续跑 S3），已写文件保留（不清理不静默跳过），不打印半成品 JSON。
+        Assert.Equal(new[] { "S1", "S2" }, provider.Calls.ToArray());
+        Assert.True(File.Exists(Path.Combine(outDir, "建施-01.png")));
+        Assert.False(File.Exists(Path.Combine(outDir, "建施-02.png")));
+        Assert.False(File.Exists(Path.Combine(outDir, "建施-03.png")));
+        Assert.Equal("", stdout.ToString());
+    }
+
+    [Fact]
+    public void Run_RenderException_ReportsStderr_AndReturns1()
+    {
+        string drawing = WriteDxf();
+        string outDir = Path.Combine(_root, "run-fail");
+        var provider = new ThrowingProvider(failAtCall: 1);
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        int code = SheetExportMode.Run(
+            new[] { "--sheet-export", "--drawing", drawing, "--out", outDir, "--project", _root },
+            stdout, stderr, provider);
+        Assert.Equal(1, code);
+        Assert.Contains("渲染失败", stderr.ToString());
+        Assert.Equal("", stdout.ToString());
+    }
+
+    [Fact]
+    public void Run_LoadsSession_DefaultsWidthTo2400_AndPrintsJson()
+    {
+        string drawing = WriteDxf();
+        string outDir = Path.Combine(_root, "run-ok");
+        var provider = new FakeProvider();
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        int code = SheetExportMode.Run(
+            new[] { "--sheet-export", "--drawing", drawing, "--out", outDir, "--project", _root },
+            stdout, stderr, provider);
+        Assert.Equal(0, code);
+        var call = Assert.Single(provider.Calls);
+        Assert.Equal("S0", call.sheetId); // 普通 DXF 无图框 → 默认幅面
+        Assert.Equal((2400, 1800), (call.w, call.h)); // 默认宽 2400 × 400:300 比例
+        // 默认幅面无图号 → 文件名取幅面名(FrameName="(单幅面)")（SheetExportPlanner 同口径）。
+        Assert.True(File.Exists(Path.Combine(outDir, "(单幅面).png")));
+        Assert.Contains("\"sheetId\":\"S0\"", stdout.ToString());
+        Assert.Contains("\"file\":\"(单幅面).png\"", stdout.ToString());
+        Assert.Equal("", stderr.ToString());
+    }
+}

@@ -37,6 +37,18 @@ internal static class Program
                 CadAgent.View.Rendering.RenderOptions.Load(
                     Environment.GetEnvironmentVariable("CADAGENT_RENDER_CONFIG")).Options);
         }
+        // G6-1①：--sheet-export headless 入口（逐幅面出图 PNG；--vision-scan 同口径先于窗口分支，
+        // CLI sheet export 经独立进程 relay 拉起，stdout UTF-8 供 relay 读取）。
+        if (args.Contains("--sheet-export"))
+        {
+            Console.OutputEncoding = System.Text.Encoding.UTF8;
+            // I4（VisionScanMode/VisionGraphicMode 同口径）：headless 入口与 MainViewModel 同口径读 env
+            // CADAGENT_RENDER_CONFIG（未设 → 默认零变化；载入 fail-open），注入出图快照 provider。
+            return SheetExportMode.Run(args, Console.Out, Console.Error,
+                null, null,
+                CadAgent.View.Rendering.RenderOptions.Load(
+                    Environment.GetEnvironmentVariable("CADAGENT_RENDER_CONFIG")).Options);
+        }
         string? drawing = GetOption(args, "--drawing");
         if (drawing is null)
         {
