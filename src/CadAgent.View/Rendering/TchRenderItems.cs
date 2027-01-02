@@ -121,6 +121,8 @@ public static class TchRenderItems
     /// 半幅 h = <see cref="AnchorMarkerHalfSize"/> 模型单位；句柄 tch:{handle}:0 / :1）。
     /// 其余记录（多点、多折线、Hatch 等）整条走 <see cref="AddRecordGeometry"/>（含 Hatch 分支，不绕过）；
     /// 块内/纸面（Space != null）跳过。披露：定位标记非真实符号几何。
+    /// 顺序说明：标记判定先于 Hatch 分支是有意为之（与 G1-2 字面口径一致）——「仅 1 条 1 点折线且 Hatch=true」
+    /// 的记录构造上不可达（Hatch 记录点数 ≥3），故不会绕过 Hatch。
     /// </summary>
     private static void AddAnchorMarkers(List<RenderItem> items, CadDocument doc, IReadOnlyList<TchGeomRecord> records)
     {

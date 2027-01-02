@@ -15,7 +15,8 @@
 //     流内序 (Y,Z,X) 重排（与 TchTextDecoder 同源）。
 //   - 2D：TDbEquipment::ExplodeOrDraw2d @0x1c0428f0 → _ExplodeOrDraw2d @0x1c048aa0：块引用（+0x1a0 块记录句柄、
 //     +0x1e8 插入点、+0x1b8 方向角、GetInsertScale @0x1c043740 缩放/镜像）。块定义内容不在实体载荷内 →
-//     仅输出插入定位点（1 点折线，View 按 <2 点跳过），块引用几何不重建（披露）。
+//     仅输出插入定位点（1 点折线，View 渲染为定位标记（×）、非真实符号几何；块内/纸面 Space != null 跳过），
+//     块引用几何不重建（披露）。
 //   - 未观测分支（其它 ver/ver18/eqVer/eqKey、未观测的 ver×eqVer 交叉组合、非空 XDataMap/TEntityFields、
 //     接口数≠0、+0x150≠1、镜像位 >3、非有限值、点/向量/加密串损坏）一律 fail-closed 返回 null。
 

@@ -84,6 +84,8 @@ internal static class SheetExportMode
     /// 出图主体（I8：测试直测本方法，不造 DXF 图框夹具——普通 DXF 只得默认幅面 S0）：
     /// Plan → 逐幅面 RenderPng → 写 PNG → stdout JSON。
     /// 异常（含单幅面渲染失败）不在此吞——上抛至调用方中止整批（已写文件保留），不静默跳过续跑。
+    /// 显式契约：无幅面（sheets 为空或全部被 Plan 跳过）时 ok=true、stdout 输出空 `sheets:[]`、返回 0（exit 0），
+    /// 不视为错误（与「退化/超高幅面静默跳过不产出」裁定一致）。
     /// </summary>
     internal static int RunWithSheets(IReadOnlyList<SheetRecord> sheets, string outDir, int widthPx,
         IRenderSnapshot provider, TextWriter stdout)

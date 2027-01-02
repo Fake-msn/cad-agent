@@ -10,7 +10,8 @@
 //   - 2D：TDbFlangeFitting::ExplodeOrDraw2d @0x1c062a30 — 1 接口 → DrawTerminal @0x1c062370：
 //     接口方向 + 邻接 TDbDoubleLinePipe::GetShowWidth（缺省 400.0）与 +0x368/+0x370 决定
 //     焊缝单线或法兰四线；SPEC_FITING=1 → DrawSpecFitting。本解码器只输出定位点标记（1 点折线，
-//     View 按 <2 点跳过），焊缝/法兰线（依赖邻接管宽度、链路类型与运行期 PS 配置）不重建（披露）。
+//     模型空间渲染为定位标记（×）、非真实符号几何；块内/纸面 Space != null 跳过），焊缝/法兰线
+//     （依赖邻接管宽度、链路类型与运行期 PS 配置）不重建（披露）。
 
 namespace CadAgent.Core.Cad.Tarch;
 

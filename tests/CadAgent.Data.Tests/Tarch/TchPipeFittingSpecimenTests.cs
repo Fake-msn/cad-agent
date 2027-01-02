@@ -44,7 +44,8 @@ public class TchPipeFittingSpecimenTests
             Assert.Single(r.Polylines);
             TchGeomPolyline pl = r.Polylines[0];
             Assert.False(pl.Closed);
-            // ExplodeOrDraw2d（+0x150==0 分支）仅输出定位点标记 → 1 点折线（View &lt;2 点跳过）。
+            // ExplodeOrDraw2d（+0x150==0 分支）仅输出定位点标记 → 1 点折线
+            // （View 渲染为定位标记 ×，非真实符号几何；块内/纸面跳过）。
             Assert.Single(pl.Points);
             Assert.True(double.IsFinite(pl.Points[0].X) && double.IsFinite(pl.Points[0].Y));
         });

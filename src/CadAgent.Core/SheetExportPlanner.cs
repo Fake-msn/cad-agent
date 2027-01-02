@@ -6,7 +6,7 @@ namespace CadAgent.Core;
 public sealed record SheetExportTarget(
     string SheetId, string FileName, double MinX, double MinY, double MaxX, double MaxY, int WidthPx, int HeightPx);
 
-/// <summary>出图版拆分规划（纯函数）：Fig边框幅面 → 导出文件名/像素尺寸；退化幅面跳过；重名去重。</summary>
+/// <summary>出图版拆分规划（纯函数）：图框幅面 → 导出文件名/像素尺寸；退化幅面跳过；重名去重。</summary>
 public static class SheetExportPlanner
 {
     public const int DefaultWidthPx = 2400;
