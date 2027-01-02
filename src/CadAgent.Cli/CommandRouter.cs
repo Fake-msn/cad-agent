@@ -87,6 +87,7 @@ public static partial class CommandRouter
                 case "agent": return Agent(args, agentDir, session, stdout, stderr);
                 case "archinfo": return ArchInfo(args, positional, agentDir, stdout, stderr);
                 case "relate": return Relate(args, positional, agentDir, session, stdout, stderr);
+                case "sheet": return Sheet(args, positional, agentDir, session, stdout, stderr);
                 case "review": return Review(args, positional, agentDir, session, stdout, stderr);
                 case "repl": return ReplLoop(args, Console.In, stdout, stderr);
                 case "export": return Export(args, agentDir, session, stdout, stderr);
@@ -1660,7 +1661,7 @@ public static partial class CommandRouter
 
     private static int Usage(TextWriter stderr)
     {
-        stderr.WriteLine("用法: cadagent <base|intake|run|rollback|audit verify|roles show|semantic scan|semantic show|semantic map|semantic promote|check|rule adjudicate|rule list|skill list|skill validate|skill run|report export|archinfo extract|archinfo tarch|relate extract|view> [参数] [--project <dir>]");
+        stderr.WriteLine("用法: cadagent <base|intake|run|rollback|audit verify|roles show|semantic scan|semantic show|semantic map|semantic promote|check|rule adjudicate|rule list|skill list|skill validate|skill run|report export|archinfo extract|archinfo tarch|relate extract|sheet export|view> [参数] [--project <dir>]");
         return 1;
     }
 

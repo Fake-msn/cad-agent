@@ -64,25 +64,25 @@ public sealed record TchOverlay(
     /// <summary>TCH_PIPE 管线中心线几何记录（init 默认空；句柄与 DxfClass="TCH_PIPE"；Start→End 2 点开放折线）。</summary>
     public IReadOnlyList<TchGeomRecord> Pipes { get; init; } = Array.Empty<TchGeomRecord>();
 
-    /// <summary>TCH_PIPEFITTING 管件定位点几何记录（init 默认空；句柄与 DxfClass="TCH_PIPEFITTING"；单位置点标记 1 点折线，渲染跳过 &lt;2 点）。</summary>
+    /// <summary>TCH_PIPEFITTING 管件定位点几何记录（init 默认空；句柄与 DxfClass="TCH_PIPEFITTING"；单位置点标记 1 点折线；模型空间渲染为定位标记（×），非真实符号几何）。</summary>
     public IReadOnlyList<TchGeomRecord> PipeFittings { get; init; } = Array.Empty<TchGeomRecord>();
 
-    /// <summary>TCH_PIPEVALVE 阀门插入定位点几何记录（init 默认空；DxfClass="TCH_PIPEVALVE"；1 点折线，块引用未重建，渲染跳过 &lt;2 点）。</summary>
+    /// <summary>TCH_PIPEVALVE 阀门插入定位点几何记录（init 默认空；DxfClass="TCH_PIPEVALVE"；1 点折线，块引用未重建；模型空间渲染为定位标记（×），非真实符号几何）。</summary>
     public IReadOnlyList<TchGeomRecord> PipeValves { get; init; } = Array.Empty<TchGeomRecord>();
 
-    /// <summary>TCH_FLANGE 法兰定位点几何记录（init 默认空；DxfClass="TCH_FLANGE"；1 点折线，terminal 焊缝/法兰线未重建，渲染跳过 &lt;2 点）。</summary>
+    /// <summary>TCH_FLANGE 法兰定位点几何记录（init 默认空；DxfClass="TCH_FLANGE"；1 点折线，terminal 焊缝/法兰线未重建；模型空间渲染为定位标记（×），非真实符号几何）。</summary>
     public IReadOnlyList<TchGeomRecord> Flanges { get; init; } = Array.Empty<TchGeomRecord>();
 
     /// <summary>TCH_DOUBLELINEPIPE 双线管几何记录（init 默认空；DxfClass="TCH_DOUBLELINEPIPE"；中心线 + ±Width/2 双线，3 条 2 点开放折线）。</summary>
     public IReadOnlyList<TchGeomRecord> DoubleLinePipes { get; init; } = Array.Empty<TchGeomRecord>();
 
-    /// <summary>TCH_EQUIPMENT 设备插入定位点几何记录（init 默认空；DxfClass="TCH_EQUIPMENT"；1 点折线，块引用未重建，渲染跳过 &lt;2 点）。</summary>
+    /// <summary>TCH_EQUIPMENT 设备插入定位点几何记录（init 默认空；DxfClass="TCH_EQUIPMENT"；1 点折线，块引用未重建；模型空间渲染为定位标记（×），非真实符号几何）。</summary>
     public IReadOnlyList<TchGeomRecord> Equipments { get; init; } = Array.Empty<TchGeomRecord>();
 
     /// <summary>TCH_PATH_ARRAY 路径阵列路径折线几何记录（init 默认空；DxfClass="TCH_PATH_ARRAY"；TGGePoly2D 路径顶点 open 折线，块引用阵列未重建）。</summary>
     public IReadOnlyList<TchGeomRecord> PathArrays { get; init; } = Array.Empty<TchGeomRecord>();
 
-    /// <summary>TCH_BLOCK_INSERT 天正块插入定位点几何记录（init 默认空；DxfClass="TCH_BLOCK_INSERT"；1 点折线，块引用未重建，渲染跳过 &lt;2 点）。</summary>
+    /// <summary>TCH_BLOCK_INSERT 天正块插入定位点几何记录（init 默认空；DxfClass="TCH_BLOCK_INSERT"；1 点折线，块引用未重建；模型空间渲染为定位标记（×），非真实符号几何）。</summary>
     public IReadOnlyList<TchGeomRecord> BlockInserts { get; init; } = Array.Empty<TchGeomRecord>();
 
     /// <summary>TCH_WATERTANK 水箱平面矩形几何记录（init 默认空；DxfClass="TCH_WATERTANK"；主矩形+孔矩形闭合折线；其余 DrawPlan 细节未重建）。</summary>

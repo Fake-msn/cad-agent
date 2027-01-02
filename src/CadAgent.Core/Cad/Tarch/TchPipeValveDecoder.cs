@@ -11,7 +11,8 @@
 //   - 2D：TDbPipeValve::ExplodeOrDraw2d @0x1c0d9d00 → _ExplodeOrDraw2d @0x1c0dc950：
 //     对 block2d（+0x190）画块引用（插入点 +0x158、GetInsertScale @0x1c0da580、GetAngle @0x1c0da2a0）；
 //     HasFlange(+0x1ac)!=0 时另走 DrawFlange2d @0x1c0d8b80。块引用几何需解析 DWG 块定义与运行期
-//     PScale（不在载荷内）→ 本解码器仅输出插入定位点标记（1 点折线，View 按 <2 点跳过），块引用
+//     PScale（不在载荷内）→ 本解码器仅输出插入定位点标记（1 点折线，模型空间渲染为定位标记（×）、
+//     非真实符号几何；块内/纸面 Space != null 跳过），块引用
 //     与法兰装饰不重建（披露）。+0x190/+0x198/+0x188 句柄由句柄流按读取序解出（块定义不解析）。
 
 namespace CadAgent.Core.Cad.Tarch;

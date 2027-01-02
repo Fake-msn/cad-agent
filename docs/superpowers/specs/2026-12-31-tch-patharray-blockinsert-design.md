@@ -98,7 +98,7 @@
 - **Data** `TchPathArraySpecimenTests`（3 例）+ `TchBlockInsertSpecimenTests`（2 例）：arch-s1 3/3、arch-s2 9/9、arch-s1 BLOCK_INSERT 8/8 + 零分母（path：arch-s3/elec-tdbe-01/02；block insert：arch-s2/arch-s3/elec-tdbe-01/02）。
 - **Data** `TchOverlayStoreTests`：`SaveThenLoad_RoundTripsPathArraysAndBlockInserts`、`Load_OldSidecarWithoutPathArraysOrBlockInserts_LoadsEmpty`、`Load_SidecarWithBadPathArrayOrBlockInsertElement_FailClosed`。
 - **Data** `TchSessionSupportMatrixTests`：计数 33→35，空 overlay 显式 `TCH_PATH_ARRAY`/`TCH_BLOCK_INSERT` false，`For_PathArrayOverlay_LightsOnlyPathArray`、`For_BlockInsertOverlay_LightsOnlyBlockInsert`；未点亮类样本改用仍未点亮的 `TCH_WATERTANK`。
-- **View** `TchRenderItemsTests.Build_PathArrayRenderedAsLockedOpenPolyline_BlockInsertSkipped_BlockScopedSkipped`。
+- **View** `TchRenderItemsTests.Build_PathArrayRenderedAsLockedOpenPolyline_BlockInsertRenderAnchorCrossMarkers_BlockScopedSkipped`。
 - 计数依赖测试同步：`GateDetectorTests` / `UnparsedCensusTests` / `SupportMatrixNotesTests` 原用 `TCH_PATH_ARRAY` 充当「未点亮类」，改用仍未点亮的 `TCH_WATERTANK`（否则静态矩阵点亮后断言失真）。
 - 全量门禁见 §8 closure。
 
