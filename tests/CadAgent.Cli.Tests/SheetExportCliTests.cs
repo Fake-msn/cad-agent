@@ -1,0 +1,161 @@
+using CadAgent.Cli;
+
+namespace CadAgent.Cli.Tests;
+
+/// <summary>
+/// G6-1① CLI `sheet export`：View 子进程 relay + 测试缝（SheetExportRunnerForTests）。
+/// 覆盖：缺参/未知子命令用法守卫（不拉起 runner）、成功透传 stdout/参数（含 C5 --project 口径）、
+/// 非 0 退出码透传与 stderr 转发。I7：每个用例 try/finally 复位测试缝为 null。
+/// </summary>
+public class SheetExportCliTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("sheet-export-cli-").FullName;
+
+    public void Dispose()
+    {
+        CommandRouter.SheetExportRunnerForTests = null;
+        try { Directory.Delete(_dir, true); } catch { }
+    }
+
+    private static string? ValueAfter(string[] args, string name)
+    {
+        int i = Array.IndexOf(args, name);
+        return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+    }
+
+    /// <summary>缺 --out / 缺 --drawing：用法 + 非零，且不得拉起 runner。</summary>
+    [Fact]
+    public void SheetExport_RequiresDrawingAndOut()
+    {
+        bool called = false;
+        CommandRouter.SheetExportRunnerForTests = _ => { called = true; return (0, "", ""); };
+        try
+        {
+            string dwg = Path.Combine(_dir, "a.dwg");
+            foreach (var argv in new[]
+            {
+                new[] { "sheet", "export", "--drawing", dwg, "--project", _dir },
+                new[] { "sheet", "export", "--out", Path.Combine(_dir, "out"), "--project", _dir },
+            })
+            {
+                var sw = new StringWriter();
+                var ew = new StringWriter();
+                int rc = CommandRouter.Run(argv, sw, ew);
+                Assert.NotEqual(0, rc);
+                Assert.Contains("用法", ew.ToString());
+            }
+            Assert.False(called);
+        }
+        finally { CommandRouter.SheetExportRunnerForTests = null; }
+    }
+
+    /// <summary>未知子命令（含缺子命令）：用法 + 非零，且不得拉起 runner。</summary>
+    [Fact]
+    public void SheetExport_UnknownSubcommand_ShowsUsage()
+    {
+        bool called = false;
+        CommandRouter.SheetExportRunnerForTests = _ => { called = true; return (0, "", ""); };
+        try
+        {
+            foreach (var argv in new[]
+            {
+                new[] { "sheet", "--project", _dir },
+                new[] { "sheet", "foo", "--project", _dir },
+            })
+            {
+                var sw = new StringWriter();
+                var ew = new StringWriter();
+                int rc = CommandRouter.Run(argv, sw, ew);
+                Assert.NotEqual(0, rc);
+                Assert.Contains("用法", ew.ToString());
+            }
+            Assert.False(called);
+        }
+        finally { CommandRouter.SheetExportRunnerForTests = null; }
+    }
+
+    /// <summary>View 成功：exit 0、stdout 原样写回、参数按契约透传（C5：--project = agentDir 父目录全路径）。</summary>
+    [Fact]
+    public void SheetExport_PassesThroughViewDecision()
+    {
+        string dwg = Path.Combine(_dir, "图框.dwg");
+        string outDir = Path.Combine(_dir, "out");
+        string[]? seen = null;
+        CommandRouter.SheetExportRunnerForTests = gargs =>
+        {
+            seen = gargs;
+            return (0, "{\"sheets\":[]}", "");
+        };
+        try
+        {
+            var sw = new StringWriter();
+            var ew = new StringWriter();
+            int rc = CommandRouter.Run(
+                new[] { "sheet", "export", "--drawing", dwg, "--out", outDir, "--width", "1200", "--project", _dir },
+                sw, ew);
+            Assert.Equal(0, rc);
+            Assert.Contains("\"sheets\"", sw.ToString());
+            Assert.Equal("", ew.ToString());
+            Assert.NotNull(seen);
+            Assert.Contains("--sheet-export", seen!);
+            Assert.Equal(dwg, ValueAfter(seen!, "--drawing"));
+            Assert.Equal(outDir, ValueAfter(seen!, "--out"));
+            Assert.Equal("1200", ValueAfter(seen!, "--width"));
+            Assert.Equal(Path.GetFullPath(_dir), ValueAfter(seen!, "--project"));
+        }
+        finally { CommandRouter.SheetExportRunnerForTests = null; }
+    }
+
+    /// <summary>--width 缺省不传给 View（由 View 取 DefaultWidthPx）；--width 合法性由 View 校验（M2）。</summary>
+    [Fact]
+    public void SheetExport_OmitsWidthWhenNotGiven()
+    {
+        string[]? seen = null;
+        CommandRouter.SheetExportRunnerForTests = gargs =>
+        {
+            seen = gargs;
+            return (0, "{\"sheets\":[]}", "");
+        };
+        try
+        {
+            var sw = new StringWriter();
+            var ew = new StringWriter();
+            int rc = CommandRouter.Run(
+                new[]
+                {
+                    "sheet", "export",
+                    "--drawing", Path.Combine(_dir, "a.dwg"),
+                    "--out", Path.Combine(_dir, "out"),
+                    "--project", _dir,
+                }, sw, ew);
+            Assert.Equal(0, rc);
+            Assert.NotNull(seen);
+            Assert.DoesNotContain("--width", seen!);
+        }
+        finally { CommandRouter.SheetExportRunnerForTests = null; }
+    }
+
+    /// <summary>View 非 0：透传退出码 + stderr 转发（不向 stdout 写半成品）。</summary>
+    [Fact]
+    public void SheetExport_PropagatesNonZeroFromView()
+    {
+        CommandRouter.SheetExportRunnerForTests = _ => (1, "", "boom");
+        try
+        {
+            var sw = new StringWriter();
+            var ew = new StringWriter();
+            int rc = CommandRouter.Run(
+                new[]
+                {
+                    "sheet", "export",
+                    "--drawing", Path.Combine(_dir, "a.dwg"),
+                    "--out", Path.Combine(_dir, "out"),
+                    "--project", _dir,
+                }, sw, ew);
+            Assert.Equal(1, rc);
+            Assert.Contains("boom", ew.ToString());
+            Assert.Equal("", sw.ToString());
+        }
+        finally { CommandRouter.SheetExportRunnerForTests = null; }
+    }
+}
