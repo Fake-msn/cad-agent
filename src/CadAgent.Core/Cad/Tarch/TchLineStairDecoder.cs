@@ -649,6 +649,7 @@ public static class TchLineStairDecoder
 
     private static bool PointOnSegment(Pt a, Pt b, Pt p)
     {
+        // 作用：点在楼梯裁剪多边形边上的判定容差（cross 按 eps×段长归一、端点 dot 按 eps²）；量纲混合（近似相对比例 + 长度²）——来源：工程估计（本仓切片口径，无上游地址/实测校准）。
         const double eps = 1e-7;
         double cross = (b.X - a.X) * (p.Y - a.Y) - (b.Y - a.Y) * (p.X - a.X);
         if (Math.Abs(cross) > eps * (Math.Abs(b.X - a.X) + Math.Abs(b.Y - a.Y) + 1.0)) return false;

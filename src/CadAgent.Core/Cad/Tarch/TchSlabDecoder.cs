@@ -32,6 +32,7 @@ public sealed record TchSlabGeom(
 
 public static class TchSlabDecoder
 {
+    // 作用：法向 == (0,0,1) 判定容差；量纲：无量纲（单位向量分量，文件 3×BitDouble 原值）；1e-9 允许写入侧浮点误差、仍把非默认法向 fail-closed——来源：工程估计（本仓切片口径，无上游地址/实测校准）。
     private const double NormalTolerance = 1e-9;
     private const int ArcSegments = 16;
     private const int MaxPolyCount = 1024;

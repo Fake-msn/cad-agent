@@ -40,12 +40,12 @@ G2-1 只审结了四项（Affine / ManualRoomGeometry / SheetModel / NativeLive 
 
 | 码 | 位置 | 事实 | 影响 / 级联 | 处置 |
 |---|---|---|---|---|
-| **W5（唯一真问题）** | `ScaleContext.cs:210-215` `PolygonBoundaryEps` | `min(span×1e-5, 1e-6)`：span>0.1 时恒为 1e-6，「相对」分支在真实图纸上永不生效；**且全仓无调用者、无测试**（死代码） | 线上零影响；若将来接线会与注释契约不符 | 不改值；接线前先修契约或删除；`RelationExtractor`/`RoomReconstructor` 各自的 `PointInPolygon` 未用它 |
+| **W5（唯一真问题）** | `ScaleContext.cs:210-215` `PolygonBoundaryEps` | `min(span×1e-5, 1e-6)`：span>0.1 时恒为 1e-6，「相对」分支在真实图纸上永不生效；**且全仓无调用者、无测试**（死代码） | 线上零影响；若将来接线会与注释契约不符 | 不改值；接线前先修契约或删除；`RelationExtractor`/`RoomReconstructor` 各自的 `PointInPolygon` 未用它。**已处置（2027-01-03，本跟进）：删除死代码 `PolygonBoundaryEps`**（`RelationExtractor`/`RoomReconstructor` 仍各自用 `PointInPolygon`） |
 | W1 | `TarchDerive.cs:44`、`WallGeometryBuilder.cs:32`、`ObstacleCollector.cs:53`（+已审结 `ManualRoomGeometry`） | 「退化/零宽」阈值在多模块为**绝对 1e-6**，而 `BlockFingerprint`/`PolygonNormalizer` 用 `max(1e-6, 量级×1e-12)` 派生 | 毫米图一致；GIS/微米坐标下两套口径会分歧（同一段线一处判退化、一处不判） | 先补证据（极端坐标标本上的命中差异），再定是否统一单源；**不要直接改** |
 | W2 | `TchPointScan.cs:211,302`（1e-7）与同文件 1e-6 系列；`:631` 零长 1e-12 | 同一文件三套「同点/零长」阈值；1e-12 远小于项目零长地板 1e-6 | 扫描候选更严→可能留近似重复点，下游在 1e-6 再合并（`TarchAssembler.cs:1047`）；目前被下游掩盖 | 先量化（标本上 1e-7 vs 1e-6 候选数差异）再定 |
 | W3 | `RoomReconstructor.cs:527` `Math.Round(x,6)` | 硬编码 1e-6 量化，而 `PolygonNormalizer` 用 ScaleContext 派生量子 | 大坐标图纸上房间节点代表点可能与其它模块归一值不一致 | 先确认是否有跨模块比较；确认后再考虑改走单源 |
 | W4 | `DimAudit.cs:1148,1152,1156` | 用 1e-6 判「测量值是否为 10/5/1 的整数倍」以推断显示取整步长 | 噪声>1e-6 时推断落到 0.05 兜底 → 审计分类与 golden（s1 1746 / s3 903）会动 | 先测 TCH 测量值噪声量级；**动它必动 golden** |
-| NEED-COMMENT | `TchLineStairDecoder.cs:652`(1e-7)、`TchSlabDecoder.cs:35`(1e-9)、`TchWallGeomDecoder.cs:23`(1e-12)、`SceneBuilder.cs:33,34`、`RelationExtractor.cs:212`、`DimAudit.cs:1190`(15.0+1e-3)、`DimTextParse.cs:179`(0.02+1e-6) | 值合理但无来源说明 | 无行为影响 | 只补注释（来源/单位/为何这个量级） |
+| NEED-COMMENT | `TchLineStairDecoder.cs:652`(1e-7)、`TchSlabDecoder.cs:35`(1e-9)、`TchWallGeomDecoder.cs:23`(1e-12)、`SceneBuilder.cs:33,34`、`RelationExtractor.cs:212`、`DimAudit.cs:1190`(15.0+1e-3)、`DimTextParse.cs:179`(0.02+1e-6) | 值合理但无来源说明 | 无行为影响 | 只补注释（来源/单位/为何这个量级）。**已补依据注释（2027-01-03，本跟进）** |
 
 **已排除的疑点（防止误改）**：`BlockFingerprint.cs:730/734` 的 `while (s <= 1e-12) s += 2π` 看似可被 ±∞ 拖成死循环，实测两个调用点（`AppendArcLocal`/`AppendEllipseLocal`）前都有 `Finite(...)` 守卫 → 安全，不动。
 

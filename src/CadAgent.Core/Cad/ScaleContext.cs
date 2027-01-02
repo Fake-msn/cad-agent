@@ -203,18 +203,6 @@ public sealed class ScaleContext
         return x0 <= x1 && y0 <= y1 ? Math.Max(x1 - x0, y1 - y0) : 0.0;
     }
 
-    /// <summary>
-    /// point_in_polygon 的尺度相对边界容差：span × 1e-5 且封顶 1e-6
-    /// （巨大边保留局部精度，微图按比例放大）。
-    /// </summary>
-    public static double PolygonBoundaryEps(IReadOnlyList<(double X, double Y)> poly)
-    {
-        const double displayBoundaryCap = 1e-6;
-        double s = PointsSpan(poly);
-        if (!double.IsFinite(s) || s <= 0.0) return double.Epsilon * 16.0;
-        return Math.Max(Math.Min(s * 1e-5, displayBoundaryCap), MinPositiveNormal);
-    }
-
     /// <summary>环闭合/重复闭合顶点容差（span × 1e-9）。</summary>
     public static double RingCloseEps(IReadOnlyList<(double X, double Y)> pts)
         => RelativeSpanEps(PointsSpan(pts), 1e-9);

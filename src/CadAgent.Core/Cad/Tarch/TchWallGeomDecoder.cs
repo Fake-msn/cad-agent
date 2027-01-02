@@ -20,6 +20,7 @@ public static class TchWallGeomDecoder
     private const string XDataEnd = "TDBXDATAMAP_BLOCK_END_";
     private const int V5BlobLen = 0x55;
     private const int ArcSegments = 8;
+    // 作用：bulge 非零判定地板（|bulge| ≤ 此值按直线段）；量纲：无量纲（bulge = tan(sweep/4)）；1e-12 远离 1/bulge 噪声放大区——来源：工程估计（本仓切片口径，无上游地址/实测校准）。
     private const double BulgeEpsilon = 1e-12;
 
     /// <summary>
