@@ -244,14 +244,14 @@ internal static class AcadProbe
     // **T9 门禁修复（2027-01-01，收口后全量门禁暴露的顺序依赖）**：旧的**单槽进程级 Lazy** 会把
     // 「上一轮真机类留下的结论」返回给**未 opt-in** 的读取者——「未显式 opt-in ⇒ 读 Available 必
     // fail-loud」这条结构性保证在全量顺序下**不成立**（缓存 Ok=true ⇒ 后续 Skip.IfNot 静默通过；
-    // Ok=false ⇒ 静默 Skip）。现改为**按「产出该结论时的激活缝身份」分槽**：
-    //   ① 读 Available / SkipReason 时先取**当前** CreateComInstance 委托，命中同身份槽位即复用其缓存
-    //      （**同一真实缝下重复读不产生额外求值**——否则全量门禁会多次拉起 AutoCAD）；
-    //   ② 当前缝身份与任何槽位都不同 ⇒ **另起一个槽位并求值一次**（当前缝为 fail-loud 桩时即抛
+    // Ok=false ⇒ 静默 Skip）。现改为**按「当前上下文」分槽**（键见 <see cref="ProbeSlotKey"/>）：
+    //   ① 读 Available / SkipReason 时先取当前键，命中同一键的槽位即复用其缓存
+    //      （**同一上下文下重复读不产生额外求值**——否则全量门禁会多次拉起 AutoCAD）；
+    //   ② 键与任何槽位都不同 ⇒ **另起一个槽位并求值一次**（fail-loud 桩时即抛
     //      InvalidOperationException，由既有 `catch (InvalidOperationException) { throw; }` 透出，
     //      **绝不**被 ClassifyActivationFailure 吞成 Available==false）；
-    //   ③ 任何槽位的结论都**只**能被同一身份的缝读走，**绝不**跨身份泄漏。
-    // 身份判定见 <see cref="IsSameActivationSeam"/>（ReferenceEquals 或同一 Method+Target）。
+    //   ③ 任何槽位的结论都**只**能被同一键的读者读走，**绝不**跨上下文泄漏。
+    // 身份判定见 <see cref="ProbeSlotKey"/>（各委托字段按 Delegate.Equals，同一 Method+Target 即同身份）。
     private static readonly object _cacheLock = new();
 
     /// <summary>

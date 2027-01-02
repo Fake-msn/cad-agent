@@ -231,10 +231,32 @@ public class AcadProbeSeamScopedCacheTests : IDisposable
         VendorGuard.ProcessNames = () => new[] { "acad" };
         VendorGuard.InstanceEnumerator = _ => new[]
         {
-            new VendorProcessSnapshot(8888, DateTime.UtcNow, true, "user.dwg - AutoCAD 2017"),
+            new VendorProcessSnapshot(8888, new DateTime(2027, 1, 2, 0, 0, 0, DateTimeKind.Utc), true, "user.dwg - AutoCAD 2017"),
         };
         Assert.False(AcadProbe.Available);
         Assert.Contains("用户 AutoCAD 会话在场", AcadProbe.SkipReason, StringComparison.Ordinal);
+        Assert.Equal(before + 2, AcadProbe.Evaluations);
+    }
+
+    [Fact]
+    public void SameSeam_RegistrationReaderChanged_EvaluatesFreshInsteadOfReusingValidationEarlyReturn()
+    {
+        Func<Type, object?> seam = _ => throw new InvalidOperationException("【结构性守卫】本用例不得真的激活");
+        AcadProbe.CreateComInstance = seam;
+        AcadProbe.ProgIdTypeResolver = _ => typeof(object);
+        int before = AcadProbe.Evaluations;
+
+        VendorProgIdRegistry.RegistrationReader = progId => new ProgIdRegistration(
+            progId, true, "{0D327DA6-B4DF-4842-B833-2CFF84F0948F}",
+            @"C:\Program Files\Autodesk\AutoCAD 2014\acad.exe /Automation", null);
+        Assert.False(AcadProbe.Available);
+        Assert.Contains("钉版本校验失败", AcadProbe.SkipReason, StringComparison.Ordinal);
+
+        VendorProgIdRegistry.RegistrationReader = progId => new ProgIdRegistration(
+            progId, true, "{0D327DA6-B4DF-4842-B833-2CFF84F0948F}",
+            @"C:\Program Files\Autodesk\AutoCAD 2017\acad.exe /Automation", null);
+        var ex = Assert.Throws<InvalidOperationException>(() => { _ = AcadProbe.Available; });
+        Assert.Contains("结构性守卫", ex.Message);
         Assert.Equal(before + 2, AcadProbe.Evaluations);
     }
 }
