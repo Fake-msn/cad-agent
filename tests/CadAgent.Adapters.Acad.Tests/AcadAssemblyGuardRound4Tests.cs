@@ -56,7 +56,7 @@ public class AcadAssemblyGuardRound4Tests
         Assert.Contains("结构性守卫", probeEx.Message);
         Assert.Contains("AcadProbe", probeEx.Message);
 
-        // ④ ISTQB 复审 Minor-1：装配级默认必须关闭启动期弹框看门狗（删掉初始化器该行即红）。
+        // ③ ISTQB 复审 Minor-1：装配级默认必须关闭启动期弹框看门狗（删掉初始化器该行即红）。
         Assert.False(CapturedStartupWatchdogEnabled);
     }
 

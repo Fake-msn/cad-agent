@@ -124,6 +124,13 @@ public class DialogWatchdogAuditTests
     }
 
     [Fact]
+    public void StartupDialogWatchdogDefault_ProductionValue_IsTrue()
+    {
+        // 复审 Minor-1：模块初始化器在测试开始前已把字段置 false，本断言直接钉生产初值常量（误改 false 即红）。
+        Assert.True(AcadRuntime.StartupDialogWatchdogDefault);
+    }
+
+    [Fact]
     public void StartupDialogWatchdogEnabled_TestAssemblyDefault_IsFalse_AndRestorable()
     {
         // 复审 Minor-1：装配级默认关闭；显式 Allow/Restore 可切换并还原。

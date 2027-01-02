@@ -180,12 +180,19 @@ public sealed partial class AcadRuntime
     }
 
     /// <summary>
-    /// 启动期看门狗启用开关（生产恒 true）。测试装配的模块初始化器（<c>TestComActivationGuard</c>）
-    /// 默认置 false——单元测试用假 app/假进程驱动 EnsureApp/EnsureAppTArch 时 PID 不可得，若启用则按
-    /// acad 进程名匹配可能命中开发者机上真实 acad 的白名单弹框（ISTQB 复审 Minor-1）；测试需验证
-    /// 启动期接线时显式置 true 并还原。
+    /// 启动期看门狗**生产默认值**（常量 true）：测试装配的模块初始化器在测试开始前会把
+    /// <see cref="StartupDialogWatchdogEnabled"/> 置 false，字段初值不再可见——本常量供断言直接钉住
+    /// 生产初值（复审 Minor-1：误改 false 时用例必红）。
     /// </summary>
-    internal static bool StartupDialogWatchdogEnabled = true;
+    internal const bool StartupDialogWatchdogDefault = true;
+
+    /// <summary>
+    /// 启动期看门狗启用开关（生产恒 true / 字段初值取 <see cref="StartupDialogWatchdogDefault"/>）。
+    /// 测试装配的模块初始化器（<c>TestComActivationGuard</c>）默认置 false——单元测试用假 app/假进程
+    /// 驱动 EnsureApp/EnsureAppTArch 时 PID 不可得，若启用则按 acad 进程名匹配可能命中开发者机上真实
+    /// acad 的白名单弹框（ISTQB 复审 Minor-1）；测试需验证启动期接线时显式置 true 并还原。
+    /// </summary>
+    internal static bool StartupDialogWatchdogEnabled = StartupDialogWatchdogDefault;
 
     /// <summary>
     /// 启动期看门狗进程选择（复审 Minor-3 可单测纯函数）：PID 已知 → 走精确 PID（name=null）；
